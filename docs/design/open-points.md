@@ -248,21 +248,21 @@ The vectors fix the preferred exponents and the refusals; these cases they do no
 
 ## S1c-json: choices the spec leaves open
 
-### S1c-1. An integral number beyond `int64` has a text no reader accepts
+### S1c-1. An integral number beyond `int64` has a text no reader accepts (resolved by OT-WIRE-542)
 
-- **Spec.** OT-WIRE-540 lets a `json` number be any `binary64`; OT-WIRE-541 refuses a float that holds an integer within
-  `int64` and reads a token without `.`, `e` or `E` as an integer (a value beyond `int64` is `range`). The canonical
-  float text of an integral `binary64` with a magnitude from 2^63 up to 1e21 has no exponent and no point (`number-text.md`
-  section 3.3: `100000000000000000000`, `123456789012345680000`). `slots.json` says the value set is "int64 integers and
-  finite binary64 non-integral values".
-- **The gap.** A writer that follows OT-WIRE-540 writes `123456789012345680000`, and every reader (the reference codec of
-  `VectorGen` included) refuses it as an integer outside `int64` (`too-long`, `range`), so the value cannot round-trip.
-  A value of 1e21 or more has an exponent in its text (`1e+21`) and is fine. No vector reaches the band.
-- **Options.** (a) The writer refuses such a number with `range` (built). (b) The spec adds the band to the refusals of
-  the `json` kind and says which reason. (c) The spec makes a reader accept digits beyond `int64` as a float, which makes
-  `9223372036854775808` ambiguous.
-- **Choice.** (a), with the test `JsonTreeTests.TheWriterRefusesWhatTheWireCannotCarry`. A flip changes
-  `JsonWriter.WriteJsonValue` only.
+- **Resolved.** The spec settled point P25 as OT-WIRE-542: a writer refuses every whole `binary64` of magnitude 2^63 or
+  more in a `json` tree with `range`, on both wires, the values from 1e21 up (text `1e+21`, which would read back) and the
+  largest finite value included, so that the numbers of a tree are the same set on both wires. The order is non-finite,
+  whole within `int64` (`integral-double`), whole beyond it (`range`). The first choice of this implementation refused
+  only the band whose text has no `.`, `e` or `E` (2^63 up to just below 1e21); it is widened to the whole range and
+  `JsonWriter.WriteJsonValue` no longer looks at the text. The vectors `json.write-refuse.integral-1e21-first-exponent-text`
+  and `json.write-refuse.integral-largest-finite` hold the widened rule, and `JsonTreeTests.TheWriterRefusesWhatTheWireCannotCarry`
+  covers both signs.
+- **Readers are unchanged (P25 default).** A reader still accepts `1e+21` and a number token of any whole value with an
+  exponent (the MessagePack float of 2^63 or more has no reader in this slice, the MessagePack tree being pending-owner),
+  which no writer produces. **Question for the owner** only if readers should close the set too (refuse such a float,
+  `range`): one reader rule and its vectors on both wires; `JsonTreeTests.IntegersAndNumbersAreTwoKinds` pins the
+  accepting reader today.
 
 ### S1c-2. `integral-double` is unreachable on JSON
 
@@ -273,46 +273,48 @@ The vectors fix the preferred exponents and the refusals; these cases they do no
 
 ### S1c-3. An integer outside `int64` in a `json` tree: `range` or `too-long`
 
-- **Spec.** OT-WIRE-541 says `range`; OT-WIRE-103 (and `number-text.md`) refuse a token longer than 20 bytes `too-long`
-  before it is parsed.
+- **Spec.** OT-WIRE-541 says `range`, and (since P25) says that a token longer than 20 bytes (`100000000000000000000`) is
+  `too-long` first, as OT-WIRE-103 (and `number-text.md`) refuse it before it is parsed.
 - **Choice.** The integer text goes through `JsonNumbers.ParseInt64`, so `9223372036854775808` (19 digits) is `range` and
-  `100000000000000000000` (21 digits) is `too-long`. No vector covers the JSON wire.
+  `100000000000000000000` (21 digits) is `too-long`. The vectors `json.refuse.integer-*-json` hold both.
 
-### S1c-4. A member name with an escape: which fault wins
+### S1c-4. A member name with an escape: which fault wins (resolved by OT-WIRE-023, P27)
 
-- **Spec.** OT-WIRE-023: any escape in a member name is `escaped-name`, "even one that decodes to the expected name".
-  OT-WIRE-027 says a malformed escape is `syntax` and a cut one `under-read`; OT-WIRE-007 says the first fault in the
-  text decides. It does not say what an escape that is well-formed but not canonical (`\u0061`, `\/`, `\ud800`) is in a
-  name, nor whether a fault after the first escape is judged.
-- **Choice.** The first escape in a name that is well-formed JSON (any of the RFC 8259 escapes) is `escaped-name` and the
-  rest of the name is not read; a malformed escape is `syntax`, a cut one `under-read`; a fault before the escape (a raw
-  control character, invalid UTF-8) comes first. The reference codec of `VectorGen` does the same for a well-formed escape.
-  The only vector is `\u0061lpha`.
+- **Spec.** OT-WIRE-023 now says what this implementation had chosen: any escape OT-WIRE-027 admits in a member name
+  (`\n`, `\"`, `\/`, every `\u` escape, `\ud800` included) is `escaped-name`, even one that decodes to the expected name;
+  the first escape decides and nothing after it is judged; a malformed escape is `syntax`, a cut one `under-read`; a
+  fault before the first escape (a raw control character, invalid UTF-8) comes first. The `$type` key is a member name.
+- **Implementation.** No change was needed; the eight `ref.refuse.json-*escape*` vectors and `ObjectTests` hold it.
 
-### S1c-5. A name that is not a string, and a trailing comma
+### S1c-5. A name that is not a string, and a trailing comma (resolved by OT-WIRE-020, 526, P27)
 
-- **Spec.** OT-WIRE-512 says a key that is not a string is `syntax` on JSON for a `map`; OT-WIRE-526 does not repeat it
-  for an object.
-- **Choice.** The same: `{1:2}`, `{null:1}`, `{alpha:1}` and `{"alpha":1,}` are `syntax` (the text is not JSON), and a
-  separator where a member should start (`{,}`) too.
+- **Spec.** OT-WIRE-526 and OT-WIRE-020 now say it: a token that is not a string where a member name begins (`{1:2}`,
+  `{null:1}`, `{a:1}`) is `syntax`, and so is a trailing comma, at the byte after the comma (`[1,]`, `{"a":1,}`).
+- **Implementation.** No change was needed; `ref.refuse.json-name-is-*`, `ref.refuse.json-trailing-comma`,
+  `json.refuse.trailing-comma-*-json` and `json.refuse.name-is-*-json` hold it.
 
-### S1c-6. The tag of a union
+### S1c-6. The tag of a union (resolved by OT-WIRE-531, P26)
 
-- **Spec.** OT-WIRE-531 on JSON: a first key that is not `$type`, a missing `$type` and an undeclared case are `union-tag`.
-  A `$type` whose value is not a string is not named (the MessagePack sentence "a tag of another kind" is `union-tag`).
-- **Choice.** `$type` is a string slot, so OT-WIRE-002 and 007 apply: a number or array is `wrong-type`, `null` is
-  `null-not-allowed` (the reference codec says `wrong-type` for `null`); the case id is read as a string, so an escape
-  that OT-WIRE-022 does not write is `non-canonical-text`. An empty object `{}` is `union-tag`. A second `$type` after the
-  tag is `unknown-member` (the case's own shape does not declare it).
-- **A case id** has no syntax in the spec. `UnionShape` takes any non-empty well-formed string and the writer escapes it
-  like any string; the generator may restrict ids to the wire-name pattern later without a change here.
+- **Spec.** OT-WIRE-531 now says it: a first key that is not `$type`, an absent `$type` (`{}` included) and a case id the
+  union does not declare are `union-tag`; the value of `$type` is a `string` slot judged by OT-WIRE-007, so a number,
+  `true`, an array or an object is `wrong-type` and `null` is `null-not-allowed`, never `union-tag`; a string that is no
+  valid case id (`Square`, the empty string) names no declared case and is `union-tag`; a second `$type` is
+  `unknown-member`.
+- **Implementation.** The reader already did this; the case id is read as a string, so an escape that OT-WIRE-022 does
+  not write is `non-canonical-text`. The vectors are the `union.refuse.json-*` cases.
+- **A case id is a wire name (OT-WIRE-527, P26).** `UnionShape` takes only ids that match `^[a-z][A-Za-z0-9]*$`, as
+  `ObjectShape` does for member names, and throws `ArgumentException` for any other (`Square`, `élan`, `a_b`, `1a`, the
+  empty string): a defect of the generator, never of an input. The generator refuses such an id with `invalid-case-id`
+  (five vectors of `generator-diagnostics.json`).
 
 ### S1c-7. Diagnostics of the generator: which wins when a catalog has several faults
 
 - **Spec.** OT-WIRE-523 lists `duplicate-order`, `negative-order`, `duplicate-member-name`; OT-WIRE-524
-  `invalid-position`; OT-WIRE-527 `invalid-member-name`. Every vector has exactly one fault.
+  `invalid-position`; OT-WIRE-527 `invalid-member-name` and `invalid-case-id`. Every vector has exactly one fault.
 - **Choice.** `MemberOrder.Diagnose` (a test-project function, not the generator) checks in the order `negative-order`,
-  `duplicate-order`, `duplicate-member-name`, `invalid-member-name`, `invalid-position`.
+  `duplicate-order`, `duplicate-member-name`, `invalid-member-name`, `invalid-case-id`, `invalid-position`. A type of
+  `generator-diagnostics.json` is an object type (`members`) or a union (`entry`, `cases`; the schema allows only one
+  of the two), and the runner hands the unions to `Diagnose` as their case ids.
 - **Redundancy.** "Names that differ only in the case of the first letter" are duplicates (OT-WIRE-523), but a name must
   start with a lowercase letter (OT-WIRE-527), so one of the two is an `invalid-member-name` anyway. `Diagnose` folds the
   first letter when it looks for a duplicate, so the pair `Alpha`, `alpha` is `duplicate-member-name`. No vector.
@@ -341,11 +343,12 @@ The vectors fix the preferred exponents and the refusals; these cases they do no
 
 ## S1c-json: gaps in the vectors found while testing
 
-- **No JSON vector for** an escape in a member name other than `\u0061`, a name that is not a string, a trailing comma, a
-  `$type` that is not a string, `{}` as a union, or a second `$type`; the tests in `ObjectTests` cover them.
-- **No vector for the integral band of S1c-1** (2^63 up to 1e21), for an integer outside `int64` on the JSON wire, or for
-  `-0.0` in a tree.
-- **The 47 `pending-owner` vectors** hold the JSON side of the object, generic and union goldens as well; they are not run,
+- **The vectors added after the first S1c pass** (the spec at `0ba2b1b`: objects 179, generator diagnostics 21) cover an
+  escape in a member name, a name that is not a string, a trailing comma, a `$type` that is not a string, `{}` as a
+  union, a second `$type`, an integer outside `int64` on the JSON wire and the whole-number write refusals of
+  OT-WIRE-542; every one of them runs here or is reported by id as `pending-owner`. Still without a vector: `-0.0` in a
+  tree (a writer refuses it as `integral-double`; `JsonTreeTests` covers it).
+- **The 62 `pending-owner` vectors** hold the JSON side of the object, generic and union goldens as well; they are not run,
   so the JSON side of those goldens is proven here only by the hand-written codecs of `GeneratedShapes.cs`, which do not
   use the vector texts. If the owner confirms that the JSON half of a `pending-owner` case is decided (D17), splitting the
   marker per wire in the vector format would let a runner count it.
@@ -363,5 +366,7 @@ The vectors fix the preferred exponents and the refusals; these cases they do no
 
 ### S1c-F2. Counts at the spec head used
 
-- The spec repository was at `fe43dc9` (2026-11-30): `ieee.json` 488, `decimal.json` 180, `json-numbers.json` 170,
+- The first S1c pass used the spec at `fe43dc9` (2026-11-30): `ieee.json` 488, `decimal.json` 180, `json-numbers.json` 170,
   `decimal-arith.json` 114, `wire.json` 269, `objects.json` 139 (47 marked `pending-owner`), `generator-diagnostics.json` 16.
+- The spec at `0ba2b1b` (OT-WIRE-542, 541, 531, 527, 023, 020, 526) has `objects.json` 179 (62 marked `pending-owner`) and
+  `generator-diagnostics.json` 21; the other files are unchanged.
