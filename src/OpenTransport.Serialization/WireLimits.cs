@@ -19,25 +19,27 @@ internal static class WireLimits
     internal static bool TryMeasureUtf8(ReadOnlySpan<char> value, out int length)
     {
         length = 0;
-        var i = value.IndexOfAnyInRange('\ud800', '\udfff');
-        if (i >= 0)
+        if (Ascii.IsValid(value))
         {
-            for (; i < value.Length; i++)
-            {
-                var current = value[i];
-                if (char.IsHighSurrogate(current))
-                {
-                    if (i + 1 == value.Length || !char.IsLowSurrogate(value[i + 1]))
-                    {
-                        return false;
-                    }
+            length = value.Length;
+            return true;
+        }
 
-                    i++;
-                }
-                else if (char.IsLowSurrogate(current))
+        for (var i = 0; i < value.Length; i++)
+        {
+            var current = value[i];
+            if (char.IsHighSurrogate(current))
+            {
+                if (i + 1 == value.Length || !char.IsLowSurrogate(value[i + 1]))
                 {
                     return false;
                 }
+
+                i++;
+            }
+            else if (char.IsLowSurrogate(current))
+            {
+                return false;
             }
         }
 

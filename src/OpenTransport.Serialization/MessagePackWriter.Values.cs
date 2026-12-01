@@ -177,7 +177,15 @@ public ref partial struct MessagePackWriter
     {
         WriteLength(0xa0, 32, 0xd9, 0xda, 0xdb, length);
         var span = _output.GetSpan(length);
-        _ = Encoding.UTF8.GetBytes(value, span);
+        if (length == value.Length)
+        {
+            _ = Ascii.FromUtf16(value, span, out _);
+        }
+        else
+        {
+            _ = Encoding.UTF8.GetBytes(value, span);
+        }
+
         _output.Advance(length);
     }
 
