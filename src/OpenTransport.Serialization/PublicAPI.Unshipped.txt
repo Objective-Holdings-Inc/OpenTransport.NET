@@ -293,3 +293,37 @@ static OpenTransport.Serialization.JsonNode.FromNumber(double value) -> OpenTran
 static OpenTransport.Serialization.JsonNode.FromString(string! value) -> OpenTransport.Serialization.JsonNode!
 static OpenTransport.Serialization.JsonNode.Null.get -> OpenTransport.Serialization.JsonNode!
 static OpenTransport.Serialization.JsonNode.TryFromObject(System.ReadOnlySpan<System.Collections.Generic.KeyValuePair<string!, OpenTransport.Serialization.JsonNode!>> members, out OpenTransport.Serialization.JsonNode? node) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonWriter.WriteInt8(sbyte value) -> void
+OpenTransport.Serialization.JsonWriter.WriteInt16(short value) -> void
+OpenTransport.Serialization.JsonWriter.WriteInt32(int value) -> void
+OpenTransport.Serialization.JsonWriter.WriteInt64(long value) -> void
+OpenTransport.Serialization.JsonWriter.WriteInt128(System.Int128 value) -> void
+OpenTransport.Serialization.JsonWriter.WriteUInt8(byte value) -> void
+OpenTransport.Serialization.JsonWriter.WriteUInt16(ushort value) -> void
+OpenTransport.Serialization.JsonWriter.WriteUInt32(uint value) -> void
+OpenTransport.Serialization.JsonWriter.WriteUInt64(ulong value) -> void
+OpenTransport.Serialization.JsonWriter.WriteUInt128(System.UInt128 value) -> void
+OpenTransport.Serialization.JsonWriter.WriteBinary16(System.Half value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonWriter.WriteBinary32(float value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonWriter.WriteBinary64(double value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonWriter.WriteBinary128(OpenTransport.Serialization.Binary128 value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonWriter.WriteDecimal32(System.Numerics.Decimal32 value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonWriter.WriteDecimal64(System.Numerics.Decimal64 value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonWriter.WriteDecimal128(System.Numerics.Decimal128 value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonReader.ReadInt8(out sbyte value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonReader.ReadInt16(out short value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonReader.ReadInt32(out int value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonReader.ReadInt64(out long value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonReader.ReadInt128(out System.Int128 value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonReader.ReadUInt8(out byte value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonReader.ReadUInt16(out ushort value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonReader.ReadUInt32(out uint value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonReader.ReadUInt64(out ulong value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonReader.ReadUInt128(out System.UInt128 value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonReader.ReadBinary16(out System.Half value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonReader.ReadBinary32(out float value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonReader.ReadBinary64(out double value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonReader.ReadBinary128(out OpenTransport.Serialization.Binary128 value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonReader.ReadDecimal32(out System.Numerics.Decimal32 value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonReader.ReadDecimal64(out System.Numerics.Decimal64 value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonReader.ReadDecimal128(out System.Numerics.Decimal128 value) -> OpenTransport.Serialization.WireReason

@@ -22,8 +22,9 @@ Why:
   thousands of nanoseconds and an allocation; a returned enum costs nothing, so a flood of bad bodies cannot become a
   denial of service.
 - The vectors assert the exact reason code, so the code must be a first-class result. A caller that wants an
-  exception writes it once, at the outermost typed API (the generated serializers of a later slice throw a single
-  `WireException` that carries the reason). The core never throws for a refusal.
+  exception writes it once, at its own outermost layer. The generated codecs of slice S2 return the same `WireReason`
+  (`Write(T, IBufferWriter<byte>)`, `Read(ReadOnlySequence<byte>, out T)`), and a refused write has already advanced the
+  buffer, so a caller buffers. The core never throws for a refusal.
 - `out` plus an enum composes with `ref struct` readers, spans and `stackalloc` without allocation.
 
 Exceptions remain only for programmer errors: `ArgumentNullException` for a null `IBufferWriter<byte>` and

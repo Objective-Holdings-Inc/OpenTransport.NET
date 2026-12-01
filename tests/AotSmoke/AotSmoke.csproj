@@ -9,5 +9,10 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/OpenTransport.Serialization/OpenTransport.Serialization.csproj" />
+    <ProjectReference
+      Include="../../src/OpenTransport.Serialization.Generator/OpenTransport.Serialization.Generator.csproj"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+    />
   </ItemGroup>
 </Project>

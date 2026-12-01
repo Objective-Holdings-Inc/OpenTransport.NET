@@ -11,6 +11,9 @@ namespace OpenTransport.Serialization;
 /// </summary>
 public ref partial struct MessagePackReader
 {
+    /// <summary>The storage a container read starts with: a count is a claim, so a read grows from here as items are really read.</summary>
+    private const int FIRST_CHUNK = 256;
+
     /// <summary>
     /// Reads the header of an object (OT-WIRE-520, OT-WIRE-521) and opens one level of nesting: an <c>array</c> in its
     /// shortest header of exactly <paramref name="shape"/> items. The members follow in position order, then
@@ -171,13 +174,19 @@ public ref partial struct MessagePackReader
             return reason;
         }
 
-        var items = count == 0 ? [] : new JsonNode[count];
-        for (var i = 0; i < items.Length; i++)
+        // The count is a claim, bounded only by the bytes left in the whole body; storage grows as items are read.
+        var items = count == 0 ? [] : new JsonNode[Math.Min(count, FIRST_CHUNK)];
+        for (var i = 0; i < count; i++)
         {
             reason = ReadJsonValue(out var item);
             if (reason != WireReason.None)
             {
                 return reason;
+            }
+
+            if (i == items.Length)
+            {
+                Array.Resize(ref items, (int)Math.Min(count, 2L * items.Length));
             }
 
             items[i] = item!;
@@ -197,9 +206,10 @@ public ref partial struct MessagePackReader
             return reason;
         }
 
-        var members = count == 0 ? [] : new KeyValuePair<string, JsonNode>[count];
+        var members =
+            count == 0 ? [] : new KeyValuePair<string, JsonNode>[Math.Min(count, FIRST_CHUNK)];
         WireString previous = default;
-        for (var i = 0; i < members.Length; i++)
+        for (var i = 0; i < count; i++)
         {
             reason = ReadMapKey(i, previous, out var key);
             if (reason != WireReason.None)
@@ -211,6 +221,11 @@ public ref partial struct MessagePackReader
             if (reason != WireReason.None)
             {
                 return reason;
+            }
+
+            if (i == members.Length)
+            {
+                Array.Resize(ref members, (int)Math.Min(count, 2L * members.Length));
             }
 
             members[i] = new KeyValuePair<string, JsonNode>(key.ToString(), member!);

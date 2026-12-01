@@ -2,6 +2,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
+using OpenTransport.Serialization.Tests.HandWritten;
 using TUnit.Core;
 
 namespace OpenTransport.Serialization.Tests;

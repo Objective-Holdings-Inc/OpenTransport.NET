@@ -86,10 +86,16 @@ public ref partial struct JsonWriter
             }
         }
 
+        WriteNumberToken(text);
+        return WireReason.None;
+    }
+
+    /// <summary>Writes the text of a number that a <see cref="JsonNumbers"/> formatter made; the formatters write only the bytes of a number token.</summary>
+    private void WriteNumberToken(scoped ReadOnlySpan<byte> text)
+    {
         BeginValue();
         text.CopyTo(_output.GetSpan(text.Length));
         _output.Advance(text.Length);
-        return WireReason.None;
     }
 
     /// <summary>Writes a string with the canonical escapes of OT-WIRE-022.</summary>

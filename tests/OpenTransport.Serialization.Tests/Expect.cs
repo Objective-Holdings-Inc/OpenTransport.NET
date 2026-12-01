@@ -12,4 +12,20 @@ internal static class Expect
             throw new InvalidOperationException(message);
         }
     }
+
+    /// <summary>Fails the running test unless <paramref name="action"/> throws exactly <typeparamref name="T"/>.</summary>
+    internal static void Throws<T>(Action action)
+        where T : Exception
+    {
+        try
+        {
+            action();
+        }
+        catch (T)
+        {
+            return;
+        }
+
+        throw new InvalidOperationException($"{typeof(T).Name} was not thrown");
+    }
 }

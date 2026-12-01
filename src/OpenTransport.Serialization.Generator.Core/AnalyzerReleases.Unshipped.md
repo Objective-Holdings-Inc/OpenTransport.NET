@@ -1,0 +1,31 @@
+; Unshipped analyzer release
+; https://github.com/dotnet/roslyn-analyzers/blob/main/src/Microsoft.CodeAnalysis.Analyzers/ReleaseTrackingAnalyzers.Help.md
+
+### New Rules
+
+Rule ID | Category | Severity | Notes
+--------|----------|----------|-------
+OTS0001 | OpenTransport.Serialization | Error | contract-missing
+OTS0002 | OpenTransport.Serialization | Error | contract-argument
+OTS0003 | OpenTransport.Serialization | Error | member-unmarked
+OTS0004 | OpenTransport.Serialization | Error | member-name
+OTS0006 | OpenTransport.Serialization | Error | member-argument
+OTS0008 | OpenTransport.Serialization | Error | known-type
+OTS0010 | OpenTransport.Serialization | Error | enum-member-value
+OTS0011 | OpenTransport.Serialization | Error | collection-contract
+OTS0012 | OpenTransport.Serialization | Error | foreign-attribute
+OTS0013 | OpenTransport.Serialization | Error | no-slot
+OTS0014 | OpenTransport.Serialization | Error | duplicate-type-name
+OTS0015 | OpenTransport.Serialization | Error | not-sealed
+OTS0016 | OpenTransport.Serialization | Error | duplicate-order
+OTS0017 | OpenTransport.Serialization | Error | negative-order
+OTS0018 | OpenTransport.Serialization | Error | duplicate-member-name
+OTS0019 | OpenTransport.Serialization | Error | invalid-member-name
+OTS0020 | OpenTransport.Serialization | Error | invalid-case-id
+OTS0022 | OpenTransport.Serialization | Error | not-immutable-member
+OTS0023 | OpenTransport.Serialization | Error | mutable-collection
+OTS0024 | OpenTransport.Serialization | Error | not-a-record
+OTS0025 | OpenTransport.Serialization | Error | not-constructible
+OTS0026 | OpenTransport.Serialization | Error | invalid-map-key
+OTS0027 | OpenTransport.Serialization | Error | internal-error
+OTS0028 | OpenTransport.Serialization | Error | generic-too-deep

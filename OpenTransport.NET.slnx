@@ -1,10 +1,13 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/OpenTransport.Serialization.Generator.Core/OpenTransport.Serialization.Generator.Core.csproj" />
+    <Project Path="src/OpenTransport.Serialization.Generator/OpenTransport.Serialization.Generator.csproj" />
     <Project Path="src/OpenTransport.Serialization/OpenTransport.Serialization.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/AotSmoke/AotSmoke.csproj" />
     <Project Path="tests/Benchmarks/Benchmarks.csproj" />
+    <Project Path="tests/OpenTransport.Serialization.Generator.Tests/OpenTransport.Serialization.Generator.Tests.csproj" />
     <Project Path="tests/OpenTransport.Serialization.Tests/OpenTransport.Serialization.Tests.csproj" />
   </Folder>
 </Solution>

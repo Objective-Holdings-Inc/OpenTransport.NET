@@ -530,3 +530,198 @@ Evidence at spec `wp/st1-strong-types`: `wire.json` 314 and `objects.json` 192 o
   the fuzz test of `WireFuzzTests` covers `map<uuid,int32>` and `map<uuid,string>` on both wires, and `MemberOrder.Diagnose` judges
   `invalid-map-key`. The files of slice S2 were not touched; the shared test files this change edits (`WireKindCodecs.cs`,
   `MemberOrder.cs`, `DiagnosticsRunner.cs`, `FixtureCatalog.cs`, `VectorRunnerTests.cs`, `WireFuzzTests.cs`) are small additions.
+
+## S2: choices the spec and the brief leave open
+
+The design is `generator.md`. Each point has a recommended default that is built in; a different answer is a small
+edit named in the point.
+
+### S2-Q1. A refusal is a `WireReason` value, not an exception
+
+- **Question.** OpenEndpoints asked for `Read(ReadOnlySequence<byte>)` and `Write(T, IBufferWriter<byte>)`;
+  `api-shape.md` once said that a later slice would throw a single `WireException`; it now says the generated entry points return the reason.
+- **Default (built).** `Write(T value, IBufferWriter<byte> output)` and `Read(ReadOnlySequence<byte> input, out T value)`
+  return a `WireReason`, as the runtime does: a server that is flooded with bad bodies pays no exception. A caller that
+  wants an exception writes it once at its outermost layer. A read leaves `value` at its default on a refusal.
+- **If flipped.** The generated entry points throw one `WireException(WireReason)`; the building blocks stay as they are.
+
+### S2-Q2. `byte[]` stays the one array a contract keeps
+
+- **Question.** The owner (2026-12-01): DTOs are immutable, collections are `IReadOnly*`. `bytes` is `byte[]` in
+  `slots.json`, and `ReadOnlyMemory<byte>` is on the owner's banned list (`OTS0013`).
+- **Default (built).** `byte[]` is allowed as `bytes`; every other array is `OTS0023`. A generated read returns a fresh
+  `byte[]` that nothing else holds.
+- **If flipped.** The spec adds `ReadOnlyMemory<byte>` as a second C# type of `bytes` (no wire change) and the
+  generator accepts it; one more row of the walk.
+
+### S2-Q3. A null in a non-nullable slot
+
+- **Default (built).** A writer refuses it (`null-not-allowed`, OT-WIRE-551 and the vector
+  `ref.write-refuse.null-in-non-nullable`) before it writes the object; a reference-typed non-nullable member is
+  checked where it is written, so a value that lies about its annotations cannot reach the wire.
+
+### S2-Q4. How a value is constructed
+
+- **Default (built).** A parameterless accessible constructor and `init` accessors (an object initializer), else the
+  one accessible constructor whose parameters name data members (the primary constructor of a positional record),
+  with the remaining members through `init`. A contract with neither is `OTS0025`.
+
+### S2-Q5. Spec gaps found while building S2
+
+- `generator-diagnostics.json` pins catalog code names, not message texts; the `OTS` ids and messages are this
+  repository's. The spec could pin the code names as the leading token of a message.
+- `slots.json` lists `T[]`, `List<T>` and `Dictionary<string, V>` as C# types of `list` and `map`; the owner's immutability
+  rule (2026-12-01) makes them `OTS0023` in this generator. The column could name the read-only forms only.
+
+### S2-Q6. Roots that are not contract types: `[WireRoots]`
+
+- **Question.** The brief says the analyzer's roots are every `[DataContract]` type. A codec for `IReadOnlyList<Dto>`, `Page<int>`
+  or a nullable enum has no contract type to start from, and `typeof(...)` cannot carry a nullable reference type.
+- **Default (built).** OpenEndpoints does not need this: it calls Core with its own roots. The generator adds an internal `WireRootsAttribute` to the compilation (post-initialization source, so the
+  runtime package has no attribute and `NoConfigurationPointsTests` holds). The type of every parameter and of the return value of a
+  method marked `[WireRoots]` is a root, which is also how the operations of a hub will name theirs. It changes no wire form.
+- **If flipped.** Delete the attribute source and the second pipeline of `SerializationGenerator`; the vector tests then need another way
+  to ask for the codecs of the non-contract slots of `objects.json`.
+
+### S2-Q7. A hierarchy base is abstract; a union is an abstract record with `[KnownType]` cases
+
+- **Default (built).** A base of a hierarchy must be `abstract` (or the type is `OTS0015`, so no subclass hides behind a declared
+  type); an abstract record with `[KnownType]` cases is a union, whose case ids are the case type names with the first character
+  lowered; an abstract record without cases is only a base and is no root. The members of the union base belong to every case.
+
+### S2-Q8. The generator is not incremental below the compilation
+
+- **Default (built).** The pipeline combines the compilation with the collected roots, so Core reruns when the compilation changes.
+  A walk model of symbols is not equatable; a value model, which makes edits cheap in an IDE, is slice S3.
+
+### S2-Q9. Uuid keys and sets (spec lock 11, points P29 and P30)
+
+- **Built.** `IReadOnlyDictionary<Guid, V>` is a `uuid`-keyed map: keys sorted with `WireUuid.Compare`, written with
+  `WriteMapUuidKey` and read with `ReadMapUuidKey` on both wires. Any other key kind is `OTS0026` (`invalid-map-key`, OT-WIRE-514),
+  wherever the map occurs (member, list element, map value, closed generic). `IReadOnlySet<T>` has no wire kind (P30): it is
+  `OTS0013` with `IReadOnlyList<T>` named.
+
+### S2-Q10. Equality of a DTO with a collection
+
+- OT-WIRE-408 asks that a generated DTO compare its collection members by their items. The contracts of S2 are written by the
+  user; a `record` compares an `IReadOnlyList<T>` member by reference unless the user overrides `Equals`. The generator cannot
+  change that for a type it does not write; the generated clients of S7 can, and should.
+
+## S2: what was built and measured
+
+Spec `OpenTransport` at `ab49061` (lock 11); runtime of `OpenTransport.NET` at `4375a13` (ST1) merged.
+
+### Proof counts
+
+| Proof | Result |
+| --- | --- |
+| `objects.json` through the generated codecs, both wires | 192 of 192 passed, 0 failed (enum 7, flags 6, generic 7, json 79, nullable 8, ref 59, union 26) |
+| generated against the interpreter (the oracle) | the same outcome for every one of the 192 cases (the reason of a refusal, the bytes of a golden, the reasons of both writers for a write refusal) |
+| `generator-diagnostics.json`, Core `MemberOrdering` | 22 of 30 cases (the 8 `invalid-map-key` cases are judged on type expressions, by the walk) |
+| `generator-diagnostics.json`, Roslyn generator driver | 23 cases, as C# contracts built from the catalog; 7 are catalog-only (a name no C# identifier spells: `1a`, the empty case id, an upper-case first letter; and the two `invalid-position` cases, which a generator cannot raise because it computes every position) |
+| other vector files (runtime, S1, unchanged) | ieee 488, decimal 180, json-numbers 170, decimal-arith 114, wire 314, all passed |
+| `OpenTransport.Serialization.Tests` | 162 tests, 0 failed (136 of the runtime, S1 and ST1, 26 of the generated codecs and the number members) |
+| `OpenTransport.Serialization.Generator.Tests` | 38 tests, 0 failed (every OTS id fires on a source and its message is asserted to the letter, none fires on the contract written right, the 30 vector cases, the review round 1 blockers, the two packages) |
+| Native AOT | `tests/AotSmoke` published with `PublishAot` (linux-x64, 0 warnings, 1.9 MB), prints `AotSmoke: all checks passed`; it runs the generated codecs of `AotContracts.cs`: an object, a union, a closed generic, an enum, lists, maps (string and uuid keys), a duration, a decimal, read-only collections, a multi-segment sequence |
+
+### Allocation (Debug, 2,000 rounds, after warm-up; `GeneratedAllocationTests`)
+
+| Operation | Bytes per operation |
+| --- | ---: |
+| write of `Flat5`, `Wide15`, a union case, `Holder` (a list of objects), a `json` tree; JSON and MessagePack | 0 |
+| a refused write (a null in a non-nullable slot) | 0 |
+| read of `Flat5`, JSON and MessagePack (the object 48, two strings 24 each) | 96, the same as the hand-written shape of S1c |
+| read of `Wide15`, MessagePack (the object only) | 32 |
+| read of `Holder` (three `Flat5` objects, two in a list), JSON / MessagePack | 368 / 352 (a list read grows lazily on both wires, see B1) |
+
+The read-only backing of a list or map (the owner, 2026-12-01), measured on a two-item list and a two-entry map with the object kept
+alive: the array of items 40 bytes, a `ReadOnlyCollection<T>` over it +24, a boxed `ImmutableArray<T>` +24, a `List<T>` copy +72;
+a `Dictionary` wrapped in a `ReadOnlyDictionary` +40, a `FrozenDictionary` copy 176. The generated read uses `ReadOnlyCollection<T>`
+over the array (MessagePack, the count is known) or over the `List<T>` (JSON, it is not) and `ReadOnlyDictionary<K, V>` over the
+`Dictionary<K, V>`: one small wrapper, no copy of the items, no `ImmutableArray` box, and not `FrozenDictionary`, whose construction copies
+and hashes every entry on the hot path. All are in the base library, AOT and trim clean. `AGeneratedReadHasNoMutableCollection` casts
+a read value to `IList<T>`, `System.Collections.IList` and `IDictionary<K, V>` and calls `Add`, the indexer, `Clear` and `Remove`:
+every route throws `NotSupportedException`, and the value is neither a `List<T>`, an array nor a `Dictionary<,>`.
+
+### Benchmarks, S1c rows before and after
+
+Release, `tests/Benchmarks`, a shared 32-core machine at load 10 to 20 (other agents), the best of three runs of five rounds of
+200,000 operations; each row runs the hand-written codec of S1c (before) and the generated codec (after) in alternation. The last
+column is one run with `DOTNET_TieredPGO=0`, which removes the profile-guided inlining that the earlier notes of S1c named as the cause
+of differences between two builds of the same code. The generator checks first that both write the same bytes.
+
+| Operation | before ns/op | after ns/op | before B/op | after B/op | PGO off before / after ns |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 5 members, write | 233 | 211 | 0 | 0 | 348 / 356 |
+| 5 members, read | 251 | 248 | 96 | 96 | 417 / 412 |
+| 20 members, write | 700 | 704 | 0 | 0 | 1,064 / 1,074 |
+| 20 members, read | 772 | 886 | 472 | 376 | 1,082 / 1,007 |
+| 15 int8 members, write | 458 | 478 | 0 | 0 | 746 / 732 |
+| 15 int8 members, read (after: a new record) | 274 | 416 | 0 | 32 | 621 / 551 |
+| union circle, write | 104 | 106 | 0 | 0 | 171 / 166 |
+| union circle, read | 97 | 85 | 56 | 56 | 161 / 160 |
+| union square, write | 74 | 66 | 0 | 0 | 112 / 113 |
+| union square, read | 74 | 53 | 24 | 24 | 98 / 106 |
+| `json` tree of 131 nodes, write | 7,395 | 7,389 | 0 | 0 | 12,719 / 12,809 |
+| `json` tree of 131 nodes, read | 12,505 | 12,576 | 17,032 | 17,032 | 17,557 / 17,152 |
+| object refused (unknown member) | 272 | 264 | 48 | 48 | 421 / 407 |
+| msgpack 5 members, write | 37 | 37 | 0 | 0 | 94 / 98 |
+| msgpack 5 members, read | 70 | 69 | 96 | 96 | 119 / 120 |
+| msgpack 20 members, write | 157 | 201 | 0 | 0 | 299 / 306 |
+| msgpack 20 members, read | 290 | 285 | 472 | 376 | 383 / 362 |
+| msgpack 15 int8 members, write | 77 | 84 | 0 | 0 | 139 / 155 |
+| msgpack 15 int8 members, read (after: a new record) | 39 | 63 | 0 | 32 | 59 / 78 |
+| msgpack union circle, write | 51 | 55 | 0 | 0 | 79 / 59 |
+| msgpack union circle, read | 48 | 48 | 56 | 56 | 68 / 71 |
+| msgpack union square, write | 49 | 62 | 0 | 0 | 37 / 33 |
+| msgpack union square, read | 22 | 28 | 24 | 24 | 27 / 37 |
+| msgpack `json` tree of 131 nodes, write | 3,247 | 3,288 | 0 | 0 | 6,786 / 6,750 |
+| msgpack `json` tree of 131 nodes, read | 5,886 | 5,866 | 10,304 | 10,304 | 8,864 / 9,039 |
+| msgpack object refused (extra item) | 10 | 11 | 0 | 0 | 12 / 13 |
+
+The generated code writes the same bytes and allocates the same bytes as the hand-written shapes (the 20-member read allocates less: the
+members are fields, not arrays). Where the default run differs by more than the noise (the MessagePack 20-member write, 157 against
+201, and the 15-member read, whose after row allocates the record that the hand-written row reuses), the run without dynamic PGO gives
+299 against 306: the generated code is straight-line calls, the hand-written code a loop, and PGO inlines the loop better. A reader
+that can reuse an instance is not what a record DTO offers; the allocation is the price of immutability.
+
+### Deviations from the brief
+
+- Refusals are returned (`WireReason`), not thrown (S2-Q1).
+- The diagnostics file pins code names, not message texts; the ids and texts are this repository's (`docs/diagnostics.md`).
+- The `OTS` analyzer is the generator's own diagnostics, not a second analyzer project (one walk).
+- `TimeSpan` is the `duration` kind (point P21), not banned; `DateTime`, `decimal` and the rest of the owner's list are `OTS0013`.
+- The vector `ref.write-refuse.null-in-non-nullable` states a null in an `int32` member, which C# cannot hold; the test runs the
+  typed equivalent, a null in a non-nullable `string` member, and the interpreter runs the vector as written.
+- The hand-written shapes of S1c moved to the namespace `OpenTransport.Serialization.Tests.HandWritten` (`HandWrittenShapes.cs`): they
+  are the before of the benchmarks and the oracle of the allocation tests, and their names would clash with the contracts.
+
+### Spec gaps found
+
+- `generator-diagnostics.json` has no message texts (above), and no case for the immutability rules (OT-WIRE-408), which are tests of
+  each generator by `generator-requirements.md`: `OTS0022` to `OTS0025` are this repository's.
+- `slots.json` lists `T[]`, `List<T>` and `Dictionary<string, V>` among the C# types of `list` and `map`; OT-WIRE-408 and the owner's rule
+  make them refused (`OTS0023`). The column should name the read-only forms only.
+- `ref.write-refuse.null-in-non-nullable` is not expressible in a typed language (above); a vector on a `string` member would be.
+
+## S2: review round 1 (quality and design and security), what changed
+
+Ledgers: `reviews/s2-quality.md` and `reviews/s2-opus.md` of the coordination notes. Each blocker has a test that failed before the fix.
+
+| Finding | Fix | Test |
+| --- | --- | --- |
+| B1, a claimed count is storage (256 times the body) | a MessagePack list or map starts at 256 entries at most and grows as items are read; the runtime `json` tree arrays grow by doubling up to the claim | `HostileInputTests`: a 256 KiB body of nested `91 dd <u32>` allocates under 16 times its size for a list, a map, a json array and a json object; a 5000-item list still reads |
+| B2, `Page<string>` and `Page<string?>` shared a codec | the walk caches by identity, the full name with the nullable annotations of type arguments | `Round2Tests.PageOfStringAndPageOfNullableStringAreTwoCodecsInEitherOrder`: refuses and accepts null as its type says, in both declaration orders, 0 warnings |
+| B3, class names collided and `AddSource` threw | names are readable, and a name shared by two identities gets a hash suffix of the identity; `Mangle` tells list from collection and string from uuid keys; the entry never throws: a failure is `OTS0027` | four collision cases, two roots of one DTO, and a null root |
+| B4, a recursive union generated nothing | a union is registered before its cases are walked; a failed walk without a diagnostic is itself `OTS0027` | `ARecursiveUnionGeneratesAndRoundTrips` (`Add(Lit, Add(Lit, Lit))`, both wires, 65 levels refused), a union reached through an object in both orders |
+| B5, code that did not compile | keyword names escaped; constructor parameters bound by name and type, recorded in the model; private, protected and file-local types, and a getter that is not accessible, are diagnostics; a required member is always set in the initializer; every library name is aliased inside the namespace or written with `global::`; the member lookup of a negative order uses the member index | one test each, 0 warnings, and a user type named `Array`, `Guid`, `List` and `WireReason` |
+| B6, generated internal types collided under `InternalsVisibleTo` | every generated type is `[EmbeddedAttribute]`; the number helpers moved into the runtime (`JsonWriter.WriteInt32`, `JsonReader.ReadBinary64`, ...), no discarded reason | `TwoAssembliesWithInternalsVisibleToBothUseTheGeneratorWithoutAWarning`, `JsonNumberMemberTests` |
+| B7, the rented copy of the body went back to the pool uncleared | `Return(rented, clearArray: true)` on every path | `TheRentedCopyOfAMultiSegmentBodyIsClearedBeforeItGoesBackToThePool`, valid and refused body |
+| Package layout | the runtime package carries no analyzer; `OpenTransport.Serialization.Generator` is an analyzer-only package; one generator per compilation | `PackageTests` packs both and builds a consumer from the nupkgs |
+| N2, `OTS0021` could never fire | retired; `invalid-position` stays catalog-only and is judged by `MemberOrdering.PositionsAgree` | `VectorDiagnosticsTests` |
+| N5, N8 | `ISerializable`, `IXmlSerializable` and `string?` map keys are diagnostics; `MessageTests` asserts the exact text of every message, and `IReadOnlySet<T>` (P30) is `OTS0013` | |
+
+Not done in this round, for the owner thread to file as issues: the writers trust `Count` against what enumeration yields; the pipeline
+holds symbols (S2-Q8); a non-ASCII first character can fold to an ASCII wire name; a hard check against the 16 MiB ceiling in the
+sequence entry point; one stack frame per object grows with its member count; reference equality of collections in user records
+(S2-Q10); `byte[]` (S2-Q2); `[WireRoots]` is used only by tests and benchmarks.

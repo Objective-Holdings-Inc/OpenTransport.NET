@@ -1,5 +1,6 @@
 using System;
 using System.Text;
+using OpenTransport.Serialization.Tests.HandWritten;
 using TUnit.Core;
 
 namespace OpenTransport.Serialization.Tests;

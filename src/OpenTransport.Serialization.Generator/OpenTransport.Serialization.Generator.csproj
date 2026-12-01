@@ -1,0 +1,54 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <RootNamespace>OpenTransport.Serialization.Generator</RootNamespace>
+    <!-- Runs inside the compiler: the AOT, trim and single-file analyzers of src/Directory.Build.props do not apply. -->
+    <IsAotCompatible>false</IsAotCompatible>
+    <EnableTrimAnalyzer>false</EnableTrimAnalyzer>
+    <EnableAotAnalyzer>false</EnableAotAnalyzer>
+    <EnableSingleFileAnalyzer>false</EnableSingleFileAnalyzer>
+    <IsPackable>true</IsPackable>
+    <!-- An analyzer-only package: no lib folder, no dependencies, and a project that references it keeps it to itself. -->
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <NoWarn>$(NoWarn);NU5128</NoWarn>
+    <IsRoslynComponent>true</IsRoslynComponent>
+    <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <DevelopmentDependency>true</DevelopmentDependency>
+    <Description>The incremental generator and the OTS analyzer of OpenTransport.Serialization: one strict JSON and MessagePack codec per contract type.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference
+      Include="Microsoft.CodeAnalysis.CSharp"
+      Version="4.14.0"
+      PrivateAssets="all"
+    />
+    <PackageReference
+      Include="Microsoft.CodeAnalysis.Analyzers"
+      Version="3.11.0"
+      PrivateAssets="all"
+    />
+    <!-- The core is compiled into the generator as source, so the analyzer loads without a second assembly. -->
+    <Compile
+      Include="../OpenTransport.Serialization.Generator.Core/**/*.cs"
+      Exclude="../OpenTransport.Serialization.Generator.Core/obj/**;../OpenTransport.Serialization.Generator.Core/bin/**"
+      LinkBase="Core"
+    />
+    <AdditionalFiles
+      Include="../OpenTransport.Serialization.Generator.Core/AnalyzerReleases.Shipped.md"
+      Link="AnalyzerReleases.Shipped.md"
+    />
+    <AdditionalFiles
+      Include="../OpenTransport.Serialization.Generator.Core/AnalyzerReleases.Unshipped.md"
+      Link="AnalyzerReleases.Unshipped.md"
+    />
+    <InternalsVisibleTo Include="OpenTransport.Serialization.Generator.Tests" />
+    <None
+      Include="$(OutputPath)$(AssemblyName).dll"
+      Pack="true"
+      PackagePath="analyzers/dotnet/cs"
+      Visible="false"
+    />
+  </ItemGroup>
+</Project>

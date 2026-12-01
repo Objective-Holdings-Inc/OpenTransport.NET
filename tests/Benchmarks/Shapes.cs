@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using OpenTransport.Serialization;
 using OpenTransport.Serialization.Tests;
+using OpenTransport.Serialization.Tests.HandWritten;
 
 namespace OpenTransport.Benchmarks;
 

@@ -1,0 +1,142 @@
+#nullable enable
+OpenTransport.Serialization.Generator.DeclaredMember
+OpenTransport.Serialization.Generator.DeclaredMember.DeclaredMember(string! name, int level, int? order) -> void
+OpenTransport.Serialization.Generator.DeclaredMember.Level.get -> int
+OpenTransport.Serialization.Generator.DeclaredMember.Name.get -> string!
+OpenTransport.Serialization.Generator.DeclaredMember.Order.get -> int?
+OpenTransport.Serialization.Generator.GeneratedSource
+OpenTransport.Serialization.Generator.GeneratedSource.HintName.get -> string!
+OpenTransport.Serialization.Generator.GeneratedSource.Text.get -> string!
+OpenTransport.Serialization.Generator.GenerationResult
+OpenTransport.Serialization.Generator.GenerationResult.Diagnostics.get -> System.Collections.Generic.IReadOnlyList<Microsoft.CodeAnalysis.Diagnostic!>!
+OpenTransport.Serialization.Generator.GenerationResult.Roots.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.Serialization.Generator.RootWalk!>!
+OpenTransport.Serialization.Generator.GenerationResult.Sources.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.Serialization.Generator.GeneratedSource!>!
+OpenTransport.Serialization.Generator.MemberOrdering
+OpenTransport.Serialization.Generator.OrderingFault
+OpenTransport.Serialization.Generator.OrderingFault.DuplicateMemberName = 2 -> OpenTransport.Serialization.Generator.OrderingFault
+OpenTransport.Serialization.Generator.OrderingFault.DuplicateOrder = 0 -> OpenTransport.Serialization.Generator.OrderingFault
+OpenTransport.Serialization.Generator.OrderingFault.InvalidCaseId = 4 -> OpenTransport.Serialization.Generator.OrderingFault
+OpenTransport.Serialization.Generator.OrderingFault.InvalidMemberName = 3 -> OpenTransport.Serialization.Generator.OrderingFault
+OpenTransport.Serialization.Generator.OrderingFault.NegativeOrder = 1 -> OpenTransport.Serialization.Generator.OrderingFault
+OpenTransport.Serialization.Generator.OrderingProblem
+OpenTransport.Serialization.Generator.OrderingProblem.Fault.get -> OpenTransport.Serialization.Generator.OrderingFault
+OpenTransport.Serialization.Generator.OrderingProblem.Level.get -> int
+OpenTransport.Serialization.Generator.OrderingProblem.Names.get -> System.Collections.Generic.IReadOnlyList<string!>!
+OpenTransport.Serialization.Generator.OrderingResult
+OpenTransport.Serialization.Generator.OrderingResult.Problems.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.Serialization.Generator.OrderingProblem!>!
+OpenTransport.Serialization.Generator.OrderingResult.Sequence.get -> System.Collections.Generic.IReadOnlyList<int>!
+OpenTransport.Serialization.Generator.OtsDiagnostics
+OpenTransport.Serialization.Generator.RootWalk
+OpenTransport.Serialization.Generator.RootWalk.CodecName.get -> string!
+OpenTransport.Serialization.Generator.RootWalk.Node.get -> OpenTransport.Serialization.Generator.WireNode?
+OpenTransport.Serialization.Generator.RootWalk.Root.get -> Microsoft.CodeAnalysis.ITypeSymbol!
+OpenTransport.Serialization.Generator.WireEnumeration
+OpenTransport.Serialization.Generator.WireEnumeration.CodecName.get -> string!
+OpenTransport.Serialization.Generator.WireEnumeration.Id.get -> string!
+OpenTransport.Serialization.Generator.WireEnumeration.IsFlags.get -> bool
+OpenTransport.Serialization.Generator.WireEnumeration.Members.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.Serialization.Generator.WireEnumerationMember!>!
+OpenTransport.Serialization.Generator.WireEnumeration.Symbol.get -> Microsoft.CodeAnalysis.INamedTypeSymbol!
+OpenTransport.Serialization.Generator.WireEnumeration.Underlying.get -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireEnumerationMember
+OpenTransport.Serialization.Generator.WireEnumerationMember.Literal.get -> string!
+OpenTransport.Serialization.Generator.WireEnumerationMember.Name.get -> string!
+OpenTransport.Serialization.Generator.WireGenerator
+OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Binary128 = 14 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Binary16 = 11 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Binary32 = 12 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Binary64 = 13 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Boolean = 0 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Bytes = 19 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Date = 22 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.DateTime = 21 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Decimal128 = 17 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Decimal32 = 15 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Decimal64 = 16 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Duration = 24 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Enum = 25 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Flags = 26 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Generic = 30 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Integer128 = 5 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Integer16 = 2 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Integer32 = 3 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Integer64 = 4 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Integer8 = 1 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Json = 32 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.List = 27 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Map = 28 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Nullable = 33 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Ref = 29 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Text = 18 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Time = 23 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Union = 31 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Unsigned128 = 10 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Unsigned16 = 7 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Unsigned32 = 8 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Unsigned64 = 9 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Unsigned8 = 6 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireKind.Uuid = 20 -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireMember
+OpenTransport.Serialization.Generator.WireMember.Level.get -> int
+OpenTransport.Serialization.Generator.WireMember.Node.get -> OpenTransport.Serialization.Generator.WireNode!
+OpenTransport.Serialization.Generator.WireMember.Order.get -> int?
+OpenTransport.Serialization.Generator.WireMember.Position.get -> int
+OpenTransport.Serialization.Generator.WireMember.Property.get -> Microsoft.CodeAnalysis.IPropertySymbol!
+OpenTransport.Serialization.Generator.WireMember.PropertyName.get -> string!
+OpenTransport.Serialization.Generator.WireMember.WireName.get -> string!
+OpenTransport.Serialization.Generator.WireNode
+OpenTransport.Serialization.Generator.WireNode.Contract.get -> OpenTransport.Serialization.Generator.WireObject?
+OpenTransport.Serialization.Generator.WireNode.Enumeration.get -> OpenTransport.Serialization.Generator.WireEnumeration?
+OpenTransport.Serialization.Generator.WireNode.Item.get -> OpenTransport.Serialization.Generator.WireNode?
+OpenTransport.Serialization.Generator.WireNode.Key.get -> OpenTransport.Serialization.Generator.WireNode?
+OpenTransport.Serialization.Generator.WireNode.Kind.get -> OpenTransport.Serialization.Generator.WireKind
+OpenTransport.Serialization.Generator.WireNode.Type.get -> Microsoft.CodeAnalysis.ITypeSymbol!
+OpenTransport.Serialization.Generator.WireNode.Union.get -> OpenTransport.Serialization.Generator.WireUnion?
+OpenTransport.Serialization.Generator.WireObject
+OpenTransport.Serialization.Generator.WireObject.Arguments.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.Serialization.Generator.WireNode!>!
+OpenTransport.Serialization.Generator.WireObject.CodecName.get -> string!
+OpenTransport.Serialization.Generator.WireObject.Id.get -> string!
+OpenTransport.Serialization.Generator.WireObject.Members.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.Serialization.Generator.WireMember!>!
+OpenTransport.Serialization.Generator.WireObject.Symbol.get -> Microsoft.CodeAnalysis.INamedTypeSymbol!
+OpenTransport.Serialization.Generator.WireUnion
+OpenTransport.Serialization.Generator.WireUnion.Cases.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.Serialization.Generator.WireUnionCase!>!
+OpenTransport.Serialization.Generator.WireUnion.CodecName.get -> string!
+OpenTransport.Serialization.Generator.WireUnion.Id.get -> string!
+OpenTransport.Serialization.Generator.WireUnion.Symbol.get -> Microsoft.CodeAnalysis.INamedTypeSymbol!
+OpenTransport.Serialization.Generator.WireUnionCase
+OpenTransport.Serialization.Generator.WireUnionCase.Contract.get -> OpenTransport.Serialization.Generator.WireObject!
+OpenTransport.Serialization.Generator.WireUnionCase.Id.get -> string!
+OpenTransport.Serialization.Generator.WireUnionCase.Tag.get -> int
+const OpenTransport.Serialization.Generator.WireGenerator.EmbeddedAttributeSource = "// <auto-generated/>\nnamespace Microsoft.CodeAnalysis\n{\n    [global::Microsoft.CodeAnalysis.EmbeddedAttribute]\n    internal sealed partial class EmbeddedAttribute : global::System.Attribute\n    {\n    }\n}" -> string!
+static OpenTransport.Serialization.Generator.MemberOrdering.CheckCaseIds(System.Collections.Generic.IReadOnlyList<string!>! ids) -> System.Collections.Generic.IReadOnlyList<OpenTransport.Serialization.Generator.OrderingProblem!>!
+static OpenTransport.Serialization.Generator.MemberOrdering.CompareUtf8(string! left, string! right) -> int
+static OpenTransport.Serialization.Generator.MemberOrdering.IsWireName(string! name) -> bool
+static OpenTransport.Serialization.Generator.MemberOrdering.PositionsAgree(OpenTransport.Serialization.Generator.OrderingResult! ranked, System.Collections.Generic.IReadOnlyList<int>! statedPositions) -> bool
+static OpenTransport.Serialization.Generator.MemberOrdering.Rank(System.Collections.Generic.IReadOnlyList<OpenTransport.Serialization.Generator.DeclaredMember!>! members) -> OpenTransport.Serialization.Generator.OrderingResult!
+static OpenTransport.Serialization.Generator.MemberOrdering.ToWireName(string! name) -> string!
+static OpenTransport.Serialization.Generator.OtsDiagnostics.All.get -> System.Collections.Generic.IReadOnlyList<Microsoft.CodeAnalysis.DiagnosticDescriptor!>!
+static OpenTransport.Serialization.Generator.WireGenerator.Generate(Microsoft.CodeAnalysis.Compilation! compilation, System.Collections.Generic.IEnumerable<Microsoft.CodeAnalysis.ITypeSymbol!>! roots) -> OpenTransport.Serialization.Generator.GenerationResult!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.CollectionContract -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.ContractArgument -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.ContractMissing -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.DuplicateMemberName -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.DuplicateOrder -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.DuplicateTypeName -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.EnumMemberValue -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.ForeignAttribute -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.GenericTooDeep -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.InternalError -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.InvalidCaseId -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.InvalidMapKey -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.InvalidMemberName -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.KnownType -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.MemberArgument -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.MemberName -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.MemberUnmarked -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.MutableCollection -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.NegativeOrder -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.NoSlot -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.NotARecord -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.NotConstructible -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.NotImmutableMember -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.NotSealed -> Microsoft.CodeAnalysis.DiagnosticDescriptor!

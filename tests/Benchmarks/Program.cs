@@ -5,12 +5,14 @@ using System.Globalization;
 using System.Linq;
 using OpenTransport.Benchmarks;
 using OpenTransport.Serialization;
-using OpenTransport.Serialization.Tests;
+using OpenTransport.Serialization.Generated;
+using OpenTransport.Serialization.Tests.HandWritten;
+using Generated = OpenTransport.Benchmarks.Contracts;
 
 // A scratch measurement, not a gate: nanoseconds and allocated bytes per operation of the object, union and json
-// tree primitives on both wires (rows starting with "msgpack" are the MessagePack positional layout), with
-// hand-written codecs shaped like the generated code of a later slice (the codecs of the test project, and a
-// twenty-member one). Run it in Release:
+// tree paths on both wires (rows starting with "msgpack" are the MessagePack positional layout). Each row runs the
+// hand-written codec of slice S1c (before) and the codec the generator writes for the same shape (after) in
+// alternation, and prints the best of the rounds for each. Run it in Release:
 //   dotnet build tests/Benchmarks -c Release && tests/Benchmarks/bin/Release/net11.0/Benchmarks
 const int Rounds = 5;
 const int Iterations = 200_000;
@@ -27,6 +29,59 @@ for (var i = 0; i < 15; i++)
 var circle = new Circle("c", 5);
 var square = new Square(3);
 var tree = TreeBuilder.Build();
+
+var fiveG = new Generated.FiveMembers
+{
+    Alpha = 7,
+    Beta = "x",
+    Delta = Half.One,
+    Epsilon = 5,
+    Gamma = "g",
+};
+var twentyG = new Generated.TwentyMembers
+{
+    I0 = twenty.Ints[0],
+    I1 = twenty.Ints[1],
+    I2 = twenty.Ints[2],
+    I3 = twenty.Ints[3],
+    I4 = twenty.Ints[4],
+    I5 = twenty.Ints[5],
+    I6 = twenty.Ints[6],
+    I7 = twenty.Ints[7],
+    I8 = twenty.Ints[8],
+    I9 = twenty.Ints[9],
+    N0 = twenty.Nullables[0],
+    N1 = twenty.Nullables[1],
+    N2 = twenty.Nullables[2],
+    N3 = twenty.Nullables[3],
+    S0 = twenty.Strings[0],
+    S1 = twenty.Strings[1],
+    S2 = twenty.Strings[2],
+    S3 = twenty.Strings[3],
+    S4 = twenty.Strings[4],
+    S5 = twenty.Strings[5],
+};
+var wideG = new Generated.FifteenMembers
+{
+    M00 = wide.Values[0],
+    M01 = wide.Values[1],
+    M02 = wide.Values[2],
+    M03 = wide.Values[3],
+    M04 = wide.Values[4],
+    M05 = wide.Values[5],
+    M06 = wide.Values[6],
+    M07 = wide.Values[7],
+    M08 = wide.Values[8],
+    M09 = wide.Values[9],
+    M10 = wide.Values[10],
+    M11 = wide.Values[11],
+    M12 = wide.Values[12],
+    M13 = wide.Values[13],
+    M14 = wide.Values[14],
+};
+Generated.Solid discG = new Generated.Circle { Label = "c", Radius = 5 };
+Generated.Solid blockG = new Generated.Square { Side = 3 };
+
 var fiveText = Write((ref JsonWriter w) => Flat5Codec.Write(ref w, five));
 var twentyText = Write((ref JsonWriter w) => TwentyCodec.Write(ref w, twenty));
 var wideText = Write((ref JsonWriter w) => Wide15Codec.Write(ref w, wide));
@@ -48,235 +103,336 @@ Console.WriteLine(
 Console.WriteLine(
     $"msgpack bytes: five {fivePacked.Length}, twenty {twentyPacked.Length}, wide15 {widePacked.Length}, circle {circlePacked.Length}, tree {treePacked.Length}"
 );
-var header = string.Format(
-    CultureInfo.InvariantCulture,
-    "{0,-40} {1,10} {2,10}",
-    "operation",
-    "ns/op",
-    "bytes/op"
+Console.WriteLine(
+    string.Format(
+        CultureInfo.InvariantCulture,
+        "{0,-44} {1,9} {2,9} {3,9} {4,9}",
+        "operation",
+        "before ns",
+        "after ns",
+        "before B",
+        "after B"
+    )
 );
-Console.WriteLine(header);
-Measure(
+
+// the generated codecs must agree with the hand-written ones on the bytes before anything is timed
+Same("five json", fiveText, b => FiveMembersCodec.Json.Write(fiveG, b));
+Same("twenty json", twentyText, b => TwentyMembersCodec.Json.Write(twentyG, b));
+Same("wide json", wideText, b => FifteenMembersCodec.Json.Write(wideG, b));
+Same("circle json", circleText, b => SolidCodec.Json.Write(discG, b));
+Same("square json", squareText, b => SolidCodec.Json.Write(blockG, b));
+Same("five msgpack", fivePacked, b => FiveMembersCodec.MessagePack.Write(fiveG, b));
+Same("twenty msgpack", twentyPacked, b => TwentyMembersCodec.MessagePack.Write(twentyG, b));
+Same("wide msgpack", widePacked, b => FifteenMembersCodec.MessagePack.Write(wideG, b));
+Same("circle msgpack", circlePacked, b => SolidCodec.MessagePack.Write(discG, b));
+Same("square msgpack", squarePacked, b => SolidCodec.MessagePack.Write(blockG, b));
+
+Row(
     "5 members, write",
     () =>
     {
         buffer.ResetWrittenCount();
         var w = new JsonWriter(buffer);
         _ = Flat5Codec.Write(ref w, five);
+    },
+    () =>
+    {
+        buffer.ResetWrittenCount();
+        _ = FiveMembersCodec.Json.Write(fiveG, buffer);
     }
 );
-Measure(
+Row(
     "5 members, read",
     () =>
     {
         var r = new JsonReader(fiveText);
         _ = Flat5Codec.Read(ref r, out _);
-    }
+    },
+    () => _ = FiveMembersCodec.Json.Read(fiveText, out _)
 );
-Measure(
+Row(
     "20 members, write",
     () =>
     {
         buffer.ResetWrittenCount();
         var w = new JsonWriter(buffer);
         _ = TwentyCodec.Write(ref w, twenty);
+    },
+    () =>
+    {
+        buffer.ResetWrittenCount();
+        _ = TwentyMembersCodec.Json.Write(twentyG, buffer);
     }
 );
-Measure(
+Row(
     "20 members, read",
     () =>
     {
         var r = new JsonReader(twentyText);
         _ = TwentyCodec.Read(ref r, out _);
-    }
+    },
+    () => _ = TwentyMembersCodec.Json.Read(twentyText, out _)
 );
-Measure(
+Row(
     "15 int8 members, write",
     () =>
     {
         buffer.ResetWrittenCount();
         var w = new JsonWriter(buffer);
         _ = Wide15Codec.Write(ref w, wide);
+    },
+    () =>
+    {
+        buffer.ResetWrittenCount();
+        _ = FifteenMembersCodec.Json.Write(wideG, buffer);
     }
 );
-Measure(
-    "15 int8 members, read into instance",
+Row(
+    "15 int8 members, read (after: a new record)",
     () =>
     {
         var r = new JsonReader(wideText);
         _ = Wide15Codec.Read(ref r, wide);
-    }
+    },
+    () => _ = FifteenMembersCodec.Json.Read(wideText, out _)
 );
-Measure(
+Row(
     "union circle, write",
     () =>
     {
         buffer.ResetWrittenCount();
         var w = new JsonWriter(buffer);
         _ = FigureCodec.Write(ref w, circle);
+    },
+    () =>
+    {
+        buffer.ResetWrittenCount();
+        _ = SolidCodec.Json.Write(discG, buffer);
     }
 );
-Measure(
+Row(
     "union circle, read",
     () =>
     {
         var r = new JsonReader(circleText);
         _ = FigureCodec.Read(ref r, out _);
-    }
+    },
+    () => _ = SolidCodec.Json.Read(circleText, out _)
 );
-Measure(
+Row(
     "union square, write",
     () =>
     {
         buffer.ResetWrittenCount();
         var w = new JsonWriter(buffer);
         _ = FigureCodec.Write(ref w, square);
+    },
+    () =>
+    {
+        buffer.ResetWrittenCount();
+        _ = SolidCodec.Json.Write(blockG, buffer);
     }
 );
-Measure(
+Row(
     "union square, read",
     () =>
     {
         var r = new JsonReader(squareText);
         _ = FigureCodec.Read(ref r, out _);
-    }
+    },
+    () => _ = SolidCodec.Json.Read(squareText, out _)
 );
-Measure(
-    "json tree 100 nodes, write",
+Row(
+    "json tree 131 nodes, write",
     () =>
     {
         buffer.ResetWrittenCount();
         var w = new JsonWriter(buffer);
         _ = w.WriteJsonValue(tree);
+    },
+    () =>
+    {
+        buffer.ResetWrittenCount();
+        _ = JsonCodec.Json.Write(tree, buffer);
     }
 );
-Measure(
-    "json tree 100 nodes, read",
+Row(
+    "json tree 131 nodes, read",
     () =>
     {
         var r = new JsonReader(treeText);
         _ = r.ReadJsonValue(out _);
-    }
+    },
+    () => _ = JsonCodec.Json.Read(treeText, out _)
 );
-Measure(
+Row(
     "object refused (unknown member)",
     () =>
     {
         var r = new JsonReader(refusedText);
         _ = Flat5Codec.Read(ref r, out _);
-    }
+    },
+    () => _ = FiveMembersCodec.Json.Read(refusedText, out _)
 );
-Measure(
+Row(
     "msgpack 5 members, write",
     () =>
     {
         buffer.ResetWrittenCount();
         var w = new MessagePackWriter(buffer);
         _ = Flat5Codec.Write(ref w, five);
+    },
+    () =>
+    {
+        buffer.ResetWrittenCount();
+        _ = FiveMembersCodec.MessagePack.Write(fiveG, buffer);
     }
 );
-Measure(
+Row(
     "msgpack 5 members, read",
     () =>
     {
         var r = new MessagePackReader(fivePacked);
         _ = Flat5Codec.Read(ref r, out _);
-    }
+    },
+    () => _ = FiveMembersCodec.MessagePack.Read(fivePacked, out _)
 );
-Measure(
+Row(
     "msgpack 20 members, write",
     () =>
     {
         buffer.ResetWrittenCount();
         var w = new MessagePackWriter(buffer);
         _ = TwentyCodec.Write(ref w, twenty);
+    },
+    () =>
+    {
+        buffer.ResetWrittenCount();
+        _ = TwentyMembersCodec.MessagePack.Write(twentyG, buffer);
     }
 );
-Measure(
+Row(
     "msgpack 20 members, read",
     () =>
     {
         var r = new MessagePackReader(twentyPacked);
         _ = TwentyCodec.Read(ref r, out _);
-    }
+    },
+    () => _ = TwentyMembersCodec.MessagePack.Read(twentyPacked, out _)
 );
-Measure(
+Row(
     "msgpack 15 int8 members, write",
     () =>
     {
         buffer.ResetWrittenCount();
         var w = new MessagePackWriter(buffer);
         _ = Wide15Codec.Write(ref w, wide);
+    },
+    () =>
+    {
+        buffer.ResetWrittenCount();
+        _ = FifteenMembersCodec.MessagePack.Write(wideG, buffer);
     }
 );
-Measure(
-    "msgpack 15 int8 members, read into instance",
+Row(
+    "msgpack 15 int8 members, read (after: new)",
     () =>
     {
         var r = new MessagePackReader(widePacked);
         _ = Wide15Codec.Read(ref r, wide);
-    }
+    },
+    () => _ = FifteenMembersCodec.MessagePack.Read(widePacked, out _)
 );
-Measure(
+Row(
     "msgpack union circle, write",
     () =>
     {
         buffer.ResetWrittenCount();
         var w = new MessagePackWriter(buffer);
         _ = FigureCodec.Write(ref w, circle);
+    },
+    () =>
+    {
+        buffer.ResetWrittenCount();
+        _ = SolidCodec.MessagePack.Write(discG, buffer);
     }
 );
-Measure(
+Row(
     "msgpack union circle, read",
     () =>
     {
         var r = new MessagePackReader(circlePacked);
         _ = FigureCodec.Read(ref r, out _);
-    }
+    },
+    () => _ = SolidCodec.MessagePack.Read(circlePacked, out _)
 );
-Measure(
+Row(
     "msgpack union square, write",
     () =>
     {
         buffer.ResetWrittenCount();
         var w = new MessagePackWriter(buffer);
         _ = FigureCodec.Write(ref w, square);
+    },
+    () =>
+    {
+        buffer.ResetWrittenCount();
+        _ = SolidCodec.MessagePack.Write(blockG, buffer);
     }
 );
-Measure(
+Row(
     "msgpack union square, read",
     () =>
     {
         var r = new MessagePackReader(squarePacked);
         _ = FigureCodec.Read(ref r, out _);
-    }
+    },
+    () => _ = SolidCodec.MessagePack.Read(squarePacked, out _)
 );
-Measure(
+Row(
     "msgpack json tree 131 nodes, write",
     () =>
     {
         buffer.ResetWrittenCount();
         var w = new MessagePackWriter(buffer);
         _ = w.WriteJsonValue(tree);
+    },
+    () =>
+    {
+        buffer.ResetWrittenCount();
+        _ = JsonCodec.MessagePack.Write(tree, buffer);
     }
 );
-Measure(
+Row(
     "msgpack json tree 131 nodes, read",
     () =>
     {
         var r = new MessagePackReader(treePacked);
         _ = r.ReadJsonValue(out _);
-    }
+    },
+    () => _ = JsonCodec.MessagePack.Read(treePacked, out _)
 );
-Measure(
+Row(
     "msgpack object refused (extra item)",
     () =>
     {
         var r = new MessagePackReader(refusedPacked);
         _ = Flat5Codec.Read(ref r, out _);
-    }
+    },
+    () => _ = FiveMembersCodec.MessagePack.Read(refusedPacked, out _)
 );
 return 0;
+
+void Same(string name, byte[] expected, Func<ArrayBufferWriter<byte>, WireReason> write)
+{
+    var output = new ArrayBufferWriter<byte>();
+    if (write(output) != WireReason.None || !output.WrittenSpan.SequenceEqual(expected))
+    {
+        throw new InvalidOperationException(
+            $"the generated codec writes other bytes than the hand-written one for {name}"
+        );
+    }
+}
 
 byte[] Write(WriteBody body)
 {
@@ -294,34 +450,45 @@ byte[] WritePacked(WritePackedBody body)
     return output.WrittenSpan.ToArray();
 }
 
-void Measure(string name, Action body)
+void Row(string name, Action before, Action after)
 {
     for (var i = 0; i < Iterations; i++)
     {
-        body();
+        before();
+        after();
     }
 
-    var best = double.MaxValue;
-    var allocated = 0L;
+    var (beforeNs, beforeBytes) = (double.MaxValue, 0L);
+    var (afterNs, afterBytes) = (double.MaxValue, 0L);
     for (var round = 0; round < Rounds; round++)
     {
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        var clock = Stopwatch.StartNew();
-        for (var i = 0; i < Iterations; i++)
-        {
-            body();
-        }
-
-        clock.Stop();
-        allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-        best = Math.Min(best, clock.Elapsed.TotalNanoseconds / Iterations);
+        var (ns, bytes) = Time(before);
+        (beforeNs, beforeBytes) = (Math.Min(beforeNs, ns), bytes);
+        (ns, bytes) = Time(after);
+        (afterNs, afterBytes) = (Math.Min(afterNs, ns), bytes);
     }
 
     Console.WriteLine(
         string.Create(
             CultureInfo.InvariantCulture,
-            $"{name, -40} {best, 10:F1} {allocated / (double)Iterations, 10:F1}"
+            $"{name, -44} {beforeNs, 9:F1} {afterNs, 9:F1} {beforeBytes / (double)Iterations, 9:F1} {afterBytes / (double)Iterations, 9:F1}"
         )
+    );
+}
+
+(double Nanoseconds, long Bytes) Time(Action body)
+{
+    var before = GC.GetAllocatedBytesForCurrentThread();
+    var clock = Stopwatch.StartNew();
+    for (var i = 0; i < Iterations; i++)
+    {
+        body();
+    }
+
+    clock.Stop();
+    return (
+        clock.Elapsed.TotalNanoseconds / Iterations,
+        GC.GetAllocatedBytesForCurrentThread() - before
     );
 }
 

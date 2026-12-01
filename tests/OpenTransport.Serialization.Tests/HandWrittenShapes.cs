@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 
-namespace OpenTransport.Serialization.Tests;
+namespace OpenTransport.Serialization.Tests.HandWritten;
 
 /// <summary>
 /// The scalar reads and writes that generated code inlines for a member, written out once: a number is formatted

@@ -45,6 +45,8 @@ vectors. The QUIC layer lives in `OpenTransport.Quic`.
 8. **Native AOT.** Every library project is AOT and trim compatible (`IsAotCompatible` is on for
    `src/`); no reflection, source generators instead; `tests/AotSmoke` is published with
    `PublishAot` and run. Libraries expose extension-method setup so they build into other projects.
+   The generator projects (`netstandard2.0`, they run inside the compiler) are exempt from the AOT and trim analyzers; the code
+   they emit is not, and `tests/AotSmoke` runs it published.
 9. **No product, tenant or personal names** in files, tests or commit messages
    (`dotnet Scripts/BannedTerms.cs`; the pattern comes from `OT_BANNED_TERMS`).
 10. **No secrets** in the repository, ever. Registry keys live in repository secrets that the owner

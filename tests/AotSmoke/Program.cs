@@ -569,6 +569,9 @@ Check(
     Check("msgpack json tree number write", ObjectProbe.WritePackedNumber(0.1) == WireReason.None);
 }
 
+// the codecs the generator wrote for AotContracts.cs, through their typed entry points.
+OpenTransport.AotSmoke.GeneratedProbe.Run(Check);
+
 // the reason codes are the vector codes.
 Check("reason code", WireReason.NonCanonicalText.ToCode() == "non-canonical-text");
 
