@@ -31,6 +31,9 @@ internal abstract class KindCodec
 
     internal abstract bool Same(object left, object right);
 
+    /// <summary>A random value of the kind that the writers accept, with sizes spread over the whole range.</summary>
+    internal abstract object RandomValue(Prng prng);
+
     internal static BigInteger ParseInt(JsonElement value) =>
         BigInteger.Parse(value.GetProperty("int").GetString()!, CultureInfo.InvariantCulture);
 
@@ -48,7 +51,8 @@ internal sealed class KindCodec<T>(
     MsgPackRead<T> msgPackRead,
     JsonWrite<T> jsonWrite,
     JsonRead<T> jsonRead,
-    Func<T, T, bool> same
+    Func<T, T, bool> same,
+    Func<Prng, T> random
 ) : KindCodec
 {
     internal override object ParseValue(JsonElement value) => parse(value)!;
@@ -84,6 +88,8 @@ internal sealed class KindCodec<T>(
     }
 
     internal override bool Same(object left, object right) => same((T)left, (T)right);
+
+    internal override object RandomValue(Prng prng) => random(prng)!;
 }
 
 /// <summary>The numeric kinds the S1a codecs implement, by their slot id.</summary>
@@ -117,7 +123,8 @@ internal static class KindCodecs
                     return WireReason.None;
                 },
                 JsonNumbers.ParseInt8,
-                (a, b) => a == b
+                (a, b) => a == b,
+                p => (sbyte)RandomSigned(p)
             ),
             ["int16"] = new KindCodec<short>(
                 v => (short)KindCodec.ParseInt(v),
@@ -138,7 +145,8 @@ internal static class KindCodecs
                     return WireReason.None;
                 },
                 JsonNumbers.ParseInt16,
-                (a, b) => a == b
+                (a, b) => a == b,
+                p => (short)RandomSigned(p)
             ),
             ["int32"] = new KindCodec<int>(
                 v => (int)KindCodec.ParseInt(v),
@@ -159,7 +167,8 @@ internal static class KindCodecs
                     return WireReason.None;
                 },
                 JsonNumbers.ParseInt32,
-                (a, b) => a == b
+                (a, b) => a == b,
+                p => (int)RandomSigned(p)
             ),
             ["int64"] = Int64Codec(),
             ["duration"] = Int64Codec(),
@@ -182,7 +191,8 @@ internal static class KindCodecs
                     return WireReason.None;
                 },
                 JsonNumbers.ParseInt128,
-                (a, b) => a == b
+                (a, b) => a == b,
+                p => (Int128)RandomWide(p)
             ),
             ["uint8"] = new KindCodec<byte>(
                 v => (byte)KindCodec.ParseInt(v),
@@ -203,7 +213,8 @@ internal static class KindCodecs
                     return WireReason.None;
                 },
                 JsonNumbers.ParseUInt8,
-                (a, b) => a == b
+                (a, b) => a == b,
+                p => (byte)RandomUnsigned(p)
             ),
             ["uint16"] = new KindCodec<ushort>(
                 v => (ushort)KindCodec.ParseInt(v),
@@ -224,7 +235,8 @@ internal static class KindCodecs
                     return WireReason.None;
                 },
                 JsonNumbers.ParseUInt16,
-                (a, b) => a == b
+                (a, b) => a == b,
+                p => (ushort)RandomUnsigned(p)
             ),
             ["uint32"] = new KindCodec<uint>(
                 v => (uint)KindCodec.ParseInt(v),
@@ -245,7 +257,8 @@ internal static class KindCodecs
                     return WireReason.None;
                 },
                 JsonNumbers.ParseUInt32,
-                (a, b) => a == b
+                (a, b) => a == b,
+                p => (uint)RandomUnsigned(p)
             ),
             ["uint64"] = new KindCodec<ulong>(
                 v => (ulong)KindCodec.ParseInt(v),
@@ -266,7 +279,8 @@ internal static class KindCodecs
                     return WireReason.None;
                 },
                 JsonNumbers.ParseUInt64,
-                (a, b) => a == b
+                (a, b) => a == b,
+                p => RandomUnsigned(p)
             ),
             ["uint128"] = new KindCodec<UInt128>(
                 v => (UInt128)KindCodec.ParseInt(v),
@@ -287,7 +301,8 @@ internal static class KindCodecs
                     return WireReason.None;
                 },
                 JsonNumbers.ParseUInt128,
-                (a, b) => a == b
+                (a, b) => a == b,
+                p => (UInt128)RandomUnsignedWide(p)
             ),
             ["binary16"] = new KindCodec<Half>(
                 v => BitConverter.UInt16BitsToHalf((ushort)KindCodec.ParseBits(v)),
@@ -300,7 +315,8 @@ internal static class KindCodecs
                 },
                 JsonNumbers.FormatBinary16,
                 JsonNumbers.ParseBinary16,
-                (a, b) => BitConverter.HalfToUInt16Bits(a) == BitConverter.HalfToUInt16Bits(b)
+                (a, b) => BitConverter.HalfToUInt16Bits(a) == BitConverter.HalfToUInt16Bits(b),
+                p => BitConverter.UInt16BitsToHalf((ushort)(p.NextUInt64() & 0xbfff))
             ),
             ["binary32"] = new KindCodec<float>(
                 v => BitConverter.UInt32BitsToSingle((uint)KindCodec.ParseBits(v)),
@@ -313,7 +329,8 @@ internal static class KindCodecs
                 },
                 JsonNumbers.FormatBinary32,
                 JsonNumbers.ParseBinary32,
-                (a, b) => BitConverter.SingleToUInt32Bits(a) == BitConverter.SingleToUInt32Bits(b)
+                (a, b) => BitConverter.SingleToUInt32Bits(a) == BitConverter.SingleToUInt32Bits(b),
+                p => BitConverter.UInt32BitsToSingle((uint)(p.NextUInt64() & 0xbfffffff))
             ),
             ["binary64"] = new KindCodec<double>(
                 v => BitConverter.UInt64BitsToDouble((ulong)KindCodec.ParseBits(v)),
@@ -326,7 +343,8 @@ internal static class KindCodecs
                 },
                 JsonNumbers.FormatBinary64,
                 JsonNumbers.ParseBinary64,
-                (a, b) => BitConverter.DoubleToUInt64Bits(a) == BitConverter.DoubleToUInt64Bits(b)
+                (a, b) => BitConverter.DoubleToUInt64Bits(a) == BitConverter.DoubleToUInt64Bits(b),
+                p => BitConverter.UInt64BitsToDouble(p.NextUInt64() & 0xbfffffffffffffff)
             ),
             ["binary128"] = new KindCodec<Binary128>(
                 v => new Binary128(KindCodec.ParseBits(v)),
@@ -339,7 +357,8 @@ internal static class KindCodecs
                 },
                 JsonNumbers.FormatBinary128,
                 JsonNumbers.ParseBinary128,
-                (a, b) => a.Equals(b)
+                (a, b) => a.Equals(b),
+                p => new Binary128(p.NextUInt128() & ~(UInt128.One << 126))
             ),
             ["decimal32"] = new KindCodec<Decimal32>(
                 v => DecimalValues.Decimal32(v),
@@ -352,7 +371,8 @@ internal static class KindCodecs
                 },
                 JsonNumbers.FormatDecimal32,
                 JsonNumbers.ParseDecimal32,
-                (a, b) => Decimal32.EncodeBinary(a) == Decimal32.EncodeBinary(b)
+                (a, b) => Decimal32.EncodeBinary(a) == Decimal32.EncodeBinary(b),
+                p => OtDecimalRandom.Decimal32(p)
             ),
             ["decimal64"] = new KindCodec<Decimal64>(
                 v => DecimalValues.Decimal64(v),
@@ -365,7 +385,8 @@ internal static class KindCodecs
                 },
                 JsonNumbers.FormatDecimal64,
                 JsonNumbers.ParseDecimal64,
-                (a, b) => Decimal64.EncodeBinary(a) == Decimal64.EncodeBinary(b)
+                (a, b) => Decimal64.EncodeBinary(a) == Decimal64.EncodeBinary(b),
+                p => OtDecimalRandom.Decimal64(p)
             ),
             ["decimal128"] = new KindCodec<Decimal128>(
                 v => DecimalValues.Decimal128(v),
@@ -378,7 +399,8 @@ internal static class KindCodecs
                 },
                 JsonNumbers.FormatDecimal128,
                 JsonNumbers.ParseDecimal128,
-                (a, b) => Decimal128.EncodeBinary(a) == Decimal128.EncodeBinary(b)
+                (a, b) => Decimal128.EncodeBinary(a) == Decimal128.EncodeBinary(b),
+                p => OtDecimalRandom.Decimal128(p)
             ),
         };
 
@@ -405,11 +427,74 @@ internal static class KindCodecs
                 return WireReason.None;
             },
             JsonNumbers.ParseInt64,
-            (a, b) => a == b
+            (a, b) => a == b,
+            p => RandomSigned(p)
         );
+
+    private static long RandomSigned(Prng prng)
+    {
+        var magnitude = (long)(prng.NextUInt64() >> prng.Next(64));
+        return (prng.NextUInt64() & 1) == 0 ? magnitude : ~magnitude;
+    }
+
+    private static ulong RandomUnsigned(Prng prng) => prng.NextUInt64() >> prng.Next(64);
+
+    private static BigInteger RandomWide(Prng prng)
+    {
+        var magnitude = (BigInteger)(prng.NextUInt128() >> (1 + prng.Next(127)));
+        return (prng.NextUInt64() & 1) == 0 ? magnitude : -magnitude - 1;
+    }
+
+    private static BigInteger RandomUnsignedWide(Prng prng) => prng.NextUInt128() >> prng.Next(128);
 }
 
 /// <summary>Decimal values of the vector format: a datum (sign, coefficient, exponent), or raw bits for a value that is no datum.</summary>
+internal static class OtDecimalRandom
+{
+    internal static System.Numerics.Decimal32 Decimal32(Prng prng)
+    {
+        Draw(prng, 7, -101, 90, out var negative, out var coefficient, out var exponent);
+        _ = OtDecimal.TryCreateDecimal32(negative, coefficient, exponent, out var value);
+        return value;
+    }
+
+    internal static System.Numerics.Decimal64 Decimal64(Prng prng)
+    {
+        Draw(prng, 16, -398, 369, out var negative, out var coefficient, out var exponent);
+        _ = OtDecimal.TryCreateDecimal64(negative, coefficient, exponent, out var value);
+        return value;
+    }
+
+    internal static System.Numerics.Decimal128 Decimal128(Prng prng)
+    {
+        Draw(prng, 34, -6176, 6111, out var negative, out var coefficient, out var exponent);
+        _ = OtDecimal.TryCreateDecimal128(negative, coefficient, exponent, out var value);
+        return value;
+    }
+
+    /// <summary>A datum with a coefficient of one to p digits and an exponent that is often near zero, sometimes anywhere; never a negative zero.</summary>
+    internal static void Draw(
+        Prng prng,
+        int digits,
+        int minExponent,
+        int maxExponent,
+        out bool negative,
+        out UInt128 coefficient,
+        out int exponent
+    )
+    {
+        var length = prng.Between(1, digits);
+        coefficient =
+            prng.NextUInt128()
+            % UInt128.Parse("1" + new string('0', length), CultureInfo.InvariantCulture);
+        exponent =
+            prng.Next(3) == 0
+                ? prng.Between(minExponent, maxExponent)
+                : prng.Between(Math.Max(minExponent, -12), Math.Min(maxExponent, 12));
+        negative = coefficient != 0 && (prng.NextUInt64() & 1) == 1;
+    }
+}
+
 internal static class DecimalValues
 {
     internal static Decimal32 Decimal32(JsonElement v)
