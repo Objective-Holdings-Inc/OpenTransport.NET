@@ -129,7 +129,7 @@ internal sealed class VectorRunnerTests
             ["json-numbers.json"] = 170,
             ["decimal-arith.json"] = 114,
             ["wire.json"] = 269,
-            ["objects.json"] = 179,
+            ["objects.json"] = 188,
         };
         foreach (var (name, count) in expected)
         {
@@ -252,6 +252,15 @@ internal sealed class VectorRunnerTests
                 "json.refuse.unsorted-key-msgpack",
                 "json.refuse.repeated-key-not-adjacent-msgpack",
                 "json.refuse.depth-65",
+                "json.refuse.whole-1e21-json",
+                "json.refuse.whole-minus-1e21-json",
+                "json.refuse.whole-largest-finite-json",
+                "json.refuse.whole-2-pow-63-msgpack",
+                "json.refuse.whole-minus-2-pow-63-msgpack",
+                "json.refuse.whole-below-minus-2-pow-63-msgpack",
+                "json.refuse.whole-1e20-msgpack",
+                "json.refuse.whole-1e21-msgpack",
+                "json.refuse.whole-largest-finite-msgpack",
             }
         )
         {

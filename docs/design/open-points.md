@@ -367,14 +367,15 @@ The vectors fix the preferred exponents and the refusals; these cases they do no
 - The spec at `0ba2b1b` (OT-WIRE-542, 541, 531, 527, 023, 020, 526) has `objects.json` 179 (62 marked `pending-owner`) and
   `generator-diagnostics.json` 21; the other files are unchanged.
 - The spec at `5d9716f` (design lock D19, P15 approved) has the same counts and marks no case `pending-owner`.
+- The spec at `85ec7c5` (OT-WIRE-542 binds readers, point P28) has `objects.json` 188; the other files are unchanged.
 
 ## S1c: choices the spec leaves open
 
 The spec at `5d9716f` (design lock v9, D19). The MessagePack layout of objects, unions and `json` trees is built on
-`MessagePackReader` and `MessagePackWriter` (`api-shape.md`, section S1c). All 179 cases of `objects.json` run on both
+`MessagePackReader` and `MessagePackWriter` (`api-shape.md`, section S1c). All 188 cases of `objects.json` (spec `85ec7c5`) run on both
 wires and pass; no case is `pending-owner`, `json-half` or out of scope.
 
-### S1c-10. A reader refuses a whole number of 2^63 or more, on both wires (deviation from the P25 default)
+### S1c-10. A reader refuses a whole number of 2^63 or more, on both wires (now spec: OT-WIRE-542, P25 reader flip)
 
 - **Spec.** OT-WIRE-542 makes the writer refuse every whole `binary64` of magnitude 2^63 or more in a `json` tree
   (`range`), and says the numbers of a tree are "the same set on both wires: the `int64` integers and the finite binary64
@@ -385,27 +386,33 @@ wires and pass; no case is `pending-owner`, `json-half` or out of scope.
   refuses, so the accepted input has no written form. `ObjectFuzzTests.WhatTheObjectMessagePackReadersAcceptIsWhatTheWritersWrite`
   found it on the first damaged float (`cb 49e2ea4e6b2e2227`, about 1.4e19). The same is true on JSON for `1e+21`, which the
   JSON fuzz had not drawn yet.
+- **Resolved by the spec (head `85ec7c5`).** The coordinator adopted this finding: OT-WIRE-542 now also binds readers, the
+  P25 reader default is flipped, and `objects.json` holds nine more vectors (`json.refuse.whole-*`, 188 cases): `range`
+  for each, except `cb c3e0000000000000` (-2^63), which is `integral-double`. All nine pass; `JsonNode.CheckNumber` already
+  judged in the spec's order (non-finite, integral-double, range). What follows is the reasoning that led there.
 - **Choice.** The reader refuses the same set the writer refuses, with the same reason: `JsonNode.CheckNumber` is the one
   judgement for both readers and both writers (non-finite, whole within `int64` is `integral-double`, whole beyond is
   `range`). On JSON this changes the reading of a token whose canonical text has an exponent and a whole value (`1e+21`
-  and up) from accepted to `range`; no vector covers it, and `JsonTreeTests` pins the refusals. **Question for the owner
-  (or the spec):** confirm, or restate OT-WIRE-001 as "every accepted input except the whole numbers of a `json` tree"; the
-  reverse change is deleting the check in two readers.
+  and up) from accepted to `range`; the nine `json.refuse.whole-*` vectors and `JsonTreeTests` pin the refusals. The question to the owner is answered:
+  the spec adopted this rule.
 
-### S1c-11. The depth of an object or union array is judged before its length
+### S1c-11. The depth of an object or union array is judged before its length (spec point P28)
 
 - **Spec.** OT-WIRE-521 says the length is judged "after the header checks of OT-WIRE-011 and OT-WIRE-601"; OT-WIRE-603 says
   the depth of a container is judged where it opens, after the header checks and before the contents. The two do not say
   which of the length and the depth wins when an array is both a wrong length and the 65th level.
+- **Spec.** Written down as default in point P28 of `s0-open-points.md` (depth first), without a vector yet.
 - **Choice.** Depth wins: `ReadObjectBegin` and `ReadUnionBegin` open the level with `ReadArrayHeader`, which judges the
   depth, and then compare the length. An empty union array at the 65th level is therefore `depth`, not `union-tag`. No
   vector; `ObjectMessagePackTests.TheDepthOfAnObjectIsJudgedBeforeItsLength` pins it.
 
-### S1c-12. Which token a union tag may be, and what each other token is
+### S1c-12. Which token a union tag may be, and what each other token is (spec point P28)
 
 - **Spec.** OT-WIRE-531 says a reader refuses "an empty array, a tag of another kind, and a tag that names no declared case
   (`union-tag`)". The vector has a string tag (`union.refuse.string-tag`). On JSON the same rule says `$type: null` is
   `null-not-allowed` and never `union-tag`, so the two wires differ for nil.
+- **Spec.** Point P28 records the same defaults (nil tag `union-tag`, other tokens as below, tag before length), without
+  vectors yet; the question below is P28's "a nil union tag" line.
 - **Choice.** On MessagePack every token that is not an integer is `union-tag` (a string, `c0`, a boolean, a float, an
   ext, a container), and so is a negative integer or one that names no case. The faults of the token's own bytes keep their
   reason (OT-WIRE-007): a cut tag is `under-read`, `c1` `syntax`, a tag not in its shortest form `non-shortest`. The tag is
@@ -430,7 +437,7 @@ wires and pass; no case is `pending-owner`, `json-half` or out of scope.
   deleted. The runner keeps one count for a case the file marks `pending-owner` (the schema still allows the marker) and the
   tests assert it is zero.
 - **Test counts.** `EveryFileRunsItsCountedCases` now pins the exact count of every file of the pinned spec (ieee 488,
-  decimal 180, json-numbers 170, decimal-arith 114, wire 269, objects 179) and that none has a pending-owner, out-of-scope or
+  decimal 180, json-numbers 170, decimal-arith 114, wire 269, objects 188 at spec `85ec7c5`) and that none has a pending-owner, out-of-scope or
   failed case. The earlier pin was a lower bound with the counts of an older spec; a new spec head needs a deliberate edit.
 
 ## S1c: gaps in the vectors found while testing
@@ -444,8 +451,7 @@ adding.
 - **A union with more than 128 cases** (the tag in the uint 8 format `cc 80`), and a union whose ids are not given in tag
   order. Both fixture unions have two cases whose ids are in rank order.
 - **Depth against length** of an object or union array at the 65th level (S1c-11), and an empty union array at the 65th level.
-- **Whole floats of 2^63 or more on read**, on MessagePack (`cb 43e0000000000000`, the largest finite value) and JSON
-  (`1e+21`); `-0.0` as `cb 8000000000000000` in a tree; `float 32` (`ca`) and an ext in a tree (only `bin` has a vector).
+- **Whole floats of 2^63 or more on read** now have vectors (`json.refuse.whole-*`, spec `85ec7c5`). Still without one: `-0.0` as `cb 8000000000000000` in a tree; `float 32` (`ca`) and an ext in a tree (only `bin` has a vector).
 - **A `map` key in a tree that is `c0` or an integer** (`wrong-type` and `null-not-allowed` by OT-WIRE-512); the vectors
   have repeated and unsorted keys only.
 - **A swapped pair of members of one kind** (`Pair2`) has a golden but no refusal, because the layout cannot see it; the
