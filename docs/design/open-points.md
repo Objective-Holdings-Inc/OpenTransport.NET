@@ -502,3 +502,11 @@ The 5-member JSON write read 256 ns after against 228 before in every alternatin
 slice did not touch. With `DOTNET_TieredPGO=0` the two binaries measure 352.0 and 350.5 ns (and 1,057 and 1,044 ns for the
 20-member write; a second pair 352.3 against 352.3 and 1,093 against 1,075), so the difference is the inlining that
 dynamic profile-guided optimisation chose for a harness with more methods, not a change of the JSON writer.
+
+## S2-R1. The generator core also returns the walk result (request of the OpenEndpoints owner, 2026-12-01)
+
+For S2 (on hold): `OpenTransport.Serialization.Generator.Core` takes `IEnumerable<ITypeSymbol> roots` and also returns,
+per root, the slot-kind tree it walked, so a second consumer (the OpenEndpoints OpenAPI schema writer) reuses the
+same walk instead of walking twice. Agreed in principle; decide the shape of the public model when S2 starts. REST
+DTOs need no catalog entry (JSON codec only); the read entry is `Read(ReadOnlySequence<byte>)` and the write entry
+takes an `IBufferWriter<byte>`. The consumer pins `OpenTransport` main at `85ec7c5` for `spec/slots.json`.
