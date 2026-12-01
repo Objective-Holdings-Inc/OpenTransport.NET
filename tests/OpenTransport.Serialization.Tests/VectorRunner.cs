@@ -28,6 +28,8 @@ internal sealed class FileReport(string name)
 
     internal int Passed { get; set; }
 
+    internal HashSet<string> PassedIds { get; } = [];
+
     internal List<string> PendingIds { get; } = [];
 
     internal int OutOfScope { get; set; }
@@ -112,6 +114,7 @@ internal static class VectorRunner
                 if (failure is null)
                 {
                     report.Passed++;
+                    report.PassedIds.Add(vector.Id);
                     counts.Passed++;
                 }
                 else
