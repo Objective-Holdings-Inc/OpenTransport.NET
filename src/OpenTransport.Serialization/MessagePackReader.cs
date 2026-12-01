@@ -6,12 +6,12 @@ using System.Runtime.CompilerServices;
 namespace OpenTransport.Serialization;
 
 /// <summary>
-/// A strict MessagePack reader over one span, for the numeric kinds. Every read either returns
+/// A strict MessagePack reader over one span. Every read either returns
 /// <see cref="WireReason.None"/> with the value, or names the one reason the bytes are refused; nothing is
 /// converted, defaulted or skipped (OT-WIRE-005). After a refusal the reader must not be used again: the read
 /// of the whole body has failed. A read never throws for malformed input.
 /// </summary>
-public ref struct MessagePackReader
+public ref partial struct MessagePackReader
 {
     private const byte NIL = 0xc0;
     private const byte NEVER_USED = 0xc1;
@@ -32,6 +32,7 @@ public ref struct MessagePackReader
 
     private readonly ReadOnlySpan<byte> _input;
     private int _position;
+    private int _depth;
 
     /// <summary>Starts reading at the first byte of <paramref name="input"/>.</summary>
     /// <param name="input">The MessagePack bytes of one body.</param>

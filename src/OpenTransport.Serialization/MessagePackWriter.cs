@@ -6,14 +6,15 @@ using System.Numerics;
 namespace OpenTransport.Serialization;
 
 /// <summary>
-/// A strict MessagePack writer for the numeric kinds. It writes exactly one form per value (the shortest
+/// A strict MessagePack writer. It writes exactly one form per value (the shortest
 /// integer format, the ext codes of OT-WIRE-013, BID decimals) and refuses a value outside the kind instead of
 /// rounding or replacing it (OT-WIRE-006). The one replacement is the decimal negative-zero fold (OT-WIRE-305).
 /// Methods that cannot refuse return nothing; the others return the reason and write nothing on a refusal.
 /// </summary>
-public readonly ref struct MessagePackWriter
+public ref partial struct MessagePackWriter
 {
     private readonly IBufferWriter<byte> _output;
+    private int _depth;
 
     /// <summary>Starts writing into <paramref name="output"/>.</summary>
     /// <param name="output">The buffer the bytes go to.</param>

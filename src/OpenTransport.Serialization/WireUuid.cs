@@ -1,0 +1,96 @@
+using System;
+
+namespace OpenTransport.Serialization;
+
+/// <summary>
+/// The text of the <c>uuid</c> kind (OT-WIRE-405): RFC 9562 text in lowercase, 8, 4, 4, 4 and 12 hex digits joined
+/// by hyphens. It is the JSON form and the form in URL paths and query strings. The MessagePack form is the 16
+/// bytes in RFC 9562 order inside <c>fixext 16</c> with code <c>0x11</c>; <see cref="Guid"/> is converted with
+/// <c>bigEndian: true</c> in both directions, never with <c>ToByteArray</c>.
+/// </summary>
+public static class WireUuid
+{
+    /// <summary>The length of the text, in bytes.</summary>
+    public const int TextLength = 36;
+
+    /// <summary>Writes the lowercase canonical text of a uuid.</summary>
+    /// <param name="value">The uuid.</param>
+    /// <param name="destination">At least <see cref="TextLength"/> bytes.</param>
+    /// <returns>The bytes written, always <see cref="TextLength"/>.</returns>
+    public static int Format(Guid value, Span<byte> destination)
+    {
+        if (destination.Length < TextLength)
+        {
+            throw new ArgumentException(
+                $"The destination must hold at least {TextLength} bytes.",
+                nameof(destination)
+            );
+        }
+
+        Span<byte> bytes = stackalloc byte[16];
+        _ = value.TryWriteBytes(bytes, bigEndian: true, out _);
+        var position = 0;
+        for (var i = 0; i < bytes.Length; i++)
+        {
+            if (i is 4 or 6 or 8 or 10)
+            {
+                destination[position++] = (byte)'-';
+            }
+
+            destination[position++] = HexDigit(bytes[i] >> 4);
+            destination[position++] = HexDigit(bytes[i] & 0xf);
+        }
+
+        return TextLength;
+    }
+
+    /// <summary>Reads a uuid from the exact bytes of its text.</summary>
+    /// <param name="text">The text; uppercase digits, braces, a missing hyphen, a <c>urn:uuid:</c> prefix and every other spelling are refused.</param>
+    /// <param name="value">The value when the read succeeds.</param>
+    /// <returns><see cref="WireReason.None"/>, or <see cref="WireReason.NonCanonicalText"/>.</returns>
+    public static WireReason Parse(ReadOnlySpan<byte> text, out Guid value)
+    {
+        value = default;
+        if (text.Length != TextLength)
+        {
+            return WireReason.NonCanonicalText;
+        }
+
+        Span<byte> bytes = stackalloc byte[16];
+        var position = 0;
+        for (var i = 0; i < bytes.Length; i++)
+        {
+            if (i is 4 or 6 or 8 or 10)
+            {
+                if (text[position++] != (byte)'-')
+                {
+                    return WireReason.NonCanonicalText;
+                }
+            }
+
+            var high = LowercaseHexValue(text[position++]);
+            var low = LowercaseHexValue(text[position++]);
+            if ((high | low) < 0)
+            {
+                return WireReason.NonCanonicalText;
+            }
+
+            bytes[i] = (byte)((high << 4) | low);
+        }
+
+        value = new Guid(bytes, bigEndian: true);
+        return WireReason.None;
+    }
+
+    private static byte HexDigit(int nibble) =>
+        (byte)(nibble < 10 ? '0' + nibble : 'a' + nibble - 10);
+
+    /// <summary>The value of a lowercase hex digit, or -1 for any other byte.</summary>
+    private static int LowercaseHexValue(byte digit) =>
+        digit switch
+        {
+            >= (byte)'0' and <= (byte)'9' => digit - (byte)'0',
+            >= (byte)'a' and <= (byte)'f' => digit - (byte)'a' + 10,
+            _ => -1,
+        };
+}
