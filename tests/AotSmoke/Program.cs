@@ -328,6 +328,96 @@ Check(
         && second1 == TimeSpan.FromSeconds(1)
 );
 
+// objects: members in position order, every member written, the first fault in the text decides (OT-WIRE-526).
+{
+    const string Flat5Text =
+        "{\"alpha\":7,\"beta\":\"x\",\"delta\":1,\"epsilon\":5,\"gamma\":\"g\"}";
+    Check("object read", ObjectProbe.Flat5(Flat5Text) == WireReason.None);
+    Check("object written back", ObjectProbe.WriteFlat5(7, "x", 5, "g") == Flat5Text);
+    Check(
+        "object member order",
+        ObjectProbe.Flat5("{\"gamma\":\"g\",\"epsilon\":5,\"delta\":1,\"beta\":\"x\",\"alpha\":7}")
+            == WireReason.MemberOrder
+    );
+    Check(
+        "object unknown member",
+        ObjectProbe.Flat5(Flat5Text[..^1] + ",\"zeta\":0}") == WireReason.UnknownMember
+    );
+    Check(
+        "object repeated member",
+        ObjectProbe.Flat5("{\"alpha\":7,\"alpha\":7}") == WireReason.DuplicateKey
+    );
+    Check(
+        "object missing member",
+        ObjectProbe.Flat5("{\"alpha\":7,\"beta\":\"x\",\"delta\":1,\"epsilon\":5}")
+            == WireReason.MissingMember
+    );
+    Check(
+        "object escaped name",
+        ObjectProbe.Flat5("{\"\\u0061lpha\":7}") == WireReason.EscapedName
+    );
+    Check(
+        "object name in another case",
+        ObjectProbe.Flat5("{\"Alpha\":7}") == WireReason.UnknownMember
+    );
+    Check(
+        "object null in a member that is not nullable",
+        ObjectProbe.Flat5("{\"alpha\":null}") == WireReason.NullNotAllowed
+    );
+    Check("object as an array", ObjectProbe.Flat5("[7]") == WireReason.WrongType);
+}
+
+// unions: $type first, then the members of the case (OT-WIRE-530, OT-WIRE-531).
+{
+    Check(
+        "union circle",
+        ObjectProbe.Figure("{\"$type\":\"circle\",\"label\":null,\"radius\":5}") == WireReason.None
+    );
+    Check("union written", ObjectProbe.WriteSquare(3) == "{\"$type\":\"square\",\"side\":3}");
+    Check(
+        "union type not first",
+        ObjectProbe.Figure("{\"side\":3,\"$type\":\"square\"}") == WireReason.UnionTag
+    );
+    Check(
+        "union undeclared case",
+        ObjectProbe.Figure("{\"$type\":\"triangle\",\"side\":3}") == WireReason.UnionTag
+    );
+    Check("union empty object", ObjectProbe.Figure("{}") == WireReason.UnionTag);
+}
+
+// json trees: integers and binary64 numbers, keys in UTF-8 order, an integral number is never a float (OT-WIRE-540, OT-WIRE-541).
+{
+    const string Tree = "{\"B\":1,\"a\":{\"x\":null},\"\u00e9\":[0.5,true,\"s\\n\"]}";
+    Check("json tree round trip", ObjectProbe.TreeRoundTrip(Tree) == Tree);
+    Check(
+        "json tree unsorted keys",
+        ObjectProbe.TreeReason("{\"b\":1,\"a\":2}") == WireReason.UnsortedKey
+    );
+    Check(
+        "json tree repeated key",
+        ObjectProbe.TreeReason("{\"a\":1,\"a\":2}") == WireReason.DuplicateKey
+    );
+    Check("json tree 1.0", ObjectProbe.TreeReason("1.0") == WireReason.NonCanonicalText);
+    Check("json tree -0", ObjectProbe.TreeReason("-0") == WireReason.NonCanonicalText);
+    Check(
+        "json tree int64 overflow",
+        ObjectProbe.TreeReason("9223372036854775808") == WireReason.Range
+    );
+    Check("json tree depth 65", ObjectProbe.TreeReason(new string('[', 65)) == WireReason.Depth);
+    Check(
+        "json tree depth 64",
+        ObjectProbe.TreeReason(new string('[', 64) + new string(']', 64)) == WireReason.None
+    );
+    Check("json tree integral double", ObjectProbe.WriteNumber(1.0) == WireReason.IntegralDouble);
+    Check("json tree negative zero", ObjectProbe.WriteNumber(-0.0) == WireReason.IntegralDouble);
+    Check("json tree NaN", ObjectProbe.WriteNumber(double.NaN) == WireReason.NonFinite);
+    Check("json tree number", ObjectProbe.WriteNumber(0.1) == WireReason.None);
+    Check(
+        "json tree object keys sorted by UTF-8 bytes",
+        ObjectProbe.SortedKeys("\uff21", char.ConvertFromUtf32(0x10400)) == "\uff21,\ud801\udc00"
+    );
+}
+
 // the reason codes are the vector codes.
 Check("reason code", WireReason.NonCanonicalText.ToCode() == "non-canonical-text");
 
@@ -412,3 +502,162 @@ static string Binary128Text(string hex)
 internal delegate bool ReadRef(ref MessagePackReader reader);
 
 internal delegate WireReason ReadReason(ref MessagePackReader reader);
+
+/// <summary>What generated code does with the object, union and json tree primitives, written out by hand and without reflection.</summary>
+internal static class ObjectProbe
+{
+    private static readonly ObjectShape _flat5 = new("alpha", "beta", "delta", "epsilon", "gamma");
+    private static readonly UnionShape _figure = new("circle", "square");
+    private static readonly ObjectShape _circle = new("label", "radius");
+    private static readonly ObjectShape _square = new("side");
+
+    internal static WireReason Flat5(string text)
+    {
+        var reader = new JsonReader(System.Text.Encoding.UTF8.GetBytes(text));
+        var reason = reader.ReadObjectBegin();
+        for (var i = 0; i < 5 && reason == WireReason.None; i++)
+        {
+            reason = reader.ReadMemberName(_flat5, i);
+            if (reason != WireReason.None)
+            {
+                break;
+            }
+
+            reason = i switch
+            {
+                0 or 3 => Number(ref reader, nullable: i == 3),
+                1 => Nullable(ref reader),
+                2 => reader.ReadNumber(out _),
+                _ => reader.ReadString(out _),
+            };
+        }
+
+        reason = reason == WireReason.None ? reader.ReadObjectEnd(_flat5) : reason;
+        return reason == WireReason.None ? reader.Finish() : reason;
+    }
+
+    internal static string WriteFlat5(int alpha, string beta, int epsilon, string gamma)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        var writer = new JsonWriter(buffer);
+        _ = writer.WriteObjectStart();
+        writer.WriteMemberName(_flat5, 0);
+        Write(ref writer, alpha);
+        writer.WriteMemberName(_flat5, 1);
+        _ = writer.WriteString(beta);
+        writer.WriteMemberName(_flat5, 2);
+        _ = writer.WriteNumber("1"u8);
+        writer.WriteMemberName(_flat5, 3);
+        Write(ref writer, epsilon);
+        writer.WriteMemberName(_flat5, 4);
+        _ = writer.WriteString(gamma);
+        writer.WriteObjectEnd();
+        return System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
+
+    internal static WireReason Figure(string text)
+    {
+        var reader = new JsonReader(System.Text.Encoding.UTF8.GetBytes(text));
+        var reason = reader.ReadUnionBegin(_figure, out var index);
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        var shape = index == 0 ? _circle : _square;
+        for (var i = 0; i < shape.Count && reason == WireReason.None; i++)
+        {
+            reason = reader.ReadMemberName(shape, i);
+            if (reason == WireReason.None)
+            {
+                reason =
+                    index == 0 && i == 0
+                        ? Nullable(ref reader)
+                        : Number(ref reader, nullable: false);
+            }
+        }
+
+        reason = reason == WireReason.None ? reader.ReadObjectEnd(shape) : reason;
+        return reason == WireReason.None ? reader.Finish() : reason;
+    }
+
+    internal static string WriteSquare(int side)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        var writer = new JsonWriter(buffer);
+        _ = writer.WriteUnionBegin(_figure, 1);
+        writer.WriteMemberName(_square, 0);
+        Write(ref writer, side);
+        writer.WriteObjectEnd();
+        return System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
+
+    internal static WireReason TreeReason(string text)
+    {
+        var reader = new JsonReader(System.Text.Encoding.UTF8.GetBytes(text));
+        var reason = reader.ReadJsonValue(out _);
+        return reason == WireReason.None ? reader.Finish() : reason;
+    }
+
+    internal static string TreeRoundTrip(string text)
+    {
+        var reader = new JsonReader(System.Text.Encoding.UTF8.GetBytes(text));
+        if (
+            reader.ReadJsonValue(out var tree) != WireReason.None
+            || reader.Finish() != WireReason.None
+        )
+        {
+            return "<refused>";
+        }
+
+        var buffer = new ArrayBufferWriter<byte>();
+        var writer = new JsonWriter(buffer);
+        return writer.WriteJsonValue(tree!) == WireReason.None
+            ? System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan)
+            : "<refused write>";
+    }
+
+    internal static WireReason WriteNumber(double value)
+    {
+        var writer = new JsonWriter(new ArrayBufferWriter<byte>());
+        return writer.WriteJsonValue(JsonNode.FromNumber(value));
+    }
+
+    internal static string SortedKeys(string first, string second)
+    {
+        var reason = JsonNode.TryFromObject(
+            [new(second, JsonNode.Null), new(first, JsonNode.Null)],
+            out var node
+        );
+        return reason == WireReason.None
+            ? string.Join(",", node!.Members.ToArray().Select(m => m.Key))
+            : "<refused>";
+    }
+
+    private static WireReason Number(ref JsonReader reader, bool nullable)
+    {
+        if (nullable)
+        {
+            var reason = reader.ReadNullable(out var isNull);
+            if (reason != WireReason.None || isNull)
+            {
+                return reason;
+            }
+        }
+
+        var read = reader.ReadNumber(out var token);
+        return read == WireReason.None ? JsonNumbers.ParseInt32(token, out _) : read;
+    }
+
+    private static WireReason Nullable(ref JsonReader reader)
+    {
+        var reason = reader.ReadNullable(out var isNull);
+        return reason != WireReason.None || isNull ? reason : reader.ReadString(out _);
+    }
+
+    private static void Write(ref JsonWriter writer, int value)
+    {
+        Span<byte> text = stackalloc byte[JsonNumbers.MaxLength];
+        _ = writer.WriteNumber(text[..JsonNumbers.FormatInt32(value, text)]);
+    }
+}
