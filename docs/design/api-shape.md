@@ -249,8 +249,8 @@ reason of the first (point P16, P20):
   in its canonical float text (`ParseBinary64`: `1.0`, `1e3`, `-0.0` are `non-canonical-text`). An integer-valued number is
   therefore never read as a float on JSON, as OT-WIRE-541 wants.
 - **Writing a number.** NaN and the infinities are `non-finite`; a number that is an integer within `int64` (zero of
-  either sign included) is `integral-double`; the one case the spec leaves open is an integral number beyond `int64` whose
-  canonical text has no `.`, `e` or `E` (`1e19`, `123456789012345680000`): it is refused `range` (open point S1c-1).
+  either sign included) is `integral-double`; a whole number of magnitude 2^63 or more, 1e21 and the largest finite value
+  included, is `range` (OT-WIRE-542, open point S1c-1). The order is non-finite, whole within `int64`, whole beyond it.
 - **Depth.** Every array and object of the tree is one level, together with the typed containers around it (a tree of 63
   nested arrays inside an object is 64 levels). The writer refuses the 65th level where it opens; a refusal inside a
   compound value leaves the bytes of the values before it in the output, so the caller discards the output and does not

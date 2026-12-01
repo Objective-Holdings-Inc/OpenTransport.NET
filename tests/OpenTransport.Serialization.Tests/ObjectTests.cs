@@ -290,10 +290,14 @@ internal sealed class ObjectTests
         Expect.That(Throws<ArgumentException>(() => _ = new UnionShape()), "a union without cases");
         Expect.That(Throws<ArgumentException>(() => _ = new UnionShape("a", "a")), "a case twice");
         Expect.That(Throws<ArgumentException>(() => _ = new UnionShape("")), "an empty case id");
-        Expect.That(
-            Throws<ArgumentException>(() => _ = new UnionShape("a\ud800")),
-            "an unpaired surrogate in a case id"
-        );
+        foreach (var id in new[] { "Square", "\u00e9lan", "a_b", "1a", "a\ud800" })
+        {
+            Expect.That(
+                Throws<ArgumentException>(() => _ = new UnionShape(id)),
+                $"the case id '{id}' is no wire name (OT-WIRE-527)"
+            );
+        }
+
         Expect.That(new UnionShape("a", "b").Count == 2, "two cases");
     }
 

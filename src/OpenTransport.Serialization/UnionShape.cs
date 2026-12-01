@@ -15,8 +15,8 @@ public sealed class UnionShape
     private readonly byte[][] _utf8;
 
     /// <summary>Builds the shape of a union from its case ids.</summary>
-    /// <param name="caseIds">The ids of the cases, each non-empty and a well-formed string, none twice.</param>
-    /// <exception cref="ArgumentException">There is no case, an id is empty or holds an unpaired surrogate, or an id occurs twice: a defect of the generator, never of an input.</exception>
+    /// <param name="caseIds">The ids of the cases, each a wire name matching <c>^[a-z][A-Za-z0-9]*$</c> (OT-WIRE-527), none twice.</param>
+    /// <exception cref="ArgumentException">There is no case, an id is not a wire name, or an id occurs twice: a defect of the generator, never of an input.</exception>
     public UnionShape(params ReadOnlySpan<string> caseIds)
     {
         if (caseIds.IsEmpty)
@@ -29,10 +29,10 @@ public sealed class UnionShape
         for (var i = 0; i < caseIds.Length; i++)
         {
             var id = caseIds[i];
-            if (string.IsNullOrEmpty(id) || !WireLimits.TryMeasureUtf8(id, out _))
+            if (!ObjectShape.IsWireName(id))
             {
                 throw new ArgumentException(
-                    "A case id is empty or not well-formed.",
+                    $"'{id}' is not a wire name (OT-WIRE-527).",
                     nameof(caseIds)
                 );
             }
@@ -46,7 +46,7 @@ public sealed class UnionShape
             }
 
             _ids[i] = id;
-            _utf8[i] = Encoding.UTF8.GetBytes(id);
+            _utf8[i] = Encoding.ASCII.GetBytes(id);
         }
     }
 

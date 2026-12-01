@@ -7,8 +7,8 @@ using System.Text.Json;
 namespace OpenTransport.Serialization.Tests;
 
 /// <summary>
-/// Runs <c>vectors/generator-diagnostics.json</c>, the 16 cases of what a generator refuses when it builds a catalog
-/// (OT-WIRE-523, OT-WIRE-524, OT-WIRE-527), through <see cref="MemberOrder.Diagnose"/>. These are not wire refusals:
+/// Runs <c>vectors/generator-diagnostics.json</c>, the 21 cases of what a generator refuses when it builds a catalog
+/// (OT-WIRE-523, OT-WIRE-524, OT-WIRE-527, a union case id included), through <see cref="MemberOrder.Diagnose"/>. These are not wire refusals:
 /// each case lists contract types and either the one diagnostic the generator gives or the positions it accepts.
 /// </summary>
 internal static class DiagnosticsRunner
@@ -25,8 +25,10 @@ internal static class DiagnosticsRunner
         {
             total++;
             var id = e.GetProperty("id").GetString()!;
-            var types = e.GetProperty("types").EnumerateArray().Select(ReadType).ToList();
-            var diagnostic = MemberOrder.Diagnose(types);
+            var declared = e.GetProperty("types").EnumerateArray().ToList();
+            var types = declared.Where(t => !IsUnion(t)).Select(ReadType).ToList();
+            var unions = declared.Where(IsUnion).Select(ReadUnion).ToList();
+            var diagnostic = MemberOrder.Diagnose(types, unions);
             if (e.GetProperty("expect").GetString() == "refuse")
             {
                 var expected = e.GetProperty("diagnostic").GetString();
@@ -63,6 +65,18 @@ internal static class DiagnosticsRunner
 
         return (total, failures);
     }
+
+    private static bool IsUnion(JsonElement type) => type.TryGetProperty("entry", out _);
+
+    private static DeclaredUnion ReadUnion(JsonElement type) =>
+        new(
+            type.GetProperty("name").GetString()!,
+            [
+                .. type.GetProperty("cases")
+                    .EnumerateArray()
+                    .Select(c => c.GetProperty("id").GetString()!),
+            ]
+        );
 
     private static DeclaredLevel ReadType(JsonElement type) =>
         new(

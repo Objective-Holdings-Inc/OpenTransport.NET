@@ -129,8 +129,8 @@ internal sealed class VectorRunnerTests
             ["wire.json"] = 269,
         };
         Expect.That(
-            _run.Value.Files["objects.json"].Total >= 139,
-            $"objects.json holds {_run.Value.Files["objects.json"].Total} cases, expected 139"
+            _run.Value.Files["objects.json"].Total >= 179,
+            $"objects.json holds {_run.Value.Files["objects.json"].Total} cases, expected 179"
         );
         foreach (var (name, count) in expected)
         {
@@ -289,13 +289,13 @@ internal sealed class VectorRunnerTests
         }
     }
 
-    /// <summary>generator-diagnostics.json: the 16 cases of what a generator refuses and accepts (OT-WIRE-523, 524, 527).</summary>
+    /// <summary>generator-diagnostics.json: the 21 cases of what a generator refuses and accepts (OT-WIRE-523, 524, 527, a union case id included).</summary>
     [Test]
     public void GeneratorDiagnosticsPass()
     {
         var (total, failures) = DiagnosticsRunner.Run(_run.Value.Spec);
         Console.WriteLine($"generator-diagnostics.json total {total} failed {failures.Count}");
-        Expect.That(total >= 16, $"generator-diagnostics.json holds {total} cases, expected 16");
+        Expect.That(total >= 21, $"generator-diagnostics.json holds {total} cases, expected 21");
         Expect.That(failures.Count == 0, Describe(failures));
     }
 
