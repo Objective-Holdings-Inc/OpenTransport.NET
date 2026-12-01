@@ -74,8 +74,8 @@ internal sealed class FileReport(string name)
 
 /// <summary>
 /// Runs every case of the vector files against the codecs. Every case ends in exactly one outcome: passed,
-/// pending-owner (reported, not failed), out-of-scope (a kind these codecs do not implement yet) or failed,
-/// so a skipped case can never be mistaken for a passed one.
+/// pending-owner (the owner has not answered; reported with its id, not failed, not run), out-of-scope (a kind
+/// these codecs do not implement yet) or failed, so a skipped case can never be mistaken for a passed one.
 /// </summary>
 internal static class VectorRunner
 {
@@ -96,15 +96,15 @@ internal static class VectorRunner
         {
             report.Total++;
             var counts = report.Kind(vector.Kind);
-            if (!InScope(vector))
-            {
-                report.OutOfScope++;
-                counts.OutOfScope++;
-            }
-            else if (vector.Status == "pending-owner")
+            if (vector.Status == "pending-owner")
             {
                 report.PendingIds.Add(vector.Id);
                 counts.Pending++;
+            }
+            else if (!InScope(vector))
+            {
+                report.OutOfScope++;
+                counts.OutOfScope++;
             }
             else
             {

@@ -4,14 +4,14 @@ using System.Numerics;
 namespace OpenTransport.Serialization;
 
 /// <summary>
-/// Exact decimal128 helpers: the datum (sign, coefficient, exponent) of a value, the conversions between the
-/// decimal widths, <see cref="int"/>-like integers and <see cref="decimal"/>, and arithmetic with exactly one
-/// rounding. Nothing here rounds silently: an operation either returns the exact result, rounds once with the
-/// mode it was given, or names why it refuses (<see cref="WireReason.Range"/> when the result needs more than 34
-/// digits at every exponent, below the smallest exponent, or does not fit the target; <see cref="WireReason.NonFinite"/>
-/// when it is above the largest value or divides by zero). The operations read and write the BCL decimal types, whose bit patterns are
-/// the BID layout of the wire; they never go through <see cref="decimal"/> or a binary float. A result that is zero is
-/// positive zero.
+/// Exact decimal helpers: the datum (sign, coefficient, exponent) of a value, the conversions between the decimal
+/// widths, to and from integers and <see cref="decimal"/>, and decimal128 arithmetic with exactly one rounding.
+/// Nothing here rounds silently: an operation either returns the exact result, rounds once with the mode it was
+/// given, or names why it refuses (<see cref="WireReason.Range"/> when the result needs more than 34 digits at every
+/// exponent, is below the smallest exponent, or does not fit the target; <see cref="WireReason.NonFinite"/> when it
+/// is above the largest value or divides by zero). The operations read and write the BCL decimal types, whose bit
+/// patterns are the BID layout of the wire, and never go through a binary float. A result that is zero is positive
+/// zero.
 /// </summary>
 public static class OtDecimal
 {

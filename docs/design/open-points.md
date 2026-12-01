@@ -90,6 +90,14 @@ The vectors fix the preferred exponents and the refusals; these cases they do no
   at five. The reader implements the grammar as written and then compares with the writer's text, so
   `0.0000001` is `non-canonical-text` either way. No reason code depends on the difference.
 
+### S1a-11. `default(Decimal128)` is not the value zero
+
+- The BCL decimal structs hold the BID bits, so `default(Decimal32/64/128)` is the datum `0E-101`, `0E-398` or
+  `0E-6176` (all-zero bits), while `Decimal128.Zero` is `0E+0`. The writers carry the cohort faithfully (OT-WIRE-303),
+  so a member that was never assigned is written as `0E-6176`. This is the BCL's choice, not one this slice can undo;
+  the generator of a later slice should initialise decimal members with `Zero` or refuse default values (OT-WIRE-552:
+  there are no default values on the wire).
+
 ## Gaps in the vectors found while testing
 
 - **Few non-shortest vectors, none at the format boundaries.** The refusal vectors use `d0 05`, `cd 00 05`,
