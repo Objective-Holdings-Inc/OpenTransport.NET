@@ -128,6 +128,10 @@ internal sealed class VectorRunnerTests
             ["decimal-arith.json"] = 114,
             ["wire.json"] = 269,
         };
+        Expect.That(
+            _run.Value.Files["objects.json"].Total >= 139,
+            $"objects.json holds {_run.Value.Files["objects.json"].Total} cases, expected 139"
+        );
         foreach (var (name, count) in expected)
         {
             var report = _run.Value.Files[name];
@@ -143,26 +147,156 @@ internal sealed class VectorRunnerTests
     }
 
     /// <summary>
-    /// objects.json holds the objects, unions and <c>json</c> trees of a later slice; only the cases whose slot is a
-    /// scalar, an enum or flags against a declared set, or a nullable of one, run here. Nothing may fail, and every
-    /// other case is counted, not passed.
+    /// objects.json, JSON side (slice S1c-json): every case that is not marked <c>pending-owner</c> and is not a
+    /// MessagePack refusal of an object, a union or a json tree ran and held; the marked ones and those MessagePack
+    /// refusals are listed by id and never run. Nothing may fail or be out of scope.
     /// </summary>
     [Test]
-    public void ObjectsJsonRunsOnlyTheScalarSlots()
+    public void ObjectsJsonRunsEveryJsonSideCase()
     {
         var report = _run.Value.Files["objects.json"];
         Console.WriteLine(report.Summary());
         Expect.That(report.Failures.Count == 0, Describe(report.Failures));
+        Expect.That(report.OutOfScope == 0, "objects.json has out-of-scope cases");
         Expect.That(
-            report.OutOfScope + report.Pending + report.Passed == report.Total,
+            report.Passed + report.JsonHalf + report.Pending == report.Total,
             "objects.json has a case with no outcome"
         );
+
+        using var file = VectorFile.Load(_run.Value.Spec, "objects.json");
+        foreach (var vector in file.Cases)
+        {
+            var ran =
+                report.PassedIds.Contains(vector.Id) || report.JsonHalfIds.Contains(vector.Id);
+            if (vector.Status == "pending-owner")
+            {
+                Expect.That(
+                    report.PendingIds.Contains(vector.Id) && !ran,
+                    $"{vector.Id} is marked pending-owner and must be reported as such, never run"
+                );
+            }
+            else if (!ran)
+            {
+                Expect.That(
+                    vector.Expect == "refuse" && vector.Wire == "msgpack" && vector.Slot is null,
+                    $"{vector.Id} did not run and is not a MessagePack refusal of the json kind"
+                );
+                Expect.That(
+                    report.MsgPackPendingIds.Contains(vector.Id),
+                    $"{vector.Id} did not run and is not reported as pending-owner"
+                );
+            }
+        }
+    }
+
+    /// <summary>The scalar slots of objects.json (enums, flags, nullables of them) run on both wires.</summary>
+    [Test]
+    public void ObjectsJsonRunsTheScalarSlotsOnBothWires()
+    {
+        var report = _run.Value.Files["objects.json"];
         Expect.That(
             report.ByKind["enum"].Passed == 7
                 && report.ByKind["flags"].Passed == 6
-                && report.ByKind["nullable"].Passed == 6,
-            "the enum, flags and nullable-scalar cases of objects.json did not all pass"
+                && report.ByKind["nullable"].Passed >= 6,
+            "the enum, flags and nullable cases of objects.json did not all pass"
         );
+    }
+
+    /// <summary>The refusals of the object and union JSON readers all run (OT-WIRE-023, 526, 531, 600).</summary>
+    [Test]
+    public void TheObjectAndUnionJsonRefusalsRun()
+    {
+        var report = _run.Value.Files["objects.json"];
+        foreach (
+            var id in new[]
+            {
+                "ref.refuse.json-array-of-values",
+                "ref.refuse.json-keys-in-declaration-order",
+                "ref.refuse.json-base-keys-last",
+                "ref.refuse.json-unknown-member",
+                "ref.refuse.json-case-variant-name",
+                "ref.refuse.json-missing-last-member",
+                "ref.refuse.json-duplicate-member",
+                "ref.refuse.json-escaped-member-name",
+                "ref.refuse.json-null-at-non-nullable",
+                "ref.refuse.text-order-wrong-type-before-cut-json",
+                "ref.refuse.text-order-syntax-before-wrong-type-json",
+                "ref.refuse.depth-65-object-in-64-lists-json",
+                "generic.refuse.json-keys-in-declaration-order",
+                "union.refuse.json-type-not-first",
+                "union.refuse.json-type-absent",
+                "union.refuse.json-undeclared-case",
+                "nullable.refuse.absent-nullable-member",
+                "json.refuse.unsorted-key-json",
+                "json.refuse.duplicate-key-json",
+                "json.refuse.non-canonical-float-text",
+                "json.refuse.repeated-key-not-adjacent-json",
+            }
+        )
+        {
+            Expect.That(report.PassedIds.Contains(id), $"{id} did not pass");
+        }
+    }
+
+    /// <summary>
+    /// The writes of objects, unions and json trees that must be refused run on the JSON writer, depth 65 under
+    /// 64 lists included (OT-WIRE-604); their MessagePack side is reported as pending-owner.
+    /// </summary>
+    [Test]
+    public void TheObjectAndJsonTreeWriteRefusalsRun()
+    {
+        var report = _run.Value.Files["objects.json"];
+        foreach (
+            var id in new[]
+            {
+                "ref.write-refuse.null-in-non-nullable",
+                "ref.write-refuse.depth-65-object-in-64-lists",
+                "union.write-refuse.depth-65-in-64-lists",
+                "json.write-refuse.integral-double",
+                "json.write-refuse.nan",
+                "json.write-refuse.depth-65-arrays-empty-innermost",
+                "json.write-refuse.depth-65-objects-first-mixed-holding-a-value",
+            }
+        )
+        {
+            Expect.That(report.JsonHalfIds.Contains(id), $"{id} is not a JSON-half pass");
+        }
+    }
+
+    /// <summary>
+    /// The runner computes the rank of every member of the fixture from level, order and name (OT-WIRE-523) and
+    /// compares it with the stated position (OT-WIRE-524): a disagreement fails here and in every case on the type.
+    /// </summary>
+    [Test]
+    public void TheFixturePositionsAreTheRanks()
+    {
+        var catalog = FixtureCatalog.Fixture;
+        var objects = catalog.Types.Where(t => t.Entry == "object").ToList();
+        Expect.That(objects.Count > 10, "the fixture has too few object types");
+        foreach (var type in objects)
+        {
+            var arguments = type.Parameters.Select(_ => new TypeExpr("int32", [])).ToList();
+            var layout = catalog.Layout(new TypeExpr(type.Name, arguments));
+            var stated = catalog.Chain(type.Name).SelectMany(t => t.Members).Count();
+            Expect.That(
+                layout.Count == stated,
+                $"{type.Name} has {layout.Count} ranked members, {stated} declared"
+            );
+            Expect.That(
+                layout.Select((m, i) => m.Position == i).All(ok => ok),
+                $"{type.Name} lists positions that are not 0 to N - 1 in rank order"
+            );
+        }
+    }
+
+    /// <summary>generator-diagnostics.json: the 16 cases of what a generator refuses and accepts (OT-WIRE-523, 524, 527).</summary>
+    [Test]
+    public void GeneratorDiagnosticsPass()
+    {
+        var (total, failures) = DiagnosticsRunner.Run(_run.Value.Spec);
+        Console.WriteLine($"generator-diagnostics.json total {total} failed {failures.Count}");
+        Expect.That(total >= 16, $"generator-diagnostics.json holds {total} cases, expected 16");
+        Expect.That(failures.Count == 0, Describe(failures));
     }
 
     private static void AssertNoFailures(string name)
