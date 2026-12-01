@@ -1,9 +1,10 @@
 using System;
 using System.Buffers;
+using System.Linq;
 using System.Numerics;
 using OpenTransport.Serialization;
 
-// A self-check of the numeric codecs that runs as a Native AOT binary: a few vectors embedded as data, no
+// A self-check of the codecs (numeric and non-numeric kinds) that runs as a Native AOT binary: a few vectors embedded as data, no
 // reflection, no file access. It exits 0 when every check holds.
 var failures = 0;
 
@@ -128,6 +129,205 @@ Check(
         && exponent == -2
 );
 
+// string: the canonical escapes, shortest headers, strict UTF-8 and no unpaired surrogate.
+Golden(
+    "string quote and backslash",
+    "a56122625c63",
+    "\"a\\\"b\\\\c\"",
+    (ref MessagePackReader r) =>
+        r.ReadString(out var v) == WireReason.None && v.ToString() == "a\"b\\c",
+    JsonString("\"a\\\"b\\\\c\"") == "a\"b\\c"
+);
+Check("string control escape", JsonString("\"\\u001f\\u0000\"") == "\u001f\u0000");
+Check("string upper-case escape refused", JsonReason("\"\\u001F\"") == WireReason.NonCanonicalText);
+Check("string escaped solidus refused", JsonReason("\"a\\/b\"") == WireReason.NonCanonicalText);
+Refusal(
+    "string overlong utf-8",
+    "a2c080",
+    (ref MessagePackReader r) => r.ReadString(out _),
+    WireReason.InvalidUtf8
+);
+Refusal(
+    "string non-shortest header",
+    "d90568656c6c6f",
+    (ref MessagePackReader r) => r.ReadString(out _),
+    WireReason.NonShortest
+);
+{
+    var buffer = new ArrayBufferWriter<byte>();
+    Check(
+        "string unpaired surrogate refused",
+        new MessagePackWriter(buffer).WriteString("\ud800".AsSpan()) == WireReason.UnpairedSurrogate
+            && new JsonWriter(buffer).WriteString("\ud800".AsSpan()) == WireReason.UnpairedSurrogate
+            && buffer.WrittenCount == 0
+    );
+}
+
+// bytes: bin on MessagePack, padded base64 with zero unused bits on JSON.
+Golden(
+    "bytes AB",
+    "c4024142",
+    "\"QUI=\"",
+    (ref MessagePackReader r) =>
+        r.ReadBytes(out var v) == WireReason.None && v.SequenceEqual("AB"u8),
+    new JsonReader(Utf8("\"QUI=\"")).ReadBytes(out var bytes) == WireReason.None
+        && bytes!.AsSpan().SequenceEqual("AB"u8)
+);
+Check(
+    "bytes unused bits refused",
+    new JsonReader(Utf8("\"QR==\"")).ReadBytes(out _) == WireReason.NonCanonicalText
+);
+
+// uuid: fixext 16 with code 0x11 in RFC 9562 order; lowercase text on JSON.
+Golden(
+    "uuid byte order",
+    "d811000102030405060708090a0b0c0d0e0f",
+    "\"00010203-0405-0607-0809-0a0b0c0d0e0f\"",
+    (ref MessagePackReader r) =>
+        r.ReadUuid(out var v) == WireReason.None
+        && v == Guid.Parse("00010203-0405-0607-0809-0a0b0c0d0e0f"),
+    new JsonReader(Utf8("\"00010203-0405-0607-0809-0a0b0c0d0e0f\"")).ReadUuid(out var uuid)
+        == WireReason.None
+        && uuid == Guid.Parse("00010203-0405-0607-0809-0a0b0c0d0e0f")
+);
+Check(
+    "uuid uppercase refused",
+    WireUuid.Parse(Utf8("123E4567-E89B-42D3-A456-426614174000"), out _)
+        == WireReason.NonCanonicalText
+);
+
+// date, time and datetime: strict RFC 3339 text, six fraction digits, Z for a zero offset.
+Golden(
+    "datetime with offset",
+    "d920323032362d31312d31355431343a33303a30302e3132333435362b30353a3330",
+    "\"2026-11-15T14:30:00.123456+05:30\"",
+    (ref MessagePackReader r) =>
+        r.ReadDateTime(out var v) == WireReason.None
+        && v.Offset == TimeSpan.FromMinutes(330)
+        && v.Ticks % 10_000_000 == 1_234_560,
+    new JsonReader(Utf8("\"2026-11-15T14:30:00.123456+05:30\"")).ReadDateTime(out var instant)
+        == WireReason.None
+        && instant.UtcTicks
+            == new DateTimeOffset(2026, 11, 15, 9, 0, 0, TimeSpan.Zero).UtcTicks + 1_234_560
+);
+Check(
+    "datetime zero offset is Z",
+    WireTimes.ParseDateTime(Utf8("2026-11-15T14:30:00.000000+00:00"), out _)
+        == WireReason.NonCanonicalText
+);
+Check(
+    "datetime instant before year 1",
+    WireTimes.ParseDateTime(Utf8("0001-01-01T00:00:00.000000+01:00"), out _) == WireReason.Range
+);
+Check(
+    "datetime sub-microsecond refused",
+    WireTimes.FormatDateTime(
+        new DateTimeOffset(2026, 11, 15, 0, 0, 0, TimeSpan.Zero).AddTicks(5),
+        new byte[WireTimes.DateTimeMaxLength],
+        out _
+    ) == WireReason.SubMicrosecond
+);
+Check(
+    "date leap day",
+    WireTimes.ParseDate(Utf8("2024-02-29"), out var leap) == WireReason.None
+        && leap == new DateOnly(2024, 2, 29)
+        && WireTimes.ParseDate(Utf8("2026-02-29"), out _) == WireReason.NonCanonicalText
+);
+Check(
+    "time",
+    WireTimes.ParseTime(Utf8("23:59:59.999999"), out _) == WireReason.None
+        && WireTimes.ParseTime(Utf8("24:00:00.000000"), out _) == WireReason.NonCanonicalText
+);
+
+// list and map: shortest headers, depth 64, keys in UTF-8 order, no duplicate.
+{
+    var reader = new MessagePackReader(Convert.FromHexString("93010203"));
+    var ok = reader.ReadArrayHeader(out var count) == WireReason.None && count == 3;
+    for (var i = 0; ok && i < count; i++)
+    {
+        ok = reader.ReadInt32(out var item) == WireReason.None && item == i + 1;
+    }
+
+    reader.EndContainer();
+    Check("list of int32", ok && reader.Finish() == WireReason.None);
+}
+
+Refusal(
+    "list non-shortest header",
+    "dc00020102",
+    (ref MessagePackReader r) => r.ReadArrayHeader(out _),
+    WireReason.NonShortest
+);
+Refusal(
+    "list depth 65",
+    string.Concat(Enumerable.Repeat("91", 64)) + "90",
+    (ref MessagePackReader r) =>
+    {
+        var reason = WireReason.None;
+        for (var i = 0; i < 65 && reason == WireReason.None; i++)
+        {
+            reason = r.ReadArrayHeader(out _);
+        }
+
+        return reason;
+    },
+    WireReason.Depth
+);
+Check("map key order", MapReason("82a16101a16102") == WireReason.DuplicateKey);
+Check("map keys out of order", MapReason("82a16201a16102") == WireReason.UnsortedKey);
+Check("map keys in order", MapReason("82a16101a16202") == WireReason.None);
+Check(
+    "map keys in UTF-8 order, not UTF-16",
+    MapKeyOrder.Compare("\uff21", char.ConvertFromUtf32(0x10400)) < 0
+);
+{
+    var reader = new JsonReader(Utf8("{\"a\":[1,2],\"b\":null}"));
+    var ok = reader.ReadObjectStart(out var more) == WireReason.None && more;
+    WireString none = default;
+    WireString key = default;
+    WireString second = default;
+    ok = ok && reader.ReadMapKey(0, none, out key) == WireReason.None && key.Equals("a"u8);
+    ok = ok && reader.ReadArrayStart(out var items) == WireReason.None && items;
+    ok =
+        ok
+        && reader.ReadNumber(out var firstToken) == WireReason.None
+        && firstToken.SequenceEqual("1"u8);
+    ok = ok && reader.ReadArrayNext(out items) == WireReason.None && items;
+    ok = ok && reader.ReadNumber(out _) == WireReason.None;
+    ok = ok && reader.ReadArrayNext(out items) == WireReason.None && !items;
+    ok = ok && reader.ReadObjectNext(out more) == WireReason.None && more;
+    ok = ok && reader.ReadMapKey(1, key, out second) == WireReason.None && second.Equals("b"u8);
+    ok = ok && reader.ReadNullable(out var isNull) == WireReason.None && isNull;
+    ok = ok && reader.ReadObjectNext(out more) == WireReason.None && !more;
+    Check("json object with a list and a null", ok && reader.Finish() == WireReason.None);
+}
+
+Check("json whitespace refused", JsonReason("[ 1]", array: true) == WireReason.Syntax);
+
+// nullable, boolean, enums.
+{
+    var reader = new MessagePackReader(Convert.FromHexString("c0"));
+    Check("nullable nil", reader.ReadNullable(out var isNull) == WireReason.None && isNull);
+    var boolean = new MessagePackReader(Convert.FromHexString("01"));
+    Check("boolean wrong type", boolean.ReadBoolean(out _) == WireReason.WrongType);
+}
+
+Check(
+    "enum and flags",
+    WireEnums.CheckEnum(5, [1, 2, 5]) == WireReason.None
+        && WireEnums.CheckEnum(3, [1, 2, 5]) == WireReason.UndeclaredEnum
+        && WireEnums.CheckFlags((byte)5, [1, 2, 4]) == WireReason.None
+        && WireEnums.CheckFlags((byte)8, [1, 2, 4]) == WireReason.FlagsMask
+);
+
+// duration: int64 microseconds; a TimeSpan holds only part of the range.
+Check(
+    "duration range",
+    WireDuration.TryToTimeSpan(long.MaxValue, out _) == WireReason.Range
+        && WireDuration.TryToTimeSpan(1_000_000, out var second1) == WireReason.None
+        && second1 == TimeSpan.FromSeconds(1)
+);
+
 // the reason codes are the vector codes.
 Check("reason code", WireReason.NonCanonicalText.ToCode() == "non-canonical-text");
 
@@ -160,6 +360,42 @@ void Refusal(string name, string hex, ReadReason read, WireReason expected)
 }
 
 static byte[] Utf8(string text) => System.Text.Encoding.UTF8.GetBytes(text);
+
+static string JsonString(string text) =>
+    new JsonReader(Utf8(text)).ReadString(out var value) == WireReason.None
+        ? value.ToString()
+        : "<refused>";
+
+static WireReason JsonReason(string text, bool array = false)
+{
+    var reader = new JsonReader(Utf8(text));
+    if (array)
+    {
+        var reason = reader.ReadArrayStart(out _);
+        return reason != WireReason.None ? reason : reader.ReadNumber(out _);
+    }
+
+    return reader.ReadString(out _);
+}
+
+static WireReason MapReason(string hex)
+{
+    var reader = new MessagePackReader(Convert.FromHexString(hex));
+    var reason = reader.ReadMapHeader(out var count);
+    WireString previous = default;
+    WireString key = default;
+    for (var i = 0; i < count && reason == WireReason.None; i++)
+    {
+        reason = reader.ReadMapKey(i, previous, out key);
+        previous = key;
+        if (reason == WireReason.None)
+        {
+            reason = reader.ReadInt32(out _);
+        }
+    }
+
+    return reason;
+}
 
 static string Binary128Text(string hex)
 {

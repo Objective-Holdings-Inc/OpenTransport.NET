@@ -97,7 +97,12 @@ internal static class KindCodecs
 {
     private static readonly Dictionary<string, KindCodec> _codecs = Build();
 
-    internal static KindCodec? For(string kind) => _codecs.GetValueOrDefault(kind);
+    internal static KindCodec? For(string kind) =>
+        _codecs.GetValueOrDefault(kind) ?? WireKindCodecs.Scalar(kind);
+
+    /// <summary>The codec of a case: its kind, or its slot expression when it has one (<c>list&lt;int32&gt;</c>, a fixture enum).</summary>
+    internal static KindCodec? For(string kind, string? slot) =>
+        slot is null ? For(kind) : WireKindCodecs.Slot(slot);
 
     internal static string ToHex(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(bytes);
 

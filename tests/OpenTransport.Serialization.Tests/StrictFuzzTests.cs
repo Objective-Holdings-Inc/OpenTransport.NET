@@ -170,7 +170,7 @@ internal sealed class StrictFuzzTests
         }
     }
 
-    private static byte[] Damage(byte[] bytes, Prng prng)
+    internal static byte[] Damage(byte[] bytes, Prng prng)
     {
         var copy = (byte[])bytes.Clone();
         switch (prng.Next(8))
@@ -201,7 +201,7 @@ internal sealed class StrictFuzzTests
         }
     }
 
-    private static byte[] DamageText(byte[] text, Prng prng)
+    internal static byte[] DamageText(byte[] text, Prng prng, string alphabet = TEXT_ALPHABET)
     {
         var characters = new List<byte>(text);
         switch (prng.Next(7))
@@ -214,12 +214,12 @@ internal sealed class StrictFuzzTests
             case 2:
                 characters.Insert(
                     prng.Next(characters.Count + 1),
-                    (byte)TEXT_ALPHABET[prng.Next(TEXT_ALPHABET.Length)]
+                    (byte)alphabet[prng.Next(alphabet.Length)]
                 );
                 break;
             case 3:
                 characters[prng.Next(characters.Count)] = (byte)
-                    TEXT_ALPHABET[prng.Next(TEXT_ALPHABET.Length)];
+                    alphabet[prng.Next(alphabet.Length)];
                 break;
             case 4:
                 var at = prng.Next(characters.Count);

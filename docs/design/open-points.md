@@ -1,6 +1,6 @@
-# Open points of slice S1a
+# Open points of slices S1a and S1b
 
-Each point is a place where `OpenTransport` (the spec text, `slots.json` or the vectors) does not decide, or where this
+The S1a points come first, the S1b points follow under their own headings. Each point is a place where `OpenTransport` (the spec text, `slots.json` or the vectors) does not decide, or where this
 implementation had to choose. The spec repository was not edited. Every choice below is built in and covered by a test
 unless it says otherwise; a different answer is a small edit named in the point.
 
@@ -108,8 +108,9 @@ The vectors fix the preferred exponents and the refusals; these cases they do no
   adding them to `ieee.json`.
 - **Cosmetic ids.** `decimal32.refuse.text.thirty-five-digits` and the `decimal64` twin hold 8 and 17 digits.
 - **`wire.json` holds no numeric kind.** It has booleans, strings, bytes, uuids, dates, times, lists, maps and
-  nullables (138 cases), all out of scope for this slice; the runner counts them per kind and reports them as
-  out-of-scope.
+  nullables; slice S1b runs every one of them (see the S1b points below).
+- **Both gaps above were closed by the spec** (`bc417a9`): the boundary non-shortest vectors and the digit-count ids are
+  in the vector files now.
 
 ## Implementation choices that are not spec questions
 
@@ -129,3 +130,112 @@ The vectors fix the preferred exponents and the refusals; these cases they do no
 - **Design lock `built`.** `DESIGN-LOCK.md` still says `built: false`; the guards named in it now exist
   (`VectorRunnerTests.EveryVectorPasses`, `EveryDecimalVectorPasses`, `NoConfigurationPointsTests.SerializationSurfaceHasNoOptions`;
   `PublishAotAndRun` is the AOT publish step). Flipping the flag is the owner's change record.
+
+## S1b: choices the spec leaves open
+
+### S1b-1. The first fault in a JSON string decides, and an invalid escape is `syntax`
+
+- **Spec.** OT-WIRE-022 refuses "every other escape" with `non-canonical-text` and a raw control character with
+  `syntax`; OT-WIRE-014 and OT-WIRE-024 refuse invalid UTF-8 with `invalid-utf8`. Which wins when a string has two
+  faults, and what `\x` or `\u12` is, is not said.
+- **Choice.** The reader scans in text order and the first fault decides. An escape that RFC 8259 defines but
+  OT-WIRE-022 does not write (`\/`, `\u0041`, `\u001F`, `\ud800`) is `non-canonical-text`; a backslash followed by a
+  byte that is no JSON escape (`\x`), or `\u` without four hex digits, is `syntax` (it is not JSON); a text that ends
+  inside an escape, inside a UTF-8 sequence or before its closing quote is `under-read`.
+- **Why.** `non-canonical-text` means "valid, but not the one text"; `\x` is not valid. Covered by
+  `StringAndBytesTests.JsonReaderJudgesBadEscapesAndTruncationInTextOrder`.
+
+### S1b-2. A JSON map key that is not a string is `syntax`
+
+- **Spec.** OT-WIRE-511 says a key of another kind is `wrong-type`; that is a MessagePack statement (`810101`, an
+  integer key, is `wrong-type` and the vector says so).
+- **Choice.** On JSON `{1:2}` is not JSON at all, so `syntax`. Nothing in the vectors covers it.
+
+### S1b-3. A repeated key that is not adjacent is `unsorted-key`
+
+- **Spec.** OT-WIRE-021 says a repeated key is `duplicate-key`, OT-WIRE-511 that keys out of order are
+  `unsorted-key`. `a, b, a` is both.
+- **Choice.** The reader keeps no set of the keys it has read (it allocates nothing), so it compares each key with the
+  one before: equal is `duplicate-key`, lower is `unsorted-key`. `a, b, a` is therefore `unsorted-key`. Any map that
+  passes the order check has no repeat. Covered by `ContainerTests.ARepeatedKeyThatIsNotAdjacentIsAnOrderFault`; a vector
+  for it would settle the other reading.
+
+### S1b-4. The order of header checks, and when depth is judged
+
+- **Spec.** OT-WIRE-521 says the length is judged "after the header checks of OT-WIRE-011 and OT-WIRE-601"; OT-WIRE-600
+  says a value deeper than 64 is refused "before it reads the 65th level's contents".
+- **Choice.** A header is judged in this order: the token (`wrong-type`, `null-not-allowed`, `syntax`), a cut header
+  (`under-read`), the shortest form (`non-shortest`), the count against the bytes left (`under-read`), then depth.
+  On JSON the `[` or `{` of the 65th level is `depth` whether or not the container is empty.
+
+### S1b-5. A cut JSON literal is `under-read`
+
+- **Spec.** P17 leaves a truncated JSON text open (`under-read` or `syntax`).
+- **Choice.** In the structural reader a text that ends while a literal or string is still a prefix of a valid one
+  (`tru`, `nul`, `"abc`) is `under-read`; any byte that cannot continue it (`trux`, `nulx`) is `syntax`.
+  `JsonNumbers.Parse*` takes a slice that is the whole value, so `tru` there stays `syntax` (S1a).
+
+### S1b-6. Escapes in the text of bytes, uuids, dates and times are `non-canonical-text`
+
+- A JSON string that holds an escape where the kind's text allows none (`"QQ==\u0041"`, `"2026-11-15\n"`) is refused
+  as `non-canonical-text` before the kind's grammar is looked at. A control character in it is `syntax` first, as
+  in any string.
+
+### S1b-7. Base64 strictness beyond P8
+
+- OT-WIRE-403 lists unpadded text, the URL-safe alphabet, whitespace and non-zero unused bits. The strict decoder
+  also refuses: padding anywhere but the last group, `x===` and `====`, and `xx=x` (all `non-canonical-text`).
+  Every length that is not a multiple of 4 is `non-canonical-text`, an empty string is the empty byte array.
+
+### S1b-8. Date and datetime fault order
+
+- Text faults (the grammar, an offset of `+00:00`, a day that does not exist, year 0000) are
+  `non-canonical-text`; only a well-formed text whose UTC instant leaves years 1 to 9999 is `range` (P7). A local year
+  of 0000 is a text fault, not a range fault, as the vector `date.refuse.year-zero` shows for dates.
+- The offset `+14:00` and `-14:00` are the only offsets of 14 hours; `+14:30` is refused. An offset's minutes are 00 to 59.
+
+### S1b-9. API decisions the spec does not make
+
+- **`EndContainer` is the caller's duty.** MessagePack counts, so the reader and writer cannot see the end of a
+  container; the generated code calls `EndContainer()` after the last item. An unbalanced call throws
+  `InvalidOperationException`, a negative count `ArgumentOutOfRangeException`, a null buffer `ArgumentNullException`.
+- **A writer refuses what no reader would accept:** a depth over 64, an unpaired surrogate, a map key that is not in
+  order (`duplicate-key`, `unsorted-key` on write), a sub-microsecond time. The map writer therefore takes the previous
+  key; sorting a `Dictionary` is the generated code's job, with `MapKeyOrder.Compare`.
+- **`JsonWriter.WriteNumber`** writes a canonical text that a `JsonNumbers` formatter made; it refuses (`syntax`) a text
+  that is not made of the bytes of a number token, but does not judge it further.
+- **`WireEnums`** takes the declared values as a span of the underlying integer type; it does not know the member names.
+- **Duration** needs no new reader or writer: `ReadInt64`, `WriteInt64`, `JsonNumbers.ParseInt64` and `FormatInt64`
+  already are the duration codec, and `WireDuration` holds the `TimeSpan` bridge with its `range` refusal (S1a-8).
+- **A `string` read returns a `WireString`**, not a `string`: the caller decides whether to allocate (`ToString()`), copy
+  or compare. For JSON bytes the read returns a `byte[]`, because base64 has to be decoded somewhere.
+
+## S1b: spec findings
+
+### S1b-F1. Design lock D18 says the first adopter's Dart code takes `DateOnly` and `TimeOnly` "as integers"
+
+- **Text.** D18 (design lock v7): "the Dart regeneration of the date and time properties (DateOnly and TimeOnly as
+  integers, TimeSpan as microsecond integers) ... the readers take the integer only and refuse every other form".
+- **Conflict.** `date` and `time` are text on both wires (OT-WIRE-412, OT-WIRE-413, `slots.json`), and a reader refuses
+  an integer there (OT-WIRE-414, the vectors `date.refuse.day-number-integer` and `time.refuse.tick-count-integer`).
+  This implementation follows section 4 and the vectors. **Question for the owner:** is D18 about the Dart *field
+  types* that hold these values (a day number inside the Dart type) and not about the wire form?
+
+### S1b-F2. Spec and vector counts moved while the slice was built
+
+- The slice was briefed with `ieee.json` 265 and `wire.json` 138 cases. The spec repository moved to `bc417a9` (1,197
+  cases; non-shortest vectors at every integer and header edge, `ieee.json` 486, `wire.json` 152) while this slice
+  was built. Everything passes at that head; `VectorRunnerTests.EveryFileRunsItsCountedCases` asserts at least those
+  counts and that every case passed.
+
+## S1b: gaps in the vectors found while testing
+
+- **No JSON depth refusal.** `list.refuse.depth-65` is MessagePack only; 65 nested JSON arrays and 65 nested objects
+  have no vector, and neither has depth on a `map` of either wire.
+- **No vector for a cut text, `\x`, `\u12`, or a text with two faults** (S1b-1); none for a non-string JSON key
+  (S1b-2) or a non-adjacent repeated key (S1b-3).
+- **Base64** has no vector for `=` in the middle, for `xx=x`, or for a character outside the alphabet that is not
+  `-` or `_`; **uuid** has none for a non-hex lowercase letter (`g`) or a wrong length.
+- **Datetime** has no vector for the upper edge of the instant range (`9999-12-31T23:59:59.999999-00:01`), for the
+  century leap rule (`1900-02-29`), or for `+14:30`.
+- **Empty and special keys:** no map vector has the empty string as a key or a key with an escape.

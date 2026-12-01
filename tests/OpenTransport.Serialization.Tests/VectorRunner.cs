@@ -128,7 +128,7 @@ internal static class VectorRunner
     private static bool InScope(VectorCase vector) =>
         vector.File == "decimal-arith.json"
             ? vector.Kind == "decimal128"
-            : KindCodecs.For(vector.Kind) is not null;
+            : KindCodecs.For(vector.Kind, vector.Slot) is not null;
 
     private static string? Execute(VectorCase vector)
     {
@@ -136,7 +136,7 @@ internal static class VectorRunner
         {
             return vector.Op is not null
                 ? ExecuteArithmetic(vector)
-                : ExecuteWire(vector, KindCodecs.For(vector.Kind)!);
+                : ExecuteWire(vector, KindCodecs.For(vector.Kind, vector.Slot)!);
         }
         catch (Exception ex)
             when (ex

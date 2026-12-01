@@ -1,0 +1,1006 @@
+using System;
+using System.Buffers;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+
+namespace OpenTransport.Serialization.Tests;
+
+/// <summary>The value of a nullable slot that holds null (the vector value <c>{"null": true}</c>).</summary>
+internal sealed class NullValue
+{
+    internal static readonly NullValue Instance = new();
+
+    private NullValue() { }
+}
+
+/// <summary>The value <c>{"nested": n}</c> of a <c>list&lt;json&gt;</c> slot: n arrays, each holding the next, the innermost empty.</summary>
+internal sealed record NestedLists(int Levels);
+
+internal delegate WireReason MsgPackReadElement<T>(ref MessagePackReader reader, out T value);
+
+internal delegate WireReason MsgPackWriteElement<T>(ref MessagePackWriter writer, T value);
+
+internal delegate WireReason JsonReadElement<T>(ref JsonReader reader, out T value);
+
+internal delegate WireReason JsonWriteElement<T>(ref JsonWriter writer, T value);
+
+/// <summary>
+/// A kind or slot that can sit inside a list, a map or a nullable: it reads and writes one value from an open
+/// reader or writer. These classes are what generated code does for each slot, written out by hand for the
+/// vector runner and the property tests.
+/// </summary>
+internal abstract class ElementCodec
+{
+    internal abstract object ParseValue(JsonElement value);
+
+    internal abstract WireReason Write(ref MessagePackWriter writer, object value);
+
+    internal abstract WireReason Write(ref JsonWriter writer, object value);
+
+    internal abstract WireReason Read(ref MessagePackReader reader, out object? value);
+
+    internal abstract WireReason Read(ref JsonReader reader, out object? value);
+
+    internal abstract bool Same(object left, object right);
+
+    internal virtual object RandomValue(Prng prng) =>
+        throw new NotSupportedException("no random value for this slot");
+}
+
+internal sealed class ScalarElement<T>(
+    Func<JsonElement, T> parse,
+    MsgPackWriteElement<T> msgPackWrite,
+    MsgPackReadElement<T> msgPackRead,
+    JsonWriteElement<T> jsonWrite,
+    JsonReadElement<T> jsonRead,
+    Func<T, T, bool> same,
+    Func<Prng, T>? random = null
+) : ElementCodec
+    where T : notnull
+{
+    internal override object ParseValue(JsonElement value) => parse(value);
+
+    internal override WireReason Write(ref MessagePackWriter writer, object value) =>
+        msgPackWrite(ref writer, (T)value);
+
+    internal override WireReason Write(ref JsonWriter writer, object value) =>
+        jsonWrite(ref writer, (T)value);
+
+    internal override WireReason Read(ref MessagePackReader reader, out object? value)
+    {
+        var reason = msgPackRead(ref reader, out var typed);
+        value = reason == WireReason.None ? typed : null;
+        return reason;
+    }
+
+    internal override WireReason Read(ref JsonReader reader, out object? value)
+    {
+        var reason = jsonRead(ref reader, out var typed);
+        value = reason == WireReason.None ? typed : null;
+        return reason;
+    }
+
+    internal override bool Same(object left, object right) => same((T)left, (T)right);
+
+    internal override object RandomValue(Prng prng) =>
+        random is null ? base.RandomValue(prng) : random(prng);
+}
+
+internal sealed class ListElement(ElementCodec inner) : ElementCodec
+{
+    internal override object ParseValue(JsonElement value) =>
+        value.GetProperty("items").EnumerateArray().Select(inner.ParseValue).ToArray();
+
+    internal override WireReason Write(ref MessagePackWriter writer, object value)
+    {
+        var items = (object[])value;
+        var reason = writer.WriteArrayHeader(items.Length);
+        foreach (var item in items)
+        {
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+
+            reason = inner.Write(ref writer, item);
+        }
+
+        if (reason == WireReason.None)
+        {
+            writer.EndContainer();
+        }
+
+        return reason;
+    }
+
+    internal override WireReason Write(ref JsonWriter writer, object value)
+    {
+        var reason = writer.WriteArrayStart();
+        foreach (var item in (object[])value)
+        {
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+
+            reason = inner.Write(ref writer, item);
+        }
+
+        if (reason == WireReason.None)
+        {
+            writer.WriteArrayEnd();
+        }
+
+        return reason;
+    }
+
+    internal override WireReason Read(ref MessagePackReader reader, out object? value)
+    {
+        value = null;
+        var reason = reader.ReadArrayHeader(out var count);
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        var items = new object[count];
+        for (var i = 0; i < count; i++)
+        {
+            reason = inner.Read(ref reader, out var item);
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+
+            items[i] = item!;
+        }
+
+        reader.EndContainer();
+        value = items;
+        return WireReason.None;
+    }
+
+    internal override WireReason Read(ref JsonReader reader, out object? value)
+    {
+        value = null;
+        var reason = reader.ReadArrayStart(out var hasItems);
+        var items = new List<object>();
+        while (reason == WireReason.None && hasItems)
+        {
+            reason = inner.Read(ref reader, out var item);
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+
+            items.Add(item!);
+            reason = reader.ReadArrayNext(out hasItems);
+        }
+
+        if (reason == WireReason.None)
+        {
+            value = items.ToArray();
+        }
+
+        return reason;
+    }
+
+    internal override bool Same(object left, object right)
+    {
+        var a = (object[])left;
+        var b = (object[])right;
+        return a.Length == b.Length && a.Zip(b).All(pair => inner.Same(pair.First, pair.Second));
+    }
+
+    internal override object RandomValue(Prng prng) =>
+        Enumerable.Range(0, prng.Next(6)).Select(_ => inner.RandomValue(prng)).ToArray();
+}
+
+internal sealed class MapElement(ElementCodec inner) : ElementCodec
+{
+    internal override object ParseValue(JsonElement value) =>
+        value
+            .GetProperty("members")
+            .EnumerateArray()
+            .Select(m => new KeyValuePair<string, object>(
+                m.GetProperty("name").GetString()!,
+                inner.ParseValue(m.GetProperty("value"))
+            ))
+            .ToArray();
+
+    internal override WireReason Write(ref MessagePackWriter writer, object value)
+    {
+        var entries = (KeyValuePair<string, object>[])value;
+        var reason = writer.WriteMapHeader(entries.Length);
+        var previous = string.Empty;
+        for (var i = 0; i < entries.Length && reason == WireReason.None; i++)
+        {
+            reason = writer.WriteMapKey(i, previous, entries[i].Key);
+            if (reason == WireReason.None)
+            {
+                reason = inner.Write(ref writer, entries[i].Value);
+            }
+
+            previous = entries[i].Key;
+        }
+
+        if (reason == WireReason.None)
+        {
+            writer.EndContainer();
+        }
+
+        return reason;
+    }
+
+    internal override WireReason Write(ref JsonWriter writer, object value)
+    {
+        var entries = (KeyValuePair<string, object>[])value;
+        var reason = writer.WriteObjectStart();
+        var previous = string.Empty;
+        for (var i = 0; i < entries.Length && reason == WireReason.None; i++)
+        {
+            reason = writer.WriteMapKey(i, previous, entries[i].Key);
+            if (reason == WireReason.None)
+            {
+                reason = inner.Write(ref writer, entries[i].Value);
+            }
+
+            previous = entries[i].Key;
+        }
+
+        if (reason == WireReason.None)
+        {
+            writer.WriteObjectEnd();
+        }
+
+        return reason;
+    }
+
+    internal override WireReason Read(ref MessagePackReader reader, out object? value)
+    {
+        value = null;
+        var reason = reader.ReadMapHeader(out var count);
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        var entries = new KeyValuePair<string, object>[count];
+        WireString previous = default;
+        WireString key = default;
+        for (var i = 0; i < count; i++)
+        {
+            reason = reader.ReadMapKey(i, previous, out key);
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+
+            previous = key;
+            reason = inner.Read(ref reader, out var item);
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+
+            entries[i] = new KeyValuePair<string, object>(key.ToString(), item!);
+        }
+
+        reader.EndContainer();
+        value = entries;
+        return WireReason.None;
+    }
+
+    internal override WireReason Read(ref JsonReader reader, out object? value)
+    {
+        value = null;
+        var reason = reader.ReadObjectStart(out var hasEntries);
+        var entries = new List<KeyValuePair<string, object>>();
+        WireString previous = default;
+        WireString key = default;
+        for (var i = 0; reason == WireReason.None && hasEntries; i++)
+        {
+            reason = reader.ReadMapKey(i, previous, out key);
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+
+            previous = key;
+            reason = inner.Read(ref reader, out var item);
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+
+            entries.Add(new KeyValuePair<string, object>(key.ToString(), item!));
+            reason = reader.ReadObjectNext(out hasEntries);
+        }
+
+        if (reason == WireReason.None)
+        {
+            value = entries.ToArray();
+        }
+
+        return reason;
+    }
+
+    internal override bool Same(object left, object right)
+    {
+        var a = (KeyValuePair<string, object>[])left;
+        var b = (KeyValuePair<string, object>[])right;
+        return a.Length == b.Length
+            && a.Zip(b)
+                .All(pair =>
+                    pair.First.Key == pair.Second.Key
+                    && inner.Same(pair.First.Value, pair.Second.Value)
+                );
+    }
+
+    internal override object RandomValue(Prng prng)
+    {
+        var keys = new SortedSet<string>(
+            Enumerable
+                .Range(0, prng.Next(6))
+                .Select(_ => (string)WireKindCodecs.Scalar("string")!.RandomValue(prng)),
+            Comparer<string>.Create(MapKeyOrderCompare)
+        );
+        return keys.Select(k => new KeyValuePair<string, object>(k, inner.RandomValue(prng)))
+            .ToArray();
+    }
+
+    private static int MapKeyOrderCompare(string left, string right) =>
+        MapKeyOrder.Compare(left, right);
+}
+
+internal sealed class NullableElement(ElementCodec inner) : ElementCodec
+{
+    internal override object ParseValue(JsonElement value) =>
+        value.TryGetProperty("null", out _) ? NullValue.Instance : inner.ParseValue(value);
+
+    internal override WireReason Write(ref MessagePackWriter writer, object value)
+    {
+        if (value is NullValue)
+        {
+            writer.WriteNull();
+            return WireReason.None;
+        }
+
+        return inner.Write(ref writer, value);
+    }
+
+    internal override WireReason Write(ref JsonWriter writer, object value)
+    {
+        if (value is NullValue)
+        {
+            writer.WriteNull();
+            return WireReason.None;
+        }
+
+        return inner.Write(ref writer, value);
+    }
+
+    internal override WireReason Read(ref MessagePackReader reader, out object? value)
+    {
+        value = null;
+        var reason = reader.ReadNullable(out var isNull);
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        if (isNull)
+        {
+            value = NullValue.Instance;
+            return WireReason.None;
+        }
+
+        return inner.Read(ref reader, out value);
+    }
+
+    internal override WireReason Read(ref JsonReader reader, out object? value)
+    {
+        value = null;
+        var reason = reader.ReadNullable(out var isNull);
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        if (isNull)
+        {
+            value = NullValue.Instance;
+            return WireReason.None;
+        }
+
+        return inner.Read(ref reader, out value);
+    }
+
+    internal override bool Same(object left, object right) =>
+        left is NullValue ? right is NullValue : right is not NullValue && inner.Same(left, right);
+
+    internal override object RandomValue(Prng prng) =>
+        prng.Next(3) == 0 ? NullValue.Instance : inner.RandomValue(prng);
+}
+
+/// <summary>A <c>list&lt;json&gt;</c> nested to a depth, one item per level and an empty innermost list: the depth vectors.</summary>
+internal sealed class NestedListsElement : ElementCodec
+{
+    internal override object ParseValue(JsonElement value) =>
+        new NestedLists(value.GetProperty("nested").GetInt32());
+
+    internal override WireReason Write(ref MessagePackWriter writer, object value)
+    {
+        var levels = ((NestedLists)value).Levels;
+        for (var i = 0; i < levels; i++)
+        {
+            var reason = writer.WriteArrayHeader(i < levels - 1 ? 1 : 0);
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+        }
+
+        for (var i = 0; i < levels; i++)
+        {
+            writer.EndContainer();
+        }
+
+        return WireReason.None;
+    }
+
+    internal override WireReason Write(ref JsonWriter writer, object value)
+    {
+        var levels = ((NestedLists)value).Levels;
+        for (var i = 0; i < levels; i++)
+        {
+            var reason = writer.WriteArrayStart();
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+        }
+
+        for (var i = 0; i < levels; i++)
+        {
+            writer.WriteArrayEnd();
+        }
+
+        return WireReason.None;
+    }
+
+    internal override WireReason Read(ref MessagePackReader reader, out object? value)
+    {
+        value = null;
+        var levels = 0;
+        int count;
+        do
+        {
+            var reason = reader.ReadArrayHeader(out count);
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+
+            levels++;
+        } while (count == 1);
+
+        for (var i = 0; i < levels; i++)
+        {
+            reader.EndContainer();
+        }
+
+        value = new NestedLists(levels);
+        return WireReason.None;
+    }
+
+    internal override WireReason Read(ref JsonReader reader, out object? value)
+    {
+        value = null;
+        var levels = 0;
+        bool hasItems;
+        do
+        {
+            var reason = reader.ReadArrayStart(out hasItems);
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+
+            levels++;
+        } while (hasItems);
+
+        for (var i = 1; i < levels; i++)
+        {
+            var reason = reader.ReadArrayNext(out _);
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+        }
+
+        value = new NestedLists(levels);
+        return WireReason.None;
+    }
+
+    internal override bool Same(object left, object right) => left.Equals(right);
+}
+
+/// <summary>A kind or slot seen through the vector format at the top of a body: the element, then the end of the body.</summary>
+internal sealed class WireKindCodec(ElementCodec element) : KindCodec
+{
+    internal override object ParseValue(JsonElement value) => element.ParseValue(value);
+
+    internal override WireReason WriteMsgPack(object value, out byte[] bytes)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        var writer = new MessagePackWriter(buffer);
+        var reason = element.Write(ref writer, value);
+        bytes = reason == WireReason.None ? buffer.WrittenSpan.ToArray() : [];
+        return reason;
+    }
+
+    internal override WireReason WriteJson(object value, out byte[] text)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        var writer = new JsonWriter(buffer);
+        var reason = element.Write(ref writer, value);
+        text = reason == WireReason.None ? buffer.WrittenSpan.ToArray() : [];
+        return reason;
+    }
+
+    internal override WireReason ReadMsgPack(byte[] bytes, out object? value)
+    {
+        var reader = new MessagePackReader(bytes);
+        var reason = element.Read(ref reader, out value);
+        if (reason == WireReason.None)
+        {
+            reason = reader.Finish();
+        }
+
+        if (reason != WireReason.None)
+        {
+            value = null;
+        }
+
+        return reason;
+    }
+
+    internal override WireReason ReadJson(byte[] text, out object? value)
+    {
+        var reader = new JsonReader(text);
+        var reason = element.Read(ref reader, out value);
+        if (reason == WireReason.None)
+        {
+            reason = reader.Finish();
+        }
+
+        if (reason != WireReason.None)
+        {
+            value = null;
+        }
+
+        return reason;
+    }
+
+    internal override bool Same(object left, object right) => element.Same(left, right);
+
+    internal override object RandomValue(Prng prng) => element.RandomValue(prng);
+}
+
+/// <summary>The non-numeric kinds of the slot table, and the slot expressions of the vector files, as codecs.</summary>
+internal static class WireKindCodecs
+{
+    private static readonly Lazy<Dictionary<string, ElementCodec>> _enums = new(LoadEnums);
+
+    /// <summary>Code points that each have a rule of their own, by number so that no editor can rewrite them.</summary>
+    private static readonly int[] RANDOM_CODE_POINTS =
+    [
+        0x61,
+        0x5a,
+        0x30,
+        0x20,
+        0x22,
+        0x5c,
+        0x2f,
+        0x7f,
+        0x00,
+        0x1f,
+        0x08,
+        0x09,
+        0x0a,
+        0x0c,
+        0x0d,
+        0xe9,
+        0x7ff,
+        0x800,
+        0x2028,
+        0xd7ff,
+        0xe000,
+        0xff21,
+        0xfffd,
+        0x1f600,
+        0x10400,
+        0x10ffff,
+    ];
+
+    internal static WireKindCodec? Scalar(string kind) =>
+        ScalarElement(kind) is { } e ? new WireKindCodec(e) : null;
+
+    /// <summary>The codec of a slot expression such as <c>list&lt;int32&gt;</c>, <c>nullable&lt;string&gt;</c> or a fixture enum; null when a part is not implemented.</summary>
+    internal static WireKindCodec? Slot(string expression) =>
+        Element(expression) is { } e ? new WireKindCodec(e) : null;
+
+    private static ElementCodec? Element(string expression)
+    {
+        if (expression == "list<json>")
+        {
+            return new NestedListsElement();
+        }
+
+        foreach (
+            var (prefix, make) in new (string, Func<ElementCodec, ElementCodec>)[]
+            {
+                ("list<", inner => new ListElement(inner)),
+                ("map<", inner => new MapElement(inner)),
+                ("nullable<", inner => new NullableElement(inner)),
+            }
+        )
+        {
+            if (expression.StartsWith(prefix, StringComparison.Ordinal) && expression[^1] == '>')
+            {
+                return Element(expression[prefix.Length..^1]) is { } inner ? make(inner) : null;
+            }
+        }
+
+        return ScalarElement(expression) ?? _enums.Value.GetValueOrDefault(expression);
+    }
+
+    private static ElementCodec? ScalarElement(string kind) =>
+        kind switch
+        {
+            "boolean" => new ScalarElement<bool>(
+                v => v.GetProperty("bool").GetBoolean(),
+                (ref MessagePackWriter w, bool v) =>
+                {
+                    w.WriteBoolean(v);
+                    return WireReason.None;
+                },
+                (ref MessagePackReader r, out bool v) => r.ReadBoolean(out v),
+                (ref JsonWriter w, bool v) =>
+                {
+                    w.WriteBoolean(v);
+                    return WireReason.None;
+                },
+                (ref JsonReader r, out bool v) => r.ReadBoolean(out v),
+                (a, b) => a == b,
+                p => p.Next(2) == 1
+            ),
+            "string" => new ScalarElement<string>(
+                ParseString,
+                (ref MessagePackWriter w, string v) => w.WriteString(v),
+                (ref MessagePackReader r, out string v) =>
+                {
+                    var reason = r.ReadString(out var s);
+                    v = reason == WireReason.None ? s.ToString() : string.Empty;
+                    return reason;
+                },
+                (ref JsonWriter w, string v) => w.WriteString(v),
+                (ref JsonReader r, out string v) =>
+                {
+                    var reason = r.ReadString(out var s);
+                    v = reason == WireReason.None ? s.ToString() : string.Empty;
+                    return reason;
+                },
+                string.Equals,
+                RandomString
+            ),
+            "bytes" => new ScalarElement<byte[]>(
+                v => Convert.FromHexString(v.GetProperty("bytes").GetString()!),
+                (ref MessagePackWriter w, byte[] v) =>
+                {
+                    w.WriteBytes(v);
+                    return WireReason.None;
+                },
+                (ref MessagePackReader r, out byte[] v) =>
+                {
+                    var reason = r.ReadBytes(out var b);
+                    v = reason == WireReason.None ? b.ToArray() : [];
+                    return reason;
+                },
+                (ref JsonWriter w, byte[] v) =>
+                {
+                    w.WriteBytes(v);
+                    return WireReason.None;
+                },
+                (ref JsonReader r, out byte[] v) =>
+                {
+                    var reason = r.ReadBytes(out var b);
+                    v = b ?? [];
+                    return reason;
+                },
+                (a, b) => a.AsSpan().SequenceEqual(b),
+                p =>
+                {
+                    var bytes = new byte[p.Next(70)];
+                    for (var i = 0; i < bytes.Length; i++)
+                    {
+                        bytes[i] = (byte)p.NextUInt64();
+                    }
+
+                    return bytes;
+                }
+            ),
+            "uuid" => new ScalarElement<Guid>(
+                v => Guid.ParseExact(v.GetProperty("text").GetString()!, "D"),
+                (ref MessagePackWriter w, Guid v) =>
+                {
+                    w.WriteUuid(v);
+                    return WireReason.None;
+                },
+                (ref MessagePackReader r, out Guid v) => r.ReadUuid(out v),
+                (ref JsonWriter w, Guid v) =>
+                {
+                    w.WriteUuid(v);
+                    return WireReason.None;
+                },
+                (ref JsonReader r, out Guid v) => r.ReadUuid(out v),
+                (a, b) => a == b,
+                p =>
+                {
+                    Span<byte> bytes = stackalloc byte[16];
+                    for (var i = 0; i < 16; i++)
+                    {
+                        bytes[i] = (byte)p.NextUInt64();
+                    }
+
+                    return new Guid(bytes, bigEndian: true);
+                }
+            ),
+            "date" => new ScalarElement<DateOnly>(
+                v =>
+                    DateOnly.ParseExact(
+                        v.GetProperty("text").GetString()!,
+                        "yyyy-MM-dd",
+                        CultureInfo.InvariantCulture
+                    ),
+                (ref MessagePackWriter w, DateOnly v) =>
+                {
+                    w.WriteDate(v);
+                    return WireReason.None;
+                },
+                (ref MessagePackReader r, out DateOnly v) => r.ReadDate(out v),
+                (ref JsonWriter w, DateOnly v) =>
+                {
+                    w.WriteDate(v);
+                    return WireReason.None;
+                },
+                (ref JsonReader r, out DateOnly v) => r.ReadDate(out v),
+                (a, b) => a == b,
+                p => DateOnly.FromDayNumber(p.Next(DateOnly.MaxValue.DayNumber + 1))
+            ),
+            "time" => new ScalarElement<TimeOnly>(
+                v =>
+                    TimeOnly.Parse(
+                        v.GetProperty("text").GetString()!,
+                        CultureInfo.InvariantCulture
+                    ),
+                (ref MessagePackWriter w, TimeOnly v) => w.WriteTime(v),
+                (ref MessagePackReader r, out TimeOnly v) => r.ReadTime(out v),
+                (ref JsonWriter w, TimeOnly v) => w.WriteTime(v),
+                (ref JsonReader r, out TimeOnly v) => r.ReadTime(out v),
+                (a, b) => a == b,
+                p => new TimeOnly(p.Next(86_400_000) * 10_000L + (p.Next(1000) * 10L))
+            ),
+            "datetime" => new ScalarElement<DateTimeOffset>(
+                v =>
+                    DateTimeOffset.Parse(
+                        v.GetProperty("text").GetString()!,
+                        CultureInfo.InvariantCulture,
+                        DateTimeStyles.None
+                    ),
+                (ref MessagePackWriter w, DateTimeOffset v) => w.WriteDateTime(v),
+                (ref MessagePackReader r, out DateTimeOffset v) => r.ReadDateTime(out v),
+                (ref JsonWriter w, DateTimeOffset v) => w.WriteDateTime(v),
+                (ref JsonReader r, out DateTimeOffset v) => r.ReadDateTime(out v),
+                (a, b) => a.EqualsExact(b),
+                RandomDateTime
+            ),
+            "int32" => new ScalarElement<int>(
+                v => (int)KindCodec.ParseInt(v),
+                (ref MessagePackWriter w, int v) =>
+                {
+                    w.WriteInt32(v);
+                    return WireReason.None;
+                },
+                (ref MessagePackReader r, out int v) => r.ReadInt32(out v),
+                (ref JsonWriter w, int v) =>
+                {
+                    Span<byte> text = stackalloc byte[JsonNumbers.MaxLength];
+                    return w.WriteNumber(text[..JsonNumbers.FormatInt32(v, text)]);
+                },
+                (ref JsonReader r, out int v) =>
+                {
+                    v = 0;
+                    var reason = r.ReadNumber(out var token);
+                    return reason == WireReason.None
+                        ? JsonNumbers.ParseInt32(token, out v)
+                        : reason;
+                },
+                (a, b) => a == b,
+                p => (int)p.NextUInt64()
+            ),
+            _ => null,
+        };
+
+    private static string ParseString(JsonElement value)
+    {
+        if (value.TryGetProperty("utf16", out var units))
+        {
+            var hex = units.GetString()!;
+            var chars = new char[hex.Length / 4];
+            for (var i = 0; i < chars.Length; i++)
+            {
+                chars[i] = (char)
+                    ushort.Parse(
+                        hex.AsSpan(i * 4, 4),
+                        NumberStyles.AllowHexSpecifier,
+                        CultureInfo.InvariantCulture
+                    );
+            }
+
+            return new string(chars);
+        }
+
+        return value.GetProperty("text").GetString()!;
+    }
+
+    /// <summary>A well-formed string that leans on the characters with a rule of their own: controls, quote, backslash, solidus, DEL, line separators, every UTF-8 length and surrogate pairs.</summary>
+    private static string RandomString(Prng prng)
+    {
+        var length = prng.Between(0, 40);
+        var text = new StringBuilder();
+        for (var i = 0; i < length; i++)
+        {
+            text.Append(
+                char.ConvertFromUtf32(RANDOM_CODE_POINTS[prng.Next(RANDOM_CODE_POINTS.Length)])
+            );
+        }
+
+        return text.ToString();
+    }
+
+    private static DateTimeOffset RandomDateTime(Prng prng)
+    {
+        var offsetMinutes = prng.Next(4) == 0 ? 0 : prng.Between(-14 * 60, 14 * 60);
+        var offset = TimeSpan.FromMinutes(offsetMinutes);
+        // Local ticks that keep the UTC instant inside years 1 to 9999, in whole microseconds.
+        var low = offset.Ticks > 0 ? offset.Ticks : 0;
+        var high = DateTime.MaxValue.Ticks - (offset.Ticks < 0 ? -offset.Ticks : 0);
+        var span = (high - low) / 10;
+        var ticks = low + (long)(prng.NextUInt64() % (ulong)span) * 10;
+        return new DateTimeOffset(ticks, offset);
+    }
+
+    private static Dictionary<string, ElementCodec> LoadEnums()
+    {
+        var path = Path.Combine(SpecLocator.Find(), "vectors", "fixture.opentransport.json");
+        using var document = JsonDocument.Parse(File.ReadAllBytes(path));
+        var codecs = new Dictionary<string, ElementCodec>();
+        foreach (var type in document.RootElement.GetProperty("types").EnumerateArray())
+        {
+            if (type.GetProperty("entry").GetString() != "enum")
+            {
+                continue;
+            }
+
+            var flags = type.TryGetProperty("flags", out var f) && f.GetBoolean();
+            var values = type.GetProperty("members")
+                .EnumerateArray()
+                .Select(m =>
+                    long.Parse(m.GetProperty("value").GetString()!, CultureInfo.InvariantCulture)
+                )
+                .ToArray();
+            ElementCodec? codec = type.GetProperty("underlying").GetString() switch
+            {
+                "int32" => Enumeration<int>(
+                    flags,
+                    values.Select(v => (int)v).ToArray(),
+                    (ref MessagePackWriter w, int v) => w.WriteInt32(v),
+                    (ref MessagePackReader r, out int v) => r.ReadInt32(out v),
+                    JsonNumbers.FormatInt32,
+                    JsonNumbers.ParseInt32
+                ),
+                "int8" => Enumeration<sbyte>(
+                    flags,
+                    values.Select(v => (sbyte)v).ToArray(),
+                    (ref MessagePackWriter w, sbyte v) => w.WriteInt8(v),
+                    (ref MessagePackReader r, out sbyte v) => r.ReadInt8(out v),
+                    JsonNumbers.FormatInt8,
+                    JsonNumbers.ParseInt8
+                ),
+                "uint8" => Enumeration<byte>(
+                    flags,
+                    values.Select(v => (byte)v).ToArray(),
+                    (ref MessagePackWriter w, byte v) => w.WriteUInt8(v),
+                    (ref MessagePackReader r, out byte v) => r.ReadUInt8(out v),
+                    JsonNumbers.FormatUInt8,
+                    JsonNumbers.ParseUInt8
+                ),
+                _ => null,
+            };
+            if (codec is not null)
+            {
+                codecs[type.GetProperty("name").GetString()!] = codec;
+            }
+        }
+
+        return codecs;
+    }
+
+    private delegate void MsgPackWriteValue<T>(ref MessagePackWriter writer, T value);
+
+    private delegate int JsonFormatValue<T>(T value, Span<byte> destination);
+
+    private static ScalarElement<T> Enumeration<T>(
+        bool flags,
+        T[] declared,
+        MsgPackWriteValue<T> write,
+        MsgPackReadElement<T> read,
+        JsonFormatValue<T> format,
+        JsonRead<T> parse
+    )
+        where T : struct, System.Numerics.IBinaryInteger<T>
+    {
+        WireReason Check(T value) =>
+            flags
+                ? WireEnums.CheckFlags<T>(value, declared)
+                : WireEnums.CheckEnum<T>(value, declared);
+
+        return new ScalarElement<T>(
+            v => T.CreateChecked(KindCodec.ParseInt(v)),
+            (ref MessagePackWriter w, T v) =>
+            {
+                var reason = Check(v);
+                if (reason == WireReason.None)
+                {
+                    write(ref w, v);
+                }
+
+                return reason;
+            },
+            (ref MessagePackReader r, out T v) =>
+            {
+                var reason = read(ref r, out v);
+                return reason == WireReason.None ? Check(v) : reason;
+            },
+            (ref JsonWriter w, T v) =>
+            {
+                var reason = Check(v);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                Span<byte> text = stackalloc byte[JsonNumbers.MaxLength];
+                return w.WriteNumber(text[..format(v, text)]);
+            },
+            (ref JsonReader r, out T v) =>
+            {
+                v = default;
+                var reason = r.ReadNumber(out var token);
+                if (reason == WireReason.None)
+                {
+                    reason = parse(token, out v);
+                }
+
+                return reason == WireReason.None ? Check(v) : reason;
+            },
+            (a, b) => a == b
+        );
+    }
+}

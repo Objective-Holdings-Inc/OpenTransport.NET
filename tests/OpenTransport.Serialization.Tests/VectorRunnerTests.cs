@@ -53,7 +53,7 @@ internal sealed class VectorRunnerTests
         Expect.That(failures.Count == 0, Describe(failures));
     }
 
-    /// <summary>A numeric file may not skip a case: out-of-scope is only for the kinds of the later slices.</summary>
+    /// <summary>A numeric file may not skip a case.</summary>
     [Test]
     public void NumericFilesHaveNoSkippedCase()
     {
@@ -74,20 +74,68 @@ internal sealed class VectorRunnerTests
         }
     }
 
-    /// <summary>The kinds of the later slices (booleans, strings, bytes, ids, dates, collections, objects) are counted, not run.</summary>
+    /// <summary>Every case of wire.json runs: booleans, strings, bytes, uuids, dates and times, lists, maps and nullables.</summary>
     [Test]
-    public void LaterSliceFilesAreReportedOutOfScope()
+    public void WireJsonRunsEveryCase()
     {
-        foreach (var name in new[] { "wire.json", "objects.json" })
+        var report = _run.Value.Files["wire.json"];
+        Console.WriteLine(report.Summary());
+        Expect.That(report.Failures.Count == 0, Describe(report.Failures));
+        Expect.That(report.OutOfScope == 0, "wire.json has out-of-scope cases");
+        Expect.That(report.Pending == 0, "wire.json has pending-owner cases");
+        Expect.That(report.Passed == report.Total, "wire.json has cases that did not pass");
+    }
+
+    /// <summary>
+    /// The fewest cases each file holds (the spec's counts when this slice was briefed; the spec has grown since and every added case passes too), so that a vector file that
+    /// shrinks, or a runner that skips cases, cannot go unnoticed; every case of every one of these files passes.
+    /// </summary>
+    [Test]
+    public void EveryFileRunsItsCountedCases()
+    {
+        var expected = new Dictionary<string, int>
+        {
+            ["ieee.json"] = 265,
+            ["decimal.json"] = 180,
+            ["json-numbers.json"] = 167,
+            ["decimal-arith.json"] = 114,
+            ["wire.json"] = 138,
+        };
+        foreach (var (name, count) in expected)
         {
             var report = _run.Value.Files[name];
-            Expect.That(report.Failures.Count == 0, "");
-            Expect.That(report.Passed == 0, "");
             Expect.That(
-                report.OutOfScope + report.Pending == report.Total,
-                $"{name} cases are neither out-of-scope nor pending-owner"
+                report.Total >= count,
+                $"{name} holds {report.Total} cases, expected {count}"
+            );
+            Expect.That(
+                report.Passed == report.Total,
+                $"{name} passed {report.Passed} of {report.Total}"
             );
         }
+    }
+
+    /// <summary>
+    /// objects.json holds the objects, unions and <c>json</c> trees of a later slice; only the cases whose slot is a
+    /// scalar, an enum or flags against a declared set, or a nullable of one, run here. Nothing may fail, and every
+    /// other case is counted, not passed.
+    /// </summary>
+    [Test]
+    public void ObjectsJsonRunsOnlyTheScalarSlots()
+    {
+        var report = _run.Value.Files["objects.json"];
+        Console.WriteLine(report.Summary());
+        Expect.That(report.Failures.Count == 0, Describe(report.Failures));
+        Expect.That(
+            report.OutOfScope + report.Pending + report.Passed == report.Total,
+            "objects.json has a case with no outcome"
+        );
+        Expect.That(
+            report.ByKind["enum"].Passed == 7
+                && report.ByKind["flags"].Passed == 6
+                && report.ByKind["nullable"].Passed == 6,
+            "the enum, flags and nullable-scalar cases of objects.json did not all pass"
+        );
     }
 
     private static void AssertNoFailures(string name)

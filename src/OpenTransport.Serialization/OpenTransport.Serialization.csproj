@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <RootNamespace>OpenTransport.Serialization</RootNamespace>
-    <Description>Strict, hard-coded MessagePack and JSON number codecs for OpenTransport: integers, IEEE binary floats and IEEE decimals. No options, one wire form per type.</Description>
+    <Description>Strict, hard-coded MessagePack and JSON codecs for OpenTransport: integers, IEEE binary floats and decimals, strings, bytes, uuids, dates and times, lists, maps and nullables. No options, one wire form per type.</Description>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference
