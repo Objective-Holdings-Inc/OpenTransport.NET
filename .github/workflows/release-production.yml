@@ -1,0 +1,53 @@
+name: release-production
+# Runs on every push to the production branch. Beta is always promoted: the pushed commit must already
+# carry a vX.Y.Z-beta.N tag, or the job fails. Publishes X.Y.Z (the VERSION file) from that commit.
+on:
+  push:
+    branches: [production]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Check registry secrets
+        id: gate
+        env:
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+        run: echo "nuget=$([ -n "$NUGET_API_KEY" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - name: Require a beta tag on this commit
+        run: |
+          base="$(tr -d '[:space:]' < VERSION)"
+          if ! git tag --points-at HEAD | grep -qE "^v${base//./\\.}-beta\.[0-9]+$"; then
+            echo "production must be promoted from a beta commit: no v${base}-beta.N tag on HEAD" >&2
+            exit 1
+          fi
+      - name: Pack
+        if: ${{ hashFiles('*.slnx', '*.sln') != '' }}
+        run: dotnet pack --configuration Release -p:Version="$(tr -d '[:space:]' < VERSION)" --output artifacts
+      - name: Publish to NuGet
+        if: ${{ steps.gate.outputs.nuget == 'true' && hashFiles('*.slnx', '*.sln') != '' }}
+        env:
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+        run: dotnet nuget push "artifacts/*.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
+      - name: Publish skipped
+        if: ${{ steps.gate.outputs.nuget != 'true' }}
+        run: echo "publish skipped: NUGET_API_KEY is not set"
+      - name: Tag and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(tr -d '[:space:]' < VERSION)"
+          git tag "$tag"
+          git push origin "$tag"
+          if compgen -G "artifacts/*" > /dev/null; then
+            gh release create "$tag" --generate-notes artifacts/*
+          else
+            gh release create "$tag" --generate-notes
+          fi

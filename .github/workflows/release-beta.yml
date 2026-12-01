@@ -1,0 +1,54 @@
+name: release-beta
+# Runs on every push to the beta branch. Publishes X.Y.Z-beta.N where X.Y.Z is the VERSION file and N is
+# the next number after the highest existing vX.Y.Z-beta.* tag, then tags the commit. Publishing happens
+# only when the registry secret exists; without it the job packs, attaches artifacts and succeeds.
+on:
+  push:
+    branches: [beta]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Check registry secrets
+        id: gate
+        env:
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+        run: echo "nuget=$([ -n "$NUGET_API_KEY" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - name: Compute version
+        id: version
+        run: |
+          base="$(tr -d '[:space:]' < VERSION)"
+          last="$(git tag --list "v${base}-beta.*" | sed 's/.*-beta\.//' | sort -n | tail -1)"
+          next=$(( ${last:-0} + 1 ))
+          echo "version=${base}-beta.${next}" >> "$GITHUB_OUTPUT"
+      - name: Pack
+        if: ${{ hashFiles('*.slnx', '*.sln') != '' }}
+        run: dotnet pack --configuration Release -p:Version=${{ steps.version.outputs.version }} --output artifacts
+      - name: Publish to NuGet
+        if: ${{ steps.gate.outputs.nuget == 'true' && hashFiles('*.slnx', '*.sln') != '' }}
+        env:
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+        run: dotnet nuget push "artifacts/*.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
+      - name: Publish skipped
+        if: ${{ steps.gate.outputs.nuget != 'true' }}
+        run: echo "publish skipped: NUGET_API_KEY is not set"
+      - name: Tag and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v${{ steps.version.outputs.version }}"
+          git tag "$tag"
+          git push origin "$tag"
+          if compgen -G "artifacts/*" > /dev/null; then
+            gh release create "$tag" --prerelease --generate-notes artifacts/*
+          else
+            gh release create "$tag" --prerelease --generate-notes
+          fi

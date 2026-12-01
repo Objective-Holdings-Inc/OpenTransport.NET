@@ -1,0 +1,13 @@
+name: nightly
+# Placeholder for the long jobs (mutation tests, soak, fuzz). Each job is added with the code it covers.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  noop:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "no nightly jobs defined yet"

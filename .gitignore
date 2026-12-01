@@ -1,0 +1,17 @@
+bin/
+obj/
+.vs/
+.idea/
+.worktrees/
+TestResults/
+*.user
+*.log
+artifacts/
+BenchmarkDotNet.Artifacts/
+.DS_Store
+# native build output
+build-native/
+*.so
+*.dylib
+*.dll
+!tools/**/*.dll
