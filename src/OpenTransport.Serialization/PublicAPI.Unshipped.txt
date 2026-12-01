@@ -282,4 +282,3 @@ static OpenTransport.Serialization.JsonNode.FromNumber(double value) -> OpenTran
 static OpenTransport.Serialization.JsonNode.FromString(string! value) -> OpenTransport.Serialization.JsonNode!
 static OpenTransport.Serialization.JsonNode.Null.get -> OpenTransport.Serialization.JsonNode!
 static OpenTransport.Serialization.JsonNode.TryFromObject(System.ReadOnlySpan<System.Collections.Generic.KeyValuePair<string!, OpenTransport.Serialization.JsonNode!>> members, out OpenTransport.Serialization.JsonNode? node) -> OpenTransport.Serialization.WireReason
-static OpenTransport.Serialization.ObjectShape.IsWireName(System.ReadOnlySpan<char> name) -> bool

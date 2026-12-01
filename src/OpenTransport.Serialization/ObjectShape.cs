@@ -52,7 +52,7 @@ public sealed class ObjectShape
     /// <summary>Whether <paramref name="name"/> matches <c>^[a-z][A-Za-z0-9]*$</c> (OT-WIRE-527).</summary>
     /// <param name="name">The candidate wire name.</param>
     /// <returns><see langword="true"/> for a valid wire name.</returns>
-    public static bool IsWireName(ReadOnlySpan<char> name)
+    internal static bool IsWireName(ReadOnlySpan<char> name)
     {
         if (name.IsEmpty || name[0] is not (>= 'a' and <= 'z'))
         {
