@@ -4,6 +4,7 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/AotSmoke/AotSmoke.csproj" />
+    <Project Path="tests/Benchmarks/Benchmarks.csproj" />
     <Project Path="tests/OpenTransport.Serialization.Tests/OpenTransport.Serialization.Tests.csproj" />
   </Folder>
 </Solution>

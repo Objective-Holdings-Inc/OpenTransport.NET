@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <RootNamespace>OpenTransport.Benchmarks</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The hand-written codecs of the tests are the shape of generated code; the benchmark measures the same code. -->
+    <Compile
+      Include="../OpenTransport.Serialization.Tests/GeneratedShapes.cs"
+      Link="GeneratedShapes.cs"
+    />
+    <ProjectReference Include="../../src/OpenTransport.Serialization/OpenTransport.Serialization.csproj" />
+  </ItemGroup>
+</Project>
