@@ -68,13 +68,6 @@ internal delegate WireReason JsonWriteElement<T>(ref JsonWriter writer, T value)
 /// </summary>
 internal abstract class ElementCodec
 {
-    /// <summary>
-    /// Whether the slot has a MessagePack form in this codebase. The objects, unions and <c>json</c> trees of
-    /// this slice are JSON only (their MessagePack layout waits for the owner, point P15), so a vector's MessagePack
-    /// side is reported as pending and never run against a slot that says <see langword="false"/>.
-    /// </summary>
-    internal virtual bool MsgPackSupported => true;
-
     internal abstract object ParseValue(JsonElement value);
 
     internal abstract WireReason Write(ref MessagePackWriter writer, object value);
@@ -147,8 +140,6 @@ internal sealed class ScalarElement<T>(
 
 internal sealed class ListElement(ElementCodec inner) : ElementCodec
 {
-    internal override bool MsgPackSupported => inner.MsgPackSupported;
-
     internal override object ParseValue(JsonElement value) =>
         value.TryGetProperty("nested", out _)
             ? ParseNested(Nesting.Read(value))
@@ -274,8 +265,6 @@ internal sealed class ListElement(ElementCodec inner) : ElementCodec
 
 internal sealed class MapElement(ElementCodec inner) : ElementCodec
 {
-    internal override bool MsgPackSupported => inner.MsgPackSupported;
-
     internal override object ParseValue(JsonElement value) =>
         value.TryGetProperty("nested", out _)
             ? ParseNested(Nesting.Read(value))
@@ -454,8 +443,6 @@ internal sealed class MapElement(ElementCodec inner) : ElementCodec
 
 internal sealed class NullableElement(ElementCodec inner) : ElementCodec
 {
-    internal override bool MsgPackSupported => inner.MsgPackSupported;
-
     internal override object ParseValue(JsonElement value) =>
         value.TryGetProperty("null", out _) ? NullValue.Instance : inner.ParseValue(value);
 
@@ -671,8 +658,6 @@ internal sealed class JsonChainElement : ElementCodec
 /// <summary>A kind or slot seen through the vector format at the top of a body: the element, then the end of the body.</summary>
 internal sealed class WireKindCodec(ElementCodec element) : KindCodec
 {
-    internal override bool MsgPackSupported => element.MsgPackSupported;
-
     internal override object ParseValue(JsonElement value) => element.ParseValue(value);
 
     internal override WireReason WriteMsgPack(object value, out byte[] bytes)
@@ -820,6 +805,20 @@ internal static class WireKindCodecs
     private static UnionElement? UnionCodec(TypeExpr type)
     {
         var union = FixtureCatalog.Fixture.Find(type.Name)!;
+        var ranked = union
+            .Cases.OrderBy(c => c.Id, Comparer<string>.Create((a, b) => MapKeyOrder.Compare(a, b)))
+            .Select(c => c.Id)
+            .ToList();
+        foreach (var c in union.Cases)
+        {
+            if (ranked.IndexOf(c.Id) != c.Tag)
+            {
+                throw new InvalidOperationException(
+                    $"the fixture gives the case {c.Id} of {type.Name} the tag {c.Tag}, its rank by UTF-8 bytes is {ranked.IndexOf(c.Id)} (OT-WIRE-530)"
+                );
+            }
+        }
+
         var cases = union.Cases.Select(c => ObjectCodec(TypeExpr.Parse(c.Type))).ToArray();
         return cases.Any(c => c is null)
             ? null

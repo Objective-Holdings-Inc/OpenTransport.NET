@@ -7,7 +7,8 @@ namespace OpenTransport.Serialization.Tests;
 
 /// <summary>
 /// The shared conformance vectors (design lock D2): every case of every numeric file is run against the codecs.
-/// The cases a codec cannot run are counted as out-of-scope or pending-owner and printed, never passed.
+/// A case a codec cannot run is counted as out-of-scope or pending-owner and printed, never passed; every file of
+/// the pinned spec runs whole, on both wires, so those two counts are asserted to be zero.
 /// </summary>
 internal sealed class VectorRunnerTests
 {
@@ -114,31 +115,31 @@ internal sealed class VectorRunnerTests
     }
 
     /// <summary>
-    /// The fewest cases each file holds (the spec's counts when this slice was briefed; the spec has grown since and every added case passes too), so that a vector file that
-    /// shrinks, or a runner that skips cases, cannot go unnoticed; every case of every one of these files passes.
+    /// The number of cases each file of the pinned spec holds, so that a vector file that shrinks or grows, or a runner
+    /// that skips cases, cannot go unnoticed; every case of every one of these files passes (no pending-owner, no
+    /// out-of-scope, no failure).
     /// </summary>
     [Test]
     public void EveryFileRunsItsCountedCases()
     {
         var expected = new Dictionary<string, int>
         {
-            ["ieee.json"] = 265,
+            ["ieee.json"] = 488,
             ["decimal.json"] = 180,
-            ["json-numbers.json"] = 167,
+            ["json-numbers.json"] = 170,
             ["decimal-arith.json"] = 114,
             ["wire.json"] = 269,
+            ["objects.json"] = 179,
         };
-        Expect.That(
-            _run.Value.Files["objects.json"].Total >= 179,
-            $"objects.json holds {_run.Value.Files["objects.json"].Total} cases, expected 179"
-        );
         foreach (var (name, count) in expected)
         {
             var report = _run.Value.Files[name];
             Expect.That(
-                report.Total >= count,
+                report.Total == count,
                 $"{name} holds {report.Total} cases, expected {count}"
             );
+            Expect.That(report.Pending == 0, $"{name} has pending-owner cases");
+            Expect.That(report.OutOfScope == 0, $"{name} has out-of-scope cases");
             Expect.That(
                 report.Passed == report.Total,
                 $"{name} passed {report.Passed} of {report.Total}"
@@ -147,46 +148,23 @@ internal sealed class VectorRunnerTests
     }
 
     /// <summary>
-    /// objects.json, JSON side (slice S1c-json): every case that is not marked <c>pending-owner</c> and is not a
-    /// MessagePack refusal of an object, a union or a json tree ran and held; the marked ones and those MessagePack
-    /// refusals are listed by id and never run. Nothing may fail or be out of scope.
+    /// objects.json: every one of its cases runs on both wires, the MessagePack positional arrays of objects and unions
+    /// and the <c>json</c> trees included (design lock D19); none is pending-owner, none is out of scope, none fails.
     /// </summary>
     [Test]
-    public void ObjectsJsonRunsEveryJsonSideCase()
+    public void ObjectsJsonRunsEveryCaseOnBothWires()
     {
         var report = _run.Value.Files["objects.json"];
         Console.WriteLine(report.Summary());
         Expect.That(report.Failures.Count == 0, Describe(report.Failures));
         Expect.That(report.OutOfScope == 0, "objects.json has out-of-scope cases");
-        Expect.That(
-            report.Passed + report.JsonHalf + report.Pending == report.Total,
-            "objects.json has a case with no outcome"
-        );
-
+        Expect.That(report.Pending == 0, "objects.json has pending-owner cases");
+        Expect.That(report.Passed == report.Total, "objects.json has cases that did not pass");
         using var file = VectorFile.Load(_run.Value.Spec, "objects.json");
-        foreach (var vector in file.Cases)
-        {
-            var ran =
-                report.PassedIds.Contains(vector.Id) || report.JsonHalfIds.Contains(vector.Id);
-            if (vector.Status == "pending-owner")
-            {
-                Expect.That(
-                    report.PendingIds.Contains(vector.Id) && !ran,
-                    $"{vector.Id} is marked pending-owner and must be reported as such, never run"
-                );
-            }
-            else if (!ran)
-            {
-                Expect.That(
-                    vector.Expect == "refuse" && vector.Wire == "msgpack" && vector.Slot is null,
-                    $"{vector.Id} did not run and is not a MessagePack refusal of the json kind"
-                );
-                Expect.That(
-                    report.MsgPackPendingIds.Contains(vector.Id),
-                    $"{vector.Id} did not run and is not reported as pending-owner"
-                );
-            }
-        }
+        Expect.That(
+            file.Cases.All(c => c.Status != "pending-owner"),
+            "a case of objects.json is marked pending-owner"
+        );
     }
 
     /// <summary>The scalar slots of objects.json (enums, flags, nullables of them) run on both wires.</summary>
@@ -238,9 +216,52 @@ internal sealed class VectorRunnerTests
         }
     }
 
+    /// <summary>The refusals of the MessagePack readers of objects, unions and json trees all run (OT-WIRE-007, 512, 521, 531, 541, 600).</summary>
+    [Test]
+    public void TheObjectAndUnionMessagePackRefusalsRun()
+    {
+        var report = _run.Value.Files["objects.json"];
+        foreach (
+            var id in new[]
+            {
+                "ref.refuse.map-form-with-names",
+                "ref.refuse.array-short-by-one",
+                "ref.refuse.empty-array",
+                "ref.refuse.array-long-by-one",
+                "ref.refuse.array16-header-for-five",
+                "ref.refuse.nil-at-non-nullable",
+                "ref.refuse.nested-object-short",
+                "ref.refuse.header-counts-more-than-remain",
+                "ref.refuse.array32-header-exceeds-body",
+                "ref.refuse.leaf-blocks-swapped",
+                "ref.refuse.text-order-wrong-type-before-syntax-msgpack",
+                "ref.refuse.text-order-syntax-before-wrong-type-msgpack",
+                "ref.refuse.depth-65-object-in-64-lists-msgpack",
+                "generic.refuse.short-array",
+                "union.refuse.empty-array",
+                "union.refuse.string-tag",
+                "union.refuse.undeclared-tag",
+                "union.refuse.case-array-short",
+                "union.refuse.case-array-long",
+                "union.refuse.type-tag-map-form",
+                "json.refuse.integral-double",
+                "json.refuse.integer-above-int64",
+                "json.refuse.nan",
+                "json.refuse.bin",
+                "json.refuse.duplicate-key-msgpack",
+                "json.refuse.unsorted-key-msgpack",
+                "json.refuse.repeated-key-not-adjacent-msgpack",
+                "json.refuse.depth-65",
+            }
+        )
+        {
+            Expect.That(report.PassedIds.Contains(id), $"{id} did not pass");
+        }
+    }
+
     /// <summary>
-    /// The writes of objects, unions and json trees that must be refused run on the JSON writer, depth 65 under
-    /// 64 lists included (OT-WIRE-604); their MessagePack side is reported as pending-owner.
+    /// The writes of objects, unions and json trees that must be refused run on both writers, depth 65 under
+    /// 64 lists included (OT-WIRE-604).
     /// </summary>
     [Test]
     public void TheObjectAndJsonTreeWriteRefusalsRun()
@@ -259,7 +280,7 @@ internal sealed class VectorRunnerTests
             }
         )
         {
-            Expect.That(report.JsonHalfIds.Contains(id), $"{id} is not a JSON-half pass");
+            Expect.That(report.PassedIds.Contains(id), $"{id} did not pass");
         }
     }
 

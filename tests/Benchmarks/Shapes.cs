@@ -58,6 +58,79 @@ internal static class TwentyCodec
         "s5"
     );
 
+    internal static WireReason Write(ref MessagePackWriter writer, Twenty value)
+    {
+        var reason = writer.WriteObjectBegin(Shape);
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        for (var i = 0; i < 10; i++)
+        {
+            writer.WriteInt32(value.Ints[i]);
+        }
+
+        for (var i = 0; i < 4; i++)
+        {
+            if (value.Nullables[i] is { } number)
+            {
+                writer.WriteInt32(number);
+            }
+            else
+            {
+                writer.WriteNull();
+            }
+        }
+
+        for (var i = 0; i < 6 && reason == WireReason.None; i++)
+        {
+            reason = writer.WriteString(value.Strings[i]);
+        }
+
+        if (reason == WireReason.None)
+        {
+            writer.EndContainer();
+        }
+
+        return reason;
+    }
+
+    internal static WireReason Read(ref MessagePackReader reader, out Twenty? value)
+    {
+        value = null;
+        var result = new Twenty();
+        var reason = reader.ReadObjectBegin(Shape);
+        for (var i = 0; i < 10 && reason == WireReason.None; i++)
+        {
+            reason = reader.ReadInt32(out result.Ints[i]);
+        }
+
+        for (var i = 0; i < 4 && reason == WireReason.None; i++)
+        {
+            reason = reader.ReadNullable(out var isNull);
+            if (reason == WireReason.None && !isNull)
+            {
+                reason = reader.ReadInt32(out var number);
+                result.Nullables[i] = number;
+            }
+        }
+
+        for (var i = 0; i < 6 && reason == WireReason.None; i++)
+        {
+            reason = reader.ReadString(out var text);
+            result.Strings[i] = text.ToString();
+        }
+
+        if (reason == WireReason.None)
+        {
+            reader.EndContainer();
+            value = result;
+        }
+
+        return reason;
+    }
+
     internal static WireReason Write(ref JsonWriter writer, Twenty value)
     {
         var reason = writer.WriteObjectStart();

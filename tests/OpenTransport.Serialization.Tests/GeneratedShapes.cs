@@ -119,6 +119,115 @@ internal static class Flat5Codec
 {
     internal static readonly ObjectShape Shape = new("alpha", "beta", "delta", "epsilon", "gamma");
 
+    internal static WireReason Write(ref MessagePackWriter writer, Flat5 value)
+    {
+        if (value.Gamma is null)
+        {
+            return WireReason.NullNotAllowed;
+        }
+
+        var reason = writer.WriteObjectBegin(Shape);
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        writer.WriteInt32(value.Alpha);
+        if (value.Beta is null)
+        {
+            writer.WriteNull();
+        }
+        else
+        {
+            reason = writer.WriteString(value.Beta);
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+        }
+
+        reason = writer.WriteBinary16(value.Delta);
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        if (value.Epsilon is null)
+        {
+            writer.WriteNull();
+        }
+        else
+        {
+            writer.WriteInt32(value.Epsilon.Value);
+        }
+
+        reason = writer.WriteString(value.Gamma);
+        if (reason == WireReason.None)
+        {
+            writer.EndContainer();
+        }
+
+        return reason;
+    }
+
+    internal static WireReason Read(ref MessagePackReader reader, out Flat5? value)
+    {
+        value = null;
+        var reason = reader.ReadObjectBegin(Shape);
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        reason = reader.ReadInt32(out var alpha);
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        string? beta = null;
+        reason = reader.ReadNullable(out var betaIsNull);
+        if (reason == WireReason.None && !betaIsNull)
+        {
+            reason = reader.ReadString(out var betaText);
+            beta = reason == WireReason.None ? betaText.ToString() : null;
+        }
+
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        reason = reader.ReadBinary16(out var delta);
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        int? epsilon = null;
+        reason = reader.ReadNullable(out var epsilonIsNull);
+        if (reason == WireReason.None && !epsilonIsNull)
+        {
+            reason = reader.ReadInt32(out var epsilonNumber);
+            epsilon = reason == WireReason.None ? epsilonNumber : null;
+        }
+
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        reason = reader.ReadString(out var gamma);
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        reader.EndContainer();
+        value = new Flat5(alpha, beta, delta, epsilon, gamma.ToString());
+        return WireReason.None;
+    }
+
     internal static WireReason Write(ref JsonWriter writer, Flat5 value)
     {
         if (value.Gamma is null)
@@ -264,6 +373,39 @@ internal static class Wide15Codec
         "m13",
         "m14"
     );
+
+    internal static WireReason Write(ref MessagePackWriter writer, Wide15 value)
+    {
+        var reason = writer.WriteObjectBegin(Shape);
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        for (var i = 0; i < 15; i++)
+        {
+            writer.WriteInt8(value.Values[i]);
+        }
+
+        writer.EndContainer();
+        return WireReason.None;
+    }
+
+    internal static WireReason Read(ref MessagePackReader reader, Wide15 into)
+    {
+        var reason = reader.ReadObjectBegin(Shape);
+        for (var i = 0; i < 15 && reason == WireReason.None; i++)
+        {
+            reason = reader.ReadInt8(out into.Values[i]);
+        }
+
+        if (reason == WireReason.None)
+        {
+            reader.EndContainer();
+        }
+
+        return reason;
+    }
 
     internal static WireReason Write(ref JsonWriter writer, Wide15 value)
     {
@@ -438,6 +580,98 @@ internal static class FigureCodec
     internal static readonly UnionShape Cases = new("circle", "square");
     internal static readonly ObjectShape CircleShape = new("label", "radius");
     internal static readonly ObjectShape SquareShape = new("side");
+
+    internal static readonly ObjectShape[] CaseShapes = [CircleShape, SquareShape];
+
+    internal static WireReason Write(ref MessagePackWriter writer, Figure value)
+    {
+        WireReason reason;
+        switch (value)
+        {
+            case Circle circle:
+                reason = writer.WriteUnionBegin(Cases, 0, CircleShape);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                if (circle.Label is null)
+                {
+                    writer.WriteNull();
+                }
+                else
+                {
+                    reason = writer.WriteString(circle.Label);
+                    if (reason != WireReason.None)
+                    {
+                        return reason;
+                    }
+                }
+
+                writer.WriteInt32(circle.Radius);
+                break;
+            case Square square:
+                reason = writer.WriteUnionBegin(Cases, 1, SquareShape);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                writer.WriteInt32(square.Side);
+                break;
+            default:
+                return WireReason.UnionTag;
+        }
+
+        writer.EndContainer();
+        return WireReason.None;
+    }
+
+    internal static WireReason Read(ref MessagePackReader reader, out Figure? value)
+    {
+        value = null;
+        var reason = reader.ReadUnionBegin(Cases, CaseShapes, out var index);
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        if (index == 0)
+        {
+            string? label = null;
+            reason = reader.ReadNullable(out var labelIsNull);
+            if (reason == WireReason.None && !labelIsNull)
+            {
+                reason = reader.ReadString(out var text);
+                label = reason == WireReason.None ? text.ToString() : null;
+            }
+
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+
+            reason = reader.ReadInt32(out var radius);
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+
+            reader.EndContainer();
+            value = new Circle(label, radius);
+            return WireReason.None;
+        }
+
+        reason = reader.ReadInt32(out var side);
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        reader.EndContainer();
+        value = new Square(side);
+        return WireReason.None;
+    }
 
     internal static WireReason Write(ref JsonWriter writer, Figure value)
     {

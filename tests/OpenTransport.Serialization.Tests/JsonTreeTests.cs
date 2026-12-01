@@ -61,15 +61,11 @@ internal sealed class JsonTreeTests
             "1 is an integer"
         );
         Expect.That(Read("-0.5")!.Kind == JsonKind.Number, "-0.5 is a number");
-        Expect.That(Read("1e+21")!.Kind == JsonKind.Number, "1e+21 is a number");
-        Expect.That(Read("1e+21")!.AsNumber == 1e21, "the value of 1e+21");
-        // A reader still accepts a whole number of 2^63 or more that has an exponent (point P25: readers are unchanged);
-        // no writer produces it (OT-WIRE-542), so it is not in the write-back list above.
         Expect.That(
-            Read("-1e+25")!.AsNumber == -1e25
-                && Read("1.7976931348623157e+308")!.AsNumber == double.MaxValue,
-            "a large whole number is read as a number"
+            Read("1.5e-7")!.Kind == JsonKind.Number,
+            "a number that is not whole and has an exponent"
         );
+        Expect.That(Read("1.5e-7")!.AsNumber == 1.5e-7, "the value of 1.5e-7");
         Expect.That(Read("5e-324")!.AsNumber == double.Epsilon, "the smallest subnormal");
         Expect.That(
             Read("-9223372036854775808")!.AsInteger == long.MinValue,
@@ -102,6 +98,10 @@ internal sealed class JsonTreeTests
             ("9223372036854775808", WireReason.Range),
             ("-9223372036854775809", WireReason.Range),
             ("18446744073709551615", WireReason.Range),
+            // A whole number of 2^63 or more has no writer (OT-WIRE-542), so a text that holds one is not read back (OT-WIRE-001).
+            ("1e+21", WireReason.Range),
+            ("-1e+25", WireReason.Range),
+            ("1.7976931348623157e+308", WireReason.Range),
             ("1e+309", WireReason.Range),
             ("1e999", WireReason.NonCanonicalText),
             ("1.7976931348623159e+308", WireReason.Range),

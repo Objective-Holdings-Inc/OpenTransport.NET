@@ -12,8 +12,6 @@ internal sealed class KindCounts
 {
     internal int Passed { get; set; }
 
-    internal int JsonHalf { get; set; }
-
     internal int Pending { get; set; }
 
     internal int OutOfScope { get; set; }
@@ -21,7 +19,7 @@ internal sealed class KindCounts
     internal int Failed { get; set; }
 }
 
-/// <summary>What running one vector file did: every case is passed, pending-owner, out-of-scope or failed.</summary>
+/// <summary>What running one vector file did: every case is passed, pending-owner (marked in the file), out-of-scope or failed.</summary>
 internal sealed class FileReport(string name)
 {
     internal string Name { get; } = name;
@@ -32,14 +30,8 @@ internal sealed class FileReport(string name)
 
     internal HashSet<string> PassedIds { get; } = [];
 
-    /// <summary>Cases whose JSON side ran and held, whose MessagePack side needs a layout that is pending the owner (objects, unions, json trees) and was not run.</summary>
-    internal List<string> JsonHalfIds { get; } = [];
-
     /// <summary>Cases the file marks <c>pending-owner</c>: never run.</summary>
     internal List<string> PendingIds { get; } = [];
-
-    /// <summary>MessagePack refusals of objects, unions and json trees: the slice builds no MessagePack layout for them (owner decision), so they are pending-owner and never run.</summary>
-    internal List<string> MsgPackPendingIds { get; } = [];
 
     internal int OutOfScope { get; set; }
 
@@ -47,9 +39,7 @@ internal sealed class FileReport(string name)
 
     internal SortedDictionary<string, KindCounts> ByKind { get; } = [];
 
-    internal int JsonHalf => JsonHalfIds.Count;
-
-    internal int Pending => PendingIds.Count + MsgPackPendingIds.Count;
+    internal int Pending => PendingIds.Count;
 
     internal KindCounts Kind(string kind)
     {
@@ -66,20 +56,14 @@ internal sealed class FileReport(string name)
         var text = new StringBuilder();
         text.Append(
             CultureInfo.InvariantCulture,
-            $"{Name, -20} total {Total, 4}  passed {Passed, 4}  json-half {JsonHalf, 3}  pending-owner {Pending, 3}  out-of-scope {OutOfScope, 4}  failed {Failures.Count, 3}"
+            $"{Name, -20} total {Total, 4}  passed {Passed, 4}  pending-owner {Pending, 3}  out-of-scope {OutOfScope, 4}  failed {Failures.Count, 3}"
         );
         foreach (var (kind, counts) in ByKind)
         {
             text.Append(
                 CultureInfo.InvariantCulture,
-                $"\n    {kind, -12} passed {counts.Passed, 3}  json-half {counts.JsonHalf, 3}  pending-owner {counts.Pending, 3}  out-of-scope {counts.OutOfScope, 3}  failed {counts.Failed, 3}"
+                $"\n    {kind, -12} passed {counts.Passed, 3}  pending-owner {counts.Pending, 3}  out-of-scope {counts.OutOfScope, 3}  failed {counts.Failed, 3}"
             );
-        }
-
-        if (JsonHalfIds.Count > 0)
-        {
-            text.Append("\n    json-half ids (MessagePack side pending-owner, not run): ")
-                .Append(string.Join(", ", JsonHalfIds));
         }
 
         if (PendingIds.Count > 0)
@@ -88,21 +72,13 @@ internal sealed class FileReport(string name)
                 .Append(string.Join(", ", PendingIds));
         }
 
-        if (MsgPackPendingIds.Count > 0)
-        {
-            text.Append(
-                    "\n    pending-owner ids (MessagePack object, union or json tree, not built): "
-                )
-                .Append(string.Join(", ", MsgPackPendingIds));
-        }
-
         return text.ToString();
     }
 }
 
 /// <summary>
-/// Runs every case of the vector files against the codecs. Every case ends in exactly one outcome: passed,
-/// pending-owner (the owner has not answered; reported with its id, not failed, not run), out-of-scope (a kind
+/// Runs every case of the vector files against the codecs, on both wires. Every case ends in exactly one outcome: passed,
+/// pending-owner (the file marks it so; reported with its id, not failed, not run), out-of-scope (a kind
 /// these codecs do not implement yet) or failed, so a skipped case can never be mistaken for a passed one.
 /// </summary>
 internal static class VectorRunner
@@ -132,16 +108,8 @@ internal static class VectorRunner
                     report.PassedIds.Add(vector.Id);
                     counts.Passed++;
                     break;
-                case Outcome.JsonHalf:
-                    report.JsonHalfIds.Add(vector.Id);
-                    counts.JsonHalf++;
-                    break;
                 case Outcome.PendingMarked:
                     report.PendingIds.Add(vector.Id);
-                    counts.Pending++;
-                    break;
-                case Outcome.PendingMsgPack:
-                    report.MsgPackPendingIds.Add(vector.Id);
                     counts.Pending++;
                     break;
                 case Outcome.OutOfScope:
@@ -161,9 +129,7 @@ internal static class VectorRunner
     private enum Outcome
     {
         Passed,
-        JsonHalf,
         PendingMarked,
-        PendingMsgPack,
         OutOfScope,
         Failed,
     }
@@ -197,26 +163,17 @@ internal static class VectorRunner
             return (Outcome.OutOfScope, null);
         }
 
-        // A MessagePack refusal of an object, a union or a json tree has nothing to run against: the layout is pending the owner.
-        return !codec.MsgPackSupported && vector.Expect == "refuse" && vector.Wire == "msgpack"
-            ? (Outcome.PendingMsgPack, null)
-            : Executed(vector, codec);
+        return Executed(vector, codec);
     }
 
     private static (Outcome Outcome, string? Failure) Executed(VectorCase vector, KindCodec? codec)
     {
-        var jsonHalf = false;
         try
         {
             var failure = vector.Op is not null
                 ? ExecuteArithmetic(vector)
-                : ExecuteWire(vector, codec!, ref jsonHalf);
-            if (failure is not null)
-            {
-                return (Outcome.Failed, failure);
-            }
-
-            return (jsonHalf ? Outcome.JsonHalf : Outcome.Passed, null);
+                : ExecuteWire(vector, codec!);
+            return failure is null ? (Outcome.Passed, null) : (Outcome.Failed, failure);
         }
         catch (Exception ex)
             when (ex
@@ -231,30 +188,18 @@ internal static class VectorRunner
         }
     }
 
-    private static string? ExecuteWire(VectorCase vector, KindCodec codec, ref bool jsonHalf)
+    private static string? ExecuteWire(VectorCase vector, KindCodec codec)
     {
         switch (vector.Expect)
         {
             case "golden":
-                return Golden(
-                    vector,
-                    codec,
-                    vector.Value!.Value,
-                    vector.Value!.Value,
-                    ref jsonHalf
-                );
+                return Golden(vector, codec, vector.Value!.Value, vector.Value!.Value);
             case "write-fold":
-                return Golden(
-                    vector,
-                    codec,
-                    vector.Value!.Value,
-                    vector.FoldedValue!.Value,
-                    ref jsonHalf
-                );
+                return Golden(vector, codec, vector.Value!.Value, vector.FoldedValue!.Value);
             case "refuse":
                 return Refuse(vector, codec);
             case "write-refuse":
-                return WriteRefuse(vector, codec, ref jsonHalf);
+                return WriteRefuse(vector, codec);
             default:
                 return $"unknown expectation {vector.Expect}";
         }
@@ -265,17 +210,12 @@ internal static class VectorRunner
         VectorCase vector,
         KindCodec codec,
         JsonElement value,
-        JsonElement readBack,
-        ref bool jsonHalf
+        JsonElement readBack
     )
     {
         var written = codec.ParseValue(value);
         var expected = codec.ParseValue(readBack);
-        if (vector.MsgPack is not null && !codec.MsgPackSupported)
-        {
-            jsonHalf = true;
-        }
-        else if (vector.MsgPack is not null)
+        if (vector.MsgPack is not null)
         {
             var reason = codec.WriteMsgPack(written, out var bytes);
             if (reason != WireReason.None)
@@ -352,7 +292,7 @@ internal static class VectorRunner
         return value is null ? null : "the refused read still returned a value";
     }
 
-    private static string? WriteRefuse(VectorCase vector, KindCodec codec, ref bool jsonHalf)
+    private static string? WriteRefuse(VectorCase vector, KindCodec codec)
     {
         var value = vector.Value!.Value;
         if (value.TryGetProperty("nanoseconds", out var nanoseconds))
@@ -367,17 +307,10 @@ internal static class VectorRunner
         }
 
         var parsed = codec.ParseValue(value);
-        if (codec.MsgPackSupported)
+        var msgPack = codec.WriteMsgPack(parsed, out _);
+        if (msgPack.ToCode() != vector.Reason)
         {
-            var msgPack = codec.WriteMsgPack(parsed, out _);
-            if (msgPack.ToCode() != vector.Reason)
-            {
-                return $"msgpack write gave {msgPack.ToCode()}, expected {vector.Reason}";
-            }
-        }
-        else
-        {
-            jsonHalf = true;
+            return $"msgpack write gave {msgPack.ToCode()}, expected {vector.Reason}";
         }
 
         var json = codec.WriteJson(parsed, out _);

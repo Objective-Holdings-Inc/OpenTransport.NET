@@ -418,6 +418,84 @@ Check(
     );
 }
 
+// objects, unions and json trees on MessagePack: positional arrays, the tag is the rank of the case id (design lock D19).
+{
+    const string Flat5Bytes = "9507a178d5183c0005a167";
+    Check("msgpack object read", ObjectProbe.PackedFlat5(Flat5Bytes) == WireReason.None);
+    Check(
+        "msgpack object written back",
+        ObjectProbe.WritePackedFlat5(7, "x", 5, "g") == Flat5Bytes
+    );
+    Check("msgpack object as a map", ObjectProbe.PackedFlat5("81a16101") == WireReason.WrongType);
+    Check(
+        "msgpack object short by one",
+        ObjectProbe.PackedFlat5("9401c0d5183c00c0") == WireReason.MissingMember
+    );
+    Check(
+        "msgpack object long by one",
+        ObjectProbe.PackedFlat5("9601c0d5183c00c0a16700") == WireReason.UnknownMember
+    );
+    Check(
+        "msgpack object nil in a member that is not nullable",
+        ObjectProbe.PackedFlat5("95c0c0d5183c00c0a167") == WireReason.NullNotAllowed
+    );
+    Check("msgpack union circle", ObjectProbe.PackedFigure("9300a16305") == WireReason.None);
+    Check("msgpack union written", ObjectProbe.WritePackedSquare(3) == "920103");
+    Check("msgpack union empty array", ObjectProbe.PackedFigure("90") == WireReason.UnionTag);
+    Check(
+        "msgpack union string tag",
+        ObjectProbe.PackedFigure("92a6636972636c6501") == WireReason.UnionTag
+    );
+    Check(
+        "msgpack union undeclared tag",
+        ObjectProbe.PackedFigure("920201") == WireReason.UnionTag
+    );
+    Check(
+        "msgpack union case array short",
+        ObjectProbe.PackedFigure("9200c0") == WireReason.MissingMember
+    );
+    Check(
+        "msgpack union case array long",
+        ObjectProbe.PackedFigure("9401030101") == WireReason.UnknownMember
+    );
+    const string PackedTree = "83a14201a16181a178c0a2c3a903";
+    Check(
+        "msgpack json tree round trip",
+        ObjectProbe.PackedTreeRoundTrip(PackedTree) == PackedTree
+    );
+    Check(
+        "msgpack json tree unsorted keys",
+        ObjectProbe.PackedTreeReason("82a16201a16102") == WireReason.UnsortedKey
+    );
+    Check(
+        "msgpack json tree repeated key",
+        ObjectProbe.PackedTreeReason("82a16101a16102") == WireReason.DuplicateKey
+    );
+    Check(
+        "msgpack json tree integral double",
+        ObjectProbe.PackedTreeReason("cb3ff0000000000000") == WireReason.IntegralDouble
+    );
+    Check(
+        "msgpack json tree int64 overflow",
+        ObjectProbe.PackedTreeReason("cf8000000000000000") == WireReason.Range
+    );
+    Check("msgpack json tree bin", ObjectProbe.PackedTreeReason("c40100") == WireReason.WrongType);
+    Check(
+        "msgpack json tree depth 65",
+        ObjectProbe.PackedTreeReason(string.Concat(Enumerable.Repeat("91", 64)) + "90")
+            == WireReason.Depth
+    );
+    Check(
+        "msgpack json tree integral write",
+        ObjectProbe.WritePackedNumber(1.0) == WireReason.IntegralDouble
+    );
+    Check(
+        "msgpack json tree 2^63 write",
+        ObjectProbe.WritePackedNumber(9223372036854775808.0) == WireReason.Range
+    );
+    Check("msgpack json tree number write", ObjectProbe.WritePackedNumber(0.1) == WireReason.None);
+}
+
 // the reason codes are the vector codes.
 Check("reason code", WireReason.NonCanonicalText.ToCode() == "non-canonical-text");
 
@@ -632,6 +710,122 @@ internal static class ObjectProbe
         return reason == WireReason.None
             ? string.Join(",", node!.Members.ToArray().Select(m => m.Key))
             : "<refused>";
+    }
+
+    internal static WireReason PackedFlat5(string hex)
+    {
+        var reader = new MessagePackReader(Convert.FromHexString(hex));
+        var reason = reader.ReadObjectBegin(_flat5);
+        for (var i = 0; i < 5 && reason == WireReason.None; i++)
+        {
+            reason = i switch
+            {
+                0 => reader.ReadInt32(out _),
+                1 => PackedNullableString(ref reader),
+                2 => reader.ReadBinary16(out _),
+                3 => PackedNullableInt32(ref reader),
+                _ => reader.ReadString(out _),
+            };
+        }
+
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        reader.EndContainer();
+        return reader.Finish();
+    }
+
+    internal static string WritePackedFlat5(int alpha, string beta, int epsilon, string gamma)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        var writer = new MessagePackWriter(buffer);
+        _ = writer.WriteObjectBegin(_flat5);
+        writer.WriteInt32(alpha);
+        _ = writer.WriteString(beta);
+        _ = writer.WriteBinary16(Half.One);
+        writer.WriteInt32(epsilon);
+        _ = writer.WriteString(gamma);
+        writer.EndContainer();
+        return Convert.ToHexStringLower(buffer.WrittenSpan);
+    }
+
+    internal static WireReason PackedFigure(string hex)
+    {
+        var reader = new MessagePackReader(Convert.FromHexString(hex));
+        var reason = reader.ReadUnionBegin(_figure, [_circle, _square], out var index);
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        reason = index == 0 ? PackedNullableString(ref reader) : reader.ReadInt32(out _);
+        if (reason == WireReason.None && index == 0)
+        {
+            reason = reader.ReadInt32(out _);
+        }
+
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        reader.EndContainer();
+        return reader.Finish();
+    }
+
+    internal static string WritePackedSquare(int side)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        var writer = new MessagePackWriter(buffer);
+        _ = writer.WriteUnionBegin(_figure, 1, _square);
+        writer.WriteInt32(side);
+        writer.EndContainer();
+        return Convert.ToHexStringLower(buffer.WrittenSpan);
+    }
+
+    internal static WireReason PackedTreeReason(string hex)
+    {
+        var reader = new MessagePackReader(Convert.FromHexString(hex));
+        var reason = reader.ReadJsonValue(out _);
+        return reason == WireReason.None ? reader.Finish() : reason;
+    }
+
+    internal static string PackedTreeRoundTrip(string hex)
+    {
+        var reader = new MessagePackReader(Convert.FromHexString(hex));
+        if (
+            reader.ReadJsonValue(out var tree) != WireReason.None
+            || reader.Finish() != WireReason.None
+        )
+        {
+            return "<refused>";
+        }
+
+        var buffer = new ArrayBufferWriter<byte>();
+        var writer = new MessagePackWriter(buffer);
+        return writer.WriteJsonValue(tree!) == WireReason.None
+            ? Convert.ToHexStringLower(buffer.WrittenSpan)
+            : "<refused write>";
+    }
+
+    internal static WireReason WritePackedNumber(double value)
+    {
+        var writer = new MessagePackWriter(new ArrayBufferWriter<byte>());
+        return writer.WriteJsonValue(JsonNode.FromNumber(value));
+    }
+
+    private static WireReason PackedNullableString(ref MessagePackReader reader)
+    {
+        var reason = reader.ReadNullable(out var isNull);
+        return reason != WireReason.None || isNull ? reason : reader.ReadString(out _);
+    }
+
+    private static WireReason PackedNullableInt32(ref MessagePackReader reader)
+    {
+        var reason = reader.ReadNullable(out var isNull);
+        return reason != WireReason.None || isNull ? reason : reader.ReadInt32(out _);
     }
 
     private static WireReason Number(ref JsonReader reader, bool nullable)

@@ -212,6 +212,84 @@ internal sealed class AllocationTests
         }
     }
 
+    /// <summary>
+    /// The MessagePack side of the same paths: writing an object, a union or a <c>json</c> tree allocates nothing,
+    /// and reading into an existing instance or a union header allocates nothing either.
+    /// </summary>
+    [Test]
+    public void ObjectsAndUnionsAllocateNothingOnMessagePackToo()
+    {
+        var buffer = new ArrayBufferWriter<byte>(4096);
+        var wide = new Wide15();
+        for (var i = 0; i < 15; i++)
+        {
+            wide.Values[i] = (sbyte)((i * 7) - 50);
+        }
+
+        var into = new Wide15();
+        var flat = new Flat5(7, "x", Half.One, 5, "g");
+        var circle = new Circle("c", 5);
+        var square = new Square(3);
+        var tree = JsonNode.FromArray([
+            JsonNode.FromInteger(1),
+            JsonNode.FromNumber(0.5),
+            JsonNode.FromString("a"),
+            JsonNode.Null,
+        ]);
+        var wideBytes = MessagePackBytes(w => _ = Wide15Codec.Write(ref w, wide));
+        var squareBytes = Convert.FromHexString("920103");
+        var refusedBytes = Convert.FromHexString("9401030101");
+
+        for (var pass = 0; pass < 2; pass++)
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < ITERATIONS; i++)
+            {
+                buffer.ResetWrittenCount();
+                var writer = new MessagePackWriter(buffer);
+                _ = Wide15Codec.Write(ref writer, wide);
+                _ = Flat5Codec.Write(ref writer, flat);
+                _ = FigureCodec.Write(ref writer, circle);
+                _ = FigureCodec.Write(ref writer, square);
+                _ = writer.WriteJsonValue(tree);
+
+                var reader = new MessagePackReader(wideBytes);
+                if (Wide15Codec.Read(ref reader, into) != WireReason.None)
+                {
+                    throw new InvalidOperationException("the object is refused");
+                }
+
+                var union = new MessagePackReader(squareBytes);
+                if (
+                    union.ReadUnionBegin(FigureCodec.Cases, FigureCodec.CaseShapes, out _)
+                        != WireReason.None
+                    || union.ReadInt32(out _) != WireReason.None
+                )
+                {
+                    throw new InvalidOperationException("the union is refused");
+                }
+
+                var refused = new MessagePackReader(refusedBytes);
+                if (
+                    refused.ReadUnionBegin(FigureCodec.Cases, FigureCodec.CaseShapes, out _)
+                    != WireReason.UnknownMember
+                )
+                {
+                    throw new InvalidOperationException("the extra member is not refused");
+                }
+            }
+
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            if (pass == 1)
+            {
+                Expect.That(
+                    allocated == 0,
+                    $"{allocated} bytes allocated by {ITERATIONS} rounds of objects and unions"
+                );
+            }
+        }
+    }
+
     private static string WriteWide(Wide15 value)
     {
         var buffer = new ArrayBufferWriter<byte>();

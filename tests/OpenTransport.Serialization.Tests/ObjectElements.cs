@@ -24,9 +24,11 @@ internal sealed class UnionValue(int caseIndex, ObjectValue members)
 /// <summary>
 /// An object type of the fixture seen through the library: the members, in the position order the catalog derives
 /// by the rank rule, are written and read with <see cref="JsonWriter.WriteMemberName"/> and
-/// <see cref="JsonReader.ReadMemberName"/>, each with the element of its type. This is the interpreter of the
+/// <see cref="JsonReader.ReadMemberName"/> on JSON and as the items of an array on MessagePack, each with the
+/// element of its type. This is the interpreter of the
 /// test project, driven by the catalog; it stands in for the code the generator of a later slice writes, and it
-/// holds no member list of its own. It has no MessagePack form: that layout is pending the owner (point P15).
+/// holds no member list of its own. On MessagePack the shape opens an array of one item per member
+/// (<see cref="MessagePackReader.ReadObjectBegin"/>) and the members follow in position order.
 /// </summary>
 internal sealed class ObjectElement : ElementCodec
 {
@@ -41,8 +43,6 @@ internal sealed class ObjectElement : ElementCodec
     }
 
     internal ObjectShape Shape { get; }
-
-    internal override bool MsgPackSupported => false;
 
     internal override object ParseValue(JsonElement value) =>
         ParseEntries([.. value.GetProperty("members").EnumerateArray()]);
@@ -71,11 +71,39 @@ internal sealed class ObjectElement : ElementCodec
         ]);
     }
 
-    internal override WireReason Write(ref MessagePackWriter writer, object value) =>
-        throw new NotSupportedException(NOT_BUILT);
+    internal override WireReason Write(ref MessagePackWriter writer, object value)
+    {
+        var reason = writer.WriteObjectBegin(Shape);
+        if (reason == WireReason.None)
+        {
+            reason = WriteMembers(ref writer, (ObjectValue)value);
+        }
 
-    internal override WireReason Read(ref MessagePackReader reader, out object? value) =>
-        throw new NotSupportedException(NOT_BUILT);
+        if (reason == WireReason.None)
+        {
+            writer.EndContainer();
+        }
+
+        return reason;
+    }
+
+    internal override WireReason Read(ref MessagePackReader reader, out object? value)
+    {
+        value = null;
+        var reason = reader.ReadObjectBegin(Shape);
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        reason = ReadMembers(ref reader, out var read);
+        if (reason == WireReason.None)
+        {
+            value = read;
+        }
+
+        return reason;
+    }
 
     internal override WireReason Write(ref JsonWriter writer, object value)
     {
@@ -119,6 +147,48 @@ internal sealed class ObjectElement : ElementCodec
 
     internal override object RandomValue(Prng prng) =>
         new ObjectValue([.. _members.Select(m => m.RandomValue(prng))]);
+
+    /// <summary>The members of an object (or a union case) on MessagePack, in position order, after its array was opened; the caller closes the array.</summary>
+    internal WireReason WriteMembers(ref MessagePackWriter writer, ObjectValue value)
+    {
+        for (var i = 0; i < _members.Length; i++)
+        {
+            var member = value.Values[i];
+            if (member is NullValue && _members[i] is not NullableElement)
+            {
+                return WireReason.NullNotAllowed;
+            }
+
+            var reason = _members[i].Write(ref writer, member);
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+        }
+
+        return WireReason.None;
+    }
+
+    /// <summary>The members of an object (or a union case) on MessagePack, then the end of its array: what the generated code does after <see cref="MessagePackReader.ReadObjectBegin"/>.</summary>
+    internal WireReason ReadMembers(ref MessagePackReader reader, out ObjectValue? value)
+    {
+        value = null;
+        var values = new object[_members.Length];
+        for (var i = 0; i < _members.Length; i++)
+        {
+            var reason = _members[i].Read(ref reader, out var member);
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+
+            values[i] = member!;
+        }
+
+        reader.EndContainer();
+        value = new ObjectValue(values);
+        return WireReason.None;
+    }
 
     /// <summary>The members, then the closing brace: what the generated code of a type does after it opened the object (or the union).</summary>
     internal WireReason WriteMembers(ref JsonWriter writer, ObjectValue value)
@@ -169,26 +239,23 @@ internal sealed class ObjectElement : ElementCodec
 
         return end;
     }
-
-    private const string NOT_BUILT =
-        "the MessagePack layout of objects is pending the owner (point P15) and is not built";
 }
 
-/// <summary>A union type of the fixture seen through the library: <c>$type</c> first, then the members of the case.</summary>
+/// <summary>A union type of the fixture seen through the library: <c>$type</c> first, then the members of the case; on MessagePack the tag first, then the members.</summary>
 internal sealed class UnionElement : ElementCodec
 {
     private readonly string[] _ids;
     private readonly ObjectElement[] _cases;
     private readonly UnionShape _shape;
+    private readonly ObjectShape[] _caseShapes;
 
     internal UnionElement(string[] ids, ObjectElement[] cases)
     {
         _ids = ids;
         _cases = cases;
         _shape = new UnionShape(ids);
+        _caseShapes = [.. cases.Select(c => c.Shape)];
     }
-
-    internal override bool MsgPackSupported => false;
 
     internal override object ParseValue(JsonElement value)
     {
@@ -208,15 +275,40 @@ internal sealed class UnionElement : ElementCodec
         return new UnionValue(index, _cases[index].ParseEntries([.. entries.Skip(1)]));
     }
 
-    internal override WireReason Write(ref MessagePackWriter writer, object value) =>
-        throw new NotSupportedException(
-            "the MessagePack layout of unions is pending the owner (P15)"
-        );
+    internal override WireReason Write(ref MessagePackWriter writer, object value)
+    {
+        var union = (UnionValue)value;
+        var reason = writer.WriteUnionBegin(_shape, union.CaseIndex, _caseShapes[union.CaseIndex]);
+        if (reason == WireReason.None)
+        {
+            reason = _cases[union.CaseIndex].WriteMembers(ref writer, union.Members);
+        }
 
-    internal override WireReason Read(ref MessagePackReader reader, out object? value) =>
-        throw new NotSupportedException(
-            "the MessagePack layout of unions is pending the owner (P15)"
-        );
+        if (reason == WireReason.None)
+        {
+            writer.EndContainer();
+        }
+
+        return reason;
+    }
+
+    internal override WireReason Read(ref MessagePackReader reader, out object? value)
+    {
+        value = null;
+        var reason = reader.ReadUnionBegin(_shape, _caseShapes, out var index);
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        reason = _cases[index].ReadMembers(ref reader, out var members);
+        if (reason == WireReason.None)
+        {
+            value = new UnionValue(index, members!);
+        }
+
+        return reason;
+    }
 
     internal override WireReason Write(ref JsonWriter writer, object value)
     {
@@ -267,13 +359,10 @@ internal sealed class UnionElement : ElementCodec
 }
 
 /// <summary>
-/// The <c>json</c> kind on the JSON wire: the tree of the library. Its MessagePack form is not built (an owner
-/// decision of this slice), so a vector's MessagePack side is reported as pending, never run.
+/// The <c>json</c> kind on both wires: the tree of the library.
 /// </summary>
 internal sealed class JsonTreeElement : ElementCodec
 {
-    internal override bool MsgPackSupported => false;
-
     internal override object ParseValue(JsonElement value) =>
         value.TryGetProperty("nested", out _) ? ParseNested(Nesting.Read(value)) : Parse(value);
 
@@ -299,10 +388,14 @@ internal sealed class JsonTreeElement : ElementCodec
     }
 
     internal override WireReason Write(ref MessagePackWriter writer, object value) =>
-        throw new NotSupportedException(NOT_BUILT);
+        writer.WriteJsonValue((JsonNode)value);
 
-    internal override WireReason Read(ref MessagePackReader reader, out object? value) =>
-        throw new NotSupportedException(NOT_BUILT);
+    internal override WireReason Read(ref MessagePackReader reader, out object? value)
+    {
+        var reason = reader.ReadJsonValue(out var node);
+        value = node;
+        return reason;
+    }
 
     internal override WireReason Write(ref JsonWriter writer, object value) =>
         writer.WriteJsonValue((JsonNode)value);
@@ -505,7 +598,4 @@ internal sealed class JsonTreeElement : ElementCodec
                 $"the vector's json object was refused: {reason.ToCode()}"
             );
     }
-
-    private const string NOT_BUILT =
-        "the MessagePack form of the json kind is not built in this slice";
 }
