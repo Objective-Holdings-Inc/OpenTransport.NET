@@ -12,7 +12,7 @@ namespace OpenTransport.Serialization;
 /// the caller writes the values in order. A number is written from the canonical text that a
 /// <see cref="JsonNumbers"/> formatter made.
 /// </summary>
-public ref struct JsonWriter
+public ref partial struct JsonWriter
 {
     private const int STRING_CHUNK = 256;
     private const int BYTES_CHUNK = 3072;

@@ -245,3 +245,41 @@ static OpenTransport.Serialization.WireTimes.ParseDateTime(System.ReadOnlySpan<b
 static OpenTransport.Serialization.WireTimes.ParseTime(System.ReadOnlySpan<byte> text, out System.TimeOnly value) -> OpenTransport.Serialization.WireReason
 static OpenTransport.Serialization.WireUuid.Format(System.Guid value, System.Span<byte> destination) -> int
 static OpenTransport.Serialization.WireUuid.Parse(System.ReadOnlySpan<byte> text, out System.Guid value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonKind
+OpenTransport.Serialization.JsonKind.Array = 5 -> OpenTransport.Serialization.JsonKind
+OpenTransport.Serialization.JsonKind.Boolean = 1 -> OpenTransport.Serialization.JsonKind
+OpenTransport.Serialization.JsonKind.Null = 0 -> OpenTransport.Serialization.JsonKind
+OpenTransport.Serialization.JsonKind.Number = 3 -> OpenTransport.Serialization.JsonKind
+OpenTransport.Serialization.JsonKind.Record = 6 -> OpenTransport.Serialization.JsonKind
+OpenTransport.Serialization.JsonKind.Text = 4 -> OpenTransport.Serialization.JsonKind
+OpenTransport.Serialization.JsonKind.WholeNumber = 2 -> OpenTransport.Serialization.JsonKind
+OpenTransport.Serialization.JsonNode
+OpenTransport.Serialization.JsonNode.AsBoolean.get -> bool
+OpenTransport.Serialization.JsonNode.AsInteger.get -> long
+OpenTransport.Serialization.JsonNode.AsNumber.get -> double
+OpenTransport.Serialization.JsonNode.AsString.get -> string!
+OpenTransport.Serialization.JsonNode.Items.get -> System.ReadOnlySpan<OpenTransport.Serialization.JsonNode!>
+OpenTransport.Serialization.JsonNode.Kind.get -> OpenTransport.Serialization.JsonKind
+OpenTransport.Serialization.JsonNode.Members.get -> System.ReadOnlySpan<System.Collections.Generic.KeyValuePair<string!, OpenTransport.Serialization.JsonNode!>>
+OpenTransport.Serialization.JsonReader.ReadJsonValue(out OpenTransport.Serialization.JsonNode? value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonReader.ReadMemberName(OpenTransport.Serialization.ObjectShape! shape, int position) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonReader.ReadObjectBegin() -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonReader.ReadObjectEnd(OpenTransport.Serialization.ObjectShape! shape) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonReader.ReadUnionBegin(OpenTransport.Serialization.UnionShape! shape, out int caseIndex) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonWriter.WriteJsonValue(OpenTransport.Serialization.JsonNode! value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonWriter.WriteMemberName(OpenTransport.Serialization.ObjectShape! shape, int position) -> void
+OpenTransport.Serialization.JsonWriter.WriteUnionBegin(OpenTransport.Serialization.UnionShape! shape, int caseIndex) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.ObjectShape
+OpenTransport.Serialization.ObjectShape.Count.get -> int
+OpenTransport.Serialization.ObjectShape.ObjectShape(params System.ReadOnlySpan<string!> names) -> void
+OpenTransport.Serialization.UnionShape
+OpenTransport.Serialization.UnionShape.Count.get -> int
+OpenTransport.Serialization.UnionShape.UnionShape(params System.ReadOnlySpan<string!> caseIds) -> void
+static OpenTransport.Serialization.JsonNode.FromArray(System.ReadOnlySpan<OpenTransport.Serialization.JsonNode!> items) -> OpenTransport.Serialization.JsonNode!
+static OpenTransport.Serialization.JsonNode.FromBoolean(bool value) -> OpenTransport.Serialization.JsonNode!
+static OpenTransport.Serialization.JsonNode.FromInteger(long value) -> OpenTransport.Serialization.JsonNode!
+static OpenTransport.Serialization.JsonNode.FromNumber(double value) -> OpenTransport.Serialization.JsonNode!
+static OpenTransport.Serialization.JsonNode.FromString(string! value) -> OpenTransport.Serialization.JsonNode!
+static OpenTransport.Serialization.JsonNode.Null.get -> OpenTransport.Serialization.JsonNode!
+static OpenTransport.Serialization.JsonNode.TryFromObject(System.ReadOnlySpan<System.Collections.Generic.KeyValuePair<string!, OpenTransport.Serialization.JsonNode!>> members, out OpenTransport.Serialization.JsonNode? node) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.ObjectShape.IsWireName(System.ReadOnlySpan<char> name) -> bool
