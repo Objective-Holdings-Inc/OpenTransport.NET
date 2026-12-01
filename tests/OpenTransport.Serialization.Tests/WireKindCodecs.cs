@@ -68,6 +68,13 @@ internal delegate WireReason JsonWriteElement<T>(ref JsonWriter writer, T value)
 /// </summary>
 internal abstract class ElementCodec
 {
+    /// <summary>
+    /// Whether the slot has a MessagePack form in this codebase. The objects, unions and <c>json</c> trees of
+    /// this slice are JSON only (their MessagePack layout waits for the owner, point P15), so a vector's MessagePack
+    /// side is reported as pending and never run against a slot that says <see langword="false"/>.
+    /// </summary>
+    internal virtual bool MsgPackSupported => true;
+
     internal abstract object ParseValue(JsonElement value);
 
     internal abstract WireReason Write(ref MessagePackWriter writer, object value);
@@ -140,6 +147,8 @@ internal sealed class ScalarElement<T>(
 
 internal sealed class ListElement(ElementCodec inner) : ElementCodec
 {
+    internal override bool MsgPackSupported => inner.MsgPackSupported;
+
     internal override object ParseValue(JsonElement value) =>
         value.TryGetProperty("nested", out _)
             ? ParseNested(Nesting.Read(value))
@@ -265,6 +274,8 @@ internal sealed class ListElement(ElementCodec inner) : ElementCodec
 
 internal sealed class MapElement(ElementCodec inner) : ElementCodec
 {
+    internal override bool MsgPackSupported => inner.MsgPackSupported;
+
     internal override object ParseValue(JsonElement value) =>
         value.TryGetProperty("nested", out _)
             ? ParseNested(Nesting.Read(value))
@@ -443,6 +454,8 @@ internal sealed class MapElement(ElementCodec inner) : ElementCodec
 
 internal sealed class NullableElement(ElementCodec inner) : ElementCodec
 {
+    internal override bool MsgPackSupported => inner.MsgPackSupported;
+
     internal override object ParseValue(JsonElement value) =>
         value.TryGetProperty("null", out _) ? NullValue.Instance : inner.ParseValue(value);
 
@@ -658,6 +671,8 @@ internal sealed class JsonChainElement : ElementCodec
 /// <summary>A kind or slot seen through the vector format at the top of a body: the element, then the end of the body.</summary>
 internal sealed class WireKindCodec(ElementCodec element) : KindCodec
 {
+    internal override bool MsgPackSupported => element.MsgPackSupported;
+
     internal override object ParseValue(JsonElement value) => element.ParseValue(value);
 
     internal override WireReason WriteMsgPack(object value, out byte[] bytes)
@@ -754,35 +769,61 @@ internal static class WireKindCodecs
     ];
 
     internal static WireKindCodec? Scalar(string kind) =>
-        ScalarElement(kind) is { } e ? new WireKindCodec(e) : null;
+        kind == "json" ? new WireKindCodec(new JsonTreeElement())
+        : ScalarElement(kind) is { } e ? new WireKindCodec(e)
+        : null;
 
     /// <summary>The codec of a slot expression such as <c>list&lt;int32&gt;</c>, <c>nullable&lt;string&gt;</c> or a fixture enum; null when a part is not implemented.</summary>
     internal static WireKindCodec? Slot(string expression) =>
         Element(expression) is { } e ? new WireKindCodec(e) : null;
 
-    private static ElementCodec? Element(string expression)
+    private static ElementCodec? Element(string expression) => Element(TypeExpr.Parse(expression));
+
+    private static ElementCodec? Element(TypeExpr type)
     {
-        if (expression == "json")
+        if (type.Arguments.Count == 0 && type.Name == "json")
         {
+            // The depth vectors of wire.json nest chains of containers in list and map slots on both wires.
             return new JsonChainElement();
         }
 
-        foreach (
-            var (prefix, make) in new (string, Func<ElementCodec, ElementCodec>)[]
-            {
-                ("list<", inner => new ListElement(inner)),
-                ("map<", inner => new MapElement(inner)),
-                ("nullable<", inner => new NullableElement(inner)),
-            }
-        )
+        if (type.Arguments.Count == 1 && type.Name is "list" or "map" or "nullable")
         {
-            if (expression.StartsWith(prefix, StringComparison.Ordinal) && expression[^1] == '>')
-            {
-                return Element(expression[prefix.Length..^1]) is { } inner ? make(inner) : null;
-            }
+            return Element(type.Arguments[0]) is { } inner
+                ? type.Name switch
+                {
+                    "list" => new ListElement(inner),
+                    "map" => new MapElement(inner),
+                    _ => new NullableElement(inner),
+                }
+                : null;
         }
 
-        return ScalarElement(expression) ?? _enums.Value.GetValueOrDefault(expression);
+        if (FixtureCatalog.Fixture.Find(type.Name) is { Entry: "object" or "union" } named)
+        {
+            return named.Entry == "object" ? ObjectCodec(type) : UnionCodec(type);
+        }
+
+        return ScalarElement(type.Name) ?? _enums.Value.GetValueOrDefault(type.Name);
+    }
+
+    /// <summary>The interpreter of an object type of the catalog: one element per member of its layout, in position order.</summary>
+    private static ObjectElement? ObjectCodec(TypeExpr type)
+    {
+        var layout = FixtureCatalog.Fixture.Layout(type);
+        var members = layout.Select(m => Element(TypeExpr.Parse(m.Type))).ToArray();
+        return members.Any(m => m is null)
+            ? null
+            : new ObjectElement([.. layout.Select(m => m.Name)], members!);
+    }
+
+    private static UnionElement? UnionCodec(TypeExpr type)
+    {
+        var union = FixtureCatalog.Fixture.Find(type.Name)!;
+        var cases = union.Cases.Select(c => ObjectCodec(TypeExpr.Parse(c.Type))).ToArray();
+        return cases.Any(c => c is null)
+            ? null
+            : new UnionElement([.. union.Cases.Select(c => c.Id)], cases!);
     }
 
     private static ElementCodec? ScalarElement(string kind) =>
@@ -934,6 +975,66 @@ internal static class WireKindCodecs
                 (ref JsonReader r, out DateTimeOffset v) => r.ReadDateTime(out v),
                 (a, b) => a.EqualsExact(b),
                 RandomDateTime
+            ),
+            "binary16" => new ScalarElement<Half>(
+                v =>
+                    BitConverter.UInt16BitsToHalf(
+                        ushort.Parse(
+                            v.GetProperty("bits").GetString()!,
+                            NumberStyles.AllowHexSpecifier,
+                            CultureInfo.InvariantCulture
+                        )
+                    ),
+                (ref MessagePackWriter w, Half v) => w.WriteBinary16(v),
+                (ref MessagePackReader r, out Half v) => r.ReadBinary16(out v),
+                (ref JsonWriter w, Half v) =>
+                {
+                    Span<byte> text = stackalloc byte[JsonNumbers.MaxLength];
+                    var reason = JsonNumbers.FormatBinary16(v, text, out var written);
+                    return reason == WireReason.None ? w.WriteNumber(text[..written]) : reason;
+                },
+                (ref JsonReader r, out Half v) =>
+                {
+                    v = default;
+                    var reason = r.ReadNumber(out var token);
+                    return reason == WireReason.None
+                        ? JsonNumbers.ParseBinary16(token, out v)
+                        : reason;
+                },
+                (a, b) => BitConverter.HalfToUInt16Bits(a) == BitConverter.HalfToUInt16Bits(b),
+                p =>
+                {
+                    while (true)
+                    {
+                        var half = BitConverter.UInt16BitsToHalf((ushort)p.NextUInt64());
+                        if (Half.IsFinite(half))
+                        {
+                            return half;
+                        }
+                    }
+                }
+            ),
+            "int8" => new ScalarElement<sbyte>(
+                v => (sbyte)KindCodec.ParseInt(v),
+                (ref MessagePackWriter w, sbyte v) =>
+                {
+                    w.WriteInt8(v);
+                    return WireReason.None;
+                },
+                (ref MessagePackReader r, out sbyte v) => r.ReadInt8(out v),
+                (ref JsonWriter w, sbyte v) =>
+                {
+                    Span<byte> text = stackalloc byte[JsonNumbers.MaxLength];
+                    return w.WriteNumber(text[..JsonNumbers.FormatInt8(v, text)]);
+                },
+                (ref JsonReader r, out sbyte v) =>
+                {
+                    v = 0;
+                    var reason = r.ReadNumber(out var token);
+                    return reason == WireReason.None ? JsonNumbers.ParseInt8(token, out v) : reason;
+                },
+                (a, b) => a == b,
+                p => (sbyte)p.NextUInt64()
             ),
             "int32" => new ScalarElement<int>(
                 v => (int)KindCodec.ParseInt(v),

@@ -13,7 +13,7 @@ namespace OpenTransport.Serialization;
 /// never throws for malformed input. Numbers are read as the exact bytes of their token, which the
 /// <see cref="JsonNumbers"/> parsers judge.
 /// </summary>
-public ref struct JsonReader
+public ref partial struct JsonReader
 {
     private static readonly SearchValues<byte> _stringStops = SearchValues.Create(
         StringStopBytes()
@@ -22,6 +22,7 @@ public ref struct JsonReader
     private readonly ReadOnlySpan<byte> _input;
     private int _position;
     private int _depth;
+    private ulong _hasEntries;
 
     /// <summary>Starts reading at the first byte of <paramref name="input"/>.</summary>
     /// <param name="input">The JSON text of one body.</param>
@@ -30,6 +31,7 @@ public ref struct JsonReader
         _input = input;
         _position = 0;
         _depth = 0;
+        _hasEntries = 0;
     }
 
     /// <summary>The number of bytes consumed.</summary>
@@ -141,7 +143,7 @@ public ref struct JsonReader
     public WireReason ReadString(out WireString value)
     {
         value = default;
-        var reason = ReadStringToken(out var raw, out var escaped);
+        var reason = ReadStringToken(out var raw, out var escaped, isName: false);
         if (reason == WireReason.None)
         {
             value = new WireString(raw, escaped);
@@ -400,11 +402,13 @@ public ref struct JsonReader
     }
 
     /// <summary>
-    /// The refusal for a token that is not the slot's: nothing to read is <c>under-read</c>; a string, array,
-    /// object, number, <c>true</c> or <c>false</c> is another type; <c>null</c> is a null in a slot that is not
-    /// nullable; anything else is not JSON. The same order as <see cref="JsonNumbers"/>.
+    /// The refusal for a token that is not the slot's: nothing to read is <c>under-read</c>; a token that starts a
+    /// string, array, object, number, <c>true</c> or <c>false</c> is another type; one that starts <c>null</c> is a null
+    /// in a slot that is not nullable; anything else is not JSON. The first byte decides, whatever else is wrong
+    /// inside the token (OT-WIRE-007, point P24: <c>tru</c> in an <c>int32</c> slot is <c>wrong-type</c>, not
+    /// <c>under-read</c>), in the same order as <see cref="JsonNumbers"/>.
     /// </summary>
-    private readonly WireReason OtherToken(byte first)
+    private static WireReason OtherToken(byte first)
     {
         switch (first)
         {
@@ -413,22 +417,14 @@ public ref struct JsonReader
             case (byte)'{':
             case (byte)'-':
             case >= (byte)'0' and <= (byte)'9':
-                return WireReason.WrongType;
             case (byte)'t':
-                return LiteralOr("true"u8, WireReason.WrongType);
             case (byte)'f':
-                return LiteralOr("false"u8, WireReason.WrongType);
+                return WireReason.WrongType;
             case (byte)'n':
-                return LiteralOr("null"u8, WireReason.NullNotAllowed);
+                return WireReason.NullNotAllowed;
             default:
                 return WireReason.Syntax;
         }
-    }
-
-    private readonly WireReason LiteralOr(ReadOnlySpan<byte> literal, WireReason whenMatched)
-    {
-        var reason = MatchLiteral(literal);
-        return reason == WireReason.None ? whenMatched : reason;
     }
 
     /// <summary>Checks that the input holds <paramref name="literal"/> at the position: a prefix that the input ends in is <c>under-read</c>.</summary>
@@ -508,7 +504,7 @@ public ref struct JsonReader
     private WireReason ReadPlainText(out ReadOnlySpan<byte> text)
     {
         text = default;
-        var reason = ReadStringToken(out var raw, out var escaped);
+        var reason = ReadStringToken(out var raw, out var escaped, isName: false);
         if (reason != WireReason.None)
         {
             return reason;
@@ -527,8 +523,10 @@ public ref struct JsonReader
     /// Scans one string in order, so that the first fault decides: a raw control character is <c>syntax</c>, an
     /// escape the writer would not write is <c>non-canonical-text</c> (a <c>\x</c> that is no JSON escape is
     /// <c>syntax</c>), bytes that are not UTF-8 are <c>invalid-utf8</c>, and a text that ends first is <c>under-read</c>.
+    /// A member name (<paramref name="isName"/>) may hold no escape at all: the first well-formed escape of one is
+    /// <c>escaped-name</c> (OT-WIRE-023), whatever it decodes to and whatever follows it.
     /// </summary>
-    private WireReason ReadStringToken(out ReadOnlySpan<byte> raw, out bool escaped)
+    private WireReason ReadStringToken(out ReadOnlySpan<byte> raw, out bool escaped, bool isName)
     {
         raw = default;
         escaped = false;
@@ -567,6 +565,11 @@ public ref struct JsonReader
             if (current == (byte)'\\')
             {
                 var reason = CheckEscape(i, out var length);
+                if (isName && reason is WireReason.None or WireReason.NonCanonicalText)
+                {
+                    return WireReason.EscapedName;
+                }
+
                 if (reason != WireReason.None)
                 {
                     return reason;

@@ -19,6 +19,9 @@ internal delegate WireReason JsonRead<T>(ReadOnlySpan<byte> json, out T value);
 /// <summary>One numeric kind seen through the vector format: parse a vector value, write and read both wires, compare.</summary>
 internal abstract class KindCodec
 {
+    /// <summary>Whether the kind has a MessagePack form here; the slots of objects, unions and json trees do not (point P15).</summary>
+    internal virtual bool MsgPackSupported => true;
+
     internal abstract object ParseValue(JsonElement value);
 
     internal abstract WireReason WriteMsgPack(object value, out byte[] bytes);
