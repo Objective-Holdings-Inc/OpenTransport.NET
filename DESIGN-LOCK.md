@@ -1,5 +1,5 @@
 ---
-lockVersion: 1
+lockVersion: 2
 date: 2026-12-01
 owner: James Hancock
 built: false
@@ -52,6 +52,15 @@ guard exists yet.
 - Guard: `tests/OpenTransport.Serialization.Tests/VectorRunnerTests.cs::EveryDecimalVectorPasses`
 - Status: LOCKED
 
+### D5. A uuid is `System.Guid`, a map may have uuid keys
+
+- Decision: the .NET type of the `uuid` kind is `System.Guid`, converted with `bigEndian: true` in both directions; the strict readers accept the ext `0x11` and the canonical lowercase text only. A map has `string` or `uuid` keys (`OpenTransport` OT-WIRE-513): `ReadMapUuidKey` and `WriteMapUuidKey` on `MessagePackReader`, `MessagePackWriter`, `JsonReader` and `JsonWriter` judge the key as a uuid, then its order by the 16 bytes (`WireUuid.Compare`), as the generator output of the later slices holds `IReadOnlyDictionary<System.Guid, V>`.
+- Owner words: "It's non-optional. String over the wire but strong types in every client that can represent them." and "it also means that C# gets Guids, of course, not strings, on clients that are generated from the spec file." and "OpenTransport has both Dart and C# client implementations that read the spec JSON file and generate clients from it. Both use UuidValue and Guid respectively automatically as the deserialization types." and "The OpenTransport code should require strong types where the language supports it. Dart and C# do." (relayed by the Orchestrator, 2026-12-01; owner words as relayed; `OpenTransport` D20)
+- Date: 2026-12-01
+- Ports: `OpenTransport` DESIGN-LOCK D20, D21 (generated DTOs are immutable: the runtime's value types stay immutable, `Guid` and the wrappers, and nothing else changes here)
+- Guard: `tests/OpenTransport.Serialization.Tests/UuidKeyedMapTests.cs`; `tests/OpenTransport.Serialization.Tests/VectorRunnerTests.cs::WireJsonRunsEveryCase`
+- Status: LOCKED
+
 ## Change records
 
 ### C1. Initial lock
@@ -59,3 +68,10 @@ guard exists yet.
 - Date: 2026-12-01
 - Owner instruction: the quotations under D1 to D4.
 - Evidence: none (pre-build)
+
+### C2. `System.Guid` map keys
+
+- Date: 2026-12-01
+- Owner instruction: the four sentences quoted under D5 (`OpenTransport` lock 11, change record C11; relayed by the Orchestrator, 2026-12-01).
+- Change: adds D5. The runtime reads and writes maps with uuid keys; the test interpreter parses `map<uuid,V>`.
+- Evidence: `wire.json` 314 of 314, `objects.json` 192 of 192, the other files unchanged, 0 pending-owner, 0 failed; `generator-diagnostics.json` 30 of 30; `tests/AotSmoke` published with `PublishAot` and run.

@@ -149,6 +149,34 @@ public ref partial struct MessagePackWriter
         return WireReason.None;
     }
 
+    /// <summary>
+    /// Writes the key of an entry of a map whose keys are uuids (OT-WIRE-513) as a uuid is written, <c>fixext 16</c> with
+    /// code <c>0x11</c>; keys must be written in strictly ascending order of their 16 bytes, see <see cref="WireUuid.Compare"/>.
+    /// </summary>
+    /// <param name="index">The 0-based position of the entry in the map.</param>
+    /// <param name="previous">The key of entry <paramref name="index"/> - 1; ignored for the first entry.</param>
+    /// <param name="key">The key.</param>
+    /// <returns><see cref="WireReason.None"/>, or the refusal with nothing written: <see cref="WireReason.DuplicateKey"/> for a key equal to the previous one, <see cref="WireReason.UnsortedKey"/> for a lower one.</returns>
+    public readonly WireReason WriteMapUuidKey(int index, Guid previous, Guid key)
+    {
+        if (index > 0)
+        {
+            var order = WireUuid.Compare(previous, key);
+            if (order == 0)
+            {
+                return WireReason.DuplicateKey;
+            }
+
+            if (order > 0)
+            {
+                return WireReason.UnsortedKey;
+            }
+        }
+
+        WriteUuid(key);
+        return WireReason.None;
+    }
+
     /// <summary>Closes the list or map that the last unclosed <see cref="WriteArrayHeader"/> or <see cref="WriteMapHeader"/> opened.</summary>
     public void EndContainer()
     {

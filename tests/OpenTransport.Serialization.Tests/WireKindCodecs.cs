@@ -441,6 +441,159 @@ internal sealed class MapElement(ElementCodec inner) : ElementCodec
         MapKeyOrder.Compare(left, right);
 }
 
+/// <summary>A <c>map&lt;uuid,V&gt;</c> slot (OT-WIRE-513): the keys are <see cref="Guid"/> values, written as <c>fixext 16</c> and as canonical text, in ascending order of their 16 bytes.</summary>
+internal sealed class UuidMapElement(ElementCodec inner) : ElementCodec
+{
+    internal override object ParseValue(JsonElement value) =>
+        value
+            .GetProperty("members")
+            .EnumerateArray()
+            .Select(m => new KeyValuePair<Guid, object>(
+                Guid.ParseExact(m.GetProperty("name").GetString()!, "D"),
+                inner.ParseValue(m.GetProperty("value"))
+            ))
+            .ToArray();
+
+    internal override WireReason Write(ref MessagePackWriter writer, object value)
+    {
+        var entries = (KeyValuePair<Guid, object>[])value;
+        var reason = writer.WriteMapHeader(entries.Length);
+        var previous = Guid.Empty;
+        for (var i = 0; i < entries.Length && reason == WireReason.None; i++)
+        {
+            reason = writer.WriteMapUuidKey(i, previous, entries[i].Key);
+            if (reason == WireReason.None)
+            {
+                reason = inner.Write(ref writer, entries[i].Value);
+            }
+
+            previous = entries[i].Key;
+        }
+
+        if (reason == WireReason.None)
+        {
+            writer.EndContainer();
+        }
+
+        return reason;
+    }
+
+    internal override WireReason Write(ref JsonWriter writer, object value)
+    {
+        var entries = (KeyValuePair<Guid, object>[])value;
+        var reason = writer.WriteObjectStart();
+        var previous = Guid.Empty;
+        for (var i = 0; i < entries.Length && reason == WireReason.None; i++)
+        {
+            reason = writer.WriteMapUuidKey(i, previous, entries[i].Key);
+            if (reason == WireReason.None)
+            {
+                reason = inner.Write(ref writer, entries[i].Value);
+            }
+
+            previous = entries[i].Key;
+        }
+
+        if (reason == WireReason.None)
+        {
+            writer.WriteObjectEnd();
+        }
+
+        return reason;
+    }
+
+    internal override WireReason Read(ref MessagePackReader reader, out object? value)
+    {
+        value = null;
+        var reason = reader.ReadMapHeader(out var count);
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        var entries = new KeyValuePair<Guid, object>[count];
+        var previous = Guid.Empty;
+        for (var i = 0; i < count; i++)
+        {
+            reason = reader.ReadMapUuidKey(i, previous, out var key);
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+
+            previous = key;
+            reason = inner.Read(ref reader, out var item);
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+
+            entries[i] = new KeyValuePair<Guid, object>(key, item!);
+        }
+
+        reader.EndContainer();
+        value = entries;
+        return WireReason.None;
+    }
+
+    internal override WireReason Read(ref JsonReader reader, out object? value)
+    {
+        value = null;
+        var reason = reader.ReadObjectStart(out var hasEntries);
+        var entries = new List<KeyValuePair<Guid, object>>();
+        var previous = Guid.Empty;
+        for (var i = 0; reason == WireReason.None && hasEntries; i++)
+        {
+            reason = reader.ReadMapUuidKey(i, previous, out var key);
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+
+            previous = key;
+            reason = inner.Read(ref reader, out var item);
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+
+            entries.Add(new KeyValuePair<Guid, object>(key, item!));
+            reason = reader.ReadObjectNext(out hasEntries);
+        }
+
+        if (reason == WireReason.None)
+        {
+            value = entries.ToArray();
+        }
+
+        return reason;
+    }
+
+    internal override bool Same(object left, object right)
+    {
+        var a = (KeyValuePair<Guid, object>[])left;
+        var b = (KeyValuePair<Guid, object>[])right;
+        return a.Length == b.Length
+            && a.Zip(b)
+                .All(pair =>
+                    pair.First.Key == pair.Second.Key
+                    && inner.Same(pair.First.Value, pair.Second.Value)
+                );
+    }
+
+    internal override object RandomValue(Prng prng)
+    {
+        var keys = new SortedSet<Guid>(
+            Enumerable
+                .Range(0, prng.Next(6))
+                .Select(_ => (Guid)WireKindCodecs.Scalar("uuid")!.RandomValue(prng)),
+            Comparer<Guid>.Create(WireUuid.Compare)
+        );
+        return keys.Select(k => new KeyValuePair<Guid, object>(k, inner.RandomValue(prng)))
+            .ToArray();
+    }
+}
+
 internal sealed class NullableElement(ElementCodec inner) : ElementCodec
 {
     internal override object ParseValue(JsonElement value) =>
@@ -770,6 +923,11 @@ internal static class WireKindCodecs
         {
             // The depth vectors of wire.json nest chains of containers in list and map slots on both wires.
             return new JsonChainElement();
+        }
+
+        if (type is { Name: "map", Arguments: [{ Name: "uuid", Arguments.Count: 0 }, var value] })
+        {
+            return Element(value) is { } valueCodec ? new UuidMapElement(valueCodec) : null;
         }
 
         if (type.Arguments.Count == 1 && type.Name is "list" or "map" or "nullable")

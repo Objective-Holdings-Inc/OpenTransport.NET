@@ -7,8 +7,8 @@ using System.Text.Json;
 namespace OpenTransport.Serialization.Tests;
 
 /// <summary>
-/// Runs <c>vectors/generator-diagnostics.json</c>, the 21 cases of what a generator refuses when it builds a catalog
-/// (OT-WIRE-523, OT-WIRE-524, OT-WIRE-527, a union case id included), through <see cref="MemberOrder.Diagnose"/>. These are not wire refusals:
+/// Runs <c>vectors/generator-diagnostics.json</c>, the cases of what a generator refuses when it builds a catalog
+/// (OT-WIRE-523, OT-WIRE-524, OT-WIRE-527, OT-WIRE-514, a union case id included), through <see cref="MemberOrder.Diagnose"/>. These are not wire refusals:
 /// each case lists contract types and either the one diagnostic the generator gives or the positions it accepts.
 /// </summary>
 internal static class DiagnosticsRunner
@@ -88,7 +88,8 @@ internal static class DiagnosticsRunner
                     .Select(m => new DeclaredMember(
                         m.GetProperty("name").GetString()!,
                         m.TryGetProperty("order", out var order) ? order.GetInt32() : null,
-                        m.TryGetProperty("position", out var position) ? position.GetInt32() : null
+                        m.TryGetProperty("position", out var position) ? position.GetInt32() : null,
+                        m.GetProperty("type").GetString()
                     )),
             ]
         );

@@ -24,6 +24,8 @@ internal sealed class WireFuzzTests
         "list<string>",
         "map<int32>",
         "map<string>",
+        "map<uuid,int32>",
+        "map<uuid,string>",
         "nullable<string>",
         "nullable<datetime>",
         "list<nullable<uuid>>",

@@ -357,6 +357,64 @@ public ref partial struct JsonReader
         return WireReason.None;
     }
 
+    /// <summary>
+    /// Reads the key of an entry of a map whose keys are uuids and its <c>:</c> (OT-WIRE-513). The key is judged as a
+    /// uuid is (the canonical lowercase text, no escape), then in strictly ascending order of the 16 bytes
+    /// (<see cref="WireUuid.Compare"/>, the order of the texts); the order is judged before the colon.
+    /// </summary>
+    /// <param name="index">The 0-based position of the entry in the map.</param>
+    /// <param name="previous">The key of entry <paramref name="index"/> - 1; ignored for the first entry.</param>
+    /// <param name="key">The key when the read succeeds.</param>
+    /// <returns><see cref="WireReason.None"/>, <see cref="WireReason.DuplicateKey"/> for a key equal to the previous one, <see cref="WireReason.UnsortedKey"/> for a lower one, <see cref="WireReason.NonCanonicalText"/> for text that is no canonical uuid, or another reason for bad text.</returns>
+    public WireReason ReadMapUuidKey(int index, Guid previous, out Guid key)
+    {
+        key = default;
+        if (_position == _input.Length)
+        {
+            return WireReason.UnderRead;
+        }
+
+        if (_input[_position] != (byte)'"')
+        {
+            // A key that is not a string is not JSON at all.
+            return WireReason.Syntax;
+        }
+
+        var reason = ReadUuid(out var read);
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        if (index > 0)
+        {
+            var order = WireUuid.Compare(previous, read);
+            if (order == 0)
+            {
+                return WireReason.DuplicateKey;
+            }
+
+            if (order > 0)
+            {
+                return WireReason.UnsortedKey;
+            }
+        }
+
+        if (_position == _input.Length)
+        {
+            return WireReason.UnderRead;
+        }
+
+        if (_input[_position] != (byte)':')
+        {
+            return WireReason.Syntax;
+        }
+
+        _position++;
+        key = read;
+        return WireReason.None;
+    }
+
     /// <summary>The value of a hex digit of either case, or -1 for any other byte.</summary>
     internal static int HexValue(byte digit) =>
         digit switch

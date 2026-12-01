@@ -169,7 +169,7 @@ internal sealed class FixtureCatalog
         new(
             type.Name,
             type.Parent,
-            [.. type.Members.Select(m => new DeclaredMember(m.Name, m.Order, m.Position))]
+            [.. type.Members.Select(m => new DeclaredMember(m.Name, m.Order, m.Position, m.Type))]
         );
 
     internal static string Render(TypeExpr expression) =>

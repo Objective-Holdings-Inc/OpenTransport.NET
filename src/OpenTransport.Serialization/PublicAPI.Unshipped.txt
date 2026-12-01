@@ -172,6 +172,7 @@ OpenTransport.Serialization.JsonReader.ReadBytes(out byte[]? value) -> OpenTrans
 OpenTransport.Serialization.JsonReader.ReadDate(out System.DateOnly value) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.JsonReader.ReadDateTime(out System.DateTimeOffset value) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.JsonReader.ReadMapKey(int index, OpenTransport.Serialization.WireString previous, out OpenTransport.Serialization.WireString key) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonReader.ReadMapUuidKey(int index, System.Guid previous, out System.Guid key) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.JsonReader.ReadNullable(out bool isNull) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.JsonReader.ReadNumber(out System.ReadOnlySpan<byte> token) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.JsonReader.ReadObjectNext(out bool hasMore) -> OpenTransport.Serialization.WireReason
@@ -190,6 +191,7 @@ OpenTransport.Serialization.JsonWriter.WriteBytes(System.ReadOnlySpan<byte> valu
 OpenTransport.Serialization.JsonWriter.WriteDate(System.DateOnly value) -> void
 OpenTransport.Serialization.JsonWriter.WriteDateTime(System.DateTimeOffset value) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.JsonWriter.WriteMapKey(int index, System.ReadOnlySpan<char> previous, System.ReadOnlySpan<char> key) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonWriter.WriteMapUuidKey(int index, System.Guid previous, System.Guid key) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.JsonWriter.WriteNull() -> void
 OpenTransport.Serialization.JsonWriter.WriteNumber(scoped System.ReadOnlySpan<byte> text) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.JsonWriter.WriteObjectEnd() -> void
@@ -206,6 +208,7 @@ OpenTransport.Serialization.MessagePackReader.ReadDate(out System.DateOnly value
 OpenTransport.Serialization.MessagePackReader.ReadDateTime(out System.DateTimeOffset value) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.MessagePackReader.ReadMapHeader(out int count) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.MessagePackReader.ReadMapKey(int index, OpenTransport.Serialization.WireString previous, out OpenTransport.Serialization.WireString key) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackReader.ReadMapUuidKey(int index, System.Guid previous, out System.Guid key) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.MessagePackReader.ReadNullable(out bool isNull) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.MessagePackReader.ReadString(out OpenTransport.Serialization.WireString value) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.MessagePackReader.ReadTime(out System.TimeOnly value) -> OpenTransport.Serialization.WireReason
@@ -218,6 +221,7 @@ OpenTransport.Serialization.MessagePackWriter.WriteDate(System.DateOnly value) -
 OpenTransport.Serialization.MessagePackWriter.WriteDateTime(System.DateTimeOffset value) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.MessagePackWriter.WriteMapHeader(int count) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.MessagePackWriter.WriteMapKey(int index, System.ReadOnlySpan<char> previous, System.ReadOnlySpan<char> key) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackWriter.WriteMapUuidKey(int index, System.Guid previous, System.Guid key) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.MessagePackWriter.WriteNull() -> void
 OpenTransport.Serialization.MessagePackWriter.WriteString(System.ReadOnlySpan<char> value) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.MessagePackWriter.WriteTime(System.TimeOnly value) -> OpenTransport.Serialization.WireReason
@@ -243,6 +247,7 @@ static OpenTransport.Serialization.WireTimes.FormatTime(System.TimeOnly value, S
 static OpenTransport.Serialization.WireTimes.ParseDate(System.ReadOnlySpan<byte> text, out System.DateOnly value) -> OpenTransport.Serialization.WireReason
 static OpenTransport.Serialization.WireTimes.ParseDateTime(System.ReadOnlySpan<byte> text, out System.DateTimeOffset value) -> OpenTransport.Serialization.WireReason
 static OpenTransport.Serialization.WireTimes.ParseTime(System.ReadOnlySpan<byte> text, out System.TimeOnly value) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.WireUuid.Compare(System.Guid left, System.Guid right) -> int
 static OpenTransport.Serialization.WireUuid.Format(System.Guid value, System.Span<byte> destination) -> int
 static OpenTransport.Serialization.WireUuid.Parse(System.ReadOnlySpan<byte> text, out System.Guid value) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.JsonKind

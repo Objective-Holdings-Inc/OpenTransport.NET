@@ -6,7 +6,7 @@ using System.Text;
 namespace OpenTransport.Serialization.Tests;
 
 /// <summary>A member as a contract type declares it: the wire name and the optional explicit order (OT-WIRE-523).</summary>
-internal sealed record DeclaredMember(string Name, int? Order, int? Position);
+internal sealed record DeclaredMember(string Name, int? Order, int? Position, string? Type = null);
 
 /// <summary>One class of an inheritance chain and the members it declares.</summary>
 internal sealed record DeclaredLevel(
@@ -91,7 +91,8 @@ internal static class MemberOrder
     /// Every vector holds one fault; when a catalog has several, the first of these checks decides:
     /// <c>negative-order</c>, <c>duplicate-order</c> (one level), <c>duplicate-member-name</c> (the whole chain, names
     /// that differ only in the case of the first letter included), <c>invalid-member-name</c>, <c>invalid-case-id</c>
-    /// (a union case id that is no wire name, OT-WIRE-527), <c>invalid-position</c>.
+    /// (a union case id that is no wire name, OT-WIRE-527), <c>invalid-map-key</c> (a map key that is neither
+    /// <c>string</c> nor <c>uuid</c>, OT-WIRE-514), <c>invalid-position</c>.
     /// </summary>
     internal static string? Diagnose(
         IReadOnlyList<DeclaredLevel> types,
@@ -136,6 +137,17 @@ internal static class MemberOrder
             return "invalid-case-id";
         }
 
+        if (
+            all.Any(a =>
+                a.Type.Members.Any(m =>
+                    m.Type is { } type && HasInvalidMapKey(TypeExpr.Parse(type))
+                )
+            )
+        )
+        {
+            return "invalid-map-key";
+        }
+
         foreach (var (_, chain) in all)
         {
             if (PositionProblems(chain).Count > 0)
@@ -146,6 +158,16 @@ internal static class MemberOrder
 
         return null;
     }
+
+    /// <summary>
+    /// OT-WIRE-514: a map anywhere in a type expression whose key is not the kind <c>string</c> (the one-argument form
+    /// <c>map&lt;V&gt;</c>) or <c>uuid</c>. A key is a plain kind, never a type with arguments or a type parameter.
+    /// </summary>
+    internal static bool HasInvalidMapKey(TypeExpr type) =>
+        (
+            type is { Name: "map", Arguments.Count: 2 }
+            && type.Arguments[0] is not { Name: "string" or "uuid", Arguments.Count: 0 }
+        ) || type.Arguments.Any(HasInvalidMapKey);
 
     /// <summary>The chain of a type, root first.</summary>
     internal static List<DeclaredLevel> ChainOf(

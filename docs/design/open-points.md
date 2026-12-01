@@ -510,3 +510,23 @@ per root, the slot-kind tree it walked, so a second consumer (the OpenEndpoints 
 same walk instead of walking twice. Agreed in principle; decide the shape of the public model when S2 starts. REST
 DTOs need no catalog entry (JSON codec only); the read entry is `Read(ReadOnlySequence<byte>)` and the write entry
 takes an `IBufferWriter<byte>`. The consumer pins `OpenTransport` main at `85ec7c5` for `spec/slots.json`.
+
+## ST1: uuid map keys (spec `OpenTransport` lock 11, D20 and D21)
+
+Evidence at spec `wp/st1-strong-types`: `wire.json` 314 and `objects.json` 192 of their cases pass, `generator-diagnostics.json` 30 of
+30 are judged as the file says, `tests/AotSmoke` is published with `PublishAot` and prints "all checks passed" (native binary).
+
+- **ST1-1, the key API takes the previous key, as the string one does.** `ReadMapUuidKey(index, previous, out key)` and
+  `WriteMapUuidKey(index, previous, key)` on the readers and writers: the caller holds the previous `Guid`, nothing is kept
+  in the reader or writer, and nothing allocates. A key is judged as a uuid is (`ReadUuid`), then against the previous key:
+  equal is `duplicate-key`, lower is `unsorted-key`; a refused key writes nothing. JSON judges the order before the colon.
+- **ST1-2, `WireUuid.Compare`.** Compares by the 16 big-endian bytes, unsigned from the first, which is also the order of the
+  canonical texts (OT-WIRE-513). On .NET `Guid.CompareTo` gives the same order for a `Guid` built with `bigEndian: true`
+  (checked on 200,000 random pairs, none differ), but the rule is the bytes, so the library does not depend on how
+  `Guid` compares its fields. A byte above `0x7f` sorts after one below it (vectors on both wires).
+- **ST1-3, `Guid` is the one type.** The runtime already held `System.Guid` for the `uuid` kind; nothing about the single-value
+  API changes. Generated clients (slice S2) hold `IReadOnlyDictionary<Guid, V>`; this slice adds the codecs they call.
+- **ST1-4, the test interpreter.** `UuidMapElement` reads and writes `map<uuid,V>` slots (entries are `KeyValuePair<Guid, object>`),
+  the fuzz test of `WireFuzzTests` covers `map<uuid,int32>` and `map<uuid,string>` on both wires, and `MemberOrder.Diagnose` judges
+  `invalid-map-key`. The files of slice S2 were not touched; the shared test files this change edits (`WireKindCodecs.cs`,
+  `MemberOrder.cs`, `DiagnosticsRunner.cs`, `FixtureCatalog.cs`, `VectorRunnerTests.cs`, `WireFuzzTests.cs`) are small additions.

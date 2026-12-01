@@ -82,6 +82,23 @@ public static class WireUuid
         return WireReason.None;
     }
 
+    /// <summary>
+    /// Compares two uuids by their 16 bytes in RFC 9562 order, unsigned from the first byte: the order of the keys of a
+    /// map with uuid keys (OT-WIRE-513), which is also the order of their canonical texts. The rule is the bytes, so it
+    /// does not lean on how <see cref="Guid.CompareTo(Guid)"/> compares the fields of a <see cref="Guid"/>.
+    /// </summary>
+    /// <param name="left">The first uuid.</param>
+    /// <param name="right">The second uuid.</param>
+    /// <returns>Negative when <paramref name="left"/> sorts first, zero when they are equal, positive when <paramref name="right"/> sorts first.</returns>
+    public static int Compare(Guid left, Guid right)
+    {
+        Span<byte> first = stackalloc byte[16];
+        Span<byte> second = stackalloc byte[16];
+        _ = left.TryWriteBytes(first, bigEndian: true, out _);
+        _ = right.TryWriteBytes(second, bigEndian: true, out _);
+        return first.SequenceCompareTo(second);
+    }
+
     private static ReadOnlySpan<byte> LowercaseDigits => "0123456789abcdef"u8;
 
     /// <summary>The value of each byte as a lowercase hex digit; 255 for every byte that is not one (uppercase included).</summary>

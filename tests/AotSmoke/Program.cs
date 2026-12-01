@@ -302,6 +302,79 @@ Check(
     Check("json object with a list and a null", ok && reader.Finish() == WireReason.None);
 }
 
+// a map with uuid keys (OT-WIRE-513): fixext 16 keys and canonical text keys, ascending by the 16 bytes.
+{
+    const string Nil = "00000000000000000000000000000000";
+    const string V4 = "123e4567e89b42d3a456426614174000";
+    const string MaxSigned = "7fffffffffffffffffffffffffffffff";
+    const string MinNegative = "80000000000000000000000000000000";
+    Check(
+        "uuid keys in order",
+        UuidMapReason("83d811" + Nil + "01d811" + V4 + "02d811" + MinNegative + "03")
+            == WireReason.None
+    );
+    Check(
+        "uuid keys repeated",
+        UuidMapReason("82d811" + V4 + "01d811" + V4 + "02") == WireReason.DuplicateKey
+    );
+    Check(
+        "uuid keys out of order",
+        UuidMapReason("82d811" + V4 + "01d811" + Nil + "02") == WireReason.UnsortedKey
+    );
+    Check(
+        "uuid keys 0x80 after 0x7f",
+        UuidMapReason("82d811" + MinNegative + "01d811" + MaxSigned + "02")
+            == WireReason.UnsortedKey
+    );
+    Check(
+        "uuid key as text on MessagePack",
+        UuidMapReason(
+            "81d924313233653435"
+                + "36372d653839622d343264332d613435362d343236363134313734303030"
+                + "01"
+        ) == WireReason.WrongType
+    );
+    Check(
+        "uuid key with another ext code",
+        UuidMapReason("81d812" + Nil + "01") == WireReason.ExtMismatch
+    );
+    Check(
+        "uuid keys on JSON",
+        UuidJsonReason(
+            "{\"00000000-0000-0000-0000-000000000000\":1,\"123e4567-e89b-42d3-a456-426614174000\":2}"
+        ) == WireReason.None
+    );
+    Check(
+        "uuid key in upper case on JSON",
+        UuidJsonReason("{\"123E4567-E89B-42D3-A456-426614174000\":1}")
+            == WireReason.NonCanonicalText
+    );
+    Check(
+        "uuid keys out of order on JSON",
+        UuidJsonReason(
+            "{\"80000000-0000-0000-0000-000000000000\":1,\"7fffffff-ffff-ffff-ffff-ffffffffffff\":2}"
+        ) == WireReason.UnsortedKey
+    );
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        var writer = new MessagePackWriter(buffer);
+        var first = Guid.Parse("00000000-0000-0000-0000-000000000000");
+        var second = Guid.Parse("80000000-0000-0000-0000-000000000000");
+        var ok = writer.WriteMapHeader(2) == WireReason.None;
+        ok = ok && writer.WriteMapUuidKey(0, default, first) == WireReason.None;
+        writer.WriteInt32(1);
+        ok = ok && writer.WriteMapUuidKey(1, first, second) == WireReason.None;
+        writer.WriteInt32(2);
+        writer.EndContainer();
+        Check(
+            "uuid keys written",
+            ok
+                && Convert.ToHexStringLower(buffer.WrittenSpan)
+                    == "82d811" + Nil + "01d811" + MinNegative + "02"
+        );
+    }
+}
+
 Check("json whitespace refused", JsonReason("[ 1]", array: true) == WireReason.Syntax);
 
 // nullable, boolean, enums.
@@ -559,6 +632,47 @@ static WireReason MapReason(string hex)
         if (reason == WireReason.None)
         {
             reason = reader.ReadInt32(out _);
+        }
+    }
+
+    return reason;
+}
+
+static WireReason UuidMapReason(string hex)
+{
+    var reader = new MessagePackReader(Convert.FromHexString(hex));
+    var reason = reader.ReadMapHeader(out var count);
+    var previous = Guid.Empty;
+    for (var i = 0; i < count && reason == WireReason.None; i++)
+    {
+        reason = reader.ReadMapUuidKey(i, previous, out var key);
+        previous = key;
+        if (reason == WireReason.None)
+        {
+            reason = reader.ReadInt32(out _);
+        }
+    }
+
+    return reason;
+}
+
+static WireReason UuidJsonReason(string text)
+{
+    var reader = new JsonReader(Utf8(text));
+    var reason = reader.ReadObjectStart(out var more);
+    var previous = Guid.Empty;
+    for (var i = 0; reason == WireReason.None && more; i++)
+    {
+        reason = reader.ReadMapUuidKey(i, previous, out var key);
+        previous = key;
+        if (reason == WireReason.None)
+        {
+            reason = reader.ReadNumber(out _);
+        }
+
+        if (reason == WireReason.None)
+        {
+            reason = reader.ReadObjectNext(out more);
         }
     }
 

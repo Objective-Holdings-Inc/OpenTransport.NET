@@ -118,6 +118,8 @@ reader.EndContainer();                             // ReadArrayNext closes the l
 - **Map keys.** `ReadMapKey(index, previous, out key)` and `WriteMapKey(index, previous, key)` take the previous key
   (ignored for index 0) instead of keeping a set: a key equal to it is `duplicate-key`, a lower one `unsorted-key`.
   On JSON the key read also consumes the `:`. A writer that holds a `Dictionary` sorts with `MapKeyOrder.Compare`.
+  A map with uuid keys (OT-WIRE-513) uses `ReadMapUuidKey(index, previous, out key)` and `WriteMapUuidKey(index, previous, key)`
+  with `Guid` keys the same way; a writer that holds a `Dictionary<Guid, V>` sorts with `WireUuid.Compare`.
 - **Nullable.** `ReadNullable(out isNull)` consumes `nil` or `null` and leaves any other token to the inner kind's
   reader; `WriteNull()` writes it. Nullable does not nest, and nothing here can express a nullable of a nullable.
 - **JSON structure.** There is no whitespace in a text (design lock D16), so a space anywhere outside a string is

@@ -194,6 +194,40 @@ public ref partial struct MessagePackReader
         return reason;
     }
 
+    /// <summary>
+    /// Reads the key of an entry of a map whose keys are uuids (OT-WIRE-513): a <c>fixext 16</c> with code <c>0x11</c>,
+    /// judged as a uuid is, then in strictly ascending order of the 16 bytes (<see cref="WireUuid.Compare"/>).
+    /// </summary>
+    /// <param name="index">The 0-based position of the entry in the map.</param>
+    /// <param name="previous">The key of entry <paramref name="index"/> - 1; ignored for the first entry.</param>
+    /// <param name="key">The key when the read succeeds.</param>
+    /// <returns><see cref="WireReason.None"/>, <see cref="WireReason.DuplicateKey"/> for a key equal to the previous one, <see cref="WireReason.UnsortedKey"/> for a lower one, or the reason a uuid is refused (<see cref="WireReason.WrongType"/>, <see cref="WireReason.NullNotAllowed"/>, <see cref="WireReason.ExtMismatch"/>, <see cref="WireReason.Length"/>, <see cref="WireReason.UnderRead"/>).</returns>
+    public WireReason ReadMapUuidKey(int index, Guid previous, out Guid key)
+    {
+        var reason = ReadUuid(out key);
+        if (reason != WireReason.None || index == 0)
+        {
+            return reason;
+        }
+
+        var order = WireUuid.Compare(previous, key);
+        if (order == 0)
+        {
+            reason = WireReason.DuplicateKey;
+        }
+        else if (order > 0)
+        {
+            reason = WireReason.UnsortedKey;
+        }
+
+        if (reason != WireReason.None)
+        {
+            key = default;
+        }
+
+        return reason;
+    }
+
     /// <summary>Closes the list or map that the last unclosed <see cref="ReadArrayHeader"/> or <see cref="ReadMapHeader"/> opened.</summary>
     public void EndContainer()
     {

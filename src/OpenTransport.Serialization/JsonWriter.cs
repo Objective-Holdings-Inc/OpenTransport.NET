@@ -227,6 +227,42 @@ public ref partial struct JsonWriter
         return WireReason.None;
     }
 
+    /// <summary>
+    /// Writes the key of an entry of a map whose keys are uuids and its <c>:</c> (OT-WIRE-513) as the canonical lowercase
+    /// text of a uuid; the value follows. Keys must be written in strictly ascending order of their 16 bytes, see
+    /// <see cref="WireUuid.Compare"/>.
+    /// </summary>
+    /// <param name="index">The 0-based position of the entry in the map.</param>
+    /// <param name="previous">The key of entry <paramref name="index"/> - 1; ignored for the first entry.</param>
+    /// <param name="key">The key.</param>
+    /// <returns><see cref="WireReason.None"/>, or the refusal with nothing written: <see cref="WireReason.DuplicateKey"/> for a key equal to the previous one, <see cref="WireReason.UnsortedKey"/> for a lower one.</returns>
+    public WireReason WriteMapUuidKey(int index, Guid previous, Guid key)
+    {
+        if (index > 0)
+        {
+            var order = WireUuid.Compare(previous, key);
+            if (order == 0)
+            {
+                return WireReason.DuplicateKey;
+            }
+
+            if (order > 0)
+            {
+                return WireReason.UnsortedKey;
+            }
+        }
+
+        BeginValue();
+        var span = _output.GetSpan(WireUuid.TextLength + 3);
+        span[0] = (byte)'"';
+        _ = WireUuid.Format(key, span[1..]);
+        span[WireUuid.TextLength + 1] = (byte)'"';
+        span[WireUuid.TextLength + 2] = (byte)':';
+        _output.Advance(WireUuid.TextLength + 3);
+        _afterKey = true;
+        return WireReason.None;
+    }
+
     private static char[] PlainAsciiCharacters()
     {
         var plain = new char[0x80 - 0x20 - 2];
