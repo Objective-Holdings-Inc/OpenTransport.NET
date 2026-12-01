@@ -1001,7 +1001,18 @@ internal static class WireKindCodecs
                         ? JsonNumbers.ParseBinary16(token, out v)
                         : reason;
                 },
-                (a, b) => BitConverter.HalfToUInt16Bits(a) == BitConverter.HalfToUInt16Bits(b)
+                (a, b) => BitConverter.HalfToUInt16Bits(a) == BitConverter.HalfToUInt16Bits(b),
+                p =>
+                {
+                    while (true)
+                    {
+                        var half = BitConverter.UInt16BitsToHalf((ushort)p.NextUInt64());
+                        if (Half.IsFinite(half))
+                        {
+                            return half;
+                        }
+                    }
+                }
             ),
             "int8" => new ScalarElement<sbyte>(
                 v => (sbyte)KindCodec.ParseInt(v),

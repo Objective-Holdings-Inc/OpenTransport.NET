@@ -117,6 +117,9 @@ internal sealed class ObjectElement : ElementCodec
         && a.Values.Length == b.Values.Length
         && a.Values.Select((v, i) => _members[i].Same(v, b.Values[i])).All(same => same);
 
+    internal override object RandomValue(Prng prng) =>
+        new ObjectValue([.. _members.Select(m => m.RandomValue(prng))]);
+
     /// <summary>The members, then the closing brace: what the generated code of a type does after it opened the object (or the union).</summary>
     internal WireReason WriteMembers(ref JsonWriter writer, ObjectValue value)
     {
@@ -250,6 +253,12 @@ internal sealed class UnionElement : ElementCodec
         return reason;
     }
 
+    internal override object RandomValue(Prng prng)
+    {
+        var index = prng.Next(_cases.Length);
+        return new UnionValue(index, (ObjectValue)_cases[index].RandomValue(prng));
+    }
+
     internal override bool Same(object left, object right) =>
         left is UnionValue a
         && right is UnionValue b
@@ -307,6 +316,68 @@ internal sealed class JsonTreeElement : ElementCodec
 
     internal override bool Same(object left, object right) =>
         Equal((JsonNode)left, (JsonNode)right);
+
+    internal override object RandomValue(Prng prng) => RandomNode(prng, 0);
+
+    /// <summary>A tree of at most five levels: every kind of value, numbers of every size, strings that lean on the characters with a rule of their own.</summary>
+    private static JsonNode RandomNode(Prng prng, int depth)
+    {
+        switch (prng.Next(depth >= 4 ? 5 : 7))
+        {
+            case 0:
+                return JsonNode.Null;
+            case 1:
+                return JsonNode.FromBoolean(prng.Next(2) == 1);
+            case 2:
+                return JsonNode.FromInteger(
+                    prng.Next(8) == 0
+                        ? (prng.Next(2) == 0 ? long.MinValue : long.MaxValue)
+                        : (long)prng.NextUInt64() >> prng.Next(64)
+                );
+            case 3:
+                return JsonNode.FromNumber(RandomNumber(prng));
+            case 4:
+                return JsonNode.FromString(
+                    (string)WireKindCodecs.Scalar("string")!.RandomValue(prng)
+                );
+            case 5:
+                return JsonNode.FromArray([
+                    .. Enumerable.Range(0, prng.Next(5)).Select(_ => RandomNode(prng, depth + 1)),
+                ]);
+            default:
+                var keys = new HashSet<string>();
+                var members = new List<KeyValuePair<string, JsonNode>>();
+                for (var i = prng.Next(5); i > 0; i--)
+                {
+                    var key = (string)WireKindCodecs.Scalar("string")!.RandomValue(prng);
+                    if (keys.Add(key))
+                    {
+                        members.Add(new(key, RandomNode(prng, depth + 1)));
+                    }
+                }
+
+                _ = JsonNode.TryFromObject(members.ToArray(), out var node);
+                return node!;
+        }
+    }
+
+    /// <summary>A binary64 the writer accepts: finite, and either not an integer or too large for the text to read back as an integer.</summary>
+    private static double RandomNumber(Prng prng)
+    {
+        if (prng.Next(2) == 0)
+        {
+            return ((prng.Next(2_000_000) - 1_000_000) / 1024.0) + (1 / 2048.0);
+        }
+
+        while (true)
+        {
+            var value = BitConverter.UInt64BitsToDouble(prng.NextUInt64());
+            if (double.IsFinite(value) && (!double.IsInteger(value) || Math.Abs(value) >= 1e21))
+            {
+                return value;
+            }
+        }
+    }
 
     /// <summary>Structural equality of two trees; numbers are equal when their bits are.</summary>
     internal static bool Equal(JsonNode a, JsonNode b)

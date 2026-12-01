@@ -139,6 +139,88 @@ internal sealed class AllocationTests
     }
 
     /// <summary>
+    /// Objects and unions cost nothing to write, and nothing to read beyond the value they return: a fifteen-member
+    /// object of <c>int8</c> is read into an existing instance, a union case and a nullable member without a string,
+    /// and a list of such objects, with no allocation; writing a five-member object with strings and a union also
+    /// allocates nothing. The shapes are built once, as generated code builds them.
+    /// </summary>
+    [Test]
+    public void ObjectsAndUnionsAllocateNothingToWriteAndNothingToReadIntoAnInstance()
+    {
+        var buffer = new ArrayBufferWriter<byte>(4096);
+        var wide = new Wide15();
+        for (var i = 0; i < 15; i++)
+        {
+            wide.Values[i] = (sbyte)(i * 7 - 50);
+        }
+
+        var into = new Wide15();
+        var flat = new Flat5(7, "x", Half.One, 5, "g");
+        var circle = new Circle("c", 5);
+        var square = new Square(3);
+        var wideText = Encoding.UTF8.GetBytes(WriteWide(wide));
+        var squareText = "{\"$type\":\"square\",\"side\":3}"u8.ToArray();
+        var shape = new ObjectShape("side");
+
+        for (var pass = 0; pass < 2; pass++)
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < ITERATIONS; i++)
+            {
+                buffer.ResetWrittenCount();
+                var writer = new JsonWriter(buffer);
+                _ = Wide15Codec.Write(ref writer, wide);
+                _ = Flat5Codec.Write(ref writer, flat);
+                _ = FigureCodec.Write(ref writer, circle);
+                _ = FigureCodec.Write(ref writer, square);
+
+                var reader = new JsonReader(wideText);
+                if (Wide15Codec.Read(ref reader, into) != WireReason.None)
+                {
+                    throw new InvalidOperationException("the object is refused");
+                }
+
+                var union = new JsonReader(squareText);
+                if (
+                    union.ReadUnionBegin(FigureCodec.Cases, out _) != WireReason.None
+                    || union.ReadMemberName(shape, 0) != WireReason.None
+                    || union.ReadNumber(out _) != WireReason.None
+                    || union.ReadObjectEnd(shape) != WireReason.None
+                )
+                {
+                    throw new InvalidOperationException("the union is refused");
+                }
+
+                var refused = new JsonReader("{\"side\":3,\"zeta\":1}"u8);
+                _ = refused.ReadObjectBegin();
+                _ = refused.ReadMemberName(shape, 0);
+                _ = refused.ReadNumber(out _);
+                if (refused.ReadObjectEnd(shape) != WireReason.UnknownMember)
+                {
+                    throw new InvalidOperationException("the extra member is not refused");
+                }
+            }
+
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            if (pass == 1)
+            {
+                Expect.That(
+                    allocated == 0,
+                    $"{allocated} bytes allocated by {ITERATIONS} rounds of objects and unions"
+                );
+            }
+        }
+    }
+
+    private static string WriteWide(Wide15 value)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        var writer = new JsonWriter(buffer);
+        _ = Wide15Codec.Write(ref writer, value);
+        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
+
+    /// <summary>
     /// Strings, uuids, dates, times, lists and maps cost nothing to read or write on either wire. The one allocation
     /// of a string read is the <c>string</c> that <see cref="WireString.ToString"/> makes, and of a JSON bytes read
     /// the array it returns; neither is on this path.
