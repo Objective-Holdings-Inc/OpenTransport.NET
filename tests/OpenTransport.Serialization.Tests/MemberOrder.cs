@@ -15,6 +15,9 @@ internal sealed record DeclaredLevel(
     IReadOnlyList<DeclaredMember> Members
 );
 
+/// <summary>A union as a catalog declares it: the ids of its cases (OT-WIRE-527 makes each a wire name).</summary>
+internal sealed record DeclaredUnion(string Type, IReadOnlyList<string> CaseIds);
+
 /// <summary>
 /// A straightforward implementation of the member order and the diagnostics of <c>spec/protocol.md</c> OT-WIRE-523,
 /// OT-WIRE-524 and OT-WIRE-527, for the test project only: the vector runner computes the rank of every fixture
@@ -87,9 +90,13 @@ internal static class MemberOrder
     /// The diagnostic a generator gives for the types of a catalog, or <see langword="null"/> when it accepts them.
     /// Every vector holds one fault; when a catalog has several, the first of these checks decides:
     /// <c>negative-order</c>, <c>duplicate-order</c> (one level), <c>duplicate-member-name</c> (the whole chain, names
-    /// that differ only in the case of the first letter included), <c>invalid-member-name</c>, <c>invalid-position</c>.
+    /// that differ only in the case of the first letter included), <c>invalid-member-name</c>, <c>invalid-case-id</c>
+    /// (a union case id that is no wire name, OT-WIRE-527), <c>invalid-position</c>.
     /// </summary>
-    internal static string? Diagnose(IReadOnlyList<DeclaredLevel> types)
+    internal static string? Diagnose(
+        IReadOnlyList<DeclaredLevel> types,
+        IReadOnlyList<DeclaredUnion> unions
+    )
     {
         var all = types.Select(t => (Type: t, Chain: ChainOf(t, types))).ToList();
         foreach (var (type, _) in all)
@@ -122,6 +129,11 @@ internal static class MemberOrder
         if (all.Any(a => a.Type.Members.Any(m => !IsWireName(m.Name))))
         {
             return "invalid-member-name";
+        }
+
+        if (unions.Any(u => u.CaseIds.Any(id => !IsWireName(id))))
+        {
+            return "invalid-case-id";
         }
 
         foreach (var (_, chain) in all)
