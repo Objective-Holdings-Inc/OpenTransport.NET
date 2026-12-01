@@ -138,6 +138,221 @@ internal sealed class AllocationTests
         }
     }
 
+    /// <summary>
+    /// Strings, uuids, dates, times, lists and maps cost nothing to read or write on either wire. The one allocation
+    /// of a string read is the <c>string</c> that <see cref="WireString.ToString"/> makes, and of a JSON bytes read
+    /// the array it returns; neither is on this path.
+    /// </summary>
+    [Test]
+    public void NonNumericKindsAllocateNothing()
+    {
+        var packed = new ArrayBufferWriter<byte>(4096);
+        var json = new ArrayBufferWriter<byte>(4096);
+        var text =
+            "h"
+            + char.ConvertFromUtf32(0xe9)
+            + "llo \"w\\orld\"\n"
+            + char.ConvertFromUtf32(0x1f600);
+        var uuid = Guid.Parse("123e4567-e89b-42d3-a456-426614174000");
+        var date = new DateOnly(2026, 11, 15);
+        var time = new TimeOnly(12, 34, 56, 789);
+        var instant = new DateTimeOffset(2026, 11, 15, 9, 30, 0, TimeSpan.FromHours(-5));
+        var raw = new byte[200];
+        Span<byte> number = stackalloc byte[JsonNumbers.MaxLength];
+
+        // Inputs to read, made once.
+        var stringPacked = MessagePackBytes(w => w.WriteString(text));
+        var stringJson = JsonBytes(w => w.WriteString(text));
+        var listPacked = MessagePackBytes(w =>
+        {
+            _ = w.WriteArrayHeader(3);
+            w.WriteInt32(1);
+            w.WriteInt32(-70000);
+            w.WriteInt32(5);
+            w.EndContainer();
+        });
+        var listJson = "[1,-70000,5]"u8.ToArray();
+        var mapPacked = MessagePackBytes(w =>
+        {
+            _ = w.WriteMapHeader(2);
+            _ = w.WriteMapKey(0, "", "a");
+            w.WriteInt32(1);
+            _ = w.WriteMapKey(1, "a", "b");
+            w.WriteInt32(2);
+            w.EndContainer();
+        });
+        var mapJson = "{\"a\":1,\"b\":2}"u8.ToArray();
+        var uuidPacked = MessagePackBytes(w => w.WriteUuid(uuid));
+        var uuidJson = JsonBytes(w => w.WriteUuid(uuid));
+        var datePacked = MessagePackBytes(w => w.WriteDate(date));
+        var dateJson = JsonBytes(w => w.WriteDate(date));
+        var timePacked = MessagePackBytes(w => _ = w.WriteTime(time));
+        var timeJson = JsonBytes(w => _ = w.WriteTime(time));
+        var instantPacked = MessagePackBytes(w => _ = w.WriteDateTime(instant));
+        var instantJson = JsonBytes(w => _ = w.WriteDateTime(instant));
+        var bytesPacked = MessagePackBytes(w => w.WriteBytes(raw));
+        var nullPacked = new byte[] { 0xc0 };
+        var key = "\"k\""u8.ToArray();
+        Span<byte> destination = stackalloc byte[64];
+
+        for (var pass = 0; pass < 2; pass++)
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < ITERATIONS; i++)
+            {
+                // MessagePack writes.
+                packed.ResetWrittenCount();
+                var writer = new MessagePackWriter(packed);
+                _ = writer.WriteString(text);
+                writer.WriteBytes(raw);
+                writer.WriteBoolean(true);
+                writer.WriteNull();
+                writer.WriteUuid(uuid);
+                writer.WriteDate(date);
+                _ = writer.WriteTime(time);
+                _ = writer.WriteDateTime(instant);
+                _ = writer.WriteArrayHeader(3);
+                writer.WriteInt32(1);
+                writer.WriteInt32(-70000);
+                writer.WriteInt32(5);
+                writer.EndContainer();
+                _ = writer.WriteMapHeader(2);
+                _ = writer.WriteMapKey(0, "", "a");
+                writer.WriteInt32(1);
+                _ = writer.WriteMapKey(1, "a", "b");
+                writer.WriteInt32(2);
+                writer.EndContainer();
+
+                // JSON writes.
+                json.ResetWrittenCount();
+                var jsonWriter = new JsonWriter(json);
+                _ = jsonWriter.WriteString(text);
+                jsonWriter.WriteBytes(raw);
+                jsonWriter.WriteBoolean(true);
+                jsonWriter.WriteNull();
+                jsonWriter.WriteUuid(uuid);
+                jsonWriter.WriteDate(date);
+                _ = jsonWriter.WriteTime(time);
+                _ = jsonWriter.WriteDateTime(instant);
+                _ = jsonWriter.WriteArrayStart();
+                for (var n = 0; n < 3; n++)
+                {
+                    _ = jsonWriter.WriteNumber(
+                        number[..JsonNumbers.FormatInt32(n * 100_000 - 1, number)]
+                    );
+                }
+
+                jsonWriter.WriteArrayEnd();
+                _ = jsonWriter.WriteObjectStart();
+                _ = jsonWriter.WriteMapKey(0, "", "a");
+                _ = jsonWriter.WriteNumber(number[..JsonNumbers.FormatInt32(1, number)]);
+                _ = jsonWriter.WriteMapKey(1, "a", "b");
+                _ = jsonWriter.WriteNumber(number[..JsonNumbers.FormatInt32(2, number)]);
+                jsonWriter.WriteObjectEnd();
+
+                // MessagePack reads.
+                var reader = new MessagePackReader(stringPacked);
+                _ = reader.ReadString(out var read);
+                _ = read.Utf8Length;
+                reader = new MessagePackReader(bytesPacked);
+                _ = reader.ReadBytes(out _);
+                reader = new MessagePackReader(uuidPacked);
+                _ = reader.ReadUuid(out _);
+                reader = new MessagePackReader(datePacked);
+                _ = reader.ReadDate(out _);
+                reader = new MessagePackReader(timePacked);
+                _ = reader.ReadTime(out _);
+                reader = new MessagePackReader(instantPacked);
+                _ = reader.ReadDateTime(out _);
+                reader = new MessagePackReader(nullPacked);
+                _ = reader.ReadNullable(out _);
+                reader = new MessagePackReader(listPacked);
+                _ = reader.ReadArrayHeader(out var count);
+                for (var n = 0; n < count; n++)
+                {
+                    _ = reader.ReadInt32(out _);
+                }
+
+                reader.EndContainer();
+                reader = new MessagePackReader(mapPacked);
+                _ = reader.ReadMapHeader(out count);
+                WireString previous = default;
+                WireString mapKey = default;
+                for (var n = 0; n < count; n++)
+                {
+                    _ = reader.ReadMapKey(n, previous, out mapKey);
+                    previous = mapKey;
+                    _ = reader.ReadInt32(out _);
+                }
+
+                reader.EndContainer();
+
+                // JSON reads.
+                var jsonReader = new JsonReader(stringJson);
+                _ = jsonReader.ReadString(out var jsonRead);
+                _ = jsonRead.Utf8Length;
+                _ = jsonRead.TryCopyTo(destination, out _);
+                _ = jsonRead.Equals(raw);
+                jsonReader = new JsonReader(uuidJson);
+                _ = jsonReader.ReadUuid(out _);
+                jsonReader = new JsonReader(dateJson);
+                _ = jsonReader.ReadDate(out _);
+                jsonReader = new JsonReader(timeJson);
+                _ = jsonReader.ReadTime(out _);
+                jsonReader = new JsonReader(instantJson);
+                _ = jsonReader.ReadDateTime(out _);
+                jsonReader = new JsonReader(listJson);
+                _ = jsonReader.ReadArrayStart(out var hasItems);
+                while (hasItems)
+                {
+                    _ = jsonReader.ReadNumber(out var token);
+                    _ = JsonNumbers.ParseInt32(token, out _);
+                    _ = jsonReader.ReadArrayNext(out hasItems);
+                }
+
+                jsonReader = new JsonReader(mapJson);
+                _ = jsonReader.ReadObjectStart(out hasItems);
+                previous = default;
+                for (var n = 0; hasItems; n++)
+                {
+                    _ = jsonReader.ReadMapKey(n, previous, out mapKey);
+                    previous = mapKey;
+                    _ = jsonReader.ReadNumber(out var token);
+                    _ = JsonNumbers.ParseInt32(token, out _);
+                    _ = jsonReader.ReadObjectNext(out hasItems);
+                }
+
+                jsonReader = new JsonReader(key);
+                _ = jsonReader.ReadString(out _);
+                _ = jsonReader.Finish();
+                _ = MapKeyOrder.Compare(text, "h");
+            }
+
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            if (pass == 1)
+            {
+                Expect.That(
+                    allocated == 0,
+                    $"{allocated} bytes allocated by {ITERATIONS} rounds of strings, uuids, dates, lists and maps"
+                );
+            }
+        }
+    }
+
+    private static byte[] MessagePackBytes(WriteAction write)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        write(new MessagePackWriter(buffer));
+        return buffer.WrittenSpan.ToArray();
+    }
+
+    private static byte[] JsonBytes(JsonWriteAction write)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        write(new JsonWriter(buffer));
+        return buffer.WrittenSpan.ToArray();
+    }
+
     private static byte[] Bytes(ArrayBufferWriter<byte> buffer, WriteAction write)
     {
         buffer.ResetWrittenCount();
@@ -146,4 +361,6 @@ internal sealed class AllocationTests
     }
 
     private delegate void WriteAction(MessagePackWriter writer);
+
+    private delegate void JsonWriteAction(JsonWriter writer);
 }
