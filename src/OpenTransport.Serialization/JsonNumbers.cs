@@ -70,6 +70,9 @@ public static class JsonNumbers
 
     private static readonly UInt128 _maxDividedByTen = UInt128.MaxValue / 10;
 
+    private static ReadOnlySpan<byte> DigitPairs =>
+        "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899"u8;
+
     // ----- integers: format -----
 
     /// <summary>Writes the canonical text of an int8.</summary>
@@ -502,9 +505,10 @@ public static class JsonNumbers
         Span<byte> destination
     )
     {
-        Span<byte> digits = stackalloc byte[40];
-        var length = WriteDigits(coefficient, digits);
-        digits = digits[..length];
+        Span<byte> buffer = stackalloc byte[40];
+        var start = WriteDigits(coefficient, buffer);
+        var digits = buffer[start..];
+        var length = digits.Length;
         var adjusted = exponent + (length - 1);
         var written = 0;
         if (negative)
@@ -621,19 +625,9 @@ public static class JsonNumbers
             return WireReason.NonCanonicalText;
         }
 
-        var significant = 0;
-        UInt128 accumulated = 0;
-        var overflow = false;
-        AddDigits(token.IntegerDigits, ref significant, ref accumulated, ref overflow, kind.Digits);
-        AddDigits(
-            token.FractionDigits,
-            ref significant,
-            ref accumulated,
-            ref overflow,
-            kind.Digits
-        );
+        var fits = TryReadCoefficient(token, kind.Digits, out var accumulated);
         var q = (token.HasExponent ? token.ExponentValue() : 0) - token.FractionDigits.Length;
-        if (overflow || q < kind.MinExponent || q > kind.MaxExponent)
+        if (!fits || q < kind.MinExponent || q > kind.MaxExponent)
         {
             return WireReason.Range;
         }
@@ -656,37 +650,64 @@ public static class JsonNumbers
         return WireReason.None;
     }
 
-    private static void AddDigits(
-        ReadOnlySpan<byte> digits,
-        ref int significant,
-        ref UInt128 accumulated,
-        ref bool overflow,
-        int maxDigits
+    /// <summary>
+    /// The coefficient of a decimal token: the integer and fraction digits joined, without leading zeros. False when
+    /// that has more than <paramref name="maxDigits"/> digits; trailing zeros count, as the datum keeps them.
+    /// </summary>
+    private static bool TryReadCoefficient(
+        JsonNumberToken token,
+        int maxDigits,
+        out UInt128 coefficient
     )
     {
-        foreach (var digit in digits)
+        const ulong TEN_TO_19 = 10_000_000_000_000_000_000UL;
+        coefficient = 0;
+        Span<byte> digits = stackalloc byte[SCRATCH_LENGTH];
+        var count = 0;
+        foreach (var digit in token.IntegerDigits)
         {
-            if (significant == 0 && digit == (byte)'0')
+            if (count != 0 || digit != (byte)'0')
             {
-                continue;
+                digits[count++] = digit;
             }
-
-            if (significant == maxDigits)
-            {
-                overflow = true;
-                return;
-            }
-
-            significant++;
-            accumulated = (accumulated * 10) + (uint)(digit - '0');
         }
+
+        foreach (var digit in token.FractionDigits)
+        {
+            if (count != 0 || digit != (byte)'0')
+            {
+                digits[count++] = digit;
+            }
+        }
+
+        if (count > maxDigits)
+        {
+            return false;
+        }
+
+        // The last 19 digits fit a ulong and the rest, at most 15 more, fit another.
+        var split = Math.Max(0, count - 19);
+        ulong high = 0;
+        for (var i = 0; i < split; i++)
+        {
+            high = (high * 10) + (ulong)(digits[i] - '0');
+        }
+
+        ulong low = 0;
+        for (var i = split; i < count; i++)
+        {
+            low = (low * 10) + (ulong)(digits[i] - '0');
+        }
+
+        coefficient = ((UInt128)high * TEN_TO_19) + low;
+        return true;
     }
 
     /// <summary>
     /// <c>dec-text</c> of <c>number-text.md</c> section 4.2: plain, or one digit, an optional fraction, an
     /// upper-case <c>E</c>, a sign and exponent digits without a leading zero.
     /// </summary>
-    private static bool IsDecimalText(JsonNumberToken token) =>
+    private static bool IsDecimalText(in JsonNumberToken token) =>
         !token.HasExponent
         || (
             token.IntegerDigits.Length == 1
@@ -696,7 +717,7 @@ public static class JsonNumbers
         );
 
     /// <summary><c>float-text</c> of <c>number-text.md</c> section 3.3.</summary>
-    private static bool IsFloatText(JsonNumberToken token)
+    private static bool IsFloatText(in JsonNumberToken token)
     {
         if (token.HasExponent)
         {
@@ -827,51 +848,51 @@ public static class JsonNumbers
         return WireReason.None;
     }
 
-    /// <summary>Writes the decimal digits of the value at the start of the buffer; returns the count.</summary>
+    /// <summary>Writes the decimal digits of the value right-aligned in the buffer; returns the index of the first digit.</summary>
     private static int WriteDigits(UInt128 value, Span<byte> buffer)
     {
         const ulong TEN_TO_19 = 10_000_000_000_000_000_000UL;
-        Span<byte> reversed = stackalloc byte[40];
-        var count = 0;
-        ulong low;
-        ulong high = 0;
+        var position = buffer.Length;
         if (value > ulong.MaxValue)
         {
             (var quotient, var remainder) = UInt128.DivRem(value, TEN_TO_19);
-            high = (ulong)quotient;
-            low = (ulong)remainder;
-        }
-        else
-        {
-            low = (ulong)value;
-        }
-
-        do
-        {
-            reversed[count++] = (byte)('0' + (low % 10));
-            low /= 10;
-        } while (low != 0);
-
-        if (high != 0)
-        {
-            while (count < 19)
+            var low = (ulong)remainder;
+            for (var i = 0; i < 9; i++)
             {
-                reversed[count++] = (byte)'0';
+                position = WritePair(buffer, position, (int)(low % 100));
+                low /= 100;
             }
 
-            do
-            {
-                reversed[count++] = (byte)('0' + (high % 10));
-                high /= 10;
-            } while (high != 0);
+            buffer[--position] = (byte)('0' + (int)low);
+            return WriteTrimmed(buffer, position, (ulong)quotient);
         }
 
-        for (var i = 0; i < count; i++)
+        return WriteTrimmed(buffer, position, (ulong)value);
+    }
+
+    /// <summary>Writes the digits of the value without leading zeros, ending at the position.</summary>
+    private static int WriteTrimmed(Span<byte> buffer, int position, ulong value)
+    {
+        while (value >= 100)
         {
-            buffer[i] = reversed[count - 1 - i];
+            position = WritePair(buffer, position, (int)(value % 100));
+            value /= 100;
         }
 
-        return count;
+        if (value >= 10)
+        {
+            return WritePair(buffer, position, (int)value);
+        }
+
+        buffer[--position] = (byte)('0' + (int)value);
+        return position;
+    }
+
+    private static int WritePair(Span<byte> buffer, int position, int pair)
+    {
+        buffer[--position] = DigitPairs[(pair * 2) + 1];
+        buffer[--position] = DigitPairs[pair * 2];
+        return position;
     }
 
     private static void RequireLength(Span<byte> destination, int length)
