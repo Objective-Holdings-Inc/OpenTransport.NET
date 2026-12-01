@@ -39,7 +39,8 @@ jobs:
         run: dotnet nuget push "artifacts/*.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
       - name: Publish skipped
         if: ${{ steps.gate.outputs.nuget != 'true' }}
-        run: echo "publish skipped: NUGET_API_KEY is not set"
+        run: |
+          echo "publish skipped: NUGET_API_KEY is not set"
       - name: Tag and release
         env:
           GH_TOKEN: ${{ github.token }}
