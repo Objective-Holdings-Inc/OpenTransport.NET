@@ -225,6 +225,40 @@ internal sealed class ContainerTests
         }
     }
 
+    /// <summary>OT-WIRE-604: a container that would be the 65th level, empty or not, is refused where it opens, before a byte of it (a comma or a key included) is written.</summary>
+    [Test]
+    public void TheWriterRefusesThe65thLevelBeforeWritingAnythingOfIt()
+    {
+        foreach (var map in new[] { false, true })
+        {
+            var buffer = new ArrayBufferWriter<byte>();
+            var writer = new MessagePackWriter(buffer);
+            for (var i = 0; i < 64; i++)
+            {
+                Expect.That(writer.WriteArrayHeader(2) == WireReason.None, "open");
+            }
+
+            writer.WriteBoolean(true);
+            var before = buffer.WrittenCount;
+            var reason = map ? writer.WriteMapHeader(0) : writer.WriteArrayHeader(0);
+            Expect.That(reason == WireReason.Depth, $"msgpack 65th, map {map}: {reason}");
+            Expect.That(buffer.WrittenCount == before, $"msgpack 65th, map {map}: wrote bytes");
+
+            var text = new ArrayBufferWriter<byte>();
+            var json = new JsonWriter(text);
+            for (var i = 0; i < 64; i++)
+            {
+                Expect.That(json.WriteArrayStart() == WireReason.None, "open");
+            }
+
+            json.WriteBoolean(true);
+            before = text.WrittenCount;
+            reason = map ? json.WriteObjectStart() : json.WriteArrayStart();
+            Expect.That(reason == WireReason.Depth, $"json 65th, map {map}: {reason}");
+            Expect.That(text.WrittenCount == before, $"json 65th, map {map}: wrote bytes");
+        }
+    }
+
     [Test]
     public void ACountThatNeedsMoreBytesThanRemainRefusesBeforeAllocating()
     {

@@ -17,8 +17,41 @@ internal sealed class NullValue
     private NullValue() { }
 }
 
-/// <summary>The value <c>{"nested": n}</c> of a <c>list&lt;json&gt;</c> slot: n arrays, each holding the next, the innermost empty.</summary>
-internal sealed record NestedLists(int Levels);
+/// <summary>
+/// The value <c>{"nested": n, "shape": …, "leaf": …}</c> of the depth vectors (<c>vectors/README.md</c>, value
+/// encodings): n containers, one item per level, the innermost holding the leaf when there is one and nothing
+/// otherwise. The shape names the container of each level, outermost first, and repeats: <c>list</c>, <c>map</c>
+/// (one member named <c>a</c> per level), <c>list-map</c> or <c>map-list</c>.
+/// </summary>
+internal sealed record Nesting(int Levels, string[] Shape, JsonElement? Leaf)
+{
+    internal static Nesting Read(JsonElement value)
+    {
+        var shape = value.TryGetProperty("shape", out var s) ? s.GetString()! : "list";
+        return new Nesting(
+            value.GetProperty("nested").GetInt32(),
+            shape.Split('-'),
+            value.TryGetProperty("leaf", out var leaf) ? leaf : null
+        );
+    }
+
+    /// <summary>The container of a level, 0 for the outermost.</summary>
+    internal string Container(int level) => Shape[level % Shape.Length];
+
+    /// <summary>The same nesting seen from the level below: one level less, the shape rotated by one.</summary>
+    internal Nesting Inner() =>
+        this with
+        {
+            Levels = Levels - 1,
+            Shape = [.. Shape.Skip(1), Shape[0]],
+        };
+}
+
+/// <summary>The value a <c>json</c> slot holds in the depth vectors: a chain of containers, one item per level, the innermost empty.</summary>
+internal sealed class JsonChain(string[] containers)
+{
+    internal string[] Containers { get; } = containers;
+}
 
 internal delegate WireReason MsgPackReadElement<T>(ref MessagePackReader reader, out T value);
 
@@ -49,6 +82,21 @@ internal abstract class ElementCodec
 
     internal virtual object RandomValue(Prng prng) =>
         throw new NotSupportedException("no random value for this slot");
+
+    /// <summary>The value of this slot when it is the container the depth vectors nest: <see cref="Nesting.Levels"/> levels, this one the outermost.</summary>
+    internal virtual object ParseNested(Nesting nesting) =>
+        throw new InvalidOperationException("this slot is not a container");
+
+    /// <summary>The vector names the container of this level; a slot of another kind is a vector the runner cannot run, not one to bend.</summary>
+    protected static void RequireContainer(Nesting nesting, string expected)
+    {
+        if (nesting.Container(0) != expected)
+        {
+            throw new InvalidOperationException(
+                $"the vector nests a {nesting.Container(0)} where the slot holds a {expected}"
+            );
+        }
+    }
 }
 
 internal sealed class ScalarElement<T>(
@@ -93,7 +141,22 @@ internal sealed class ScalarElement<T>(
 internal sealed class ListElement(ElementCodec inner) : ElementCodec
 {
     internal override object ParseValue(JsonElement value) =>
-        value.GetProperty("items").EnumerateArray().Select(inner.ParseValue).ToArray();
+        value.TryGetProperty("nested", out _)
+            ? ParseNested(Nesting.Read(value))
+            : value.GetProperty("items").EnumerateArray().Select(inner.ParseValue).ToArray();
+
+    internal override object ParseNested(Nesting nesting)
+    {
+        RequireContainer(nesting, "list");
+        if (nesting.Levels == 1)
+        {
+            return nesting.Leaf is { } leaf
+                ? new[] { inner.ParseValue(leaf) }
+                : Array.Empty<object>();
+        }
+
+        return new[] { inner.ParseNested(nesting.Inner()) };
+    }
 
     internal override WireReason Write(ref MessagePackWriter writer, object value)
     {
@@ -203,14 +266,35 @@ internal sealed class ListElement(ElementCodec inner) : ElementCodec
 internal sealed class MapElement(ElementCodec inner) : ElementCodec
 {
     internal override object ParseValue(JsonElement value) =>
-        value
-            .GetProperty("members")
-            .EnumerateArray()
-            .Select(m => new KeyValuePair<string, object>(
-                m.GetProperty("name").GetString()!,
-                inner.ParseValue(m.GetProperty("value"))
-            ))
-            .ToArray();
+        value.TryGetProperty("nested", out _)
+            ? ParseNested(Nesting.Read(value))
+            : value
+                .GetProperty("members")
+                .EnumerateArray()
+                .Select(m => new KeyValuePair<string, object>(
+                    m.GetProperty("name").GetString()!,
+                    inner.ParseValue(m.GetProperty("value"))
+                ))
+                .ToArray();
+
+    internal override object ParseNested(Nesting nesting)
+    {
+        RequireContainer(nesting, "map");
+        if (nesting.Levels == 1 && nesting.Leaf is null)
+        {
+            return Array.Empty<KeyValuePair<string, object>>();
+        }
+
+        return new[]
+        {
+            new KeyValuePair<string, object>(
+                "a",
+                nesting.Levels == 1
+                    ? inner.ParseValue(nesting.Leaf!.Value)
+                    : inner.ParseNested(nesting.Inner())
+            ),
+        };
+    }
 
     internal override WireReason Write(ref MessagePackWriter writer, object value)
     {
@@ -427,25 +511,52 @@ internal sealed class NullableElement(ElementCodec inner) : ElementCodec
         prng.Next(3) == 0 ? NullValue.Instance : inner.RandomValue(prng);
 }
 
-/// <summary>A <c>list&lt;json&gt;</c> nested to a depth, one item per level and an empty innermost list: the depth vectors.</summary>
-internal sealed class NestedListsElement : ElementCodec
+/// <summary>
+/// A <c>json</c> slot inside a list or a map, as far as the depth vectors reach it: a chain of containers, one item
+/// per level, the innermost empty. It writes both container kinds and reads lists only; the whole <c>json</c> kind
+/// arrives with the objects slice, and a vector that needs more fails to parse here rather than pass.
+/// </summary>
+internal sealed class JsonChainElement : ElementCodec
 {
     internal override object ParseValue(JsonElement value) =>
-        new NestedLists(value.GetProperty("nested").GetInt32());
+        throw new InvalidOperationException(
+            "a json value other than a nested chain is not run yet"
+        );
+
+    internal override object ParseNested(Nesting nesting)
+    {
+        if (nesting.Leaf is not null)
+        {
+            throw new InvalidOperationException("a leaf inside a json tree is not run yet");
+        }
+
+        return new JsonChain([
+            .. Enumerable.Range(0, nesting.Levels).Select(level => nesting.Container(level)),
+        ]);
+    }
 
     internal override WireReason Write(ref MessagePackWriter writer, object value)
     {
-        var levels = ((NestedLists)value).Levels;
-        for (var i = 0; i < levels; i++)
+        var containers = ((JsonChain)value).Containers;
+        for (var i = 0; i < containers.Length; i++)
         {
-            var reason = writer.WriteArrayHeader(i < levels - 1 ? 1 : 0);
+            var count = i < containers.Length - 1 ? 1 : 0;
+            var reason =
+                containers[i] == "map"
+                    ? writer.WriteMapHeader(count)
+                    : writer.WriteArrayHeader(count);
+            if (reason == WireReason.None && containers[i] == "map" && count == 1)
+            {
+                reason = writer.WriteMapKey(0, string.Empty, "a");
+            }
+
             if (reason != WireReason.None)
             {
                 return reason;
             }
         }
 
-        for (var i = 0; i < levels; i++)
+        for (var i = 0; i < containers.Length; i++)
         {
             writer.EndContainer();
         }
@@ -455,19 +566,32 @@ internal sealed class NestedListsElement : ElementCodec
 
     internal override WireReason Write(ref JsonWriter writer, object value)
     {
-        var levels = ((NestedLists)value).Levels;
-        for (var i = 0; i < levels; i++)
+        var containers = ((JsonChain)value).Containers;
+        for (var i = 0; i < containers.Length; i++)
         {
-            var reason = writer.WriteArrayStart();
+            var map = containers[i] == "map";
+            var reason = map ? writer.WriteObjectStart() : writer.WriteArrayStart();
+            if (reason == WireReason.None && map && i < containers.Length - 1)
+            {
+                reason = writer.WriteMapKey(0, string.Empty, "a");
+            }
+
             if (reason != WireReason.None)
             {
                 return reason;
             }
         }
 
-        for (var i = 0; i < levels; i++)
+        for (var i = containers.Length - 1; i >= 0; i--)
         {
-            writer.WriteArrayEnd();
+            if (containers[i] == "map")
+            {
+                writer.WriteObjectEnd();
+            }
+            else
+            {
+                writer.WriteArrayEnd();
+            }
         }
 
         return WireReason.None;
@@ -494,7 +618,7 @@ internal sealed class NestedListsElement : ElementCodec
             reader.EndContainer();
         }
 
-        value = new NestedLists(levels);
+        value = new JsonChain([.. Enumerable.Repeat("list", levels)]);
         return WireReason.None;
     }
 
@@ -523,11 +647,12 @@ internal sealed class NestedListsElement : ElementCodec
             }
         }
 
-        value = new NestedLists(levels);
+        value = new JsonChain([.. Enumerable.Repeat("list", levels)]);
         return WireReason.None;
     }
 
-    internal override bool Same(object left, object right) => left.Equals(right);
+    internal override bool Same(object left, object right) =>
+        ((JsonChain)left).Containers.AsSpan().SequenceEqual(((JsonChain)right).Containers);
 }
 
 /// <summary>A kind or slot seen through the vector format at the top of a body: the element, then the end of the body.</summary>
@@ -637,9 +762,9 @@ internal static class WireKindCodecs
 
     private static ElementCodec? Element(string expression)
     {
-        if (expression == "list<json>")
+        if (expression == "json")
         {
-            return new NestedListsElement();
+            return new JsonChainElement();
         }
 
         foreach (

@@ -87,6 +87,33 @@ internal sealed class VectorRunnerTests
     }
 
     /// <summary>
+    /// The depth vectors that nest typed lists and maps (OT-WIRE-600 to OT-WIRE-604) all run: the 64th level is
+    /// written and read back, the 65th is refused by the writer with <c>depth</c> on both wires.
+    /// </summary>
+    [Test]
+    public void TheTypedDepthVectorsRun()
+    {
+        var report = _run.Value.Files["wire.json"];
+        foreach (
+            var id in new[]
+            {
+                "list.golden.depth-64",
+                "list.golden.depth-64-typed-arrays",
+                "map.golden.depth-64-typed-objects",
+                "list.write-refuse.depth-65-arrays-in-json-tree",
+                "list.write-refuse.depth-65-typed-arrays",
+                "list.write-refuse.depth-65-typed-arrays-first-mixed",
+                "map.write-refuse.depth-65-typed-objects",
+                "map.write-refuse.depth-65-typed-objects-first-mixed",
+                "map.write-refuse.depth-65-objects-in-json-tree",
+            }
+        )
+        {
+            Expect.That(report.PassedIds.Contains(id), $"{id} did not pass");
+        }
+    }
+
+    /// <summary>
     /// The fewest cases each file holds (the spec's counts when this slice was briefed; the spec has grown since and every added case passes too), so that a vector file that
     /// shrinks, or a runner that skips cases, cannot go unnoticed; every case of every one of these files passes.
     /// </summary>
@@ -99,7 +126,7 @@ internal sealed class VectorRunnerTests
             ["decimal.json"] = 180,
             ["json-numbers.json"] = 167,
             ["decimal-arith.json"] = 114,
-            ["wire.json"] = 138,
+            ["wire.json"] = 269,
         };
         foreach (var (name, count) in expected)
         {
