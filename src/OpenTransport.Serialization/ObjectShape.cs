@@ -4,9 +4,10 @@ using System.Text;
 namespace OpenTransport.Serialization;
 
 /// <summary>
-/// The member names of one object type on the JSON wire, in position order (OT-WIRE-523, OT-WIRE-524): the constant
-/// that the generated code of a type holds in a <c>static readonly</c> field and hands to every read and write of
-/// its members. A reader compares the next name of the text with the name expected at the current position and, only
+/// The member names of one object type in position order (OT-WIRE-523, OT-WIRE-524): the constant that the generated
+/// code of a type holds in a <c>static readonly</c> field and hands to every read and write of its members. On
+/// MessagePack nothing names a member and only <see cref="Count"/> is used, as the length of the array (OT-WIRE-520).
+/// On JSON a reader compares the next name of the text with the name expected at the current position and, only
 /// when they differ, looks the name up here to say which rule it breaks (OT-WIRE-526); a writer copies the prepared
 /// <c>"name":</c> bytes. The shape is built once, so a read or write of an object allocates nothing for it.
 /// </summary>

@@ -141,22 +141,14 @@ public ref partial struct JsonWriter
     /// </summary>
     private WireReason WriteJsonNumber(double value)
     {
-        Span<byte> text = stackalloc byte[JsonNumbers.MaxLength];
-        var reason = JsonNumbers.FormatBinary64(value, text, out var written);
+        var reason = JsonNode.CheckNumber(value);
         if (reason != WireReason.None)
         {
             return reason;
         }
 
-        if (double.IsInteger(value))
-        {
-            return value >= -TWO_POW_63 && value < TWO_POW_63
-                ? WireReason.IntegralDouble
-                : WireReason.Range;
-        }
-
-        return WriteNumber(text[..written]);
+        Span<byte> text = stackalloc byte[JsonNumbers.MaxLength];
+        reason = JsonNumbers.FormatBinary64(value, text, out var written);
+        return reason == WireReason.None ? WriteNumber(text[..written]) : reason;
     }
-
-    private const double TWO_POW_63 = 9223372036854775808.0;
 }

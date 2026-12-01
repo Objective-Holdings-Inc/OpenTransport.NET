@@ -1,0 +1,224 @@
+using System;
+using System.Collections.Generic;
+
+namespace OpenTransport.Serialization;
+
+/// <summary>
+/// The object, union and <c>json</c> tree reads of <see cref="MessagePackReader"/>. An object is an <c>array</c> of
+/// exactly as many items as the type has members, the member at position <c>i</c> in item <c>i</c> (OT-WIRE-520); the
+/// generated code opens it with <see cref="ReadObjectBegin"/>, reads each member with the reader of its kind (a nullable
+/// member with <see cref="ReadNullable"/> first) and closes it with <see cref="EndContainer"/>.
+/// </summary>
+public ref partial struct MessagePackReader
+{
+    /// <summary>
+    /// Reads the header of an object (OT-WIRE-520, OT-WIRE-521) and opens one level of nesting: an <c>array</c> in its
+    /// shortest header of exactly <paramref name="shape"/> items. The members follow in position order, then
+    /// <see cref="EndContainer"/>.
+    /// </summary>
+    /// <param name="shape">The shape of the type; only its member count matters on this wire.</param>
+    /// <returns>
+    /// <see cref="WireReason.None"/> or the reason the bytes are refused: <see cref="WireReason.WrongType"/> for any token
+    /// but an array (a map included), <see cref="WireReason.NullNotAllowed"/> for <c>c0</c>, the header reasons of
+    /// <see cref="ReadArrayHeader"/> (<see cref="WireReason.NonShortest"/>, <see cref="WireReason.UnderRead"/> for a count
+    /// the bytes cannot hold, <see cref="WireReason.Depth"/>), then <see cref="WireReason.MissingMember"/> for fewer items
+    /// and <see cref="WireReason.UnknownMember"/> for more.
+    /// </returns>
+    /// <exception cref="ArgumentNullException"><paramref name="shape"/> is <see langword="null"/>.</exception>
+    public WireReason ReadObjectBegin(ObjectShape shape)
+    {
+        ArgumentNullException.ThrowIfNull(shape);
+        var reason = ReadArrayHeader(out var count);
+        return reason == WireReason.None ? CheckMemberCount(count, shape.Count) : reason;
+    }
+
+    /// <summary>
+    /// Reads the header and the tag of a union value (OT-WIRE-530, OT-WIRE-531) and opens one level of nesting: an
+    /// <c>array</c> whose first item is the tag, the rank of the case id among the ids by UTF-8 bytes, followed by the
+    /// members of that case. The members follow in position order, then <see cref="EndContainer"/>.
+    /// </summary>
+    /// <param name="cases">The case ids of the union.</param>
+    /// <param name="caseShapes">The shape of each case's members, in the order of the ids given to <paramref name="cases"/>.</param>
+    /// <param name="caseIndex">The index of the case in <paramref name="cases"/> when the read succeeds.</param>
+    /// <returns>
+    /// <see cref="WireReason.None"/> or the reason the bytes are refused: the header reasons of <see cref="ReadObjectBegin"/>
+    /// (<see cref="WireReason.WrongType"/> for a map), <see cref="WireReason.UnionTag"/> for an empty array, a tag that is
+    /// not an integer (a string, <c>c0</c>, a negative number included) and a tag that names no case, then
+    /// <see cref="WireReason.MissingMember"/> or <see cref="WireReason.UnknownMember"/> for a case array whose length
+    /// is not 1 plus the case's members. A tag that is cut, not in its shortest form or <c>c1</c> keeps its own reason.
+    /// </returns>
+    /// <exception cref="ArgumentNullException"><paramref name="cases"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="caseShapes"/> does not hold one shape per case.</exception>
+    public WireReason ReadUnionBegin(
+        UnionShape cases,
+        scoped ReadOnlySpan<ObjectShape> caseShapes,
+        out int caseIndex
+    )
+    {
+        caseIndex = 0;
+        ArgumentNullException.ThrowIfNull(cases);
+        if (caseShapes.Length != cases.Count)
+        {
+            throw new ArgumentException(
+                "There must be one shape for each case.",
+                nameof(caseShapes)
+            );
+        }
+
+        var reason = ReadArrayHeader(out var count);
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        if (count == 0)
+        {
+            return WireReason.UnionTag;
+        }
+
+        reason = ReadIntegerToken(out var negative, out var tag);
+        if (reason is WireReason.WrongType or WireReason.NullNotAllowed)
+        {
+            return WireReason.UnionTag;
+        }
+
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        var index = negative ? -1 : cases.IndexOfTag(tag);
+        if (index < 0)
+        {
+            return WireReason.UnionTag;
+        }
+
+        reason = CheckMemberCount(count - 1, caseShapes[index].Count);
+        if (reason == WireReason.None)
+        {
+            caseIndex = index;
+        }
+
+        return reason;
+    }
+
+    /// <summary>
+    /// Reads a <c>json</c> value (OT-WIRE-540, OT-WIRE-541): <c>c0</c>, a boolean, an integer of the int family within
+    /// <c>int64</c>, a <c>float 64</c>, a <c>str</c>, an <c>array</c> and a <c>map</c> whose keys are <c>str</c>, unique and
+    /// ascending by UTF-8 bytes (<see cref="WireReason.DuplicateKey"/>, <see cref="WireReason.UnsortedKey"/>). A float
+    /// that is an integer within <c>int64</c> is <see cref="WireReason.IntegralDouble"/>, one outside it (a whole number
+    /// of magnitude 2^63 or more, which no writer writes, OT-WIRE-542) <see cref="WireReason.Range"/>, NaN and the infinities <see cref="WireReason.NonFinite"/>, and every other token
+    /// (<c>bin</c>, an ext, <c>float 32</c>) <see cref="WireReason.WrongType"/>. The tree is nested at most 64 levels with
+    /// the slot's own (<see cref="WireReason.Depth"/>).
+    /// </summary>
+    /// <param name="value">The tree when the read succeeds.</param>
+    /// <returns><see cref="WireReason.None"/> or the reason the bytes are refused.</returns>
+    public WireReason ReadJsonValue(out JsonNode? value)
+    {
+        value = null;
+        if (_position == _input.Length)
+        {
+            return WireReason.UnderRead;
+        }
+
+        WireReason reason;
+        switch (_input[_position])
+        {
+            case NIL:
+                _position++;
+                value = JsonNode.Null;
+                return WireReason.None;
+            case FALSE or TRUE:
+                reason = ReadBoolean(out var boolean);
+                value = JsonNode.FromBoolean(boolean);
+                return reason;
+            case FLOAT64:
+                reason = ReadBinary64(out var number);
+                if (reason == WireReason.None)
+                {
+                    reason = JsonNode.CheckNumber(number);
+                    value = reason == WireReason.None ? JsonNode.FromNumber(number) : null;
+                }
+
+                return reason;
+            case (>= 0xa0 and <= 0xbf) or 0xd9 or 0xda or 0xdb:
+                reason = ReadString(out var text);
+                value = reason == WireReason.None ? JsonNode.FromString(text.ToString()) : null;
+                return reason;
+            case (>= 0x90 and <= 0x9f) or 0xdc or 0xdd:
+                return ReadJsonArray(out value);
+            case (>= 0x80 and <= 0x8f) or 0xde or 0xdf:
+                return ReadJsonObject(out value);
+            default:
+                reason = ReadInt64(out var integer);
+                value = reason == WireReason.None ? JsonNode.FromInteger(integer) : null;
+                return reason;
+        }
+    }
+
+    /// <summary>A case or object array must hold exactly the members of its type (OT-WIRE-521): fewer is <c>missing-member</c>, more <c>unknown-member</c>.</summary>
+    private static WireReason CheckMemberCount(int actual, int expected) =>
+        actual == expected ? WireReason.None
+        : actual < expected ? WireReason.MissingMember
+        : WireReason.UnknownMember;
+
+    private WireReason ReadJsonArray(out JsonNode? value)
+    {
+        value = null;
+        var reason = ReadArrayHeader(out var count);
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        var items = count == 0 ? [] : new JsonNode[count];
+        for (var i = 0; i < items.Length; i++)
+        {
+            reason = ReadJsonValue(out var item);
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+
+            items[i] = item!;
+        }
+
+        EndContainer();
+        value = JsonNode.FromItems(items);
+        return WireReason.None;
+    }
+
+    private WireReason ReadJsonObject(out JsonNode? value)
+    {
+        value = null;
+        var reason = ReadMapHeader(out var count);
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        var members = count == 0 ? [] : new KeyValuePair<string, JsonNode>[count];
+        WireString previous = default;
+        for (var i = 0; i < members.Length; i++)
+        {
+            reason = ReadMapKey(i, previous, out var key);
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+
+            reason = ReadJsonValue(out var member);
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+
+            members[i] = new KeyValuePair<string, JsonNode>(key.ToString(), member!);
+            previous = key;
+        }
+
+        EndContainer();
+        value = JsonNode.FromOrderedMembers(members);
+        return WireReason.None;
+    }
+}

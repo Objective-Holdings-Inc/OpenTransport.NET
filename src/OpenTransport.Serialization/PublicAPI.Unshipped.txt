@@ -269,6 +269,12 @@ OpenTransport.Serialization.JsonReader.ReadUnionBegin(OpenTransport.Serializatio
 OpenTransport.Serialization.JsonWriter.WriteJsonValue(OpenTransport.Serialization.JsonNode! value) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.JsonWriter.WriteMemberName(OpenTransport.Serialization.ObjectShape! shape, int position) -> void
 OpenTransport.Serialization.JsonWriter.WriteUnionBegin(OpenTransport.Serialization.UnionShape! shape, int caseIndex) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackReader.ReadJsonValue(out OpenTransport.Serialization.JsonNode? value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackReader.ReadObjectBegin(OpenTransport.Serialization.ObjectShape! shape) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackReader.ReadUnionBegin(OpenTransport.Serialization.UnionShape! cases, scoped System.ReadOnlySpan<OpenTransport.Serialization.ObjectShape!> caseShapes, out int caseIndex) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackWriter.WriteJsonValue(OpenTransport.Serialization.JsonNode! value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackWriter.WriteObjectBegin(OpenTransport.Serialization.ObjectShape! shape) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackWriter.WriteUnionBegin(OpenTransport.Serialization.UnionShape! cases, int caseIndex, OpenTransport.Serialization.ObjectShape! caseShape) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.ObjectShape
 OpenTransport.Serialization.ObjectShape.Count.get -> int
 OpenTransport.Serialization.ObjectShape.ObjectShape(params System.ReadOnlySpan<string!> names) -> void

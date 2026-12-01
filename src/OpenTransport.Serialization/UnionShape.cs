@@ -4,15 +4,19 @@ using System.Text;
 namespace OpenTransport.Serialization;
 
 /// <summary>
-/// The case ids of one union type on the JSON wire (OT-WIRE-530): the constant that the generated code of a union
-/// holds in a <c>static readonly</c> field. A union value is a JSON object whose first key is <c>$type</c> and holds
-/// the case id; the members of the case follow like the members of any object, so a case is read and written with
-/// its own <see cref="ObjectShape"/>.
+/// The case ids of one union type (OT-WIRE-530): the constant that the generated code of a union holds in a
+/// <c>static readonly</c> field. On JSON a union value is an object whose first key is <c>$type</c> and holds the case
+/// id; on MessagePack it is an array whose first item is the tag, the rank of the case id among the ids by their
+/// UTF-8 bytes. The members of the case follow like the members of any object, so a case is read and written with
+/// its own <see cref="ObjectShape"/>. A case is named by its index in the order the ids were given; the tag is the
+/// shape's business, so the ids may be given in any order.
 /// </summary>
 public sealed class UnionShape
 {
     private readonly string[] _ids;
     private readonly byte[][] _utf8;
+    private readonly int[] _tags;
+    private readonly int[] _casesByTag;
 
     /// <summary>Builds the shape of a union from its case ids.</summary>
     /// <param name="caseIds">The ids of the cases, each a wire name matching <c>^[a-z][A-Za-z0-9]*$</c> (OT-WIRE-527), none twice.</param>
@@ -48,6 +52,20 @@ public sealed class UnionShape
             _ids[i] = id;
             _utf8[i] = Encoding.ASCII.GetBytes(id);
         }
+
+        // A wire name is ASCII, so the ordinal order of the strings is the order of their UTF-8 bytes (OT-WIRE-527).
+        _casesByTag = new int[caseIds.Length];
+        for (var i = 0; i < _casesByTag.Length; i++)
+        {
+            _casesByTag[i] = i;
+        }
+
+        Array.Sort(_casesByTag, (a, b) => string.CompareOrdinal(_ids[a], _ids[b]));
+        _tags = new int[caseIds.Length];
+        for (var tag = 0; tag < _casesByTag.Length; tag++)
+        {
+            _tags[_casesByTag[tag]] = tag;
+        }
     }
 
     /// <summary>The number of cases.</summary>
@@ -55,6 +73,12 @@ public sealed class UnionShape
 
     /// <summary>The id of the case at <paramref name="index"/>, as it was given to the constructor.</summary>
     internal string Id(int index) => _ids[index];
+
+    /// <summary>The tag of the case at <paramref name="index"/> on MessagePack: the rank of its id among the ids by UTF-8 bytes (OT-WIRE-530).</summary>
+    internal int Tag(int index) => _tags[index];
+
+    /// <summary>The index of the case with this tag, or -1 when the tag names no case.</summary>
+    internal int IndexOfTag(ulong tag) => tag < (ulong)_casesByTag.Length ? _casesByTag[tag] : -1;
 
     /// <summary>The index of the case whose id is <paramref name="id"/>, or -1.</summary>
     internal int IndexOf(WireString id)

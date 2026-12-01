@@ -348,8 +348,10 @@ public ref partial struct JsonReader
     /// <summary>
     /// A number of a <c>json</c> tree. A token without <c>.</c>, <c>e</c> and <c>E</c> is an integer (OT-WIRE-541: a
     /// float that holds an integer within <c>int64</c> is written as one, so <c>1.0</c> is never read as a float);
-    /// any other token is a <c>binary64</c>, whose canonical text can never be an integer within <c>int64</c>, so the
-    /// <c>integral-double</c> check of a MessagePack reader has nothing to find here (open point S1c-2).
+    /// any other token is a <c>binary64</c>, whose canonical text never reads as an integer within <c>int64</c>, so the
+    /// <c>integral-double</c> check of a MessagePack reader has nothing to find here (open point S1c-2). A whole number of
+    /// magnitude 2^63 or more has an exponent from 1e21 up (<c>1e+21</c>): no writer writes it (OT-WIRE-542), so the
+    /// reader refuses it (<c>range</c>) and every accepted text is written back as it was (OT-WIRE-001, open point S1c-10).
     /// </summary>
     private static WireReason ParseJsonNumber(ReadOnlySpan<byte> token, out JsonNode? value)
     {
@@ -357,7 +359,12 @@ public ref partial struct JsonReader
         if (token.IndexOfAny((byte)'.', (byte)'e', (byte)'E') >= 0)
         {
             var reason = JsonNumbers.ParseBinary64(token, out var number);
-            value = reason == WireReason.None ? JsonNode.FromNumber(number) : null;
+            if (reason == WireReason.None)
+            {
+                reason = JsonNode.CheckNumber(number);
+                value = reason == WireReason.None ? JsonNode.FromNumber(number) : null;
+            }
+
             return reason;
         }
 

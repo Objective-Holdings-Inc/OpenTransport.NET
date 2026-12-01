@@ -205,6 +205,26 @@ public sealed class JsonNode
     internal static JsonNode FromItems(JsonNode[] items) =>
         items.Length == 0 ? _emptyArray : new JsonNode(JsonKind.Array, 0, items);
 
+    /// <summary>The first of the faults in a number of a tree, in the order of OT-WIRE-542: NaN or an infinity (<c>non-finite</c>), a whole number within <c>int64</c> (<c>integral-double</c>, zero of either sign included), a whole number of magnitude 2^63 or more (<c>range</c>). A writer refuses these, and a reader refuses the same set, so that every accepted tree is written back byte for byte (OT-WIRE-001).</summary>
+    internal static WireReason CheckNumber(double value)
+    {
+        if (!double.IsFinite(value))
+        {
+            return WireReason.NonFinite;
+        }
+
+        if (!double.IsInteger(value))
+        {
+            return WireReason.None;
+        }
+
+        return value >= -TWO_POW_63 && value < TWO_POW_63
+            ? WireReason.IntegralDouble
+            : WireReason.Range;
+    }
+
+    private const double TWO_POW_63 = 9223372036854775808.0;
+
     private long Expect(JsonKind kind) =>
         Kind == kind
             ? _bits
