@@ -1,0 +1,158 @@
+#nullable enable
+const OpenTransport.Serialization.JsonNumbers.MaxLength = 44 -> int
+OpenTransport.Serialization.Binary128
+OpenTransport.Serialization.Binary128.Binary128() -> void
+OpenTransport.Serialization.Binary128.Binary128(System.UInt128 bits) -> void
+OpenTransport.Serialization.Binary128.Bits.get -> System.UInt128
+OpenTransport.Serialization.Binary128.Equals(OpenTransport.Serialization.Binary128 other) -> bool
+OpenTransport.Serialization.Binary128.IsFinite.get -> bool
+OpenTransport.Serialization.Binary128.TryToDouble(out double value) -> bool
+OpenTransport.Serialization.Binary128.TryToHalf(out System.Half value) -> bool
+OpenTransport.Serialization.Binary128.TryToSingle(out float value) -> bool
+OpenTransport.Serialization.JsonNumbers
+OpenTransport.Serialization.MessagePackReader
+OpenTransport.Serialization.MessagePackReader.Finish() -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackReader.MessagePackReader() -> void
+OpenTransport.Serialization.MessagePackReader.MessagePackReader(System.ReadOnlySpan<byte> input) -> void
+OpenTransport.Serialization.MessagePackReader.Position.get -> int
+OpenTransport.Serialization.MessagePackReader.ReadBinary128(out OpenTransport.Serialization.Binary128 value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackReader.ReadBinary16(out System.Half value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackReader.ReadBinary32(out float value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackReader.ReadBinary64(out double value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackReader.ReadDecimal128(out System.Numerics.Decimal128 value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackReader.ReadDecimal32(out System.Numerics.Decimal32 value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackReader.ReadDecimal64(out System.Numerics.Decimal64 value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackReader.ReadInt128(out System.Int128 value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackReader.ReadInt16(out short value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackReader.ReadInt32(out int value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackReader.ReadInt64(out long value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackReader.ReadInt8(out sbyte value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackReader.ReadUInt128(out System.UInt128 value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackReader.ReadUInt16(out ushort value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackReader.ReadUInt32(out uint value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackReader.ReadUInt64(out ulong value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackReader.ReadUInt8(out byte value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackReader.Remaining.get -> int
+OpenTransport.Serialization.MessagePackWriter
+OpenTransport.Serialization.MessagePackWriter.MessagePackWriter() -> void
+OpenTransport.Serialization.MessagePackWriter.MessagePackWriter(System.Buffers.IBufferWriter<byte>! output) -> void
+OpenTransport.Serialization.MessagePackWriter.WriteBinary128(OpenTransport.Serialization.Binary128 value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackWriter.WriteBinary16(System.Half value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackWriter.WriteBinary32(float value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackWriter.WriteBinary64(double value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackWriter.WriteDecimal128(System.Numerics.Decimal128 value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackWriter.WriteDecimal32(System.Numerics.Decimal32 value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackWriter.WriteDecimal64(System.Numerics.Decimal64 value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackWriter.WriteInt128(System.Int128 value) -> void
+OpenTransport.Serialization.MessagePackWriter.WriteInt16(short value) -> void
+OpenTransport.Serialization.MessagePackWriter.WriteInt32(int value) -> void
+OpenTransport.Serialization.MessagePackWriter.WriteInt64(long value) -> void
+OpenTransport.Serialization.MessagePackWriter.WriteInt8(sbyte value) -> void
+OpenTransport.Serialization.MessagePackWriter.WriteUInt128(System.UInt128 value) -> void
+OpenTransport.Serialization.MessagePackWriter.WriteUInt16(ushort value) -> void
+OpenTransport.Serialization.MessagePackWriter.WriteUInt32(uint value) -> void
+OpenTransport.Serialization.MessagePackWriter.WriteUInt64(ulong value) -> void
+OpenTransport.Serialization.MessagePackWriter.WriteUInt8(byte value) -> void
+OpenTransport.Serialization.OtDecimal
+OpenTransport.Serialization.WireDuration
+OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReason.Depth = 25 -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReason.DuplicateKey = 16 -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReason.EscapedName = 21 -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReasonExtensions
+OpenTransport.Serialization.WireReason.ExtMismatch = 6 -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReason.FlagsMask = 23 -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReason.IntegralDouble = 28 -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReason.InvalidUtf8 = 14 -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReason.Length = 7 -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReason.MemberOrder = 20 -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReason.MissingMember = 19 -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReason.NegativeZero = 11 -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReason.NonCanonical = 10 -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReason.NonCanonicalText = 12 -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReason.None = 0 -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReason.NonFinite = 9 -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReason.NonShortest = 5 -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReason.NullNotAllowed = 24 -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReason.Range = 8 -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReason.SubMicrosecond = 26 -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReason.Syntax = 1 -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReason.TooLong = 13 -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReason.TrailingBytes = 4 -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReason.UndeclaredEnum = 22 -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReason.UnderRead = 3 -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReason.UnionTag = 27 -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReason.UnknownMember = 18 -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReason.UnpairedSurrogate = 15 -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReason.UnsortedKey = 17 -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.WireReason.WrongType = 2 -> OpenTransport.Serialization.WireReason
+override OpenTransport.Serialization.Binary128.Equals(object? obj) -> bool
+override OpenTransport.Serialization.Binary128.GetHashCode() -> int
+override OpenTransport.Serialization.Binary128.ToString() -> string!
+static OpenTransport.Serialization.Binary128.FromDouble(double value) -> OpenTransport.Serialization.Binary128
+static OpenTransport.Serialization.Binary128.FromHalf(System.Half value) -> OpenTransport.Serialization.Binary128
+static OpenTransport.Serialization.Binary128.FromSingle(float value) -> OpenTransport.Serialization.Binary128
+static OpenTransport.Serialization.Binary128.implicit operator OpenTransport.Serialization.Binary128(double value) -> OpenTransport.Serialization.Binary128
+static OpenTransport.Serialization.Binary128.implicit operator OpenTransport.Serialization.Binary128(float value) -> OpenTransport.Serialization.Binary128
+static OpenTransport.Serialization.Binary128.implicit operator OpenTransport.Serialization.Binary128(System.Half value) -> OpenTransport.Serialization.Binary128
+static OpenTransport.Serialization.Binary128.operator ==(OpenTransport.Serialization.Binary128 left, OpenTransport.Serialization.Binary128 right) -> bool
+static OpenTransport.Serialization.Binary128.operator !=(OpenTransport.Serialization.Binary128 left, OpenTransport.Serialization.Binary128 right) -> bool
+static OpenTransport.Serialization.JsonNumbers.FormatBinary128(OpenTransport.Serialization.Binary128 value, System.Span<byte> destination, out int written) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.JsonNumbers.FormatBinary16(System.Half value, System.Span<byte> destination, out int written) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.JsonNumbers.FormatBinary32(float value, System.Span<byte> destination, out int written) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.JsonNumbers.FormatBinary64(double value, System.Span<byte> destination, out int written) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.JsonNumbers.FormatDecimal128(System.Numerics.Decimal128 value, System.Span<byte> destination, out int written) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.JsonNumbers.FormatDecimal32(System.Numerics.Decimal32 value, System.Span<byte> destination, out int written) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.JsonNumbers.FormatDecimal64(System.Numerics.Decimal64 value, System.Span<byte> destination, out int written) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.JsonNumbers.FormatInt128(System.Int128 value, System.Span<byte> destination) -> int
+static OpenTransport.Serialization.JsonNumbers.FormatInt16(short value, System.Span<byte> destination) -> int
+static OpenTransport.Serialization.JsonNumbers.FormatInt32(int value, System.Span<byte> destination) -> int
+static OpenTransport.Serialization.JsonNumbers.FormatInt64(long value, System.Span<byte> destination) -> int
+static OpenTransport.Serialization.JsonNumbers.FormatInt8(sbyte value, System.Span<byte> destination) -> int
+static OpenTransport.Serialization.JsonNumbers.FormatUInt128(System.UInt128 value, System.Span<byte> destination) -> int
+static OpenTransport.Serialization.JsonNumbers.FormatUInt16(ushort value, System.Span<byte> destination) -> int
+static OpenTransport.Serialization.JsonNumbers.FormatUInt32(uint value, System.Span<byte> destination) -> int
+static OpenTransport.Serialization.JsonNumbers.FormatUInt64(ulong value, System.Span<byte> destination) -> int
+static OpenTransport.Serialization.JsonNumbers.FormatUInt8(byte value, System.Span<byte> destination) -> int
+static OpenTransport.Serialization.JsonNumbers.ParseBinary128(System.ReadOnlySpan<byte> json, out OpenTransport.Serialization.Binary128 value) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.JsonNumbers.ParseBinary16(System.ReadOnlySpan<byte> json, out System.Half value) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.JsonNumbers.ParseBinary32(System.ReadOnlySpan<byte> json, out float value) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.JsonNumbers.ParseBinary64(System.ReadOnlySpan<byte> json, out double value) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.JsonNumbers.ParseDecimal128(System.ReadOnlySpan<byte> json, out System.Numerics.Decimal128 value) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.JsonNumbers.ParseDecimal32(System.ReadOnlySpan<byte> json, out System.Numerics.Decimal32 value) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.JsonNumbers.ParseDecimal64(System.ReadOnlySpan<byte> json, out System.Numerics.Decimal64 value) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.JsonNumbers.ParseInt128(System.ReadOnlySpan<byte> json, out System.Int128 value) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.JsonNumbers.ParseInt16(System.ReadOnlySpan<byte> json, out short value) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.JsonNumbers.ParseInt32(System.ReadOnlySpan<byte> json, out int value) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.JsonNumbers.ParseInt64(System.ReadOnlySpan<byte> json, out long value) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.JsonNumbers.ParseInt8(System.ReadOnlySpan<byte> json, out sbyte value) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.JsonNumbers.ParseUInt128(System.ReadOnlySpan<byte> json, out System.UInt128 value) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.JsonNumbers.ParseUInt16(System.ReadOnlySpan<byte> json, out ushort value) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.JsonNumbers.ParseUInt32(System.ReadOnlySpan<byte> json, out uint value) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.JsonNumbers.ParseUInt64(System.ReadOnlySpan<byte> json, out ulong value) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.JsonNumbers.ParseUInt8(System.ReadOnlySpan<byte> json, out byte value) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.OtDecimal.AddExact(System.Numerics.Decimal128 left, System.Numerics.Decimal128 right, out System.Numerics.Decimal128 result) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.OtDecimal.Compare(System.Numerics.Decimal128 left, System.Numerics.Decimal128 right, out int comparison) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.OtDecimal.Divide(System.Numerics.Decimal128 dividend, System.Numerics.Decimal128 divisor, System.Numerics.Decimal128 quantum, System.MidpointRounding mode, out System.Numerics.Decimal128 result) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.OtDecimal.FromDecimal32(System.Numerics.Decimal32 value, out System.Numerics.Decimal128 result) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.OtDecimal.FromDecimal64(System.Numerics.Decimal64 value, out System.Numerics.Decimal128 result) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.OtDecimal.FromInt128(System.Int128 value, out System.Numerics.Decimal128 result) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.OtDecimal.FromSystemDecimal(decimal value) -> System.Numerics.Decimal128
+static OpenTransport.Serialization.OtDecimal.FromUInt128(System.UInt128 value, out System.Numerics.Decimal128 result) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.OtDecimal.GetDatum(System.Numerics.Decimal128 value, out bool negative, out System.UInt128 coefficient, out int exponent) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.OtDecimal.GetDatum(System.Numerics.Decimal32 value, out bool negative, out System.UInt128 coefficient, out int exponent) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.OtDecimal.GetDatum(System.Numerics.Decimal64 value, out bool negative, out System.UInt128 coefficient, out int exponent) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.OtDecimal.MultiplyExact(System.Numerics.Decimal128 left, System.Numerics.Decimal128 right, out System.Numerics.Decimal128 result) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.OtDecimal.Quantize(System.Numerics.Decimal128 value, System.Numerics.Decimal128 quantum, System.MidpointRounding mode, out System.Numerics.Decimal128 result) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.OtDecimal.Round(System.Numerics.Decimal128 value, int digits, System.MidpointRounding mode, out System.Numerics.Decimal128 result) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.OtDecimal.SubtractExact(System.Numerics.Decimal128 left, System.Numerics.Decimal128 right, out System.Numerics.Decimal128 result) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.OtDecimal.ToDecimal32(System.Numerics.Decimal128 value, out System.Numerics.Decimal32 result) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.OtDecimal.ToDecimal64(System.Numerics.Decimal128 value, out System.Numerics.Decimal64 result) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.OtDecimal.ToSystemDecimal(System.Numerics.Decimal128 value, out decimal result) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.OtDecimal.TryCreateDecimal128(bool negative, System.UInt128 coefficient, int exponent, out System.Numerics.Decimal128 value) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.OtDecimal.TryCreateDecimal32(bool negative, System.UInt128 coefficient, int exponent, out System.Numerics.Decimal32 value) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.OtDecimal.TryCreateDecimal64(bool negative, System.UInt128 coefficient, int exponent, out System.Numerics.Decimal64 value) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.WireDuration.TryFromNanoseconds(System.Int128 nanoseconds, out long microseconds) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.WireDuration.TryFromTimeSpan(System.TimeSpan value, out long microseconds) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.WireDuration.TryToTimeSpan(long microseconds, out System.TimeSpan value) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Serialization.WireReasonExtensions.ToCode(this OpenTransport.Serialization.WireReason reason) -> string!

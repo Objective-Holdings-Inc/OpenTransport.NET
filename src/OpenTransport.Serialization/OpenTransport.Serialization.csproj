@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>OpenTransport.Serialization</RootNamespace>
+    <Description>Strict, hard-coded MessagePack and JSON number codecs for OpenTransport: integers, IEEE binary floats and IEEE decimals. No options, one wire form per type.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference
+      Include="Microsoft.CodeAnalysis.PublicApiAnalyzers"
+      Version="5.6.0"
+      PrivateAssets="all"
+    />
+    <AdditionalFiles Include="PublicAPI.Shipped.txt" />
+    <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
+    <InternalsVisibleTo Include="OpenTransport.Serialization.Tests" />
+  </ItemGroup>
+</Project>
