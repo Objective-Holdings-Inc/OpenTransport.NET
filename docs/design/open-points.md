@@ -1,6 +1,6 @@
-# Open points of slices S1a and S1b
+# Open points of slices S1a, S1b and S1c
 
-The S1a points come first, the S1b points follow under their own headings. Each point is a place where `OpenTransport` (the spec text, `slots.json` or the vectors) does not decide, or where this
+The S1a points come first, the S1b and S1c points follow under their own headings. Each point is a place where `OpenTransport` (the spec text, `slots.json` or the vectors) does not decide, or where this
 implementation had to choose. The spec repository was not edited. Every choice below is built in and covered by a test
 unless it says otherwise; a different answer is a small edit named in the point.
 
@@ -258,11 +258,11 @@ The vectors fix the preferred exponents and the refusals; these cases they do no
   `JsonWriter.WriteJsonValue` no longer looks at the text. The vectors `json.write-refuse.integral-1e21-first-exponent-text`
   and `json.write-refuse.integral-largest-finite` hold the widened rule, and `JsonTreeTests.TheWriterRefusesWhatTheWireCannotCarry`
   covers both signs.
-- **Readers are unchanged (P25 default).** A reader still accepts `1e+21` and a number token of any whole value with an
-  exponent (the MessagePack float of 2^63 or more has no reader in this slice, the MessagePack tree being pending-owner),
-  which no writer produces. **Question for the owner** only if readers should close the set too (refuse such a float,
-  `range`): one reader rule and its vectors on both wires; `JsonTreeTests.IntegersAndNumbersAreTwoKinds` pins the
-  accepting reader today.
+- **Readers: the P25 default did not hold (S1c).** The spec's default was that readers are unchanged, so a reader would
+  accept `1e+21` and, on MessagePack, `cb` with a whole value of 2^63 or more, which no writer produces. S1c built the
+  MessagePack reader and the property test of OT-WIRE-001 (whatever a reader accepts, the writer writes back byte for
+  byte) failed on the first damaged float: the reader accepted what the writer refuses. Both readers now refuse such a
+  value with `range`; see S1c-10 below.
 
 ### S1c-2. `integral-double` is unreachable on JSON
 
@@ -346,14 +346,10 @@ The vectors fix the preferred exponents and the refusals; these cases they do no
 - **The vectors added after the first S1c pass** (the spec at `0ba2b1b`: objects 179, generator diagnostics 21) cover an
   escape in a member name, a name that is not a string, a trailing comma, a `$type` that is not a string, `{}` as a
   union, a second `$type`, an integer outside `int64` on the JSON wire and the whole-number write refusals of
-  OT-WIRE-542; every one of them runs here or is reported by id as `pending-owner`. Still without a vector: `-0.0` in a
-  tree (a writer refuses it as `integral-double`; `JsonTreeTests` covers it).
-- **The 62 `pending-owner` vectors** hold the JSON side of the object, generic and union goldens as well; they are not run,
-  so the JSON side of those goldens is proven here only by the hand-written codecs of `GeneratedShapes.cs`, which do not
-  use the vector texts. If the owner confirms that the JSON half of a `pending-owner` case is decided (D17), splitting the
-  marker per wire in the vector format would let a runner count it.
-- **`json.refuse.*` MessagePack vectors and the `json.golden` / `json.write-refuse` vectors** carry both wires in one
-  case, so a runner without the MessagePack json tree can run only half of them (reported as `json-half`).
+  OT-WIRE-542; every one of them ran here or was reported by id as `pending-owner` (at the time of S1c-json). Still without a vector:
+  `-0.0` in a tree (a writer refuses it as `integral-double`; `JsonTreeTests` covers it).
+- **Superseded by S1c.** The 62 `pending-owner` vectors and the `json-half` outcome of that pass are gone: the spec at
+  `5d9716f` marks none, and every case of `objects.json` runs on both wires (S1c below).
 
 ## S1c-json: spec findings
 
@@ -370,3 +366,133 @@ The vectors fix the preferred exponents and the refusals; these cases they do no
   `decimal-arith.json` 114, `wire.json` 269, `objects.json` 139 (47 marked `pending-owner`), `generator-diagnostics.json` 16.
 - The spec at `0ba2b1b` (OT-WIRE-542, 541, 531, 527, 023, 020, 526) has `objects.json` 179 (62 marked `pending-owner`) and
   `generator-diagnostics.json` 21; the other files are unchanged.
+- The spec at `5d9716f` (design lock D19, P15 approved) has the same counts and marks no case `pending-owner`.
+
+## S1c: choices the spec leaves open
+
+The spec at `5d9716f` (design lock v9, D19). The MessagePack layout of objects, unions and `json` trees is built on
+`MessagePackReader` and `MessagePackWriter` (`api-shape.md`, section S1c). All 179 cases of `objects.json` run on both
+wires and pass; no case is `pending-owner`, `json-half` or out of scope.
+
+### S1c-10. A reader refuses a whole number of 2^63 or more, on both wires (deviation from the P25 default)
+
+- **Spec.** OT-WIRE-542 makes the writer refuse every whole `binary64` of magnitude 2^63 or more in a `json` tree
+  (`range`), and says the numbers of a tree are "the same set on both wires: the `int64` integers and the finite binary64
+  values that are not whole". The non-normative P25 default (`s0-open-points.md`) adds "readers are unchanged: a reader
+  still accepts `1e+21` and a MessagePack float of 2^63 or more". OT-WIRE-001 says `write(read(bytes)) == bytes` holds for
+  every accepted input.
+- **Conflict.** The two cannot both hold: a reader that accepts `cb 43e0000000000000` returns a tree that the writer then
+  refuses, so the accepted input has no written form. `ObjectFuzzTests.WhatTheObjectMessagePackReadersAcceptIsWhatTheWritersWrite`
+  found it on the first damaged float (`cb 49e2ea4e6b2e2227`, about 1.4e19). The same is true on JSON for `1e+21`, which the
+  JSON fuzz had not drawn yet.
+- **Choice.** The reader refuses the same set the writer refuses, with the same reason: `JsonNode.CheckNumber` is the one
+  judgement for both readers and both writers (non-finite, whole within `int64` is `integral-double`, whole beyond is
+  `range`). On JSON this changes the reading of a token whose canonical text has an exponent and a whole value (`1e+21`
+  and up) from accepted to `range`; no vector covers it, and `JsonTreeTests` pins the refusals. **Question for the owner
+  (or the spec):** confirm, or restate OT-WIRE-001 as "every accepted input except the whole numbers of a `json` tree"; the
+  reverse change is deleting the check in two readers.
+
+### S1c-11. The depth of an object or union array is judged before its length
+
+- **Spec.** OT-WIRE-521 says the length is judged "after the header checks of OT-WIRE-011 and OT-WIRE-601"; OT-WIRE-603 says
+  the depth of a container is judged where it opens, after the header checks and before the contents. The two do not say
+  which of the length and the depth wins when an array is both a wrong length and the 65th level.
+- **Choice.** Depth wins: `ReadObjectBegin` and `ReadUnionBegin` open the level with `ReadArrayHeader`, which judges the
+  depth, and then compare the length. An empty union array at the 65th level is therefore `depth`, not `union-tag`. No
+  vector; `ObjectMessagePackTests.TheDepthOfAnObjectIsJudgedBeforeItsLength` pins it.
+
+### S1c-12. Which token a union tag may be, and what each other token is
+
+- **Spec.** OT-WIRE-531 says a reader refuses "an empty array, a tag of another kind, and a tag that names no declared case
+  (`union-tag`)". The vector has a string tag (`union.refuse.string-tag`). On JSON the same rule says `$type: null` is
+  `null-not-allowed` and never `union-tag`, so the two wires differ for nil.
+- **Choice.** On MessagePack every token that is not an integer is `union-tag` (a string, `c0`, a boolean, a float, an
+  ext, a container), and so is a negative integer or one that names no case. The faults of the token's own bytes keep their
+  reason (OT-WIRE-007): a cut tag is `under-read`, `c1` `syntax`, a tag not in its shortest form `non-shortest`. The tag is
+  judged before the length of the case array, so `93 05 00 00` is `union-tag`. **Question for the spec:** is `c0` as a tag
+  `union-tag` (as built, "another kind") or `null-not-allowed` (as `$type: null` on JSON)? Either is one line.
+
+### S1c-13. API choices the spec does not make
+
+- **`ObjectShape` is unchanged.** On MessagePack only `Count` is used; `ReadObjectBegin(shape)` and `WriteObjectBegin(shape)`
+  take the shape so that the generated code names the type and the count cannot be mistyped. The array is closed with
+  the existing `EndContainer()`.
+- **`UnionShape` computes the tag.** The rank of each case id by UTF-8 bytes is computed once in the constructor; the
+  index of a case is still its position in the ids as given, which is what JSON uses. A generator may give the ids in any
+  order; the fixture's `tag` is checked against the rank by the runner (`WireKindCodecs.UnionCodec`).
+- **`ReadUnionBegin` takes the case shapes.** The reader has to judge the length of the case array (1 plus the case's
+  members) before any member is read, and it knows the case only after the tag. The span of `ObjectShape` (one per case,
+  in the order of the ids) is therefore a parameter, `scoped` so that a collection expression can be passed; the writer
+  takes the one shape of the case it writes. The alternative, keeping the count in the reader between two calls, would hide
+  state across a call that the generated code can see.
+- **The test interpreter holds no state of its own** for MessagePack: `ObjectElement`, `UnionElement` and `JsonTreeElement`
+  gained the MessagePack methods, and `MsgPackSupported` and the `json-half` and `MsgPackPending` outcomes of the runner are
+  deleted. The runner keeps one count for a case the file marks `pending-owner` (the schema still allows the marker) and the
+  tests assert it is zero.
+- **Test counts.** `EveryFileRunsItsCountedCases` now pins the exact count of every file of the pinned spec (ieee 488,
+  decimal 180, json-numbers 170, decimal-arith 114, wire 269, objects 179) and that none has a pending-owner, out-of-scope or
+  failed case. The earlier pin was a lower bound with the counts of an older spec; a new spec head needs a deliberate edit.
+
+## S1c: gaps in the vectors found while testing
+
+Everything below is covered by `ObjectMessagePackTests` and the property tests, and is reported for the spec to decide on
+adding.
+
+- **Union tags other than a string.** The only tag refusal vectors are a string (`92 a6 ...`) and an undeclared integer.
+  Missing: `c0`, a negative integer, a float, an ext, `c1`, a cut tag, a tag not in its shortest form (`cc 00`), and the
+  tag judged before the length of the case array (S1c-12).
+- **A union with more than 128 cases** (the tag in the uint 8 format `cc 80`), and a union whose ids are not given in tag
+  order. Both fixture unions have two cases whose ids are in rank order.
+- **Depth against length** of an object or union array at the 65th level (S1c-11), and an empty union array at the 65th level.
+- **Whole floats of 2^63 or more on read**, on MessagePack (`cb 43e0000000000000`, the largest finite value) and JSON
+  (`1e+21`); `-0.0` as `cb 8000000000000000` in a tree; `float 32` (`ca`) and an ext in a tree (only `bin` has a vector).
+- **A `map` key in a tree that is `c0` or an integer** (`wrong-type` and `null-not-allowed` by OT-WIRE-512); the vectors
+  have repeated and unsorted keys only.
+- **A swapped pair of members of one kind** (`Pair2`) has a golden but no refusal, because the layout cannot see it; the
+  layout note names this cost, and a vector that states it as accepted would make it a decision.
+
+## S1c: measured
+
+Release, `tests/Benchmarks`, a shared 32-core machine at load 4 to 9 (other agents), best of three alternating runs of
+five rounds of 200,000 operations. Before is `main` at `8f91ff8` (JSON only), after is this slice. The JSON rows are
+unchanged within the noise of the machine, except the first row (see the note below the table); the MessagePack rows
+did not exist before.
+
+| Operation | before ns/op | after ns/op | bytes/op before | bytes/op after |
+| --- | ---: | ---: | ---: | ---: |
+| 5 members, write, JSON | 228 | 256 | 0 | 0 |
+| 5 members, read, JSON | 258 | 252 | 96 | 96 |
+| 20 members, write, JSON | 688 | 701 | 0 | 0 |
+| 20 members, read, JSON | 696 | 682 | 472 | 472 |
+| 15 `int8` members, write, JSON | 383 | 380 | 0 | 0 |
+| 15 `int8` members, read into instance, JSON | 270 | 269 | 0 | 0 |
+| union circle, write, JSON | 93 | 98 | 0 | 0 |
+| union circle, read, JSON | 164 | 155 | 56 | 56 |
+| union square, write, JSON | 61 | 61 | 0 | 0 |
+| union square, read, JSON | 58 | 54 | 24 | 24 |
+| `json` tree of 131 nodes, write, JSON | 7,357 | 7,380 | 0 | 0 |
+| `json` tree of 131 nodes, read, JSON | 11,922 | 11,773 | 17,032 | 17,032 |
+| object refused for an extra member, read, JSON | 267 | 267 | 48 | 48 |
+| 5 members, write, MessagePack | - | 37 | - | 0 |
+| 5 members, read, MessagePack | - | 67 | - | 96 |
+| 20 members, write, MessagePack | - | 156 | - | 0 |
+| 20 members, read, MessagePack | - | 261 | - | 472 |
+| 15 `int8` members, write, MessagePack | - | 78 | - | 0 |
+| 15 `int8` members, read into instance, MessagePack | - | 40 | - | 0 |
+| union circle, write, MessagePack | - | 50 | - | 0 |
+| union circle, read, MessagePack | - | 68 | - | 56 |
+| union square, write, MessagePack | - | 39 | - | 0 |
+| union square, read, MessagePack | - | 42 | - | 24 |
+| `json` tree of 131 nodes, write, MessagePack | - | 3,107 | - | 0 |
+| `json` tree of 131 nodes, read, MessagePack | - | 5,638 | - | 10,304 |
+| object refused for an extra item, read, MessagePack | - | 10 | - | 0 |
+
+MessagePack objects write 4.5 to 7 times faster than JSON (the tree 2.4 times) and read 2.6 to 6.7 times faster, in 12 to
+41 percent of the bytes (`Flat5` 11 bytes against 56, the 20-member object 105 against 258, `Wide15` 19 against 141, the
+circle 5 against 41). Both wires still allocate only the values a read returns, and the MessagePack read of text members
+is bounded by the one `string` each makes.
+
+The 5-member JSON write read 256 ns after against 228 before in every alternating run (four runs each), on code that this
+slice did not touch. With `DOTNET_TieredPGO=0` the two binaries measure 352.0 and 350.5 ns (and 1,057 and 1,044 ns for the
+20-member write; a second pair 352.3 against 352.3 and 1,093 against 1,075), so the difference is the inlining that
+dynamic profile-guided optimisation chose for a harness with more methods, not a change of the JSON writer.

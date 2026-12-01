@@ -1,8 +1,8 @@
-# API shape of the strict core (slices S1a and S1b)
+# API shape of the strict core (slices S1a, S1b and S1c)
 
 Status: decided for `OpenTransport.Serialization` 0.1; the numeric kinds (S1a), the non-numeric scalars, lists, maps
-and nullables (S1b) and the JSON side of objects, unions and `json` trees (S1c-json) are below; the shape is the same
-throughout.
+and nullables (S1b) and objects, unions and `json` trees on both wires (S1c-json for JSON, S1c for the MessagePack
+positional layout of design lock D19) are below; the shape is the same throughout.
 
 ## The decision
 
@@ -171,12 +171,14 @@ Every read and write above allocates nothing (`AllocationTests.NonNumericKindsAl
 that are objects by nature: `WireString.ToString()` and the JSON `ReadBytes` array. Hot paths avoid generic span
 helpers that box when the JIT has not tiered up (`IndexOfAnyInRange<char>` did, and the allocation test found it).
 
-## Slice S1c-json: objects, unions and `json` trees (JSON wire)
+## Slice S1c: objects, unions and `json` trees (S1c-json: the JSON wire; S1c: the MessagePack layout)
 
-This slice builds the JSON side only. The MessagePack layout of objects and unions is pending the owner (point P15,
-questions O1 to O5), and so is everything that would put a `json` tree on MessagePack, so no MessagePack API is added:
-the vectors that need one are reported `pending-owner` and are never run. The shape of S1a holds: every read and write
-that can fail returns a `WireReason`, a refused read leaves its `out` value at the default, and no input throws.
+S1c-json built the JSON side. S1c adds the MessagePack side on the layout the owner approved (design lock D19, spec
+`OpenTransport` OT-WIRE-520, 521, 530, 531): an object is an `array` of exactly N items, one per member in position order,
+with no names and no holes; a union is an `array` whose first item is the case tag and whose other items are that case's
+members; a `json` tree is a MessagePack value tree. All of `objects.json` runs on both wires. The shape of S1a holds:
+every read and write that can fail returns a `WireReason`, a refused read leaves its `out` value at the default, and no
+input throws.
 
 ### Types and members added in S1c-json
 
@@ -187,6 +189,8 @@ that can fail returns a `WireReason`, a refused read leaves its `out` value at t
 | `JsonNode`, `JsonKind` | the immutable value tree of the `json` kind: null, boolean, `int64` integer (`WholeNumber`), `binary64` `Number`, `Text`, `Array`, `Record` (an object) |
 | `JsonReader` | gains `ReadObjectBegin`, `ReadMemberName`, `ReadObjectEnd`, `ReadUnionBegin`, `ReadJsonValue` |
 | `JsonWriter` | gains `WriteMemberName`, `WriteUnionBegin`, `WriteJsonValue`; `WriteObjectStart` and `WriteObjectEnd` open and close an object as they do a map |
+| `MessagePackReader` (S1c) | gains `ReadObjectBegin(shape)`, `ReadUnionBegin(cases, caseShapes, out index)`, `ReadJsonValue`; the members are read with the readers of their kinds and `EndContainer()` closes the array |
+| `MessagePackWriter` (S1c) | gains `WriteObjectBegin(shape)`, `WriteUnionBegin(cases, index, caseShape)`, `WriteJsonValue`; the members are written with the writers of their kinds and `EndContainer()` closes the array |
 
 ### How generated code reads and writes an object
 
@@ -218,6 +222,46 @@ reason = reader.ReadObjectEnd(Shape);                   // the closing brace, or
 - **The fast path** of `ReadMemberName` is one comparison of the input with the prepared `"name":` bytes; the shape is
   looked at only when the input differs, to say which rule the name breaks.
 
+### How generated code reads and writes an object on MessagePack
+
+```csharp
+// write: the array header carries the member count of the shape, then every member in position order
+var reason = writer.WriteObjectBegin(Shape);            // depth (OT-WIRE-604) is judged here, nothing is written on a refusal
+writer.WriteInt32(value.Alpha);                         // item 0
+writer.WriteNull();                                     // item 1, a null member is c0 (OT-WIRE-551)
+/* ... one item per member ... */
+writer.EndContainer();
+
+// read
+reason = reader.ReadObjectBegin(Shape);                 // wrong-type, null-not-allowed, header faults, depth, then the length
+reason = reader.ReadInt32(out var alpha);               // item 0: each item is judged by its own reader
+reason = reader.ReadNullable(out var isNull);           // item 1: c0 is consumed, any other token is left to the inner reader
+/* ... */
+reader.EndContainer();
+```
+
+- **`ObjectShape` carries only the count here.** Nothing names a member on MessagePack, so the position is the order of the
+  calls and the length of the array is the whole check: fewer items than `shape.Count` is `missing-member`, more is
+  `unknown-member`, judged where the array opens and after the header checks (a cut or not shortest header, a count the
+  bytes cannot hold, the 65th level), so `90` at the 65th level is `depth`. A nil item in a member that is not nullable
+  is `null-not-allowed` from the member's own reader; a swapped pair of members of the same kind cannot be seen (the
+  cost the layout note names, `Pair2`).
+- **A union** is `WriteUnionBegin(cases, index, caseShape)` (the array header of 1 plus the case's members, then the tag
+  as an unsigned integer in its shortest form), the members of the case, `EndContainer()`. It is read with
+  `ReadUnionBegin(cases, caseShapes, out index)`, the members, `EndContainer()`; `caseShapes` holds one shape per case in
+  the order the ids were given to the `UnionShape`, because the reader must know the member count of the case before it
+  reads any member. The span is `scoped` so that a caller may pass a collection expression.
+- **The tag is the rank, not the index.** A case is named by its index in the order the ids were given to `UnionShape`
+  (JSON needs no order); the tag on MessagePack is the rank of the id among all the ids by UTF-8 bytes (OT-WIRE-530), which
+  `UnionShape` computes once, so the ids may be given in any order and generated code never counts.
+- **Union faults.** An empty array, a tag that is not an integer (a string, `c0`, an ext, a float, a negative number) and
+  a tag that names no case are `union-tag`; a tag that is cut, not in its shortest form or `c1` keeps its own reason
+  (`under-read`, `non-shortest`, `syntax`); then the length of the case's array is judged as for an object.
+- **A `json` tree** is `nil`, `c2`/`c3`, the int family within `int64`, `float 64`, `str`, `array` and `map` with `str`
+  keys that are unique and ascending by UTF-8 bytes. `bin`, every ext and `float 32` are `wrong-type`; a float that is an
+  integer within `int64` is `integral-double`; NaN and the infinities are `non-finite`. The writer's refusals are the
+  JSON writer's (one shared check, `JsonNode.CheckNumber`).
+
 ### Reader rules (OT-WIRE-007, 023, 526, 531, 600)
 
 The reader goes entry by entry and the first fault in the text decides, so a body that has several faults gets the
@@ -247,7 +291,9 @@ reason of the first (point P16, P20):
 - **Reading a number.** A token with no `.`, `e` or `E` is an integer: its canonical integer text (`ParseInt64`: `-0`,
   `01`, `1.0` are refused, outside `int64` is `range`, longer than 20 bytes `too-long`). Any other token is a `binary64`
   in its canonical float text (`ParseBinary64`: `1.0`, `1e3`, `-0.0` are `non-canonical-text`). An integer-valued number is
-  therefore never read as a float on JSON, as OT-WIRE-541 wants.
+  therefore never read as a float on JSON, as OT-WIRE-541 wants. A whole number of magnitude 2^63 or more (`1e+21` and
+  up, the only whole values whose canonical text has an exponent) is `range` on both wires, because no writer writes it
+  (OT-WIRE-542) and a reader must not accept what its writer refuses (OT-WIRE-001; open point S1c-10).
 - **Writing a number.** NaN and the infinities are `non-finite`; a number that is an integer within `int64` (zero of
   either sign included) is `integral-double`; a whole number of magnitude 2^63 or more, 1e21 and the largest finite value
   included, is `range` (OT-WIRE-542, open point S1c-1). The order is non-finite, whole within `int64`, whole beyond it.
@@ -267,28 +313,34 @@ caller. A text, however damaged, never throws.
 
 ### Allocation of objects, unions and trees
 
-Writing an object, a union or a tree allocates nothing; reading an object into an existing instance (the fifteen `int8`
-members of `Wide15`) allocates nothing, and a read allocates only the values it returns (strings, the object, the nodes of
-a tree). `AllocationTests.ObjectsAndUnionsAllocateNothingToWriteAndNothingToReadIntoAnInstance` pins it. A scratch
-measurement (`tests/Benchmarks`, Release, a shared 32-core machine at load 17, best of five rounds of 200,000):
+Writing an object, a union or a tree allocates nothing on either wire; reading an object into an existing instance (the
+fifteen `int8` members of `Wide15`) allocates nothing, and a read allocates only the values it returns (strings, the
+object, the nodes of a tree). `AllocationTests.ObjectsAndUnionsAllocateNothingToWriteAndNothingToReadIntoAnInstance` and
+`ObjectsAndUnionsAllocateNothingOnMessagePackToo` pin it. A scratch measurement (`tests/Benchmarks`, Release, a shared
+32-core machine at load 4 to 9, the best of three alternating runs of five rounds of 200,000 each; the JSON rows are the
+same before and after S1c within the noise of the machine, except the 5-member write, whose 12 percent is a profile-guided
+inlining artifact of the harness, see `open-points.md`, S1c measured):
 
-| Operation | ns/op | bytes/op |
-| --- | ---: | ---: |
-| 5 members (`int32`, `string?`, `binary16`, `int32?`, `string`), write / read | 255 / 263 | 0 / 96 |
-| 20 members (10 `int32`, 4 `int32?`, 6 `string`), write / read | 705 / 752 | 0 / 472 |
-| 15 `int8` members, write / read into an instance | 416 / 275 | 0 / 0 |
-| union circle, write / read | 93 / 166 | 0 / 56 |
-| union square, write / read | 70 / 50 | 0 / 24 |
-| `json` tree of 131 nodes (1,299 bytes), write / read | 7,596 / 12,773 | 0 / 17,032 |
-| an object refused for an extra member, read | 274 | 48 |
+| Operation | JSON ns/op | MessagePack ns/op | bytes/op (read) |
+| --- | ---: | ---: | ---: |
+| 5 members (`int32`, `string?`, `binary16`, `int32?`, `string`), write / read | 256 / 252 | 37 / 67 | 0 / 96 |
+| 20 members (10 `int32`, 4 `int32?`, 6 `string`), write / read | 701 / 682 | 156 / 261 | 0 / 472 |
+| 15 `int8` members, write / read into an instance | 380 / 269 | 78 / 40 | 0 / 0 |
+| union circle, write / read | 98 / 155 | 50 / 68 | 0 / 56 |
+| union square, write / read | 61 / 54 | 39 / 42 | 0 / 24 |
+| `json` tree of 131 nodes, write / read | 7,380 / 11,773 | 3,107 / 5,638 | 0 / 17,032 JSON, 10,304 MessagePack |
+| an object refused (JSON: an extra member, after the members; MessagePack: an extra item, at the header), read | 267 | 10 | 48 / 0 |
+
+The encoded size follows the layout: the 5-member object is 56 bytes of JSON and 11 of MessagePack, the 20-member one 258
+and 105, `Wide15` 141 and 19, the circle 41 and 5, the tree 1,299 and 987.
 
 ### The runner
 
 `objects.json` is run by a catalog-driven interpreter in the test project (`ObjectElements.cs`, `FixtureCatalog.cs`): it
 reads `vectors/fixture.opentransport.json`, computes the rank of every member from level, order and name (OT-WIRE-523)
-and refuses a fixture whose stated `position` differs (OT-WIRE-524), then drives the library primitives above for each
-type. `MemberOrder.cs` is a straightforward implementation of OT-WIRE-523, 524 and 527 that also runs
-`generator-diagnostics.json`; it is not the generator. Every case ends in one outcome: `passed`; `json-half` (the JSON side
-ran and held, the MessagePack side of an object, a union or a `json` tree is pending the owner and was not run);
-`pending-owner` (marked in the file, or a MessagePack refusal of such a slot, listed by id and never run); `out-of-scope`;
-`failed`.
+and the rank of every union case id (OT-WIRE-530) and refuses a fixture whose stated `position` or `tag` differs
+(OT-WIRE-524), then drives the library primitives above on both wires for each type. `MemberOrder.cs` is a
+straightforward implementation of OT-WIRE-523, 524 and 527 that also runs `generator-diagnostics.json`; it is not the
+generator. Every case ends in one outcome: `passed`, `pending-owner` (marked in the file; the pinned spec has none and
+the tests assert it), `out-of-scope` (none) or `failed`; every golden runs both of its wires and every refusal the wire it
+names, so there is no half pass.
