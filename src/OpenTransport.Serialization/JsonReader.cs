@@ -402,11 +402,13 @@ public ref partial struct JsonReader
     }
 
     /// <summary>
-    /// The refusal for a token that is not the slot's: nothing to read is <c>under-read</c>; a string, array,
-    /// object, number, <c>true</c> or <c>false</c> is another type; <c>null</c> is a null in a slot that is not
-    /// nullable; anything else is not JSON. The same order as <see cref="JsonNumbers"/>.
+    /// The refusal for a token that is not the slot's: nothing to read is <c>under-read</c>; a token that starts a
+    /// string, array, object, number, <c>true</c> or <c>false</c> is another type; one that starts <c>null</c> is a null
+    /// in a slot that is not nullable; anything else is not JSON. The first byte decides, whatever else is wrong
+    /// inside the token (OT-WIRE-007, point P24: <c>tru</c> in an <c>int32</c> slot is <c>wrong-type</c>, not
+    /// <c>under-read</c>), in the same order as <see cref="JsonNumbers"/>.
     /// </summary>
-    private readonly WireReason OtherToken(byte first)
+    private static WireReason OtherToken(byte first)
     {
         switch (first)
         {
@@ -415,22 +417,14 @@ public ref partial struct JsonReader
             case (byte)'{':
             case (byte)'-':
             case >= (byte)'0' and <= (byte)'9':
-                return WireReason.WrongType;
             case (byte)'t':
-                return LiteralOr("true"u8, WireReason.WrongType);
             case (byte)'f':
-                return LiteralOr("false"u8, WireReason.WrongType);
+                return WireReason.WrongType;
             case (byte)'n':
-                return LiteralOr("null"u8, WireReason.NullNotAllowed);
+                return WireReason.NullNotAllowed;
             default:
                 return WireReason.Syntax;
         }
-    }
-
-    private readonly WireReason LiteralOr(ReadOnlySpan<byte> literal, WireReason whenMatched)
-    {
-        var reason = MatchLiteral(literal);
-        return reason == WireReason.None ? whenMatched : reason;
     }
 
     /// <summary>Checks that the input holds <paramref name="literal"/> at the position: a prefix that the input ends in is <c>under-read</c>.</summary>

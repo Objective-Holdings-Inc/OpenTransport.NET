@@ -134,6 +134,10 @@ internal sealed class ObjectTests
             ("""{"alpha":"x","zeta":1}""", WireReason.WrongType),
             ("""{"zeta":1,"alpha":"x"}""", WireReason.UnknownMember),
             ("""{"alpha":x,"beta":"y"}""", WireReason.Syntax),
+            // A token that starts another kind of token is wrong-type at its first byte, cut or not (OT-WIRE-007, P24).
+            ("""{"alpha":tru""", WireReason.WrongType),
+            ("""{"alpha":trux}""", WireReason.WrongType),
+            ("""{"alpha":nul""", WireReason.NullNotAllowed),
             ("""{"alpha":"x","beta""", WireReason.WrongType),
             // OT-WIRE-023: any escape in a member name, whatever it decodes to and whatever follows.
             ("""{"\u0061lpha":7}""", WireReason.EscapedName),
