@@ -54,7 +54,7 @@ public ref partial struct JsonWriter
         TypeKeyPrefix.CopyTo(_output.GetSpan(TypeKeyPrefix.Length));
         _output.Advance(TypeKeyPrefix.Length);
         _afterKey = true;
-        // The constructor of the shape refused every id that is not well-formed, so this write cannot be refused.
+        // The constructor of the shape refused every id that is not a wire name, so this write cannot be refused.
         return WriteString(shape.Id(caseIndex));
     }
 
@@ -68,8 +68,7 @@ public ref partial struct JsonWriter
     /// <returns>
     /// <see cref="WireReason.None"/>, or <see cref="WireReason.NonFinite"/> for NaN or an infinity,
     /// <see cref="WireReason.IntegralDouble"/> for a number that is an integer within <c>int64</c> (zero of either
-    /// sign included), <see cref="WireReason.Range"/> for an integral number the text of which would read back as an
-    /// integer outside <c>int64</c> (open point S1c-1), <see cref="WireReason.UnpairedSurrogate"/> and
+    /// sign included), <see cref="WireReason.Range"/> for a whole number of magnitude 2^63 or more (OT-WIRE-542),<see cref="WireReason.UnpairedSurrogate"/> and
     /// <see cref="WireReason.Depth"/> for the 65th level.
     /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="value"/> is <see langword="null"/>.</exception>
@@ -136,8 +135,9 @@ public ref partial struct JsonWriter
 
     /// <summary>
     /// A number of a <c>json</c> tree. A number that is an integer within <c>int64</c> is an integer value and is never
-    /// written as a float (OT-WIRE-541); an integral number beyond <c>int64</c> whose canonical text has no <c>.</c>,
-    /// <c>e</c> or <c>E</c> would be read back as an integer and refused, so it is refused here (open point S1c-1).
+    /// written as a float (OT-WIRE-541); a whole number of magnitude 2^63 or more is refused with <c>range</c> whatever
+    /// its text (OT-WIRE-542), so that the numbers of a tree are the same set on both wires. The order is non-finite,
+    /// whole within <c>int64</c>, whole outside it.
     /// </summary>
     private WireReason WriteJsonNumber(double value)
     {
@@ -148,14 +148,11 @@ public ref partial struct JsonWriter
             return reason;
         }
 
-        if (double.IsInteger(value) && value >= -TWO_POW_63 && value < TWO_POW_63)
+        if (double.IsInteger(value))
         {
-            return WireReason.IntegralDouble;
-        }
-
-        if (text[..written].IndexOfAny((byte)'.', (byte)'e', (byte)'E') < 0)
-        {
-            return WireReason.Range;
+            return value >= -TWO_POW_63 && value < TWO_POW_63
+                ? WireReason.IntegralDouble
+                : WireReason.Range;
         }
 
         return WriteNumber(text[..written]);

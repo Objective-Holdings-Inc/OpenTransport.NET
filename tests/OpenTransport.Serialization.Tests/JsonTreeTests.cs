@@ -32,10 +32,6 @@ internal sealed class JsonTreeTests
                 "0.000001",
                 "1e-7",
                 "5e-324",
-                "1.7976931348623157e+308",
-                "1e+21",
-                "-1e+21",
-                "1e+25",
                 "\"\"",
                 "\"a\\\"b\\\\c\\n\"",
                 "\"é\"",
@@ -67,6 +63,13 @@ internal sealed class JsonTreeTests
         Expect.That(Read("-0.5")!.Kind == JsonKind.Number, "-0.5 is a number");
         Expect.That(Read("1e+21")!.Kind == JsonKind.Number, "1e+21 is a number");
         Expect.That(Read("1e+21")!.AsNumber == 1e21, "the value of 1e+21");
+        // A reader still accepts a whole number of 2^63 or more that has an exponent (point P25: readers are unchanged);
+        // no writer produces it (OT-WIRE-542), so it is not in the write-back list above.
+        Expect.That(
+            Read("-1e+25")!.AsNumber == -1e25
+                && Read("1.7976931348623157e+308")!.AsNumber == double.MaxValue,
+            "a large whole number is read as a number"
+        );
         Expect.That(Read("5e-324")!.AsNumber == double.Epsilon, "the smallest subnormal");
         Expect.That(
             Read("-9223372036854775808")!.AsInteger == long.MinValue,
@@ -247,9 +250,11 @@ internal sealed class JsonTreeTests
             (1e20, WireReason.Range),
             (0.5, WireReason.None),
             (-0.5, WireReason.None),
-            (1e21, WireReason.None),
-            (1e300, WireReason.None),
-            (double.MaxValue, WireReason.None),
+            (1e21, WireReason.Range),
+            (-1e21, WireReason.Range),
+            (1e300, WireReason.Range),
+            (double.MaxValue, WireReason.Range),
+            (double.MinValue, WireReason.Range),
             (double.Epsilon, WireReason.None),
             (0.1, WireReason.None),
         ];

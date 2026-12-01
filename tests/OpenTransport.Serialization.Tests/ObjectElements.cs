@@ -361,7 +361,7 @@ internal sealed class JsonTreeElement : ElementCodec
         }
     }
 
-    /// <summary>A binary64 the writer accepts: finite, and either not an integer or too large for the text to read back as an integer.</summary>
+    /// <summary>A binary64 the writer accepts: finite and not a whole number (OT-WIRE-542).</summary>
     private static double RandomNumber(Prng prng)
     {
         if (prng.Next(2) == 0)
@@ -372,7 +372,7 @@ internal sealed class JsonTreeElement : ElementCodec
         while (true)
         {
             var value = BitConverter.UInt64BitsToDouble(prng.NextUInt64());
-            if (double.IsFinite(value) && (!double.IsInteger(value) || Math.Abs(value) >= 1e21))
+            if (double.IsFinite(value) && !double.IsInteger(value))
             {
                 return value;
             }
