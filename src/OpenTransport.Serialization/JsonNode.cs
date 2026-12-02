@@ -36,7 +36,7 @@ public enum JsonKind
 /// string: a writer refuses what the wire cannot carry (NaN, an infinity, an integral number, an unpaired
 /// surrogate), never the tree.
 /// </summary>
-public sealed class JsonNode
+public sealed class JsonNode : IEquatable<JsonNode>
 {
     private static readonly JsonNode _true = new(JsonKind.Boolean, 1, null);
     private static readonly JsonNode _false = new(JsonKind.Boolean, 0, null);
@@ -224,6 +224,150 @@ public sealed class JsonNode
     }
 
     private const double TWO_POW_63 = 9223372036854775808.0;
+
+    /// <summary>
+    /// Value equality: two trees are equal when they have the same shape, the same kinds and the same values (a number by
+    /// its IEEE bits, a string by its UTF-16 text, an object by its members in wire order). The tree is immutable, so the
+    /// answer and <see cref="GetHashCode"/> never change. The comparison is iterative: no tree is deep enough to overflow
+    /// the stack.
+    /// </summary>
+    /// <param name="other">The tree to compare with.</param>
+    /// <returns><see langword="true"/> when the trees are equal.</returns>
+    public bool Equals(JsonNode? other)
+    {
+        if (ReferenceEquals(this, other))
+        {
+            return true;
+        }
+
+        if (other is null)
+        {
+            return false;
+        }
+
+        var pending = new Stack<(JsonNode Left, JsonNode Right)>();
+        pending.Push((this, other));
+        while (pending.Count > 0)
+        {
+            var (left, right) = pending.Pop();
+            if (ReferenceEquals(left, right))
+            {
+                continue;
+            }
+
+            if (left.Kind != right.Kind || left._bits != right._bits)
+            {
+                return false;
+            }
+
+            switch (left.Kind)
+            {
+                case JsonKind.Text:
+                    if (
+                        !string.Equals(
+                            (string)left._reference!,
+                            (string)right._reference!,
+                            StringComparison.Ordinal
+                        )
+                    )
+                    {
+                        return false;
+                    }
+
+                    break;
+                case JsonKind.Array:
+                    var leftItems = (JsonNode[])left._reference!;
+                    var rightItems = (JsonNode[])right._reference!;
+                    if (leftItems.Length != rightItems.Length)
+                    {
+                        return false;
+                    }
+
+                    for (var i = 0; i < leftItems.Length; i++)
+                    {
+                        pending.Push((leftItems[i], rightItems[i]));
+                    }
+
+                    break;
+                case JsonKind.Record:
+                    var leftMembers = (KeyValuePair<string, JsonNode>[])left._reference!;
+                    var rightMembers = (KeyValuePair<string, JsonNode>[])right._reference!;
+                    if (leftMembers.Length != rightMembers.Length)
+                    {
+                        return false;
+                    }
+
+                    for (var i = 0; i < leftMembers.Length; i++)
+                    {
+                        if (
+                            !string.Equals(
+                                leftMembers[i].Key,
+                                rightMembers[i].Key,
+                                StringComparison.Ordinal
+                            )
+                        )
+                        {
+                            return false;
+                        }
+
+                        pending.Push((leftMembers[i].Value, rightMembers[i].Value));
+                    }
+
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        return true;
+    }
+
+    /// <inheritdoc/>
+    public override bool Equals(object? obj) => obj is JsonNode other && Equals(other);
+
+    /// <summary>A hash code of the whole tree, equal for equal trees; it visits the nodes in order and never recurses.</summary>
+    /// <returns>The hash code.</returns>
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        var pending = new Stack<JsonNode>();
+        pending.Push(this);
+        while (pending.Count > 0)
+        {
+            var node = pending.Pop();
+            hash.Add((int)node.Kind);
+            hash.Add(node._bits);
+            switch (node.Kind)
+            {
+                case JsonKind.Text:
+                    hash.Add((string)node._reference!, StringComparer.Ordinal);
+                    break;
+                case JsonKind.Array:
+                    var items = (JsonNode[])node._reference!;
+                    hash.Add(items.Length);
+                    for (var i = items.Length - 1; i >= 0; i--)
+                    {
+                        pending.Push(items[i]);
+                    }
+
+                    break;
+                case JsonKind.Record:
+                    var members = (KeyValuePair<string, JsonNode>[])node._reference!;
+                    hash.Add(members.Length);
+                    for (var i = members.Length - 1; i >= 0; i--)
+                    {
+                        pending.Push(members[i].Value);
+                        hash.Add(members[i].Key, StringComparer.Ordinal);
+                    }
+
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        return hash.ToHashCode();
+    }
 
     private long Expect(JsonKind kind) =>
         Kind == kind

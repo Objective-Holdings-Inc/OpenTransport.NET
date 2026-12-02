@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <!-- Documentation is generated and warnings are errors: the description of Tick holds XML metacharacters, and the escaping of the generated documentation is what keeps CS1570 away. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <RootNamespace>OpenTransport.ClientGenerator.E2E.Rich</RootNamespace>
+    <ContractsCatalogInSpec>true</ContractsCatalogInSpec>
+    <ContractsCatalog>conformance/catalog/rich.catalog.json</ContractsCatalog>
+    <ContractsNamespace>OpenTransport.ClientGenerator.E2E.Rich.Contracts</ContractsNamespace>
+    <ContractsVisibility>public</ContractsVisibility>
+    <!-- rich.catalog.json has services; they are not validated here (open point S7-Q6), only its types are generated. -->
+    <ContractsServices>ignored</ContractsServices>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="TUnit" Version="1.90.0" />
+    <ProjectReference Include="../../src/OpenTransport.Serialization/OpenTransport.Serialization.csproj" />
+    <ProjectReference
+      Include="../../src/OpenTransport.Serialization.Generator/OpenTransport.Serialization.Generator.csproj"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+    />
+    <Compile Include="../OpenTransport.Serialization.Tests/Expect.cs" Link="Expect.cs" />
+  </ItemGroup>
+  <Import Project="../GenerateContracts.targets" />
+</Project>

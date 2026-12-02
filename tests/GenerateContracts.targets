@@ -1,0 +1,65 @@
+<Project>
+  <!--
+    Generates the contract types of one catalog with opentransport-gen during the build, the way a consumer does:
+    set ContractsCatalog (a path relative to the project folder, or to the spec repository when ContractsCatalogInSpec is true, or absolute) and ContractsNamespace in the project, import this
+    file, and the generated *.g.cs files are compiled with the project. The S2 generator then writes their codecs.
+    The spec repository is found as the test locator finds it: OPENTRANSPORT_SPEC, else a folder OpenTransport beside
+    the repository root (searched upward, so a git worktree finds it too).
+  -->
+  <PropertyGroup>
+    <ContractsRepositoryRoot>$([MSBuild]::GetDirectoryNameOfFileAbove('$(MSBuildThisFileDirectory)', 'OpenTransport.NET.slnx'))</ContractsRepositoryRoot>
+    <OpenTransportSpec Condition="'$(OpenTransportSpec)' == ''"
+      >$(OPENTRANSPORT_SPEC)</OpenTransportSpec>
+    <OpenTransportSpec
+      Condition="'$(OpenTransportSpec)' == '' And Exists('$(ContractsRepositoryRoot)/../OpenTransport/vectors/manifest.json')"
+      >$([System.IO.Path]::GetFullPath('$(ContractsRepositoryRoot)/../OpenTransport'))</OpenTransportSpec>
+    <OpenTransportSpec
+      Condition="'$(OpenTransportSpec)' == '' And Exists('$(ContractsRepositoryRoot)/../../OpenTransport/vectors/manifest.json')"
+      >$([System.IO.Path]::GetFullPath('$(ContractsRepositoryRoot)/../../OpenTransport'))</OpenTransportSpec>
+    <OpenTransportSpec
+      Condition="'$(OpenTransportSpec)' == '' And Exists('$(ContractsRepositoryRoot)/../../../OpenTransport/vectors/manifest.json')"
+      >$([System.IO.Path]::GetFullPath('$(ContractsRepositoryRoot)/../../../OpenTransport'))</OpenTransportSpec>
+    <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference
+      Include="$(ContractsRepositoryRoot)/src/OpenTransport.ClientGenerator/OpenTransport.ClientGenerator.csproj"
+      ReferenceOutputAssembly="false"
+    />
+  </ItemGroup>
+  <Target Name="GenerateContracts" BeforeTargets="CoreCompile">
+    <Error
+      Condition="'$(ContractsCatalogInSpec)' == 'true' And '$(OpenTransportSpec)' == ''"
+      Text="The spec repository was not found: set OPENTRANSPORT_SPEC to its path."
+    />
+    <!-- The tool is the output of its project, wherever the configuration, the framework or a runtime identifier put it. -->
+    <MSBuild
+      Projects="$(ContractsRepositoryRoot)/src/OpenTransport.ClientGenerator/OpenTransport.ClientGenerator.csproj"
+      Targets="GetTargetPath"
+    >
+      <Output TaskParameter="TargetOutputs" PropertyName="ContractsToolDll" />
+    </MSBuild>
+    <!--
+      Every value reaches the tool as its own command-line argument, never inside a JSON text: a Windows path (D:\a\repo), a
+      folder name with a space or a backslash, and a catalog written with backslashes all arrive as they are.
+      NormalizePath gives the platform's separators; none of the paths ends with a separator.
+    -->
+    <!-- Backticks, not apostrophes, quote the arguments of a property function: a folder name may hold an apostrophe. -->
+    <PropertyGroup>
+      <ContractsOutput>$([MSBuild]::NormalizePath(`$(MSBuildProjectDirectory)`, `$(IntermediateOutputPath)`, `contracts`))</ContractsOutput>
+      <ContractsCatalogRelative>$(ContractsCatalog.Replace(`\`, `/`))</ContractsCatalogRelative>
+      <ContractsCatalogPath>$([MSBuild]::NormalizePath(`$(MSBuildProjectDirectory)`, `$(ContractsCatalogRelative)`))</ContractsCatalogPath>
+      <ContractsCatalogPath Condition="'$(ContractsCatalogInSpec)' == 'true'"
+        >$([MSBuild]::NormalizePath(`$(OpenTransportSpec)`, `$(ContractsCatalogRelative)`))</ContractsCatalogPath>
+      <ContractsArguments>--catalog &quot;$(ContractsCatalogPath)&quot; --output &quot;$(ContractsOutput)&quot; --namespace &quot;$(ContractsNamespace)&quot;</ContractsArguments>
+      <ContractsArguments Condition="'$(ContractsVisibility)' != ''"
+        >$(ContractsArguments) --visibility $(ContractsVisibility)</ContractsArguments>
+      <ContractsArguments Condition="'$(ContractsServices)' != ''"
+        >$(ContractsArguments) --services $(ContractsServices)</ContractsArguments>
+    </PropertyGroup>
+    <Exec Command="dotnet &quot;$(ContractsToolDll)&quot; generate $(ContractsArguments)" />
+    <ItemGroup>
+      <Compile Include="$(ContractsOutput)/*.g.cs" />
+    </ItemGroup>
+  </Target>
+</Project>

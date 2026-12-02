@@ -571,6 +571,7 @@ Check(
 
 // the codecs the generator wrote for AotContracts.cs, through their typed entry points.
 OpenTransport.AotSmoke.GeneratedProbe.Run(Check);
+OpenTransport.AotSmoke.GeneratedDtoProbe.Run(Check);
 
 // the reason codes are the vector codes.
 Check("reason code", WireReason.NonCanonicalText.ToCode() == "non-canonical-text");

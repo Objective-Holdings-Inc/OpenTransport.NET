@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>OpenTransport.ClientGenerator</RootNamespace>
+    <AssemblyName>OpenTransport.ClientGenerator</AssemblyName>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- A build-time tool: it is not published Native AOT. The code it writes is, and tests/AotSmoke publishes it. -->
+    <IsAotCompatible>false</IsAotCompatible>
+    <EnableTrimAnalyzer>false</EnableTrimAnalyzer>
+    <EnableAotAnalyzer>false</EnableAotAnalyzer>
+    <EnableSingleFileAnalyzer>false</EnableSingleFileAnalyzer>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>opentransport-gen</ToolCommandName>
+    <PackageId>OpenTransport.ClientGenerator</PackageId>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <Description>Reads an OpenTransport catalog and writes immutable C# contract types (sealed records with the contract attributes) that the OpenTransport.Serialization.Generator package turns into strict JSON and MessagePack codecs. One command, one config file, deterministic output.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="/" />
+    <InternalsVisibleTo Include="OpenTransport.ClientGenerator.Tests" />
+  </ItemGroup>
+</Project>

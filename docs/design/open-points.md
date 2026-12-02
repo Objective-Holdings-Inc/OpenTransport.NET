@@ -609,7 +609,7 @@ edit named in the point.
 
 ## S2: what was built and measured
 
-Spec `OpenTransport` at `ab49061` (lock 11); runtime of `OpenTransport.NET` at `4375a13` (ST1) merged.
+Spec `OpenTransport` at `ab49061` (lock 11; the S7 work runs against spec `8d0c55b`); runtime of `OpenTransport.NET` at `4375a13` (ST1) merged.
 
 ### Proof counts
 
@@ -725,3 +725,126 @@ Not done in this round, for the owner thread to file as issues: the writers trus
 holds symbols (S2-Q8); a non-ASCII first character can fold to an ASCII wire name; a hard check against the 16 MiB ceiling in the
 sequence entry point; one stack frame per object grows with its member count; reference equality of collections in user records
 (S2-Q10); `byte[]` (S2-Q2); `[WireRoots]` is used only by tests and benchmarks.
+
+## S7: choices the spec and the brief leave open (C# contract types from a catalog)
+
+The design is `client-generator.md`. Each point has a recommended default that is built in; a different answer is a small
+edit named in the point.
+
+### S7-Q1. The config file is JSON
+
+- **Question.** The brief allows JSON or YAML "without new heavy dependencies".
+- **Default (built).** JSON, read by the strict reader that reads the catalog (no duplicate or unknown key). The SDK
+  needs no package for it, and a YAML reader would be the only dependency of the tool.
+- **If flipped.** A YAML reader adds a package and a second reader that must refuse duplicate keys.
+
+### S7-Q2. Every member is `required`, a nullable one included (settled by the spec: `generator-requirements.md`, spec `8d0c55b`)
+
+- **Question.** The generator requirements said "a member the catalog requires is `required`"; the catalog has no
+  optional member (OT-WIRE-551, 552), only nullable ones. The spec now says every member is `required`, a nullable one included.
+- **Built.** `required` on every property, so a value cannot be built without saying each member
+  (`required int? Zoom`). The fixture contracts of S2 leave a nullable member unrequired; both pass S2.
+- **If flipped.** A nullable member is a plain `init` property that defaults to null.
+
+### S7-Q3. `nullable<T>` of a bare type parameter: the format refuses it (decided, round 1 B5)
+
+- **Question.** `Box<T>` with a member `nullable<T>` has no C# form that keeps the null for a value-type argument: `T?`
+  of an unconstrained `T` is `int` in `Box<int>`. The base catalog of `refusals.json` declares `Slot<T> { value: nullable<T> }`.
+- **Decision (the owner, round 1), landed in the spec.** The format refuses it (`nullable-type-parameter`, OT-CAT-055 of spec
+  `8d0c55b`, with its vectors; the base catalogs of `refusals.json` no longer have it). The catalog reader reports it at the
+  pointer of the type expression, and the message says to declare the member as `T` and close the
+  template with `nullable<...>` (`Box<nullable<int32>>` is `Box<int?>`). `nullable<list<T>>` and `nullable<Chain<T>>` stay valid.
+- **Test.** `GenericArgumentTests` for every place it can occur; a base catalog of `refusals.json` now generates and passes S2.
+
+### S7-Q4. A closed use may not take a collection as a type argument (decided, round 1 B3)
+
+- **Question.** A generic record cannot know that its `T` is a list or a map, so it could neither own nor compare by items a
+  `Page<list<uuid>>`.
+- **Decision (the owner, round 1), landed in the spec.** The format refuses it (`generic-argument-is-collection`, OT-CAT-054 of
+  spec `8d0c55b`): a list, a map, `bytes` or a nullable of one, in a member type, a `parent` and every other place a closed use is
+  written. The by-reference limit of the first design no longer exists. The rich catalog of the spec was changed to wrap the list
+  (`Page<IdList>`), and the E2E project builds it directly (no copy).
+
+### S7-Q5. A `json` member compares by value (decided, round 1 B3)
+
+- **Decision.** `OpenTransport.Serialization.JsonNode` is immutable (its members are copied on construction), so it has value
+  equality in the runtime (`Equals`, `GetHashCode`, iterative, PublicAPI updated, tests in `JsonNodeEqualityTests`). The
+  generated code uses the default comparer and needed no change.
+
+### S7-Q11. A generated DTO owns its collections (decided, round 1 B3; OT-WIRE-408, D21)
+
+- **Decision.** The `init` accessor of every list, map and `bytes` member (also nullable, also nested) copies what it is given
+  into a read-only backing: a `ReadOnlyCollection<T>` over a private array, a `ReadOnlyDictionary<K, V>` over a private
+  `Dictionary<K, V>` with the default comparer, a cloned `byte[]`; nested collections are copied by the emitter, which knows the
+  static type. A value built by hand never aliases the caller's collection, a cast to `IList<T>` or `IDictionary<K, V>` throws
+  `NotSupportedException`, and equality and the hash code cannot change after construction. Equality of maps is by key set and
+  values (order does not matter, the hash is a sum) and symmetric because every map has the generator's comparer. It costs one
+  copy on the S2 read path (S2 builds through the `init` accessors).
+- **The one exception** is `byte[]`: the getter returns the private array (S2-Q2 keeps `byte[]` as the one array a contract
+  has), so a caller that writes into `dto.Bytes[0]` changes the value and its hash. The `init` accessor still clones what it is
+  given. A `ReadOnlyMemory<byte>` form would close it (S2-Q2 flipped).
+
+### S7-Q6. A catalog with services is refused unless services are ignored (decided, round 1 B6; the spec has 294 cases, 69 of them need the service rules)
+
+- **Question.** About a third of the findings of `refusals.json` are the semantic rules of services (OT-CAT-060 to 064, 070,
+  080 and the client-name parts of 091 and 092). `generator-requirements.md` says a generator reports the codes of that file.
+- **Decision (the owner, round 1).** This phase does not validate them, so it does not claim to. A catalog with a non-empty
+  `services` section is refused with `services-not-validated` at `/services` (the message says that `CatalogCheck` validates
+  services and S7b generates them). The config key `"services": "ignored"` (option `--services ignored`; it alters no wire
+  form) makes `generate` proceed on the types alone: stdout says so, every generated file carries `// services: not validated`
+  as its second line, and `check` prints `types accepted; services not validated`, never plain `accepted`. The shape of the
+  `services` section is still checked in both modes.
+- **Test.** `RefusalTests` asserts the 63 cases that need the service rules as exactly that finding by default (or their type
+  findings when they have some) and as their type findings with services ignored; the other 129 are exact in both modes;
+  the command line refuses all 192 with exit 1.
+
+### S7-Q7. Members are written in position order
+
+- **Question.** The catalog lists a type's members "in any order".
+- **Default (built).** The generated record lists its own members in position order (the wire order), so two catalogs that
+  differ only in the order of the `members` array give identical output.
+
+### S7-Q8. No prefix option
+
+- **Question.** swagger_parser has a prefix option for generated names.
+- **Default (built).** None. A union case's wire id is its type name with the first letter lowered (OT-CAT-040) and S2 derives
+  it from the C# name, so a prefix would change a wire form. A `namespace` alters no wire form and is a key.
+
+### S7-Q9. An `obsolete` message is documentation, not `[Obsolete]` (settled by the spec: `generator-requirements.md`, spec `8d0c55b`)
+
+- **Question.** `obsolete` in the catalog names the replacement of a member or type. The spec now says: a `<remarks>` element
+  that names the replacement, XML-escaped, and no `[Obsolete]` attribute.
+- **Built.** It becomes a `<remarks>Obsolete: ...</remarks>` line. `[Obsolete]` is not written: the S2 codec of a type
+  names every member, so `[Obsolete]` raises CS0618 in generated code, `required` plus `[Obsolete]` raises CS9042 in the DTO,
+  warnings are errors, and a `#pragma` is forbidden in generated code (`EmittedSourceTests` pins that for S2; the same rule
+  holds for this generator).
+
+### S7-Q10. Spec gaps found while building S7 (round 3: most are fixed in spec `8d0c55b`)
+
+- **Fixed by the spec:** the C# type names of `binary128` and `json` in `slots.json`; `Null` and `Never` in the list of OT-CAT-091
+  (and the other names it added); the sentence that said a member is `required` "where the catalog requires it" (every member is);
+  `nullable<T>` of a bare type parameter (OT-CAT-055); a collection as a type argument (OT-CAT-054); the `obsolete` mapping
+  (a remark, never an attribute); free text (OT-CAT-011); the nesting limit (OT-CAT-053); `closedUses` (OT-CAT-004).
+- **Open, an owner question: `bytes` in a DTO.** `slots.json` pins the C# type of `bytes` to `byte[]` (S2-Q2), and
+  `generator-requirements.md` says nothing in a generated DTO exposes a mutable value. A `byte[]` getter hands out the private array,
+  so `dto.Bytes[0] = 1` changes the value and its hash code. A fix is a spec decision: `ReadOnlyMemory<byte>` or
+  `ImmutableArray<byte>` as the C# slot (and S2 reading and writing it), or an explicit exception for `bytes` in OT-WIRE-408.
+  Recorded in `DESIGN-LOCK.md` D6 and C4. The `init` accessor still clones what it is given.
+- `catalog.md` section 10 says a C# keyword wire name is written with `@` where a generator uses it as an identifier; a generator
+  that uppercases the first letter (every member and enum member) never needs it, and the section could say so.
+
+### S7-Q12. The text rule of the generator is the rule of the format (round 3)
+
+- **Decision.** The generator holds free text to OT-CAT-011 exactly, in the catalog reader (`Catalog/TextRules.cs`, the rule of
+  `tools/CatalogCheck`): only a line feed and a tab among the control characters, no format character, no private use, no
+  noncharacter, no lone surrogate, at most 4,096 UTF-16 code units (`description`, `obsolete`) or 256 (`title`, `summary`,
+  `$schema`, one line). A CR, NEL, U+2028 or U+2029 is refused, not split. The writer (`Emit/FreeText.cs`) still splits at every
+  C# line terminator, a second line of defence that the format makes unreachable; it escapes `&`, `<`, `>`.
+
+### S7-Q13. Closed uses are given to the serialization generator as roots (round 3)
+
+- **Question.** `closedUses` (OT-CAT-004) lists closed generic uses that no member names; S2 finds closed uses from members only.
+- **Decision.** When a catalog has `closedUses`, the generator writes `ClosedUseRoots.g.cs`: an internal abstract class with one
+  method marked `[WireRoots]` whose parameters have the closed uses as types, so S2 writes a codec for each (and for the uses that
+  closing it leads to). Members, parents and the uses closing leads to need no root. The type name `ClosedUseRoots` is reserved
+  for the generator (`reserved-type-name`). Uses named only by services are not generated in this phase (services are S7b).

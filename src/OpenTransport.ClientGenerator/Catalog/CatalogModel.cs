@@ -1,0 +1,235 @@
+using System.Collections.Generic;
+using System.Linq;
+using System.Numerics;
+using OpenTransport.ClientGenerator.Json;
+
+namespace OpenTransport.ClientGenerator.Catalog;
+
+/// <summary>A member of an object or union entry, as stated; <see cref="Index"/> is its place in the entry's array.</summary>
+internal sealed record MemberDecl(
+    int Index,
+    string Name,
+    string Type,
+    int? Order,
+    int Position,
+    string? Description,
+    string? Obsolete
+);
+
+/// <summary>An object entry: its own members, its parent expression and its type parameters.</summary>
+internal sealed record ObjectDecl(
+    int Index,
+    string Name,
+    string? Parent,
+    IReadOnlyList<string> Parameters,
+    bool Abstract,
+    IReadOnlyList<MemberDecl> Members,
+    string? Description,
+    string? Obsolete
+);
+
+/// <summary>A declared value of an enum entry.</summary>
+internal sealed record EnumValueDecl(
+    int Index,
+    string Name,
+    BigInteger Value,
+    string? Description,
+    string? Obsolete
+);
+
+/// <summary>An enum entry.</summary>
+internal sealed record EnumDecl(
+    int Index,
+    string Name,
+    string Underlying,
+    bool Flags,
+    IReadOnlyList<EnumValueDecl> Members,
+    string? Description,
+    string? Obsolete
+);
+
+/// <summary>A case of a union entry.</summary>
+internal sealed record CaseDecl(int Index, string Id, string Type, int Tag);
+
+/// <summary>A union entry.</summary>
+internal sealed record UnionDecl(
+    int Index,
+    string Name,
+    IReadOnlyList<CaseDecl> Cases,
+    IReadOnlyList<MemberDecl> Members,
+    string? Description,
+    string? Obsolete
+);
+
+/// <summary>The type entries of a catalog that conforms to the schema, in document order.</summary>
+internal sealed class CatalogModel
+{
+    private CatalogModel(
+        string title,
+        bool servicesNotValidated,
+        IReadOnlyList<string> closedUses,
+        IReadOnlyList<string> serviceExpressions,
+        IReadOnlyList<ObjectDecl> objects,
+        IReadOnlyList<EnumDecl> enums,
+        IReadOnlyList<UnionDecl> unions
+    )
+    {
+        Title = title;
+        ServicesNotValidated = servicesNotValidated;
+        ClosedUses = closedUses;
+        ServiceExpressions = serviceExpressions;
+        Objects = objects;
+        Enums = enums;
+        Unions = unions;
+    }
+
+    /// <summary><c>info.title</c>: free text, checked like every other.</summary>
+    public string Title { get; }
+
+    /// <summary>True when the catalog has services: this phase checked their shape and nothing more.</summary>
+    public bool ServicesNotValidated { get; }
+
+    /// <summary>The <c>closedUses</c> of the catalog (OT-CAT-004), in the order written.</summary>
+    public IReadOnlyList<string> ClosedUses { get; }
+
+    /// <summary>The parameter, request and response types of every operation: what the closed-use check reads of the services.</summary>
+    public IReadOnlyList<string> ServiceExpressions { get; }
+
+    /// <summary>The object entries.</summary>
+    public IReadOnlyList<ObjectDecl> Objects { get; }
+
+    /// <summary>The enum entries.</summary>
+    public IReadOnlyList<EnumDecl> Enums { get; }
+
+    /// <summary>The union entries.</summary>
+    public IReadOnlyList<UnionDecl> Unions { get; }
+
+    /// <summary>Reads the type entries of a document that passed <see cref="CatalogShape"/>.</summary>
+    public static CatalogModel Read(JsonValue catalog)
+    {
+        var objects = new List<ObjectDecl>();
+        var enums = new List<EnumDecl>();
+        var unions = new List<UnionDecl>();
+        var types = catalog.Get("types")!.Items;
+        for (var i = 0; i < types.Count; i++)
+        {
+            var entry = types[i];
+            var name = entry.Get("name")!.Text;
+            var description = entry.Get("description")?.Text;
+            var obsolete = entry.Get("obsolete")?.Text;
+            switch (entry.Get("entry")!.Text)
+            {
+                case "object":
+                    objects.Add(
+                        new ObjectDecl(
+                            i,
+                            name,
+                            entry.Get("parent")?.Text,
+                            [.. (entry.Get("parameters")?.Items ?? []).Select(p => p.Text)],
+                            entry.Get("abstract") is not null,
+                            ReadMembers(entry),
+                            description,
+                            obsolete
+                        )
+                    );
+                    break;
+                case "enum":
+                    enums.Add(
+                        new EnumDecl(
+                            i,
+                            name,
+                            entry.Get("underlying")!.Text,
+                            entry.Get("flags") is not null,
+                            [
+                                .. entry
+                                    .Get("members")!
+                                    .Items.Select(
+                                        (m, j) =>
+                                            new EnumValueDecl(
+                                                j,
+                                                m.Get("name")!.Text,
+                                                m.Get("value")!.Integer,
+                                                m.Get("description")?.Text,
+                                                m.Get("obsolete")?.Text
+                                            )
+                                    ),
+                            ],
+                            description,
+                            obsolete
+                        )
+                    );
+                    break;
+                default:
+                    unions.Add(
+                        new UnionDecl(
+                            i,
+                            name,
+                            [
+                                .. entry
+                                    .Get("cases")!
+                                    .Items.Select(
+                                        (c, j) =>
+                                            new CaseDecl(
+                                                j,
+                                                c.Get("id")!.Text,
+                                                c.Get("type")!.Text,
+                                                (int)c.Get("tag")!.Integer
+                                            )
+                                    ),
+                            ],
+                            ReadMembers(entry),
+                            description,
+                            obsolete
+                        )
+                    );
+                    break;
+            }
+        }
+
+        return new CatalogModel(
+            catalog.Get("info")!.Get("title")!.Text,
+            catalog.Get("services")!.Items.Count > 0,
+            [.. (catalog.Get("closedUses")?.Items ?? []).Select(u => u.Text)],
+            ServiceTypes(catalog),
+            objects,
+            enums,
+            unions
+        );
+    }
+
+    private static List<string> ServiceTypes(JsonValue catalog) =>
+        [
+            .. catalog
+                .Get("services")!
+                .Items.SelectMany(service =>
+                    service
+                        .Get("operations")!
+                        .Items.Concat(
+                            service
+                                .Get("hubs")!
+                                .Items.SelectMany(hub => hub.Get("operations")!.Items)
+                        )
+                )
+                .SelectMany(operation =>
+                    new[] { operation.Get("request")?.Text, operation.Get("response")?.Text }
+                        .Concat(operation.Get("parameters")!.Items.Select(p => p.Get("type")?.Text))
+                        .OfType<string>()
+                ),
+        ];
+
+    private static List<MemberDecl> ReadMembers(JsonValue entry) =>
+        [
+            .. (entry.Get("members")?.Items ?? []).Select(
+                (m, j) =>
+                    new MemberDecl(
+                        j,
+                        m.Get("name")!.Text,
+                        m.Get("type")!.Text,
+                        m.Get("order") is { } order ? (int)order.Integer : null,
+                        (int)m.Get("position")!.Integer,
+                        m.Get("description")?.Text,
+                        m.Get("obsolete")?.Text
+                    )
+            ),
+        ];
+}

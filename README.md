@@ -11,6 +11,8 @@ Status: **pre-alpha, private**. Nothing is published.
 | Path | What |
 | --- | --- |
 | `src/OpenTransport.Serialization` | the strict readers and writers for every slot kind (no options), the IEEE number types, the vector runner support |
+| `src/OpenTransport.Serialization.Generator` | the build-time generator of the strict JSON and MessagePack codecs of `[DataContract]` types (analyzer-only package) |
+| `src/OpenTransport.ClientGenerator` | `opentransport-gen`: the C# contract types (immutable records) of a catalog, for the generator above; see its README |
 | `tests/` | TUnit tests, the shared vector runner, `AotSmoke` |
 | `DESIGN-LOCK.md` | decisions that change only with the owner's say-so |
 

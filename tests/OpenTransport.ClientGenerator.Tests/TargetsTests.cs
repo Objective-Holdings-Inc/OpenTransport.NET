@@ -1,0 +1,109 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using OpenTransport.Serialization.Tests;
+using TUnit.Core;
+
+namespace OpenTransport.ClientGenerator.Tests;
+
+/// <summary>
+/// <c>tests/GenerateContracts.targets</c> passes every path to the tool as an argument and never pastes one into JSON (review
+/// round 1, B4). The project below sits in a folder whose name holds a space, parentheses, an apostrophe and an ampersand, and
+/// names its catalog with a Windows backslash (<c>data\notes.catalog.json</c>), the way a Windows checkout breaks a JSON
+/// string (<c>D:\a\repo</c>: <c>\a</c> is no escape, <c>\n</c> is a line feed). Heavy: it builds a project; run it through the build runner.
+/// </summary>
+internal sealed class TargetsTests
+{
+    [Test]
+    public void TheTargetsBuildAProjectInAnAwkwardFolderWithAWindowsStyleCatalogPath()
+    {
+        var root = Workspace.Root();
+        var temp = Workspace.TempFolder("targets");
+        var folder = Path.Combine(temp, "odd dir (x86) o'neil & co");
+        var data = Path.Combine(folder, "data");
+        _ = Directory.CreateDirectory(data);
+        try
+        {
+            File.WriteAllBytes(
+                Path.Combine(data, "notes.catalog.json"),
+                Workspace.GoldenCatalog("notes")
+            );
+            File.WriteAllText(
+                Path.Combine(folder, "probe.csproj"),
+                $"""
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <OutputType>Exe</OutputType>
+                    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+                    <ContractsCatalog>data\notes.catalog.json</ContractsCatalog>
+                    <ContractsNamespace>Acme.Notes</ContractsNamespace>
+                    <ContractsVisibility>internal</ContractsVisibility>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <ProjectReference Include="{Path.Combine(
+                    root,
+                    "src",
+                    "OpenTransport.Serialization",
+                    "OpenTransport.Serialization.csproj"
+                )}" />
+                    <ProjectReference Include="{Path.Combine(
+                    root,
+                    "src",
+                    "OpenTransport.Serialization.Generator",
+                    "OpenTransport.Serialization.Generator.csproj"
+                )}" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+                  </ItemGroup>
+                  <Import Project="{Path.Combine(root, "tests", "GenerateContracts.targets")}" />
+                </Project>
+                """
+            );
+            File.WriteAllText(
+                Path.Combine(folder, "Program.cs"),
+                """
+                using System;
+                using System.Buffers;
+                using Acme.Notes;
+                using OpenTransport.Serialization;
+                using OpenTransport.Serialization.Generated;
+
+                var buffer = new ArrayBufferWriter<byte>();
+                var reason = CircleCodec.Json.Write(new Circle { Radius = 3 }, buffer);
+                Console.WriteLine(reason);
+                return reason == WireReason.None ? 0 : 1;
+                """
+            );
+            var start = new ProcessStartInfo("dotnet")
+            {
+                WorkingDirectory = folder,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            foreach (
+                var argument in new[] { "build", "probe.csproj", "--nologo", "-v", "q", "-m:2" }
+            )
+            {
+                start.ArgumentList.Add(argument);
+            }
+
+            start.Environment["MSBUILDDISABLENODEREUSE"] = "1";
+            start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
+            using var process = Process.Start(start)!;
+            var output = process.StandardOutput.ReadToEndAsync();
+            var error = process.StandardError.ReadToEndAsync();
+            process.WaitForExit();
+            var text = output.Result + error.Result;
+            Expect.That(
+                process.ExitCode == 0 && text.Contains("0 Warning(s)", StringComparison.Ordinal),
+                "the build failed:\n" + text
+            );
+            Expect.That(
+                Directory.GetFiles(folder, "Circle.g.cs", SearchOption.AllDirectories).Length == 1,
+                "the types were generated into the project"
+            );
+        }
+        finally
+        {
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+}

@@ -1,0 +1,71 @@
+{
+  "format": "1.0",
+  "info": { "title": "AotSmoke contracts", "version": "1.0" },
+  "types": [
+    {
+      "name": "Access",
+      "entry": "enum",
+      "underlying": "uint8",
+      "flags": true,
+      "members": [
+        { "name": "none", "value": 0 },
+        { "name": "read", "value": 1 },
+        { "name": "write", "value": 2 }
+      ]
+    },
+    {
+      "name": "Batch",
+      "entry": "object",
+      "parameters": ["T"],
+      "members": [
+        { "name": "items", "type": "list<T>", "position": 0 },
+        { "name": "total", "type": "int32", "position": 1 }
+      ]
+    },
+    {
+      "name": "Comment",
+      "entry": "object",
+      "parent": "Reaction",
+      "members": [{ "name": "text", "type": "string", "position": 1 }]
+    },
+    {
+      "name": "Like",
+      "entry": "object",
+      "parent": "Reaction",
+      "members": [{ "name": "weight", "type": "int32", "position": 1 }]
+    },
+    {
+      "name": "Mail",
+      "entry": "object",
+      "members": [
+        { "name": "attachments", "type": "map<uuid,bytes>", "position": 1 },
+        { "name": "body", "type": "nullable<string>", "position": 2 },
+        { "name": "id", "type": "uuid", "order": 0, "position": 0 },
+        { "name": "priority", "type": "Priority", "position": 3 },
+        { "name": "recipients", "type": "list<string>", "position": 4 },
+        { "name": "sent", "type": "datetime", "position": 5 },
+        { "name": "stats", "type": "Batch<decimal128>", "position": 6 }
+      ]
+    },
+    {
+      "name": "Priority",
+      "entry": "enum",
+      "underlying": "int8",
+      "members": [
+        { "name": "low", "value": -1 },
+        { "name": "normal", "value": 0 },
+        { "name": "urgent", "value": 5 }
+      ]
+    },
+    {
+      "name": "Reaction",
+      "entry": "union",
+      "members": [{ "name": "author", "type": "uuid", "position": 0 }],
+      "cases": [
+        { "id": "comment", "type": "Comment", "tag": 0 },
+        { "id": "like", "type": "Like", "tag": 1 }
+      ]
+    }
+  ],
+  "services": []
+}

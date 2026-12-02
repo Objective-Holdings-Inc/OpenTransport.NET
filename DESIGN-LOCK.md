@@ -1,5 +1,5 @@
 ---
-lockVersion: 2
+lockVersion: 4
 date: 2026-12-01
 owner: James Hancock
 built: false
@@ -61,6 +61,16 @@ guard exists yet.
 - Guard: `tests/OpenTransport.Serialization.Tests/UuidKeyedMapTests.cs`; `tests/OpenTransport.Serialization.Tests/VectorRunnerTests.cs::WireJsonRunsEveryCase`
 - Status: LOCKED
 
+### D6. The contract types are generated from the catalog, immutable and without options
+
+- Decision: `opentransport-gen` writes the C# contract types of a catalog as sealed records with init-only, `required` members, `System.Guid` for every `uuid` (never a string), read-only collection types that the record owns (the `init` accessor copies what it is given) and equality that compares collection members by their items; its config holds no option that reaches a wire form (no prefix, naming policy or serializer choice), its output holds no `#pragma`, and the S2 generator writes the codecs of those types without a diagnostic.
+- Owner words: "All DTOs in all languages that can should be records: on C# IReadOnlyCollection<> (IReadOnlyList/IReadOnlyDictionary as the shape needs) and init-only fields. ... DTOs are always immutable." and "The OpenTransport code should require strong types where the language supports it. Dart and C# do." (relayed by the Orchestrator, 2026-12-01; owner words as relayed; `OpenTransport` D20 and D21)
+- Exception, recorded: a `bytes` member. The spec's slot table pins the C# type of `bytes` to `byte[]` (and S2 reads and writes that), and a `byte[]` getter returns the private array: the `init` accessor clones what it is given, so a value never aliases the caller's array, but `dto.Bytes[0] = 1` changes the value and its hash code. "Owns its collections" holds for lists and maps and does not hold for `bytes`. **Owner question (a spec decision):** `ReadOnlyMemory<byte>` or `ImmutableArray<byte>` in the slot table (and S2), or an explicit exception for `bytes` in OT-WIRE-408.
+- Date: 2026-12-01
+- Ports: `OpenTransport` DESIGN-LOCK D10, D20, D21 and `docs/design/generator-requirements.md`
+- Guard: `tests/OpenTransport.ClientGenerator.Tests/EmitTests.cs::ADtoHasNoSetterNoFieldAndNoMutableCollection`; `::EveryUuidSlotIsAGuidAndNeverAString`; `tests/OpenTransport.ClientGenerator.E2E.Rich/RichEqualityTests.cs`; `tests/OpenTransport.ClientGenerator.E2E.Objects/GeneratedDtoVectorTests.cs`
+- Status: LOCKED
+
 ## Change records
 
 ### C1. Initial lock
@@ -75,3 +85,17 @@ guard exists yet.
 - Owner instruction: the four sentences quoted under D5 (`OpenTransport` lock 11, change record C11; relayed by the Orchestrator, 2026-12-01).
 - Change: adds D5. The runtime reads and writes maps with uuid keys; the test interpreter parses `map<uuid,V>`.
 - Evidence: `wire.json` 314 of 314, `objects.json` 192 of 192, the other files unchanged, 0 pending-owner, 0 failed; `generator-diagnostics.json` 30 of 30; `tests/AotSmoke` published with `PublishAot` and run.
+
+### C3. The generated contract types
+
+- Date: 2026-12-01
+- Owner instruction: the sentences quoted under D6 (the spec's D20 and D21, relayed by the Orchestrator, 2026-12-01).
+- Change: adds D6. The generator that reads a catalog and writes the C# contract types is built (slice S7 phase 1); the runtime and the S2 generator are unchanged.
+- Evidence: `objects.json` 192 of 192 on both wires through the generated DTOs of `objects.catalog.json` and the S2 codecs, agreeing with the interpreter; `rich.catalog.json` generated, built with 0 warnings and round-tripped; `refusals.json` 294 of 294 cases (225 with exactly their findings, 69 as `services-not-validated` by default and with their type findings when services are ignored) against spec `8d0c55b`; `tests/AotSmoke` published with `PublishAot` and run with the generated DTOs.
+
+### C4. The `byte[]` exception
+
+- Date: 2026-12-02
+- Owner instruction: "write the `byte[]` exception into DESIGN-LOCK.md D6 (the spec's slot table pins C# bytes to byte[]: DTO members of kind bytes expose the private array through the getter; document that and mark the owner question: an `ImmutableArray<byte>`/ReadOnlyMemory slot change would be a spec decision)" (relayed by the Orchestrator, 2026-12-02).
+- Change: D6 records the exception and the owner question. No code changes.
+- Evidence: `docs/design/open-points.md` S7-Q10 and S7-Q11; `tests/OpenTransport.ClientGenerator.E2E.Rich/RichOwnershipTests.cs` pins that a `bytes` member is a `byte[]` and that the `init` accessor clones.

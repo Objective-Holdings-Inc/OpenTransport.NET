@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/OpenTransport.ClientGenerator/OpenTransport.ClientGenerator.csproj" />
     <Project Path="src/OpenTransport.Serialization.Generator.Core/OpenTransport.Serialization.Generator.Core.csproj" />
     <Project Path="src/OpenTransport.Serialization.Generator/OpenTransport.Serialization.Generator.csproj" />
     <Project Path="src/OpenTransport.Serialization/OpenTransport.Serialization.csproj" />
@@ -7,6 +8,9 @@
   <Folder Name="/tests/">
     <Project Path="tests/AotSmoke/AotSmoke.csproj" />
     <Project Path="tests/Benchmarks/Benchmarks.csproj" />
+    <Project Path="tests/OpenTransport.ClientGenerator.Tests/OpenTransport.ClientGenerator.Tests.csproj" />
+    <Project Path="tests/OpenTransport.ClientGenerator.E2E.Objects/OpenTransport.ClientGenerator.E2E.Objects.csproj" />
+    <Project Path="tests/OpenTransport.ClientGenerator.E2E.Rich/OpenTransport.ClientGenerator.E2E.Rich.csproj" />
     <Project Path="tests/OpenTransport.Serialization.Generator.Tests/OpenTransport.Serialization.Generator.Tests.csproj" />
     <Project Path="tests/OpenTransport.Serialization.Tests/OpenTransport.Serialization.Tests.csproj" />
   </Folder>

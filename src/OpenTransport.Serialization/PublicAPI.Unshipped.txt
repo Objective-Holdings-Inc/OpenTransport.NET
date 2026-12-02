@@ -327,3 +327,6 @@ OpenTransport.Serialization.JsonReader.ReadBinary128(out OpenTransport.Serializa
 OpenTransport.Serialization.JsonReader.ReadDecimal32(out System.Numerics.Decimal32 value) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.JsonReader.ReadDecimal64(out System.Numerics.Decimal64 value) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.JsonReader.ReadDecimal128(out System.Numerics.Decimal128 value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonNode.Equals(OpenTransport.Serialization.JsonNode? other) -> bool
+override OpenTransport.Serialization.JsonNode.Equals(object? obj) -> bool
+override OpenTransport.Serialization.JsonNode.GetHashCode() -> int
