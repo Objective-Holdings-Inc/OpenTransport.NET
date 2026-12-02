@@ -272,8 +272,11 @@ internal sealed class GeneratedAllocationTests
             action();
         }
 
-        long allocated = 0;
-        for (var attempt = 0; attempt < 3; attempt++)
+        // The least of several attempts: a stray one-off allocation (a tiered-JIT step, a runtime
+        // thread-static) can only add bytes to an attempt, never remove them, so the least is the cost of
+        // the code itself and an equality between two such costs does not flake under load.
+        var allocated = long.MaxValue;
+        for (var attempt = 0; attempt < 5; attempt++)
         {
             var before = GC.GetAllocatedBytesForCurrentThread();
             for (var i = 0; i < ROUNDS; i++)
@@ -281,7 +284,7 @@ internal sealed class GeneratedAllocationTests
                 action();
             }
 
-            allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            allocated = Math.Min(allocated, GC.GetAllocatedBytesForCurrentThread() - before);
         }
 
         return allocated;
