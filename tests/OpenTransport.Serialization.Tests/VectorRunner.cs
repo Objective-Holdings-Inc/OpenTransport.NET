@@ -306,6 +306,13 @@ internal static class VectorRunner
                 : $"duration conversion gave {refused.ToCode()}, expected {vector.Reason}";
         }
 
+        if (WireKindCodecs.WriteOutsideKind(vector.Slot, value) is { } outside)
+        {
+            return outside.ToCode() == vector.Reason
+                ? null
+                : $"flags write of an integer outside the kind gave {outside.ToCode()}, expected {vector.Reason}";
+        }
+
         var parsed = codec.ParseValue(value);
         var msgPack = codec.WriteMsgPack(parsed, out _);
         if (msgPack.ToCode() != vector.Reason)

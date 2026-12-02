@@ -10,7 +10,7 @@ using TUnit.Core;
 namespace OpenTransport.Serialization.Tests;
 
 /// <summary>
-/// The proof of slice S2: every case of <c>objects.json</c> (192 at spec <c>ab49061</c>) runs on both wires against the
+/// The proof of slice S2: every case of <c>objects.json</c> (295 at spec <c>5d4fdcb</c>, 192 at <c>ab49061</c>) runs on both wires against the
 /// codecs the generator wrote for the C# contracts of <c>Contracts/FixtureContracts.cs</c>, and the catalog-driven
 /// interpreter of this project, which is the independent oracle, gives the same outcome for every case.
 /// </summary>
@@ -30,7 +30,7 @@ internal sealed class GeneratedVectorTests
     public void GeneratedCodecsPassEveryObjectsVector()
     {
         var cases = _objects.Value.Cases;
-        Expect.That(cases.Count == 192, $"objects.json holds {cases.Count} cases, expected 192");
+        Expect.That(cases.Count == 295, $"objects.json holds {cases.Count} cases, expected 295");
         var outcomes = _outcomes.Value;
         var failed = outcomes.Where(o => o.Failure is not null).ToList();
         foreach (var group in outcomes.GroupBy(o => o.Case.Kind).OrderBy(g => g.Key))
@@ -365,6 +365,20 @@ internal sealed class GeneratedVectorTests
 
     private static Outcome WriteRefuse(VectorCase vector, GeneratedSlot slot)
     {
+        if (WireKindCodecs.WriteOutsideKind(vector.Slot, vector.Value!.Value) is { } outside)
+        {
+            // An integer outside the underlying kind (256 into a uint8 flags slot) cannot be held by the C# enum of the
+            // contract, so no generated writer can be handed it (point P53): no generated codec runs for this case. The
+            // rule is judged by WireEnums.CheckFlags on a wider integer type, which the generated writers call.
+            return new Outcome(
+                vector,
+                $"messagepack:{outside.ToCode()} json:{outside.ToCode()}",
+                outside.ToCode() == vector.Reason
+                    ? null
+                    : $"an integer outside the kind gave {outside.ToCode()}, expected {vector.Reason}"
+            );
+        }
+
         var typed = GeneratedSlots.TypedValue(vector);
         var mp = slot.WriteMessagePack(typed, out _);
         var js = slot.WriteJson(typed, out _);
@@ -426,6 +440,13 @@ internal sealed class GeneratedVectorTests
                         );
                 return refused.ToCode();
             default:
+                if (
+                    WireKindCodecs.WriteOutsideKind(vector.Slot, vector.Value!.Value) is { } outside
+                )
+                {
+                    return $"messagepack:{outside.ToCode()} json:{outside.ToCode()}";
+                }
+
                 var parsed = codec.ParseValue(vector.Value!.Value);
                 return $"messagepack:{codec.WriteMsgPack(parsed, out _).ToCode()} json:{codec.WriteJson(parsed, out _).ToCode()}";
         }

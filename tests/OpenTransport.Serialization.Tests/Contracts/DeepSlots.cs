@@ -22,6 +22,8 @@ internal abstract class SlotRoots
         IReadOnlyDictionary<string, Shape> shapeMap,
         Shape? nullableShape,
         Level? nullableLevel,
+        IReadOnlyList<Permission> permissions,
+        Permission? nullablePermission,
         JsonNode tree,
         Page<int> intPage,
         Page<string> stringPage,

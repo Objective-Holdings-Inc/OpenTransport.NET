@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Numerics;
 using System.Text;
 using System.Text.Json;
 
@@ -873,7 +874,7 @@ internal sealed class WireKindCodec(ElementCodec element) : KindCodec
 /// <summary>The non-numeric kinds of the slot table, and the slot expressions of the vector files, as codecs.</summary>
 internal static class WireKindCodecs
 {
-    private static readonly Lazy<Dictionary<string, ElementCodec>> _enums = new(LoadEnums);
+    private static readonly Lazy<EnumTables> _enums = new(LoadEnums);
 
     /// <summary>Code points that each have a rule of their own, by number so that no editor can rewrite them.</summary>
     private static readonly int[] RANDOM_CODE_POINTS =
@@ -947,7 +948,7 @@ internal static class WireKindCodecs
             return named.Entry == "object" ? ObjectCodec(type) : UnionCodec(type);
         }
 
-        return ScalarElement(type.Name) ?? _enums.Value.GetValueOrDefault(type.Name);
+        return ScalarElement(type.Name) ?? _enums.Value.Codecs.GetValueOrDefault(type.Name);
     }
 
     /// <summary>The interpreter of an object type of the catalog: one element per member of its layout, in position order.</summary>
@@ -1269,11 +1270,39 @@ internal static class WireKindCodecs
         return new DateTimeOffset(ticks, offset);
     }
 
-    private static Dictionary<string, ElementCodec> LoadEnums()
+    /// <summary>The kind range and the declared values of a flags type: what a writer judges a value wider than the kind against.</summary>
+    private sealed record FlagsKind(BigInteger Min, BigInteger Max, BigInteger[] Declared);
+
+    private sealed record EnumTables(
+        Dictionary<string, ElementCodec> Codecs,
+        Dictionary<string, FlagsKind> Flags
+    );
+
+    /// <summary>
+    /// The writer's judgement of an integer that its flags slot cannot hold (<c>flags.write-refuse.above-range-256</c>:
+    /// 256 into a <c>uint8</c> slot): a typed value cannot carry it, so the writer sees it as an integer of a wider
+    /// type, and every bit outside the mask is <c>flags-mask</c> (OT-WIRE-501, point P53). <see langword="null"/> when
+    /// the slot is not a flags type or the integer is inside its kind.
+    /// </summary>
+    internal static WireReason? WriteOutsideKind(string? slot, JsonElement value)
+    {
+        if (slot is null || !_enums.Value.Flags.TryGetValue(slot, out var kind))
+        {
+            return null;
+        }
+
+        var integer = KindCodec.ParseInt(value);
+        return integer >= kind.Min && integer <= kind.Max
+            ? null
+            : WireEnums.CheckFlags<BigInteger>(integer, kind.Declared);
+    }
+
+    private static EnumTables LoadEnums()
     {
         var path = Path.Combine(SpecLocator.Find(), "vectors", "fixture.opentransport.json");
         using var document = JsonDocument.Parse(File.ReadAllBytes(path));
         var codecs = new Dictionary<string, ElementCodec>();
+        var flagsKinds = new Dictionary<string, FlagsKind>();
         foreach (var type in document.RootElement.GetProperty("types").EnumerateArray())
         {
             if (type.GetProperty("entry").GetString() != "enum")
@@ -1285,10 +1314,14 @@ internal static class WireKindCodecs
             var values = type.GetProperty("members")
                 .EnumerateArray()
                 .Select(m =>
-                    long.Parse(m.GetProperty("value").GetString()!, CultureInfo.InvariantCulture)
+                    BigInteger.Parse(
+                        m.GetProperty("value").GetString()!,
+                        CultureInfo.InvariantCulture
+                    )
                 )
                 .ToArray();
-            ElementCodec? codec = type.GetProperty("underlying").GetString() switch
+            var underlying = type.GetProperty("underlying").GetString();
+            ElementCodec? codec = underlying switch
             {
                 "int32" => Enumeration<int>(
                     flags,
@@ -1314,15 +1347,35 @@ internal static class WireKindCodecs
                     JsonNumbers.FormatUInt8,
                     JsonNumbers.ParseUInt8
                 ),
+                "uint64" => Enumeration<ulong>(
+                    flags,
+                    values.Select(v => (ulong)v).ToArray(),
+                    (ref MessagePackWriter w, ulong v) => w.WriteUInt64(v),
+                    (ref MessagePackReader r, out ulong v) => r.ReadUInt64(out v),
+                    JsonNumbers.FormatUInt64,
+                    JsonNumbers.ParseUInt64
+                ),
                 _ => null,
             };
             if (codec is not null)
             {
-                codecs[type.GetProperty("name").GetString()!] = codec;
+                var name = type.GetProperty("name").GetString()!;
+                codecs[name] = codec;
+                if (flags)
+                {
+                    var (min, max) = underlying switch
+                    {
+                        "int8" => (new BigInteger(sbyte.MinValue), new BigInteger(sbyte.MaxValue)),
+                        "int32" => (new BigInteger(int.MinValue), new BigInteger(int.MaxValue)),
+                        "uint8" => (BigInteger.Zero, new BigInteger(byte.MaxValue)),
+                        _ => (BigInteger.Zero, new BigInteger(ulong.MaxValue)),
+                    };
+                    flagsKinds[name] = new FlagsKind(min, max, values);
+                }
             }
         }
 
-        return codecs;
+        return new EnumTables(codecs, flagsKinds);
     }
 
     private delegate void MsgPackWriteValue<T>(ref MessagePackWriter writer, T value);

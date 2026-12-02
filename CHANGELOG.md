@@ -54,6 +54,16 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 - U+0085, U+2028 and U+2029 in the title or version are refused (Roslyn's editorconfig reader breaks lines there).
 - Hostile metadata headers (an overflow in the metadata reader) are `OTG0011`, caught at the metadata boundary only.
 
+### Vector harness at spec 5d4fdcb (work package RH1)
+
+- The vector runner holds a `uint64` flags type that declares its top bit, a signed (`int8`) flags type and a two-bit member:
+  the fixture members are read as integers of any width and the `uint64` underlying kind has its own codec.
+- `flags.write-refuse.above-range-256` (point P53) is judged with `WireEnums.CheckFlags` on a wider integer, because a typed
+  slot cannot hold 256; no generated codec runs for that one case.
+- Contracts for `Access`, `Mask8`, `Mask64` and the roots `list<Permission>` and `nullable<Permission>`: all 295 cases of
+  `objects.json` run through the generated codecs of both generated-codec test projects and agree with the interpreter.
+- Pinned counts: `objects.json` 295 cases (flags 109), at spec `5d4fdcb`.
+
 ### Review round 1 (blockers B1 to B6)
 
 - Catalog free text never leaves its comment and never reaches the terminal raw (one writer for descriptions, obsolete messages and

@@ -129,7 +129,8 @@ internal sealed class VectorRunnerTests
             ["json-numbers.json"] = 170,
             ["decimal-arith.json"] = 114,
             ["wire.json"] = 314,
-            ["objects.json"] = 192,
+            // 295 at spec 5d4fdcb (work package V1: 109 flags cases, 3 new fixture types); 192 at spec ab49061.
+            ["objects.json"] = 295,
         };
         foreach (var (name, count) in expected)
         {
@@ -172,9 +173,10 @@ internal sealed class VectorRunnerTests
     public void ObjectsJsonRunsTheScalarSlotsOnBothWires()
     {
         var report = _run.Value.Files["objects.json"];
+        // Spec 5d4fdcb: the flags cases are 20 golden, 84 refuse and 5 write refusals.
         Expect.That(
             report.ByKind["enum"].Passed == 7
-                && report.ByKind["flags"].Passed == 6
+                && report.ByKind["flags"].Passed == 109
                 && report.ByKind["nullable"].Passed >= 6,
             "the enum, flags and nullable cases of objects.json did not all pass"
         );

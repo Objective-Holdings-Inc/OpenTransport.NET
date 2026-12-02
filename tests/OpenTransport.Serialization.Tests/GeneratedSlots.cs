@@ -150,6 +150,36 @@ internal static class GeneratedSlots
             PermissionCodec.Json.Read,
             PermissionCodec.Json.Write
         ),
+        ["Access"] = Slot<Access, Access>(
+            AccessCodec.MessagePack.Read,
+            AccessCodec.MessagePack.Write,
+            AccessCodec.Json.Read,
+            AccessCodec.Json.Write
+        ),
+        ["Mask8"] = Slot<Mask8, Mask8>(
+            Mask8Codec.MessagePack.Read,
+            Mask8Codec.MessagePack.Write,
+            Mask8Codec.Json.Read,
+            Mask8Codec.Json.Write
+        ),
+        ["Mask64"] = Slot<Mask64, Mask64>(
+            Mask64Codec.MessagePack.Read,
+            Mask64Codec.MessagePack.Write,
+            Mask64Codec.Json.Read,
+            Mask64Codec.Json.Write
+        ),
+        ["list<Permission>"] = Slot<IReadOnlyList<Permission>, IReadOnlyList<Permission>?>(
+            ListOfPermissionCodec.MessagePack.Read,
+            ListOfPermissionCodec.MessagePack.Write,
+            ListOfPermissionCodec.Json.Read,
+            ListOfPermissionCodec.Json.Write
+        ),
+        ["nullable<Permission>"] = Slot<Permission?, Permission?>(
+            NullableOfPermissionCodec.MessagePack.Read,
+            NullableOfPermissionCodec.MessagePack.Write,
+            NullableOfPermissionCodec.Json.Read,
+            NullableOfPermissionCodec.Json.Write
+        ),
         ["Page<int32>"] = Slot<Page<int>, Page<int>?>(
             PageOfInt32Codec.MessagePack.Read,
             PageOfInt32Codec.MessagePack.Write,
@@ -278,6 +308,14 @@ internal static class GeneratedSlots
         {
             case "Color":
                 return (Color)(int)KindCodec.ParseInt(value);
+            case "Permission":
+                return (Permission)(byte)KindCodec.ParseInt(value);
+            case "Access":
+                return (Access)(byte)KindCodec.ParseInt(value);
+            case "Mask8":
+                return (Mask8)(sbyte)KindCodec.ParseInt(value);
+            case "Mask64":
+                return (Mask64)(ulong)KindCodec.ParseInt(value);
             case "Flat5":
                 return new Flat5
                 {

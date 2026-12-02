@@ -304,3 +304,45 @@ internal enum Permission : byte
     [EnumMember]
     Execute = 4,
 }
+
+/// <summary>A flags type over <c>uint8</c> with a declared zero and a two-bit member (<c>manage</c> = 12).</summary>
+[DataContract]
+[Flags]
+internal enum Access : byte
+{
+    [EnumMember]
+    None = 0,
+
+    [EnumMember]
+    View = 1,
+
+    [EnumMember]
+    Manage = 12,
+}
+
+/// <summary>A flags type over <c>int8</c>: the sign bit is never in the mask.</summary>
+[DataContract]
+[Flags]
+internal enum Mask8 : sbyte
+{
+    [EnumMember]
+    Low = 1,
+
+    [EnumMember]
+    Mid = 2,
+
+    [EnumMember]
+    High = 64,
+}
+
+/// <summary>A flags type over <c>uint64</c> that declares the top bit.</summary>
+[DataContract]
+[Flags]
+internal enum Mask64 : ulong
+{
+    [EnumMember]
+    Low = 1,
+
+    [EnumMember]
+    High = 9223372036854775808,
+}
