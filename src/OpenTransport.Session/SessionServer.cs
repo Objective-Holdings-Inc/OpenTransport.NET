@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
 using OpenTransport.Serialization;
@@ -660,8 +661,41 @@ public sealed class SessionServer : IAsyncDisposable
                 ProtocolCodec.WriteRefreshed(codec, output, new Refreshed(microseconds))
         );
         await WriteControlAsync(refreshed, cancellationToken).ConfigureAwait(false);
-        _options.OnCredentialRefreshed?.Invoke(incoming);
+        // The hook is informative (appendix A). OT-SES-260: a throw does not undo the credential.
+        // The re-judge of OT-SES-253 still runs, then the session closes internal-error with the
+        // code name only. Closing first would skip the stream PROBLEM (OT-SES-241); a control
+        // PROBLEM after REFRESHED would be a second answer (OT-SES-251).
+        var hookFailed = InvokeRefreshedHook(incoming);
         await RejudgeLiveAsync(live, incoming, cancellationToken).ConfigureAwait(false);
+        if (hookFailed)
+        {
+            await CloseAsync(SessionCloseCode.InternalError, cancellationToken)
+                .ConfigureAwait(false);
+        }
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "OT-SES-260: every throw from the application hook is an internal-error after the re-judge; the exception text is not a wire value."
+    )]
+    private bool InvokeRefreshedHook(SessionPrincipal incoming)
+    {
+        var hook = _options.OnCredentialRefreshed;
+        if (hook is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            hook(incoming);
+            return false;
+        }
+        catch (Exception)
+        {
+            return true;
+        }
     }
 
     private async Task RejudgeLiveAsync(
@@ -1273,6 +1307,9 @@ public sealed class SessionServer : IAsyncDisposable
         internal ValueTask ResetAbandonedAsync()
         {
             MarkAbandoned();
+            // OT-SES-259: the reset ends this stream. A later refresh must not wait
+            // on the abandoned handler (the stall of refresh-demote-deadline-expires).
+            ServerEnded = true;
             return Inner.ResetAsync(StreamResetCode.InternalError, CancellationToken.None);
         }
 

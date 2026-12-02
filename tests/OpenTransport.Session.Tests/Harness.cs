@@ -270,10 +270,18 @@ internal sealed class SessionHarness : IAsyncDisposable
         Task? holdAuthentication = null,
         SessionTransportKind transport = SessionTransportKind.WebTransport,
         SessionCodecKind codec = SessionCodecKind.MessagePack,
-        Action<SessionPrincipal>? onCredentialRefreshed = null
+        Action<SessionPrincipal>? onCredentialRefreshed = null,
+        IOperationHandler? handler = null
     )
     {
-        var harness = Create(policy, holdAuthentication, transport, codec, onCredentialRefreshed);
+        var harness = Create(
+            policy,
+            holdAuthentication,
+            transport,
+            codec,
+            onCredentialRefreshed,
+            handler
+        );
         harness.Server.Start();
         return harness;
     }
@@ -283,12 +291,13 @@ internal sealed class SessionHarness : IAsyncDisposable
         Task? holdAuthentication = null,
         SessionTransportKind transport = SessionTransportKind.WebTransport,
         SessionCodecKind codec = SessionCodecKind.MessagePack,
-        Action<SessionPrincipal>? onCredentialRefreshed = null
+        Action<SessionPrincipal>? onCredentialRefreshed = null,
+        IOperationHandler? handler = null
     )
     {
         var time = new ManualTimeProvider(Start);
         var duplex = new MemoryDuplexPair(transport, codec);
-        var handler = new ScriptableHandler();
+        var script = new ScriptableHandler();
         var options = new SessionOptions
         {
             TimeProvider = time,
@@ -305,9 +314,9 @@ internal sealed class SessionHarness : IAsyncDisposable
                 options,
                 new FixtureValidator(),
                 new DeskCatalog(),
-                handler
+                handler ?? script
             );
-            var harness = new SessionHarness(time, duplex, server, handler, controlGate);
+            var harness = new SessionHarness(time, duplex, server, script, controlGate);
             server = null;
             return harness;
         }

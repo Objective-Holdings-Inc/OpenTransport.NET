@@ -37,10 +37,13 @@ public static class SessionLimits
     public const int RefreshMinIntervalSeconds = 5;
 
     /// <summary>
-    /// Default seconds a re-judge waits for a live stream to stop writing and for its handler to return.
-    /// OT-SES-253 names no deadline; this is the server default behind <c>SessionOptions.RejudgeDeadline</c>.
+    /// Default seconds a re-judge waits for a live stream to stop writing and for its handler to return
+    /// (OT-SES-259). Unset <c>SessionOptions.RejudgeDeadline</c> is this value.
     /// </summary>
     public const int RejudgeDeadlineSeconds = 5;
+
+    /// <summary>Ceiling of <c>rejudgeDeadline</c>, in seconds (OT-SES-259).</summary>
+    public const int RejudgeDeadlineCeilingSeconds = 30;
 
     /// <summary>Maximum <c>REFRESH</c> frames in sixty seconds (OT-SES-256).</summary>
     public const int RefreshFloodCount = 10;

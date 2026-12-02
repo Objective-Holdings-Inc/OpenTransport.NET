@@ -4,6 +4,15 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Fixed
+
+- Session re-judge deadline (`rejudgeDeadline`) is refused unless it is greater than zero and at
+  most 30 seconds, before a session is served (OT-SES-259). A huge due time no longer reaches
+  `CreateTimer` (#39).
+- A throw from `OnCredentialRefreshed` after `REFRESHED` leaves the credential in place, still
+  re-judges live streams, then closes the session `internal-error` with the code name only
+  (OT-SES-260).
+
 ### Added
 
 - `OpenTransport.Session` (slice S7b, first cut): the session protocol of `spec/session.md` over an abstract duplex

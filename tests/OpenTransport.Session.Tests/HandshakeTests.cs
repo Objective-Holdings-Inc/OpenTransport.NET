@@ -112,6 +112,40 @@ internal sealed class HandshakeTests
     }
 
     [Test]
+    public void OtSes259_RejudgeDeadlineMustBeGreaterThanZero()
+    {
+        Expect.Throws<ArgumentOutOfRangeException>(static () =>
+            new SessionOptions { RejudgeDeadline = TimeSpan.Zero }.Validate()
+        );
+        Expect.Throws<ArgumentOutOfRangeException>(static () =>
+            new SessionOptions { RejudgeDeadline = TimeSpan.FromSeconds(-1) }.Validate()
+        );
+    }
+
+    [Test]
+    public void OtSes259_RejudgeDeadlineAboveThirtySecondsThrows()
+    {
+        Expect.Throws<ArgumentOutOfRangeException>(static () =>
+            new SessionOptions { RejudgeDeadline = TimeSpan.FromSeconds(31) }.Validate()
+        );
+    }
+
+    [Test]
+    public void OtSes259_RejudgeDeadlineMaxValueThrowsBeforeServe()
+    {
+        Expect.Throws<ArgumentOutOfRangeException>(static () =>
+            new SessionOptions { RejudgeDeadline = TimeSpan.MaxValue }.Validate()
+        );
+    }
+
+    [Test]
+    public void OtSes259_RejudgeDeadlineAtCeilingAndAboveZeroIsAccepted()
+    {
+        new SessionOptions { RejudgeDeadline = TimeSpan.FromSeconds(30) }.Validate();
+        new SessionOptions { RejudgeDeadline = TimeSpan.FromMilliseconds(1) }.Validate();
+    }
+
+    [Test]
     public async Task OtSes222_HandshakeTimeoutAfterTenSeconds()
     {
         await using var harness = SessionHarness.StartReady();

@@ -274,6 +274,39 @@ internal sealed class RefreshTests
     }
 
     [Test]
+    public async Task OtSes260_ThrowingHookStillRejudgesThenClosesInternalError()
+    {
+        await using var harness = SessionHarness.StartReady(onCredentialRefreshed: static _ =>
+            throw new InvalidOperationException("hook failed")
+        );
+        harness.Handler.Holds["v1/boards/open/{id}"] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        var stream = await harness
+            .OpenOperationAsync(
+                "v1/boards/open/{id}",
+                new OpenParameter("id", new SlotValue.UuidValue(SessionHarness.ItemId))
+            )
+            .ConfigureAwait(false);
+        await harness.Handler.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        harness.Time.Advance(TimeSpan.FromSeconds(150));
+        await harness.WriteRefreshAsync("member-demoted").ConfigureAwait(false);
+        var refreshed = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(refreshed is { Type: FrameType.Refreshed }, $"got {refreshed?.Type}");
+        var problem = await harness.ReadStreamAsync(stream).ConfigureAwait(false);
+        Expect.That(problem is { Type: FrameType.Problem }, $"got {problem?.Type}");
+        var body = harness.ReadProblem(problem!);
+        Expect.That(body.Status == 403 && body.Title == "forbidden", body.Title);
+        Expect.That(body.Detail is null, body.Detail ?? "null");
+        await harness.WaitClosedAsync(SessionCloseCode.InternalError).ConfigureAwait(false);
+        Expect.That(
+            harness.Duplex.Server.CloseCode?.ToReason() == "internal-error",
+            harness.Duplex.Server.CloseCode?.ToReason() ?? "null"
+        );
+    }
+
+    [Test]
     public async Task OtSes253_PromoteAppliesToLaterCalls()
     {
         await using var harness = SessionHarness.StartReady();

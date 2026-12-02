@@ -1,6 +1,11 @@
+using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using OpenTransport.Serialization;
 using TUnit.Core;
 
 namespace OpenTransport.Session.Tests;
@@ -66,6 +71,8 @@ internal sealed class ConformanceTests
         "refresh-old-iat",
         "client-refresh-backoff",
         "client-new-token-after-stale",
+        "refresh-demote-deadline-expires",
+        "refresh-hook-throw-closes",
     };
 
     private static readonly HashSet<string> RefreshLaterSlice = new(System.StringComparer.Ordinal)
@@ -119,6 +126,224 @@ internal sealed class ConformanceTests
         foreach (var id in laterSlice)
         {
             Expect.That(ids.Contains(id), $"{file} is missing later-slice id {id}");
+        }
+    }
+
+    private static readonly Guid StallBoardId = Guid.Parse("5f0c8a1e-2b3d-4c5e-8f9a-0b1c2d3e4f50");
+
+    private static readonly Guid LaterBoardId = Guid.Parse("c3d4e5f6-a7b8-4c9d-8e0f-112233445566");
+
+    [Test]
+    public async Task RefreshDemoteDeadlineExpires_OtSes259()
+    {
+        var handler = new RecordOpenHandler
+        {
+            StallOnce = true,
+            BoardId = LaterBoardId,
+            BoardTitle = "Later",
+        };
+        await using var harness = SessionHarness.StartReady(handler: handler);
+        try
+        {
+            await harness.HandshakeAsync().ConfigureAwait(false);
+            var stalled = await harness
+                .OpenOperationAsync(
+                    "v1/boards/open/{id}",
+                    new OpenParameter("id", new SlotValue.UuidValue(StallBoardId))
+                )
+                .ConfigureAwait(false);
+            await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            var stalledRead = harness.ReadStreamAsync(stalled);
+            var rejudge = ArmRejudge(harness);
+            harness.Time.Advance(TimeSpan.FromSeconds(150));
+            await harness.WriteRefreshAsync("member-demoted").ConfigureAwait(false);
+            var refreshed = await harness.ReadControlAsync().ConfigureAwait(false);
+            Expect.That(refreshed is { Type: FrameType.Refreshed }, $"got {refreshed?.Type}");
+            await rejudge.Waiting.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            harness.Time.Advance(TimeSpan.FromMilliseconds(4999));
+            Expect.That(!stalledRead.IsCompleted, "reset or PROBLEM before rejudgeDeadline");
+            Expect.That(stalled.PeerReset is null, $"reset {stalled.PeerReset?.ToReason()}");
+            harness.Time.Advance(TimeSpan.FromMilliseconds(1));
+            await rejudge.Finished.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            var abandoned = await stalledRead
+                .WaitAsync(TimeSpan.FromSeconds(2))
+                .ConfigureAwait(false);
+            Expect.That(abandoned is null, $"PROBLEM on abandoned stream {abandoned?.Type}");
+            Expect.That(
+                stalled.PeerReset == StreamResetCode.InternalError,
+                $"reset {stalled.PeerReset?.ToReason() ?? "null"}"
+            );
+            await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+            var renewed = await harness.ReadControlAsync().ConfigureAwait(false);
+            Expect.That(renewed is { Type: FrameType.Refreshed }, $"got {renewed?.Type}");
+            handler.ResetStarted();
+            var live = await harness
+                .OpenOperationAsync(
+                    "v1/boards/open/{id}",
+                    new OpenParameter("id", new SlotValue.UuidValue(LaterBoardId))
+                )
+                .ConfigureAwait(false);
+            var message = await harness.ReadStreamAsync(live).ConfigureAwait(false);
+            Expect.That(message is { Type: FrameType.Message }, $"got {message?.Type}");
+            ExpectBoard(harness, message!, LaterBoardId, "Later", 0);
+            await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            rejudge = ArmRejudge(harness);
+            harness.Time.Advance(TimeSpan.FromSeconds(5));
+            await harness.WriteRefreshAsync("member-demoted").ConfigureAwait(false);
+            var demoted = await harness.ReadControlAsync().ConfigureAwait(false);
+            Expect.That(demoted is { Type: FrameType.Refreshed }, $"got {demoted?.Type}");
+            await handler.Returned.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            await rejudge.Finished.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            var problem = await harness.ReadStreamAsync(live).ConfigureAwait(false);
+            Expect.That(problem is { Type: FrameType.Problem }, $"got {problem?.Type}");
+            var body = harness.ReadProblem(problem!);
+            Expect.That(body.Status == 403 && body.Title == "forbidden", body.Title);
+            Expect.That(body.Detail is null, body.Detail ?? "null");
+            Expect.That(harness.Server.CloseCode is null, "session closed");
+        }
+        finally
+        {
+            handler.ReleaseStall();
+        }
+    }
+
+    [Test]
+    public async Task RefreshHookThrowCloses_OtSes260()
+    {
+        var handler = new RecordOpenHandler { BoardId = StallBoardId, BoardTitle = "Plan" };
+        await using var harness = SessionHarness.StartReady(
+            onCredentialRefreshed: static _ => throw new InvalidOperationException("hook failed"),
+            handler: handler
+        );
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        var stream = await harness
+            .OpenOperationAsync(
+                "v1/boards/open/{id}",
+                new OpenParameter("id", new SlotValue.UuidValue(StallBoardId))
+            )
+            .ConfigureAwait(false);
+        var message = await harness.ReadStreamAsync(stream).ConfigureAwait(false);
+        Expect.That(message is { Type: FrameType.Message }, $"got {message?.Type}");
+        ExpectBoard(harness, message!, StallBoardId, "Plan", 0);
+        harness.Time.Advance(TimeSpan.FromSeconds(150));
+        await harness.WriteRefreshAsync("member-demoted").ConfigureAwait(false);
+        var refreshed = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(refreshed is { Type: FrameType.Refreshed }, $"got {refreshed?.Type}");
+        await handler.Returned.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        var problem = await harness.ReadStreamAsync(stream).ConfigureAwait(false);
+        Expect.That(problem is { Type: FrameType.Problem }, $"got {problem?.Type}");
+        var body = harness.ReadProblem(problem!);
+        Expect.That(body.Status == 403 && body.Title == "forbidden", body.Title);
+        Expect.That(body.Detail is null, body.Detail ?? "null");
+        await harness.WaitClosedAsync(SessionCloseCode.InternalError).ConfigureAwait(false);
+        Expect.That(
+            harness.Duplex.Server.CloseCode?.ToReason() == "internal-error",
+            harness.Duplex.Server.CloseCode?.ToReason() ?? "null"
+        );
+    }
+
+    private static RejudgeGate ArmRejudge(SessionHarness harness)
+    {
+        var gate = new RejudgeGate();
+        harness.Server.OnRejudgeWaiting = () => gate.Waiting.TrySetResult();
+        harness.Server.OnRejudgeFinished = () => gate.Finished.TrySetResult();
+        return gate;
+    }
+
+    private static void ExpectBoard(
+        SessionHarness harness,
+        SessionFrame frame,
+        Guid id,
+        string title,
+        int votes
+    )
+    {
+        var expected = new ArrayBufferWriter<byte>();
+        var reason = ProtocolCodec.WriteBoard(
+            harness.Duplex.Client.Codec,
+            expected,
+            id,
+            title,
+            votes
+        );
+        Expect.That(reason == WireReason.None, $"WriteBoard {reason}");
+        Expect.That(frame.Payload.Span.SequenceEqual(expected.WrittenSpan), "board payload");
+    }
+}
+
+internal sealed class RejudgeGate
+{
+    internal readonly TaskCompletionSource Waiting = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+
+    internal readonly TaskCompletionSource Finished = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+}
+
+/// <summary>
+/// A record-hub stand-in for the refresh scenarios: the first call may stall (ignore cancel until
+/// released); later calls write one board <c>MESSAGE</c> and return when cancelled.
+/// </summary>
+internal sealed class RecordOpenHandler : IOperationHandler
+{
+    internal bool StallOnce { get; set; }
+
+    internal Guid BoardId { get; set; }
+
+    internal string BoardTitle { get; set; } = "";
+
+    internal int BoardVotes { get; set; }
+
+    internal TaskCompletionSource Started { get; private set; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal readonly TaskCompletionSource Returned = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+
+    private readonly TaskCompletionSource _stallHold = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+
+    internal void ResetStarted() =>
+        Started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal void ReleaseStall() => _stallHold.TrySetResult();
+
+    public async ValueTask HandleAsync(OperationCall operation, CancellationToken cancellationToken)
+    {
+        if (StallOnce)
+        {
+            StallOnce = false;
+            Started.TrySetResult();
+            await _stallHold.Task.ConfigureAwait(false);
+            return;
+        }
+
+        var payload = new ArrayBufferWriter<byte>();
+        var reason = ProtocolCodec.WriteBoard(
+            operation.Codec,
+            payload,
+            BoardId,
+            BoardTitle,
+            BoardVotes
+        );
+        Expect.That(reason == WireReason.None, $"WriteBoard {reason}");
+        await operation
+            .WriteMessageAsync(payload.WrittenMemory, cancellationToken)
+            .ConfigureAwait(false);
+        Started.TrySetResult();
+        try
+        {
+            await new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+                .Task.WaitAsync(cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            Returned.TrySetResult();
         }
     }
 }

@@ -28,11 +28,9 @@ public sealed class SessionOptions
     public TimeSpan DrainDeadline { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
-    /// How long a re-judge waits, on <see cref="TimeProvider"/>, for a demoted stream's in-flight write to
-    /// release and for its handler to return. spec/session.md (OT-SES-253) defines no such deadline — the
-    /// read deadlines of OT-SES-510 are a different rule — so this option exists. Default five seconds.
-    /// When it passes, the server resets the stream <c>internal-error</c> (the reset used when a
-    /// <c>PROBLEM</c> cannot be sent) and the handler can no longer write.
+    /// The re-judge deadline of OT-SES-259, default five seconds, greater than zero and at most thirty.
+    /// A value outside that range throws; the library does not cap it silently. When the deadline passes,
+    /// the server resets the stream <c>internal-error</c> and writes no <c>PROBLEM</c>.
     /// </summary>
     public TimeSpan RejudgeDeadline { get; init; } =
         TimeSpan.FromSeconds(SessionLimits.RejudgeDeadlineSeconds);
@@ -56,7 +54,10 @@ public sealed class SessionOptions
     public Task? HoldAuthentication { get; init; }
 
     /// <summary>Throws when a value is outside the specification's ceiling.</summary>
-    /// <exception cref="ArgumentOutOfRangeException">The grace is negative or above 30 s, or a lifetime is not positive.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// The grace is negative or above 30 s, the re-judge deadline is not greater than zero and at most 30 s,
+    /// or a lifetime is not positive.
+    /// </exception>
     public void Validate()
     {
         ArgumentNullException.ThrowIfNull(TimeProvider);
@@ -78,7 +79,18 @@ public sealed class SessionOptions
             TimeSpan.Zero
         );
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(HandshakeTimeout, TimeSpan.Zero);
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(RejudgeDeadline, TimeSpan.Zero);
+        if (
+            RejudgeDeadline <= TimeSpan.Zero
+            || RejudgeDeadline > TimeSpan.FromSeconds(SessionLimits.RejudgeDeadlineCeilingSeconds)
+        )
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(RejudgeDeadline),
+                RejudgeDeadline,
+                "rejudgeDeadline is greater than zero and at most 30 seconds (OT-SES-259)."
+            );
+        }
+
         if (DrainDeadline < TimeSpan.Zero)
         {
             throw new ArgumentOutOfRangeException(nameof(DrainDeadline));

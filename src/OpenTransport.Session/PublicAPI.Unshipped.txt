@@ -285,6 +285,7 @@ const OpenTransport.Session.SessionLimits.RefreshBeforeExpirationMinutes = 5 -> 
 const OpenTransport.Session.SessionLimits.RefreshFloodCount = 10 -> int
 const OpenTransport.Session.SessionLimits.RefreshFloodWindowSeconds = 60 -> int
 const OpenTransport.Session.SessionLimits.RefreshMinIntervalSeconds = 5 -> int
+const OpenTransport.Session.SessionLimits.RejudgeDeadlineCeilingSeconds = 30 -> int
 const OpenTransport.Session.SessionLimits.RejudgeDeadlineSeconds = 5 -> int
 const OpenTransport.Session.SessionLimits.TokenUtf8Bytes = 8192 -> int
 const OpenTransport.Session.SessionVarint.MaxValue = 4611686018427387903 -> ulong
