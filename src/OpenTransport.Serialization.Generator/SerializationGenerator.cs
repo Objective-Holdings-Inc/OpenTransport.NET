@@ -1,8 +1,10 @@
+using System;
 using System.Collections.Immutable;
 using System.Linq;
 using System.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Diagnostics;
 
 namespace OpenTransport.Serialization.Generator;
 
@@ -62,28 +64,47 @@ public sealed class SerializationGenerator : IIncrementalGenerator
                 }
             )
             .Collect();
+        var options = context.AnalyzerConfigOptionsProvider.Select(
+            static (provider, _) => ReadCatalogOptions(provider.GlobalOptions)
+        );
         context.RegisterSourceOutput(
-            context.CompilationProvider.Combine(contracts).Combine(marked),
+            context.CompilationProvider.Combine(contracts).Combine(marked).Combine(options),
             static (output, input) =>
                 Generate(
                     output,
-                    input.Left.Left,
-                    input.Left.Right,
-                    input.Right.SelectMany(a => a).ToImmutableArray()
+                    input.Left.Left.Left,
+                    input.Left.Left.Right,
+                    input.Left.Right.SelectMany(a => a).ToImmutableArray(),
+                    input.Right
                 )
         );
+    }
+
+    /// <summary>The catalog options of the build (<c>OpenTransportCatalog</c>, <c>...Title</c>, <c>...Version</c>): <see langword="null"/> when no catalog is wanted.</summary>
+    private static CatalogInfo? ReadCatalogOptions(AnalyzerConfigOptions options)
+    {
+        options.TryGetValue("build_property.OpenTransportCatalog", out var enabled);
+        if (!string.Equals(enabled?.Trim(), "true", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        options.TryGetValue("build_property.OpenTransportCatalogTitle", out var title);
+        options.TryGetValue("build_property.OpenTransportCatalogVersion", out var version);
+        return new CatalogInfo(title, version);
     }
 
     private static void Generate(
         SourceProductionContext output,
         Compilation compilation,
         ImmutableArray<INamedTypeSymbol> declared,
-        ImmutableArray<ITypeSymbol> marked
+        ImmutableArray<ITypeSymbol> marked,
+        CatalogInfo? catalog
     )
     {
         // An abstract record without [KnownType] cases is only a base; an open generic is checked where it is closed.
         var roots = declared.Where(IsRoot).Cast<ITypeSymbol>().Concat(marked).ToList();
-        var result = WireGenerator.Generate(compilation, roots);
+        var result = WireGenerator.Generate(compilation, roots, catalog);
         foreach (var diagnostic in result.Diagnostics)
         {
             output.ReportDiagnostic(diagnostic);

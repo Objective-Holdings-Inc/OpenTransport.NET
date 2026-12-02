@@ -28,11 +28,21 @@ public static class WireGenerator
         }
         """;
 
-    /// <summary>Walks <paramref name="roots"/> and emits the codec classes of every contract type, enum and union they reach.</summary>
+    /// <summary>
+    /// Walks <paramref name="roots"/> and emits the codec classes of every contract type, enum and union they reach. With
+    /// <paramref name="catalog"/> it also writes the catalog of those types (<c>spec/catalog.md</c>) as the constant
+    /// <c>OpenTransport.Serialization.Generated.OpenTransportCatalog.Json</c>; a fault of the catalog format is an <c>OTS</c>
+    /// error and nothing is emitted.
+    /// </summary>
     /// <param name="compilation">The compilation the symbols belong to; it decides what generated code may access.</param>
     /// <param name="roots">The types to generate for: contract types, collections of them, enums or scalars; not only the contract types of one compilation.</param>
-    /// <returns>One <see cref="RootWalk"/> per distinct root in the order given, the sources (none when an error was reported) and the diagnostics.</returns>
-    public static GenerationResult Generate(Compilation compilation, IEnumerable<ITypeSymbol> roots)
+    /// <param name="catalog">The title and version of the API when a catalog is wanted; <see langword="null"/> writes no catalog.</param>
+    /// <returns>One <see cref="RootWalk"/> per distinct root in the order given, the sources (none when an error was reported), the diagnostics and the catalog.</returns>
+    public static GenerationResult Generate(
+        Compilation compilation,
+        IEnumerable<ITypeSymbol> roots,
+        CatalogInfo? catalog = null
+    )
     {
         if (compilation is null)
         {
@@ -46,7 +56,7 @@ public static class WireGenerator
 
         try
         {
-            return GenerateCore(compilation, roots);
+            return GenerateCore(compilation, roots, catalog);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -54,14 +64,16 @@ public static class WireGenerator
             return new GenerationResult(
                 [],
                 [],
-                [InternalError(exception.GetType().Name + ": " + exception.Message)]
+                [InternalError(exception.GetType().Name + ": " + exception.Message)],
+                null
             );
         }
     }
 
     private static GenerationResult GenerateCore(
         Compilation compilation,
-        IEnumerable<ITypeSymbol> roots
+        IEnumerable<ITypeSymbol> roots,
+        CatalogInfo? catalogInfo
     )
     {
         var walker = new TypeWalker(compilation);
@@ -82,6 +94,34 @@ public static class WireGenerator
             // a walk that fails always says why; a silent null is a defect of the generator
             diagnostics.Add(InternalError("a root failed without a diagnostic"));
             hasErrors = true;
+        }
+
+        CatalogOutput? catalog = null;
+        if (catalogInfo is not null)
+        {
+            var info = CatalogRules.CheckInfo(catalogInfo, diagnostics);
+            if (info is null)
+            {
+                hasErrors = true;
+            }
+            else if (!hasErrors)
+            {
+                var document = CatalogBuilder.Build(
+                    walker,
+                    info.Value.Title,
+                    info.Value.Version,
+                    diagnostics
+                );
+                var candidates = CatalogBuilder.Candidates(
+                    walked.Where(w => w.Node is not null).Select(w => w.Root)
+                );
+                CatalogRules.Check(document, candidates, diagnostics);
+                hasErrors = diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error);
+                if (!hasErrors)
+                {
+                    catalog = new CatalogOutput(CatalogJson.Write(document));
+                }
+            }
         }
 
         var rootClasses = new Dictionary<string, RootClass>(StringComparer.Ordinal);
@@ -149,6 +189,11 @@ public static class WireGenerator
             sources.AddRange(walker.Unions.Select(CodecEmitter.ForUnion));
             sources.AddRange(walker.Enums.Select(CodecEmitter.ForEnum));
             sources.AddRange(rootClasses.Values.Select(r => CodecEmitter.ForRoot(r.Name, r.Node)));
+            if (catalog is not null)
+            {
+                sources.Add(CatalogEmitter.ForCatalog(catalog.Json));
+            }
+
             var duplicate = sources
                 .GroupBy(s => s.HintName, StringComparer.OrdinalIgnoreCase)
                 .FirstOrDefault(g => g.Count() > 1);
@@ -159,7 +204,7 @@ public static class WireGenerator
             }
         }
 
-        return new GenerationResult(walks, sources, diagnostics);
+        return new GenerationResult(walks, sources, diagnostics, catalog);
     }
 
     private static Diagnostic InternalError(string message) =>

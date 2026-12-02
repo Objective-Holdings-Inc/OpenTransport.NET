@@ -6,6 +6,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using OpenTransport.ClientGenerator.Emit;
 using OpenTransport.Serialization.Generator;
+using OpenTransport.Serialization.Generator.Tests;
 
 namespace OpenTransport.ClientGenerator.Tests;
 
@@ -65,6 +66,86 @@ internal static class S2Compiler
                 .Where(p => p.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
                 .Select(p => MetadataReference.CreateFromFile(p)),
         ];
+    }
+
+    /// <summary>
+    /// Compiles contract sources next to the serialization generator with the catalog on, as a build with the three
+    /// <c>OpenTransportCatalog</c> properties does: the catalog the generator wrote (null when it wrote none), every diagnostic
+    /// it reported and the output compilation.
+    /// </summary>
+    internal static (
+        string? Catalog,
+        IReadOnlyList<string> Diagnostics,
+        Compilation Output
+    ) Catalog(
+        IEnumerable<(string Name, string Text)> sources,
+        string title,
+        string version,
+        string? assemblyName = null
+    )
+    {
+        var options = new CSharpParseOptions(LanguageVersion.Latest, DocumentationMode.Diagnose);
+        var compilation = CSharpCompilation.Create(
+            assemblyName ?? "Contracts" + Guid.NewGuid().ToString("N"),
+            sources.Select(f => CSharpSyntaxTree.ParseText(f.Text, options, f.Name)),
+            _references,
+            new CSharpCompilationOptions(
+                OutputKind.DynamicallyLinkedLibrary,
+                nullableContextOptions: NullableContextOptions.Enable
+            )
+        );
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            [new SerializationGenerator().AsSourceGenerator()],
+            parseOptions: options,
+            optionsProvider: new BuildProperties(
+                new Dictionary<string, string>
+                {
+                    ["build_property.OpenTransportCatalog"] = "true",
+                    ["build_property.OpenTransportCatalogTitle"] = title,
+                    ["build_property.OpenTransportCatalogVersion"] = version,
+                }
+            )
+        );
+        driver = driver.RunGeneratorsAndUpdateCompilation(
+            compilation,
+            out var output,
+            out var generated
+        );
+        var catalog = driver
+            .GetRunResult()
+            .Results.SelectMany(r => r.GeneratedSources)
+            .Where(g => g.HintName == "OpenTransportCatalog.g.cs")
+            .Select(g => ConstantText(g.SourceText.ToString()))
+            .FirstOrDefault();
+        return (
+            catalog,
+            [
+                .. generated.Select(d => d.ToString()),
+                .. output
+                    .GetDiagnostics()
+                    .Where(d => d.Severity >= DiagnosticSeverity.Warning)
+                    .Select(d => d.ToString()),
+            ],
+            output
+        );
+    }
+
+    /// <summary>A compilation of one source with the platform references and nothing generated.</summary>
+    internal static Compilation Plain(string source) =>
+        CSharpCompilation.Create(
+            "Plain" + Guid.NewGuid().ToString("N"),
+            [CSharpSyntaxTree.ParseText(source)],
+            _references,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)
+        );
+
+    /// <summary>The text of the raw string constant of <c>OpenTransportCatalog.g.cs</c>.</summary>
+    private static string ConstantText(string source)
+    {
+        var open = source.IndexOf("Json = \"\"\"", StringComparison.Ordinal);
+        var start = source.IndexOf('\n', open, StringComparison.Ordinal) + 1;
+        var end = source.LastIndexOf("\n\"\"\";", StringComparison.Ordinal);
+        return source.Substring(start, end - start);
     }
 
     /// <summary>The file names of the codecs the serialization generator writes for these contract sources.</summary>

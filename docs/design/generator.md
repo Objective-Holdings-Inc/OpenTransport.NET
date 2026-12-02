@@ -187,6 +187,7 @@ the file pins the code names and the catalogs, not message texts, so each messag
 | OTS0025 | not-constructible | no accessible constructor and `init` accessors that cover every member | |
 | OTS0028 | generic-too-deep | a closed generic that nests its type arguments more than 16 deep or has more than 256 closures (an expanding generic such as `Box<T>` with a `Box<Box<T>>` member) | |
 | OTS0026 | invalid-map-key | a map key that is not `string` or `System.Guid` (OT-WIRE-514), wherever the map occurs | `invalid-map-key.*` (8) |
+| OTS0029 to OTS0035 | catalog-info, catalog-name, catalog-enum, invalid-text, catalog-generic, catalog-union, uninhabitable-type | a contract the catalog format refuses; raised only when a catalog is wanted (`catalog-writer.md`) | |
 
 The four `accept.*` cases give the positions the walk must produce; the test builds C# contracts from each case and
 compares them with the walk result. The vector names are catalog names; a C# member name is lowered at its first
@@ -220,7 +221,7 @@ packages into `artifacts/test-packages` (never published) and builds and runs a 
 - Incremental caching by model equality: the generator reruns Core when the compilation changes. A symbol model is not
   equatable; S3 (lock enforcement) can add a value model if build time needs it.
 - Open generic contracts nothing closes (no codec, no diagnostics for their members).
-- Catalog JSON and OpenAPI output (S7, S8 read the walk result).
+- OpenAPI output (S8 reads the walk result). The catalog JSON is slice S2b (`catalog-writer.md`): it reads the same walk.
 - `OTS0007`/`OTS0009`: `required` on every member and the `[EnumMember]` inclusion rule are not enforced.
 - Packing Core as a source package for OpenEndpoints (a packaging decision; default: `contentFiles`).
 - `OTL` lock analyzer, banned API lists, drift guard (S3).

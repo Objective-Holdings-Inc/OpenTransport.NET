@@ -123,6 +123,11 @@ internal sealed class PackageTests
             ) && generatorEntries.All(e => !e.StartsWith("lib/", StringComparison.Ordinal)),
             "the generator package is analyzer-only: " + string.Join(", ", generatorEntries)
         );
+        Expect.That(
+            generatorEntries.Contains("build/OpenTransport.Serialization.Generator.targets"),
+            "the catalog options and the extract target ship in the package: "
+                + string.Join(", ", generatorEntries)
+        );
         using (var archive = ZipFile.OpenRead(generatorPackage))
         {
             using var reader = new StreamReader(
@@ -149,6 +154,9 @@ internal sealed class PackageTests
               <PropertyGroup>
                 <OutputType>Exe</OutputType>
                 <GenerateDocumentationFile>false</GenerateDocumentationFile>
+                <OpenTransportCatalog>true</OpenTransportCatalog>
+                <OpenTransportCatalogTitle>Hello API</OpenTransportCatalogTitle>
+                <OpenTransportCatalogVersion>3.4</OpenTransportCatalogVersion>
                 <RestoreSources>{packages};https://api.nuget.org/v3/index.json</RestoreSources>
                 <RestorePackagesPath>{Path.Combine(consumer, "restored")}</RestorePackagesPath>
               </PropertyGroup>
@@ -172,6 +180,7 @@ internal sealed class PackageTests
             var buffer = new ArrayBufferWriter<byte>();
             var reason = HelloCodec.Json.Write(new Hello { Name = "world", Count = 2 }, buffer);
             Console.WriteLine(Encoding.UTF8.GetString(buffer.WrittenSpan));
+            Console.WriteLine(OpenTransportCatalog.Json.Split('\n')[2]);
             return reason == WireReason.None ? 0 : 1;
 
             [DataContract]
@@ -196,6 +205,14 @@ internal sealed class PackageTests
         );
         Expect.That(
             output.Contains("{\"count\":2,\"name\":\"world\"}", StringComparison.Ordinal),
+            output
+        );
+        // the options reach the generator through the targets file of the package, with no import by hand
+        Expect.That(
+            output.Contains(
+                "\"info\": { \"title\": \"Hello API\", \"version\": \"3.4\" },",
+                StringComparison.Ordinal
+            ),
             output
         );
     }

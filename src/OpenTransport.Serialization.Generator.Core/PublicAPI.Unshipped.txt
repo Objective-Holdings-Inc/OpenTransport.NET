@@ -115,7 +115,7 @@ static OpenTransport.Serialization.Generator.MemberOrdering.PositionsAgree(OpenT
 static OpenTransport.Serialization.Generator.MemberOrdering.Rank(System.Collections.Generic.IReadOnlyList<OpenTransport.Serialization.Generator.DeclaredMember!>! members) -> OpenTransport.Serialization.Generator.OrderingResult!
 static OpenTransport.Serialization.Generator.MemberOrdering.ToWireName(string! name) -> string!
 static OpenTransport.Serialization.Generator.OtsDiagnostics.All.get -> System.Collections.Generic.IReadOnlyList<Microsoft.CodeAnalysis.DiagnosticDescriptor!>!
-static OpenTransport.Serialization.Generator.WireGenerator.Generate(Microsoft.CodeAnalysis.Compilation! compilation, System.Collections.Generic.IEnumerable<Microsoft.CodeAnalysis.ITypeSymbol!>! roots) -> OpenTransport.Serialization.Generator.GenerationResult!
+static OpenTransport.Serialization.Generator.WireGenerator.Generate(Microsoft.CodeAnalysis.Compilation! compilation, System.Collections.Generic.IEnumerable<Microsoft.CodeAnalysis.ITypeSymbol!>! roots, OpenTransport.Serialization.Generator.CatalogInfo? catalog = null) -> OpenTransport.Serialization.Generator.GenerationResult!
 static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.CollectionContract -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
 static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.ContractArgument -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
 static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.ContractMissing -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
@@ -140,3 +140,17 @@ static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.NotARecord 
 static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.NotConstructible -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
 static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.NotImmutableMember -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
 static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.NotSealed -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+OpenTransport.Serialization.Generator.CatalogInfo
+OpenTransport.Serialization.Generator.CatalogInfo.CatalogInfo(string? title, string? version) -> void
+OpenTransport.Serialization.Generator.CatalogInfo.Title.get -> string?
+OpenTransport.Serialization.Generator.CatalogInfo.Version.get -> string?
+OpenTransport.Serialization.Generator.CatalogOutput
+OpenTransport.Serialization.Generator.CatalogOutput.Json.get -> string!
+OpenTransport.Serialization.Generator.GenerationResult.Catalog.get -> OpenTransport.Serialization.Generator.CatalogOutput?
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.CatalogInfoFault -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.CatalogName -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.CatalogEnum -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.InvalidText -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.CatalogGeneric -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.CatalogUnion -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.UninhabitableType -> Microsoft.CodeAnalysis.DiagnosticDescriptor!

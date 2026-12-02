@@ -573,6 +573,9 @@ Check(
 OpenTransport.AotSmoke.GeneratedProbe.Run(Check);
 OpenTransport.AotSmoke.GeneratedDtoProbe.Run(Check);
 
+// the catalog the generator wrote for every contract type of this assembly, as a constant of the published binary.
+OpenTransport.AotSmoke.CatalogProbe.Run(Check);
+
 // the reason codes are the vector codes.
 Check("reason code", WireReason.NonCanonicalText.ToCode() == "non-canonical-text");
 

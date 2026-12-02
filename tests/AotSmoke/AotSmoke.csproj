@@ -10,6 +10,10 @@
     <ContractsCatalog>dto.catalog.json</ContractsCatalog>
     <ContractsNamespace>OpenTransport.AotSmoke.Dtos</ContractsNamespace>
     <ContractsVisibility>internal</ContractsVisibility>
+    <!-- The catalog of every contract type of this assembly is a constant of the generated class OpenTransportCatalog (S2b); the published binary reads it. -->
+    <OpenTransportCatalog>true</OpenTransportCatalog>
+    <OpenTransportCatalogTitle>AotSmoke</OpenTransportCatalogTitle>
+    <OpenTransportCatalogVersion>7.1</OpenTransportCatalogVersion>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/OpenTransport.Serialization/OpenTransport.Serialization.csproj" />
@@ -20,4 +24,5 @@
     />
   </ItemGroup>
   <Import Project="../GenerateContracts.targets" />
+  <Import Project="../../src/OpenTransport.Serialization.Generator/build/OpenTransport.Serialization.Generator.targets" />
 </Project>

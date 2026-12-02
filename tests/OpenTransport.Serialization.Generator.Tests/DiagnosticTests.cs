@@ -600,6 +600,8 @@ internal sealed class DiagnosticTests
         // OTS0027 is raised by a defect, never by a source: Round2Tests triggers it with a null root
         var tested = Positive()
             .Select(c => c.Id)
+            .Concat(CatalogDiagnosticCases.All().Select(c => c.Id))
+            .Append("OTS0029")
             .Append("OTS0027")
             .ToHashSet(StringComparer.Ordinal);
         var documented = File.ReadAllText(

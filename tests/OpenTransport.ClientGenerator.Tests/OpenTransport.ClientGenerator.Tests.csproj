@@ -14,6 +14,37 @@
     <ProjectReference Include="../../src/OpenTransport.Serialization.Generator/OpenTransport.Serialization.Generator.csproj" />
     <Compile Include="../OpenTransport.Serialization.Tests/SpecLocator.cs" Link="SpecLocator.cs" />
     <Compile Include="../OpenTransport.Serialization.Tests/Expect.cs" Link="Expect.cs" />
+    <Compile
+      Include="../OpenTransport.Serialization.Generator.Tests/BuildProperties.cs"
+      Link="BuildProperties.cs"
+    />
+    <Compile
+      Include="../OpenTransport.Serialization.Generator.Tests/CatalogCompare.cs"
+      Link="CatalogCompare.cs"
+    />
+    <Compile
+      Include="../OpenTransport.Serialization.Generator.Tests/CatalogDiagnosticCases.cs"
+      Link="CatalogDiagnosticCases.cs"
+    />
+    <Compile
+      Include="../OpenTransport.Serialization.Generator.Tests/CatalogSamples.cs"
+      Link="CatalogSamples.cs"
+    />
+    <None
+      Include="../OpenTransport.Serialization.Tests/Contracts/FixtureContracts.cs"
+      Link="FixtureContracts.cs.txt"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <None
+      Include="../AotSmoke/AotContracts.cs"
+      Link="AotContracts.cs.txt"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <None
+      Include="../AotSmoke/dto.catalog.json"
+      Link="dto.catalog.json"
+      CopyToOutputDirectory="PreserveNewest"
+    />
     <None
       Include="Golden/**"
       Link="Golden/%(RecursiveDir)%(Filename)%(Extension)"

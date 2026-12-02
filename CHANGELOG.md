@@ -17,6 +17,43 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   (no `OTS` diagnostic, no warning), the DTOs of `objects.catalog.json` and `rich.catalog.json` generated during the build with
   all 192 cases of `objects.json` on both wires, and a generated DTO round trip in `tests/AotSmoke` published with `PublishAot`.
 
+- The catalog writer (slice S2b, `docs/design/catalog-writer.md`): the serialization generator writes the catalog of the C#
+  contract types it walks, closing the loop contracts, catalog, clients. Opt in with the MSBuild properties
+  `OpenTransportCatalog`, `OpenTransportCatalogTitle` and `OpenTransportCatalogVersion`; the catalog is the constant
+  `OpenTransport.Serialization.Generated.OpenTransportCatalog.Json` (no reflection, AOT clean), and `OpenTransportCatalogOutput`
+  writes `<file>` after the compile through the new `opentransport-gen extract-catalog` command. Types sorted by their bytes,
+  members with `position` and `order`, abstract bases, unions with their own members and tags, enums with `underlying` and flags,
+  generic templates with `parameters`, the minimal `closedUses`, `[Description]` for descriptions. Anything the format refuses is an
+  error `OTS0029` to `OTS0035` and nothing is emitted (`docs/diagnostics.md`). `WireGenerator.Generate` takes an optional
+  `CatalogInfo`; `GenerationResult.Catalog` holds the text. Open points `S2b-Q1` to `S2b-Q8`.
+- Tests: the mirror of the object fixture writes the spec's `objects.catalog.json` and the S7 types of `rich.catalog.json` write
+  back its types and closed uses; `tools/CatalogCheck` of the spec checkout (built from a `git archive`) and the strict reader accept
+  every catalog written; contracts to catalog to contract types to codecs runs all 192 `objects.json` cases as a build
+  (`tests/OpenTransport.CatalogWriter.*`); every new `OTS` id has its exact messages; a golden catalog of every kind; the name lists
+  and the text rule are tied to the reader of S7 for every code point; `tests/AotSmoke` reads the constant in the published binary.
+
+### S2b review round 1
+
+- A type nested in a generic type (`Outer<T>.Inner`), an abstract base, a union or an enum included, is refused (`OTS0033`) instead of
+  written without the type parameters of its container; a map keyed by a type parameter is `invalid-map-key` and no longer an
+  `OTS0027` internal error; every type expression is total (`InvalidExpr`), so no contract S2 accepts can make the generator fail.
+- The extract target never runs in a design-time build, starts nothing when the assembly did not change (`Inputs` and a stamp), hands
+  its arguments over in a response file (no shell sees a path), writes from one framework of a multi-targeting project, and refuses a
+  title or version that MSBuild would cut (`;`, `#`, a line break, outer space) as `OTS0029`.
+- `extract-catalog` reports a file that is not an assembly as `OTG0011`, replaces the file in one step, and refuses links.
+- `ClosedUseRoots` and the Windows device names are refused as type names (the reader of S7 refuses them); two types with one
+  simple name are `duplicate-type-name`; the raw-string delimiter follows the longest run of quotes.
+- Tests: a corpus property (every contract gives a catalog that CatalogCheck accepts, or an `OTS` error and no catalog, never
+  `OTS0027`), the reference check refuses the format's own case for every code the writer reports, and the targets run by MSBuild.
+
+### S2b review round 2
+
+- A multi-targeting project whose `TargetFrameworks` is written across lines or with spaces writes its catalog again (the list is
+  normalised before the first framework is picked); a writer that is not a framework of the project is an `OTS0029` error, a
+  framework that does not write says which one does, and the stamp and response file are in `FileWrites`, so Clean removes them.
+- U+0085, U+2028 and U+2029 in the title or version are refused (Roslyn's editorconfig reader breaks lines there).
+- Hostile metadata headers (an overflow in the metadata reader) are `OTG0011`, caught at the metadata boundary only.
+
 ### Review round 1 (blockers B1 to B6)
 
 - Catalog free text never leaves its comment and never reaches the terminal raw (one writer for descriptions, obsolete messages and

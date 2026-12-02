@@ -8,6 +8,8 @@
   <Folder Name="/tests/">
     <Project Path="tests/AotSmoke/AotSmoke.csproj" />
     <Project Path="tests/Benchmarks/Benchmarks.csproj" />
+    <Project Path="tests/OpenTransport.CatalogWriter.Contracts/OpenTransport.CatalogWriter.Contracts.csproj" />
+    <Project Path="tests/OpenTransport.CatalogWriter.E2E/OpenTransport.CatalogWriter.E2E.csproj" />
     <Project Path="tests/OpenTransport.ClientGenerator.Tests/OpenTransport.ClientGenerator.Tests.csproj" />
     <Project Path="tests/OpenTransport.ClientGenerator.E2E.Objects/OpenTransport.ClientGenerator.E2E.Objects.csproj" />
     <Project Path="tests/OpenTransport.ClientGenerator.E2E.Rich/OpenTransport.ClientGenerator.E2E.Rich.csproj" />

@@ -848,3 +848,103 @@ edit named in the point.
   method marked `[WireRoots]` whose parameters have the closed uses as types, so S2 writes a codec for each (and for the uses that
   closing it leads to). Members, parents and the uses closing leads to need no root. The type name `ClosedUseRoots` is reserved
   for the generator (`reserved-type-name`). Uses named only by services are not generated in this phase (services are S7b).
+
+## S2b: choices the spec and the brief leave open (the catalog writer)
+
+Design note: `docs/design/catalog-writer.md`. Each question has a recommended default that is built in.
+
+### S2b-Q1. How a catalog leaves the build
+
+- **Question.** A source generator cannot write a file. Which mechanism publishes the catalog?
+- **Decision.** The generator adds `OpenTransport.Serialization.Generated.OpenTransportCatalog.Json`, an `internal const string`
+  (AOT clean, no reflection), and `opentransport-gen extract-catalog` writes `<assembly>.catalog.json` from the built assembly by
+  reading the constant out of the metadata (no code runs). `build/OpenTransport.Serialization.Generator.targets` calls it after
+  `CoreCompile` when `OpenTransportCatalogOutput` is set. The class is `internal`: expose it with one line if a service wants
+  to serve it.
+
+### S2b-Q2. Descriptions and `obsolete`
+
+- **Question.** Where does a `description` come from: `[DataMember]` metadata, XML documentation, or an attribute?
+- **Decision.** `[System.ComponentModel.Description]` on a type, a property or an enum constant. XML documentation would make
+  the catalog depend on whether the compilation parses documentation (`GenerateDocumentationFile`), so one source text would
+  give two catalogs. A description that breaks OT-CAT-011 is refused (`OTS0032`), never stripped. S7 does not write
+  `[Description]` yet, so a catalog read by S7 and written back by S2b loses its descriptions; the recommended follow-up is that
+  S7 writes `[Description]` next to the summary.
+- **`obsolete` is a documented limit (round 1, N6): `[Obsolete]` is not read and nothing is written for it.** The review asked for
+  `obsolete` from `[Obsolete(message)]`. The reason it is not done here is S2's own rule: S2 and S7 emit no `#pragma`, and
+  `[Obsolete]` on a data member makes the generated codec code warn (CS0618), which is an error under warnings as errors; S7
+  therefore writes an obsolete message as a remark, never as `[Obsolete]`, and a contract with `[Obsolete]` on a member cannot
+  use S2 in a warnings-as-errors build today. A default consumer builds such a contract and the catalog says nothing about it.
+  **Owner question:** may S2 write `#pragma warning disable CS0618` around its generated code (a change to the no-`#pragma`
+  rule of S2 and S7) so that `[Obsolete(message)]` can map to `obsolete` (message checked under OT-CAT-011, an empty message
+  refused)? Until then the limit stands; the coordinator files the issue.
+
+### S2b-Q3. Which templates are in the catalog
+
+- **Decision.** A generic template is written when a closed use of it is reached (a member, a parent, a root). An open generic
+  that nothing closes has no codec, so it is not a catalog type. Recommended: keep it, so catalog and codecs name one set.
+
+### S2b-Q4. The catalog is opt in; a catalog fault emits nothing
+
+- **Decision.** `OpenTransportCatalog=true` (or `OpenTransportCatalogOutput`) turns it on, because the format refuses names S2
+  accepts. A fault of the catalog is an `OTS` error and the walk emits no source at all (the S2 rule), so a contract the format
+  refuses never ships a catalog that a client generator would reject.
+
+### S2b-Q5. Services
+
+- **Decision.** `services` is `[]`. Hubs and operations are S6 (OpenEndpoints), whose merge adds them.
+
+### S2b-Q6. Name lists are copied, with a drift test
+
+- **Decision.** The reserved names of OT-CAT-091 to 093 and the text rule of OT-CAT-011 are written into Core (netstandard2.0:
+  no `IReadOnlySet`, no `Rune`) next to the same lists in the S7 reader, and a test fails when they differ. Recommended: when S7
+  next changes, both read one source (a shared file compiled into both).
+
+### S2b-Q7. `ClosedUseRoots` and `closedUses` from roots
+
+- **Decision.** The candidates for `closedUses` are the closed generic uses inside the roots of the walk (a `[WireRoots]`
+  method's parameter types too: that is how S7 hands closed uses back to S2), reduced to the minimal set of OT-CAT-004.
+
+### S2b-Q8. The catalog text
+
+- **Decision.** Indented by two spaces, one member, case or enum member per line, keys in the order of the spec's examples,
+  `\n` line ends, UTF-8 without a byte-order mark, a final line feed. Types ascending by the UTF-8 bytes of the name.
+
+### S2b-Q6 (round 1). Two names that only the C# generator refuses
+
+- `ClosedUseRoots` and the Windows device names are refused by the reader of S7 (the file `<Name>.g.cs` would open a device, and
+  `ClosedUseRoots` is a type S7 writes) and not by the format. The writer mirrors them as `reserved-type-name`, and the drift
+  test compares both sets, so a contract named `Aux` never gives a catalog that S7 then refuses. The simplest way to keep both in
+  sync was a copy and a test, as for the other lists; one shared file compiled into both is still the better end state. The device
+  names are a property of one generator's file names, not of the format: raise them with the spec owner.
+
+### S2b-Q9. The name lists of the writer and the reader are tied by a test, for every code point
+
+- `tests/OpenTransport.ClientGenerator.Tests/WriterDriftTests.cs` compares the six lists and runs the text rule of both for every
+  code point (1,114,112) with and without the one-line flag: they agree. Recommended: when S7 next changes, compile one file into both.
+
+### S2b: what was built and measured
+
+| Proof | Result |
+| --- | --- |
+| `tools/CatalogCheck` (spec `8d0c55b`, built from a `git archive` into `artifacts/catalogcheck/<sha>`) accepts | the objects mirror, the rich round trip, the objects round trip, the kitchen sink, the minimal catalog, the AotSmoke contracts: `catalog-check: ok` for each; the strict reader of S7 accepts the same six |
+| Parity, objects | the hand-written mirror (`FixtureContracts.cs`) writes `objects.catalog.json`: same types, members, positions, orders, ids, tags, enum values, `closedUses`; compared as documents after canonical ordering, 0 differences |
+| Parity, rich | the S7 types of `rich.catalog.json` write back its 37 types and its two `closedUses`; `services` are out of scope; the 25 descriptions are the one difference (S7 writes a summary, the writer reads `[Description]`: S2b-Q2); no `obsolete` exists in the fixture |
+| Round trip | contracts, catalog (a file written at build time), contract types (S7), codecs (S2): `objects.json` 192 of 192 on both wires (enum 7, flags 6, generic 7, json 79, nullable 8, ref 59, union 26), failed 0 |
+| Determinism | two runs and the declarations in the reverse order write one text (compared byte for byte, and with a golden file of every kind) |
+| AOT | `tests/AotSmoke` published with `PublishAot`, 0 warnings, all checks passed, including the catalog constant read in the binary |
+| Diagnostics | 36 cases with exact messages for `OTS0030` to `OTS0035` (every code of the format that a C# contract can break) and 5 for the options (`OTS0029`), nothing emitted after a fault, every code is a code of `refusals.json`, a contract written right is accepted |
+
+### S2b: gaps found in the spec (for its owner; nothing was edited there)
+
+- `catalog.md` has no way to say `obsolete` for a producer that writes C#: `[Obsolete]` on a data member makes the S2 codecs warn
+  (CS0618), so no C# contract can state it (S2b-Q2). A mapping for producers, or an `[Obsolete]`-free convention, is a spec decision.
+- A union cannot derive from an object type (`union` has no `parent`), so a C# hierarchy `abstract record U : Base` with `[KnownType]`
+  cases is not expressible: a producer must move the shared members into the union (`OTS0034`). The text says a union is an abstract
+  base, but not why it has no base of its own.
+- OT-CAT-004 and OT-CAT-022 count "closed uses" per use site (S7 counts per seed); the text does not say whether the 512 of a catalog
+  are per use site or per catalog. The writer follows the reader of S7 (per seed).
+- OT-CAT-092 compares a member with the name of its type "in another first-letter case" for C# and Dart together; a C# property may be
+  `foo` in `Foo`, and its wire name `foo` is then refused for a Dart reason, which a C# author cannot see. The message names the rule.
+- Section 10 derives the C# name from the catalog name (first letter up) and not the other way: a C# enum constant `red` and `Red`
+  give catalog names that fold (`name-case-collision`), and a C# constant `red` comes back as `Red`; no wire form changes.

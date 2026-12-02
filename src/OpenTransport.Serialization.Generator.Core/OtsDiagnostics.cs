@@ -181,6 +181,55 @@ public static class OtsDiagnostics
         "generic-too-deep: closed generic '{0}' nests its type arguments more than {1} deep or has more than {2} closures; a generic whose member uses a larger version of itself (Box<Box<T>>) cannot be generated"
     );
 
+    /// <summary>The options of the catalog are missing or malformed.</summary>
+    public static readonly DiagnosticDescriptor CatalogInfoFault = Create(
+        "OTS0029",
+        "The catalog options are not valid",
+        "catalog-info: {0}"
+    );
+
+    /// <summary>A name the catalog format refuses.</summary>
+    public static readonly DiagnosticDescriptor CatalogName = Create(
+        "OTS0030",
+        "A name is refused by the catalog format",
+        "{0}: {1}"
+    );
+
+    /// <summary>An enum the catalog format refuses.</summary>
+    public static readonly DiagnosticDescriptor CatalogEnum = Create(
+        "OTS0031",
+        "An enum is refused by the catalog format",
+        "{0}: {1}"
+    );
+
+    /// <summary>A description the catalog format refuses (OT-CAT-011).</summary>
+    public static readonly DiagnosticDescriptor InvalidText = Create(
+        "OTS0032",
+        "A description is refused by the catalog format",
+        "invalid-text: {1}"
+    );
+
+    /// <summary>A generic or a type expression the catalog format refuses.</summary>
+    public static readonly DiagnosticDescriptor CatalogGeneric = Create(
+        "OTS0033",
+        "A generic or a type expression is refused by the catalog format",
+        "{0}: {1}"
+    );
+
+    /// <summary>A union the catalog format cannot express.</summary>
+    public static readonly DiagnosticDescriptor CatalogUnion = Create(
+        "OTS0034",
+        "A union is refused by the catalog format",
+        "{0}: {1}"
+    );
+
+    /// <summary>A type that has no finite value (OT-CAT-023).</summary>
+    public static readonly DiagnosticDescriptor UninhabitableType = Create(
+        "OTS0035",
+        "A type has no finite value",
+        "uninhabitable-type: {1}"
+    );
+
     /// <summary>Every descriptor, in id order.</summary>
     public static IReadOnlyList<DiagnosticDescriptor> All => _all;
 

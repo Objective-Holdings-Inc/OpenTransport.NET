@@ -1,0 +1,278 @@
+{
+  "format": "1.0",
+  "info": { "title": "Sink", "version": "2.1" },
+  "types": [
+    {
+      "name": "Audited",
+      "entry": "object",
+      "abstract": true,
+      "parent": "Event",
+      "members": [
+        { "name": "by", "type": "string", "position": 2 }
+      ]
+    },
+    {
+      "name": "Box",
+      "entry": "object",
+      "members": [
+        { "name": "chain", "type": "Chain<Level8>", "position": 0 },
+        { "name": "last", "type": "nullable<Event>", "position": 1 },
+        { "name": "maybeValue", "type": "nullable<Page<Everything>>", "position": 2 },
+        { "name": "numbers", "type": "Page<int32>", "position": 3 },
+        { "name": "pairs", "type": "list<Pair<string,nullable<int32>>>", "position": 4 },
+        { "name": "rights", "type": "Page<Rights>", "position": 5 },
+        { "name": "shapes", "type": "map<Shape>", "position": 6 }
+      ]
+    },
+    {
+      "name": "Chain",
+      "entry": "object",
+      "parameters": ["T"],
+      "members": [
+        { "name": "next", "type": "nullable<Chain<T>>", "position": 0 },
+        { "name": "value", "type": "T", "position": 1 }
+      ]
+    },
+    {
+      "name": "Circle",
+      "entry": "object",
+      "parent": "Shape",
+      "members": [
+        { "name": "label", "type": "nullable<string>", "position": 0 },
+        { "name": "radius", "type": "int32", "position": 1 }
+      ]
+    },
+    {
+      "name": "Code16",
+      "entry": "enum",
+      "underlying": "uint16",
+      "members": [
+        { "name": "zero", "value": 0 },
+        { "name": "max", "value": 65535 }
+      ]
+    },
+    {
+      "name": "Code32",
+      "entry": "enum",
+      "underlying": "uint32",
+      "members": [
+        { "name": "zero", "value": 0 },
+        { "name": "max", "value": 4294967295 }
+      ]
+    },
+    {
+      "name": "Code64",
+      "entry": "enum",
+      "underlying": "uint64",
+      "members": [
+        { "name": "zero", "value": 0 },
+        { "name": "high", "value": 9223372036854775808 },
+        { "name": "max", "value": 18446744073709551615 }
+      ]
+    },
+    {
+      "name": "Code8",
+      "entry": "enum",
+      "underlying": "uint8",
+      "members": [
+        { "name": "zero", "value": 0 },
+        { "name": "max", "value": 255 }
+      ]
+    },
+    {
+      "name": "Containers",
+      "entry": "object",
+      "description": "First line.\nSecond line\twith a tab and \"\"\"three quotes\"\"\".",
+      "members": [
+        { "name": "blobs", "type": "map<bytes>", "position": 0 },
+        { "name": "grid", "type": "list<list<int32>>", "position": 1 },
+        { "name": "items", "type": "list<nullable<int32>>", "position": 2 },
+        { "name": "maybeLabels", "type": "nullable<map<string>>", "position": 3 },
+        { "name": "nested", "type": "map<map<int64>>", "position": 4 },
+        { "name": "payload", "type": "map<json>", "position": 5 },
+        { "name": "tagsById", "type": "map<uuid,list<uuid>>", "position": 6 }
+      ]
+    },
+    {
+      "name": "Envelope",
+      "entry": "object",
+      "abstract": true,
+      "parameters": ["T"],
+      "members": [
+        { "name": "payload", "type": "T", "position": 0 }
+      ]
+    },
+    {
+      "name": "Event",
+      "entry": "union",
+      "description": "Something that happened.",
+      "members": [
+        { "name": "source", "type": "uuid", "order": 0, "position": 0 },
+        { "name": "at", "type": "datetime", "position": 1 }
+      ],
+      "cases": [
+        { "id": "noted", "type": "Noted", "tag": 0 },
+        { "id": "started", "type": "Started", "tag": 1 },
+        { "id": "stopped", "type": "Stopped", "tag": 2 }
+      ]
+    },
+    {
+      "name": "Everything",
+      "entry": "object",
+      "description": "Every kind of the slot table: <b>26</b> of them, \"quoted\" & escaped.",
+      "members": [
+        { "name": "binary128Value", "type": "binary128", "position": 0 },
+        { "name": "binary16Value", "type": "binary16", "position": 1 },
+        { "name": "binary32Value", "type": "binary32", "position": 2 },
+        { "name": "binary64Value", "type": "binary64", "position": 3 },
+        { "name": "booleanValue", "type": "boolean", "position": 4 },
+        { "name": "bytesValue", "type": "bytes", "position": 5 },
+        { "name": "dateValue", "type": "date", "position": 6 },
+        { "name": "datetimeValue", "type": "datetime", "position": 7 },
+        { "name": "decimal128Value", "type": "decimal128", "position": 8 },
+        { "name": "decimal32Value", "type": "decimal32", "position": 9 },
+        { "name": "decimal64Value", "type": "decimal64", "position": 10 },
+        { "name": "durationValue", "type": "duration", "position": 11 },
+        { "name": "int128Value", "type": "int128", "position": 12 },
+        { "name": "int16Value", "type": "int16", "position": 13 },
+        { "name": "int32Value", "type": "int32", "position": 14 },
+        { "name": "int64Value", "type": "int64", "position": 15 },
+        { "name": "int8Value", "type": "int8", "position": 16 },
+        { "name": "jsonList", "type": "list<json>", "position": 17 },
+        { "name": "jsonValue", "type": "json", "position": 18 },
+        { "name": "nullableDecimal", "type": "nullable<decimal128>", "position": 19 },
+        { "name": "stringValue", "type": "string", "position": 20 },
+        { "name": "timeValue", "type": "time", "position": 21 },
+        { "name": "uint128Value", "type": "uint128", "position": 22 },
+        { "name": "uint16Value", "type": "uint16", "position": 23 },
+        { "name": "uint32Value", "type": "uint32", "position": 24 },
+        { "name": "uint64Value", "type": "uint64", "position": 25 },
+        { "name": "uint8Value", "type": "uint8", "position": 26 },
+        { "name": "uuidValue", "type": "uuid", "position": 27 }
+      ]
+    },
+    {
+      "name": "Letter",
+      "entry": "object",
+      "parent": "Envelope<string>",
+      "members": [
+        { "name": "subject", "type": "string", "position": 1 }
+      ]
+    },
+    {
+      "name": "Level16",
+      "entry": "enum",
+      "underlying": "int16",
+      "members": [
+        { "name": "low", "value": -300 },
+        { "name": "high", "value": 300 }
+      ]
+    },
+    {
+      "name": "Level32",
+      "entry": "enum",
+      "underlying": "int32",
+      "members": [
+        { "name": "low", "value": -2147483648 },
+        { "name": "high", "value": 2147483647 }
+      ]
+    },
+    {
+      "name": "Level64",
+      "entry": "enum",
+      "underlying": "int64",
+      "members": [
+        { "name": "low", "value": 9007199254740992 },
+        { "name": "high", "value": 9007199254740993 }
+      ]
+    },
+    {
+      "name": "Level8",
+      "entry": "enum",
+      "underlying": "int8",
+      "members": [
+        { "name": "low", "value": -1 },
+        { "name": "normal", "value": 0 },
+        { "name": "high", "value": 5 }
+      ]
+    },
+    {
+      "name": "Noted",
+      "entry": "object",
+      "parent": "Audited",
+      "members": [
+        { "name": "text", "type": "string", "position": 3 }
+      ]
+    },
+    {
+      "name": "Page",
+      "entry": "object",
+      "description": "One page of T.",
+      "parameters": ["T"],
+      "members": [
+        { "name": "items", "type": "list<T>", "position": 0 },
+        { "name": "next", "type": "nullable<string>", "position": 1 },
+        { "name": "total", "type": "int32", "position": 2 }
+      ]
+    },
+    {
+      "name": "Pair",
+      "entry": "object",
+      "parameters": ["K", "V"],
+      "members": [
+        { "name": "first", "type": "K", "position": 0 },
+        { "name": "second", "type": "V", "position": 1 }
+      ]
+    },
+    {
+      "name": "Rights",
+      "entry": "enum",
+      "description": "What a user may do.",
+      "underlying": "uint8",
+      "flags": true,
+      "members": [
+        { "name": "none", "value": 0 },
+        { "name": "read", "value": 1, "description": "May read." },
+        { "name": "write", "value": 2 },
+        { "name": "execute", "value": 4 }
+      ]
+    },
+    {
+      "name": "Shape",
+      "entry": "union",
+      "cases": [
+        { "id": "circle", "type": "Circle", "tag": 0 },
+        { "id": "square", "type": "Square", "tag": 1 }
+      ]
+    },
+    {
+      "name": "Square",
+      "entry": "object",
+      "parent": "Shape",
+      "members": [
+        { "name": "side", "type": "int32", "position": 0 }
+      ]
+    },
+    {
+      "name": "Started",
+      "entry": "object",
+      "parent": "Event",
+      "members": [
+        { "name": "plan", "type": "string", "position": 2 }
+      ]
+    },
+    {
+      "name": "Stopped",
+      "entry": "object",
+      "parent": "Event",
+      "members": [
+        { "name": "reason", "type": "nullable<string>", "position": 2 }
+      ]
+    }
+  ],
+  "services": [],
+  "closedUses": [
+    "Chain<string>",
+    "Pair<string,uuid>"
+  ]
+}

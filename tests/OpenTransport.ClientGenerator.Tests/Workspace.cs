@@ -33,6 +33,27 @@ internal static class Workspace
         );
     }
 
+    /// <summary>The built <c>opentransport-gen</c> of this tree, in the configuration this test run was built in.</summary>
+    internal static string ToolDll()
+    {
+        var configuration = new DirectoryInfo(
+            AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)
+        )
+            .Parent!
+            .Name;
+        var dll = Path.Combine(
+            Root(),
+            "src",
+            "OpenTransport.ClientGenerator",
+            "bin",
+            configuration,
+            "net11.0",
+            "OpenTransport.ClientGenerator.dll"
+        );
+        Expect.That(File.Exists(dll), "the tool is not built: " + dll);
+        return dll;
+    }
+
     /// <summary>A catalog of the spec repository, <c>conformance/catalog/&lt;name&gt;.catalog.json</c>.</summary>
     internal static byte[] SpecCatalog(string name) =>
         File.ReadAllBytes(

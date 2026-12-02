@@ -1,0 +1,27 @@
+<Project>
+  <!--
+    Runs the catalog extraction of the serialization generator's targets with the opentransport-gen tool built in this tree,
+    the way a consumer runs the tool from its tool manifest: import it after the generator's targets in a project that sets
+    OpenTransportCatalogOutput.
+  -->
+  <PropertyGroup>
+    <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference
+      Include="$(MSBuildThisFileDirectory)../src/OpenTransport.ClientGenerator/OpenTransport.ClientGenerator.csproj"
+      ReferenceOutputAssembly="false"
+    />
+  </ItemGroup>
+  <Target Name="UseTheToolOfTheTree" BeforeTargets="OpenTransportExtractCatalog">
+    <MSBuild
+      Projects="$(MSBuildThisFileDirectory)../src/OpenTransport.ClientGenerator/OpenTransport.ClientGenerator.csproj"
+      Targets="GetTargetPath"
+    >
+      <Output TaskParameter="TargetOutputs" PropertyName="CatalogToolDll" />
+    </MSBuild>
+    <PropertyGroup>
+      <OpenTransportGenCommand>dotnet "$(CatalogToolDll)"</OpenTransportGenCommand>
+    </PropertyGroup>
+  </Target>
+</Project>

@@ -34,4 +34,16 @@ internal static class WireKinds
                 return kind.ToString();
         }
     }
+
+    /// <summary>The kind as <c>spec/slots.json</c> and the catalog name it: <c>int32</c>, <c>uint8</c>, <c>string</c>, <c>datetime</c>.</summary>
+    internal static string SlotName(this WireKind kind)
+    {
+        var name = kind.RuntimeName().ToCharArray();
+        for (var i = 0; i < name.Length; i++)
+        {
+            name[i] = char.ToLowerInvariant(name[i]);
+        }
+
+        return new string(name);
+    }
 }

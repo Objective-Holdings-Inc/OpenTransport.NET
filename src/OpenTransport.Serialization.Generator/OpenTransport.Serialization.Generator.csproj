@@ -44,6 +44,12 @@
       Link="AnalyzerReleases.Unshipped.md"
     />
     <InternalsVisibleTo Include="OpenTransport.Serialization.Generator.Tests" />
+    <InternalsVisibleTo Include="OpenTransport.ClientGenerator.Tests" />
+    <None
+      Include="build/OpenTransport.Serialization.Generator.targets"
+      Pack="true"
+      PackagePath="build"
+    />
     <None
       Include="$(OutputPath)$(AssemblyName).dll"
       Pack="true"

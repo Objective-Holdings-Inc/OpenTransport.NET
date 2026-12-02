@@ -144,6 +144,26 @@ internal sealed class TypeWalker
         }
     }
 
+    /// <summary>The types of the inheritance chain of <paramref name="type"/>, the root first and <paramref name="type"/> last; <see cref="object"/> is not part of it.</summary>
+    internal static List<INamedTypeSymbol> Chain(INamedTypeSymbol type)
+    {
+        var chain = new List<INamedTypeSymbol>();
+        for (
+            var current = type;
+            current is not null && current.SpecialType != SpecialType.System_Object;
+            current = current.BaseType
+        )
+        {
+            chain.Insert(0, current);
+        }
+
+        return chain;
+    }
+
+    /// <summary>The scalar kind of a type of the slot table (<c>int32</c>, <c>uuid</c>, <c>json</c>), or <see langword="null"/> when the type is not one.</summary>
+    internal static WireKind? ScalarKind(INamedTypeSymbol type) =>
+        _scalars.TryGetValue(QualifiedMetadataName(type), out var kind) ? kind : null;
+
     /// <summary>Whether the type, or a type that contains it, still has a type parameter.</summary>
     internal static bool IsOpen(INamedTypeSymbol type)
     {
@@ -603,16 +623,7 @@ internal sealed class TypeWalker
         }
 
         @object.CodecName = BaseName(@object);
-        var chain = new List<INamedTypeSymbol>();
-        for (
-            var current = type;
-            current is not null && current.SpecialType != SpecialType.System_Object;
-            current = current.BaseType
-        )
-        {
-            chain.Insert(0, current);
-        }
-
+        var chain = Chain(type);
         var declared = new List<DeclaredMember>();
         var found = new List<WireMember>();
         for (var level = 0; level < chain.Count; level++)
@@ -1171,7 +1182,7 @@ internal sealed class TypeWalker
         symbol.GetAttributes().Any(a => IsAttribute(a, fullName));
 
     /// <summary>The namespace and metadata name of a type (<c>System.Collections.Generic.List`1</c>).</summary>
-    private static string QualifiedMetadataName(INamedTypeSymbol type)
+    internal static string QualifiedMetadataName(INamedTypeSymbol type)
     {
         var original = type.OriginalDefinition;
         return original.ContainingNamespace is { IsGlobalNamespace: false } containing

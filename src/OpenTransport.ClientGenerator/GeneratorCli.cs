@@ -51,6 +51,9 @@ internal static class GeneratorCli
         usage:
           opentransport-gen generate [options]   write the contract types
           opentransport-gen check [options]      read and check the catalog and the output folder, write nothing
+          opentransport-gen extract-catalog --assembly <dll> --output <file>
+                                                 write the catalog that the serialization generator put into a built assembly
+          opentransport-gen @<file>              the arguments of one command, one per line (a build passes paths this way)
           opentransport-gen --help | --version
 
         options (each one overrides the same key of the config file):
@@ -81,7 +84,21 @@ internal static class GeneratorCli
     {
         try
         {
-            return RunCommand([.. args.Where(a => a != VERBOSE)], output, error, workingDirectory);
+            return RunCommand(
+                [.. Arguments(args, workingDirectory).Where(a => a != VERBOSE)],
+                output,
+                error,
+                workingDirectory
+            );
+        }
+        catch (BadImageFormatException e)
+        {
+            return Fail(
+                error,
+                CatalogExtractor.NOT_AN_ASSEMBLY_CODE,
+                $"not-an-assembly: the file is not a readable .NET assembly (it is empty, truncated or another kind of file): {e.Message}",
+                REFUSED
+            );
         }
         catch (FileNotFoundException e)
         {
@@ -101,6 +118,19 @@ internal static class GeneratorCli
             return Fail(error, IO_CODE, e.Message, IO);
         }
     }
+
+    /// <summary>
+    /// The arguments of the command line. One argument that starts with <c>@</c> names a response file: one argument per line, so a
+    /// build hands over a path as it is (a quote, a space, a <c>$</c> or a backtick in it is not for any shell to read).
+    /// </summary>
+    private static string[] Arguments(string[] args, string workingDirectory) =>
+        args.Length == 1 && args[0].Length > 1 && args[0][0] == '@'
+            ?
+            [
+                .. File.ReadAllLines(Path.GetFullPath(Path.Combine(workingDirectory, args[0][1..])))
+                    .Where(line => line.Length > 0),
+            ]
+            : args;
 
     /// <summary>
     /// What the process does with an exception nothing here expects (a defect): one finding that names the type and the
@@ -168,6 +198,11 @@ internal static class GeneratorCli
             return OK;
         }
 
+        if (args[0] == "extract-catalog")
+        {
+            return ExtractCatalog(args, workingDirectory, output, error);
+        }
+
         if (args[0] is not ("generate" or "check"))
         {
             return Fail(
@@ -186,6 +221,79 @@ internal static class GeneratorCli
         }
 
         return Execute(args[0] == "generate", configPath, options, workingDirectory, output, error);
+    }
+
+    /// <summary>
+    /// <c>extract-catalog</c>: the catalog constant of a built assembly into a file. The assembly is only read (as metadata,
+    /// nothing is loaded or run), and a file with the same bytes is left alone.
+    /// </summary>
+    private static int ExtractCatalog(
+        string[] args,
+        string workingDirectory,
+        TextWriter output,
+        TextWriter error
+    )
+    {
+        string? assembly = null;
+        string? target = null;
+        for (var i = 1; i < args.Length; i += 2)
+        {
+            if (i + 1 >= args.Length || args[i] is not ("--assembly" or "--output"))
+            {
+                return Fail(
+                    error,
+                    ConfigReader.CODE,
+                    $"unexpected argument '{args[i]}'; extract-catalog takes --assembly <dll> and --output <file>",
+                    USAGE
+                );
+            }
+
+            if (args[i] == "--assembly")
+            {
+                assembly = Path.GetFullPath(Path.Combine(workingDirectory, args[i + 1]));
+            }
+            else
+            {
+                target = Path.GetFullPath(Path.Combine(workingDirectory, args[i + 1]));
+            }
+        }
+
+        if (assembly is null || target is null)
+        {
+            return Fail(
+                error,
+                ConfigReader.CODE,
+                "extract-catalog needs --assembly <dll> and --output <file>",
+                USAGE
+            );
+        }
+
+        if (CatalogExtractor.Refusal(target) is { } unsafeTarget)
+        {
+            return Fail(
+                error,
+                OutputFolder.UNSAFE_CODE,
+                $"unsafe-output: {Show(target, workingDirectory)} {unsafeTarget}; nothing is written",
+                REFUSED
+            );
+        }
+
+        var catalog = CatalogExtractor.Read(assembly);
+        if (catalog is null)
+        {
+            return Fail(
+                error,
+                CatalogExtractor.CODE,
+                $"no-catalog: {Show(assembly, workingDirectory)} holds no OpenTransportCatalog.Json; set OpenTransportCatalog to true (and the title and version) in the project that references OpenTransport.Serialization.Generator",
+                REFUSED
+            );
+        }
+
+        var written = CatalogExtractor.Write(target, catalog);
+        output.WriteLine(
+            $"opentransport-gen: {Show(target, workingDirectory)} {(written ? "written" : "unchanged")}"
+        );
+        return OK;
     }
 
     /// <summary>Parses the options after the command: the config file and the values that override it.</summary>

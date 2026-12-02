@@ -29,3 +29,10 @@ OTS0025 | OpenTransport.Serialization | Error | not-constructible
 OTS0026 | OpenTransport.Serialization | Error | invalid-map-key
 OTS0027 | OpenTransport.Serialization | Error | internal-error
 OTS0028 | OpenTransport.Serialization | Error | generic-too-deep
+OTS0029 | OpenTransport.Serialization | Error | catalog-info
+OTS0030 | OpenTransport.Serialization | Error | catalog-name
+OTS0031 | OpenTransport.Serialization | Error | catalog-enum
+OTS0032 | OpenTransport.Serialization | Error | invalid-text
+OTS0033 | OpenTransport.Serialization | Error | catalog-generic
+OTS0034 | OpenTransport.Serialization | Error | catalog-union
+OTS0035 | OpenTransport.Serialization | Error | uninhabitable-type

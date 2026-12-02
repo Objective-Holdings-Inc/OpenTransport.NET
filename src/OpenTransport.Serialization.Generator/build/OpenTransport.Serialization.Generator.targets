@@ -1,0 +1,134 @@
+<Project>
+  <!--
+    The catalog options of the serialization generator (docs/design/catalog-writer.md).
+
+    OpenTransportCatalog                   true turns the catalog on (default: true when OpenTransportCatalogOutput is set, else off)
+    OpenTransportCatalogTitle              required when on: info.title. It may not hold ';' or '#' (the generator reads it from an
+                                           editorconfig, where they start a comment), a line break, or leading or trailing space
+    OpenTransportCatalogVersion            required when on: info.version, <major>.<minor>; the same characters are refused
+    OpenTransportCatalogOutput             optional: the file to write the catalog to after the compile
+    OpenTransportCatalogTargetFramework    a project that targets several frameworks writes the file from one of them only (default:
+                                           the first of TargetFrameworks), so the builds of the frameworks never write it at once
+    OpenTransportGenCommand                how to run the opentransport-gen tool (default: the local tool of the repository)
+
+    The catalog is always the constant OpenTransport.Serialization.Generated.OpenTransportCatalog.Json of the compiled assembly;
+    the file is read out of the built assembly (no code runs), and is only replaced when its bytes change. The tool gets its
+    arguments from a response file, never from a command line, so a path with a quote, a space or a shell character is safe.
+    Nothing runs in a design-time build (an IDE's) or when the compiler did not run.
+  -->
+  <PropertyGroup>
+    <OpenTransportCatalog
+      Condition="'$(OpenTransportCatalog)' == '' And '$(OpenTransportCatalogOutput)' != ''"
+      >true</OpenTransportCatalog>
+    <OpenTransportGenCommand Condition="'$(OpenTransportGenCommand)' == ''"
+      >dotnet tool run opentransport-gen</OpenTransportGenCommand>
+    <!-- TargetFrameworks as people write it, across lines and with space around the semicolons: MSBuild does not trim it -->
+    <_OpenTransportFrameworks Condition="'$(TargetFrameworks)' != ''"
+      >$([System.Text.RegularExpressions.Regex]::Replace('$(TargetFrameworks.Trim())', '\s*;\s*', ';').Trim(';'))</_OpenTransportFrameworks>
+    <OpenTransportCatalogTargetFramework
+      Condition="'$(OpenTransportCatalogTargetFramework)' == '' And '$(_OpenTransportFrameworks)' != ''"
+      >$(_OpenTransportFrameworks.Split(';')[0])</OpenTransportCatalogTargetFramework>
+    <OpenTransportCatalogTargetFramework Condition="'$(OpenTransportCatalogTargetFramework)' != ''"
+      >$(OpenTransportCatalogTargetFramework.Trim())</OpenTransportCatalogTargetFramework>
+    <!-- true when this build of the project is the one that writes the file -->
+    <OpenTransportCatalogWrites>false</OpenTransportCatalogWrites>
+    <OpenTransportCatalogWrites
+      Condition="'$(OpenTransportCatalogOutput)' != '' And '$(DesignTimeBuild)' != 'true' And '$(SkipCompilerExecution)' != 'true' And '$(BuildingProject)' != 'false' And ('$(OpenTransportCatalogTargetFramework)' == '' Or '$(OpenTransportCatalogTargetFramework)' == '$(TargetFramework)')"
+      >true</OpenTransportCatalogWrites>
+  </PropertyGroup>
+  <ItemGroup>
+    <CompilerVisibleProperty Include="OpenTransportCatalog" />
+    <CompilerVisibleProperty Include="OpenTransportCatalogTitle" />
+    <CompilerVisibleProperty Include="OpenTransportCatalogVersion" />
+  </ItemGroup>
+
+  <!-- The generator reads the options from an editorconfig, which would cut a title at ';' or '#' and trim it without a word. -->
+  <Target
+    Name="OpenTransportCatalogOptions"
+    BeforeTargets="CoreCompile"
+    Condition="'$(OpenTransportCatalog)' == 'true'"
+  >
+    <Error
+      Code="OTS0029"
+      Condition="'$(OpenTransportCatalogTitle)' != '' And ('$(OpenTransportCatalogTitle.Contains(`;`))' == 'True' Or '$(OpenTransportCatalogTitle.Contains(`#`))' == 'True' Or '$(OpenTransportCatalogTitle.Contains($([System.Char]::ConvertFromUtf32(10))))' == 'True' Or '$(OpenTransportCatalogTitle.Contains($([System.Char]::ConvertFromUtf32(13))))' == 'True' Or '$(OpenTransportCatalogTitle.Trim())' != '$(OpenTransportCatalogTitle)' Or '$(OpenTransportCatalogTitle.Contains($([System.Char]::ConvertFromUtf32(133))))' == 'True' Or '$(OpenTransportCatalogTitle.Contains($([System.Char]::ConvertFromUtf32(8232))))' == 'True' Or '$(OpenTransportCatalogTitle.Contains($([System.Char]::ConvertFromUtf32(8233))))' == 'True')"
+      Text="catalog-info: OpenTransportCatalogTitle holds ';', '#', a line break (including U+0085, U+2028 and U+2029), or leading or trailing space, which the generator cannot read back from the build (an editorconfig would cut it silently); write the title without them"
+    />
+    <Error
+      Code="OTS0029"
+      Condition="'$(OpenTransportCatalogVersion)' != '' And ('$(OpenTransportCatalogVersion.Contains(`;`))' == 'True' Or '$(OpenTransportCatalogVersion.Contains(`#`))' == 'True' Or '$(OpenTransportCatalogVersion.Contains($([System.Char]::ConvertFromUtf32(10))))' == 'True' Or '$(OpenTransportCatalogVersion.Contains($([System.Char]::ConvertFromUtf32(13))))' == 'True' Or '$(OpenTransportCatalogVersion.Trim())' != '$(OpenTransportCatalogVersion)' Or '$(OpenTransportCatalogVersion.Contains($([System.Char]::ConvertFromUtf32(133))))' == 'True' Or '$(OpenTransportCatalogVersion.Contains($([System.Char]::ConvertFromUtf32(8232))))' == 'True' Or '$(OpenTransportCatalogVersion.Contains($([System.Char]::ConvertFromUtf32(8233))))' == 'True')"
+      Text="catalog-info: OpenTransportCatalogVersion holds ';', '#', a line break (including U+0085, U+2028 and U+2029), or leading or trailing space; the version is &lt;major&gt;.&lt;minor&gt;"
+    />
+  </Target>
+
+  <!-- A framework that does not exist writes nothing: that would leave an old catalog in place and say nothing. -->
+  <Target
+    Name="OpenTransportCatalogFramework"
+    BeforeTargets="CoreCompile"
+    Condition="'$(OpenTransportCatalog)' == 'true' And '$(OpenTransportCatalogOutput)' != '' And '$(_OpenTransportFrameworks)' != ''"
+  >
+    <Error
+      Code="OTS0029"
+      Condition="!$([System.String]::Copy(';$(_OpenTransportFrameworks);').Contains(';$(OpenTransportCatalogTargetFramework);'))"
+      Text="catalog-info: OpenTransportCatalogTargetFramework '$(OpenTransportCatalogTargetFramework)' is not one of TargetFrameworks ($(_OpenTransportFrameworks)), so no build would write $(OpenTransportCatalogOutput)"
+    />
+  </Target>
+
+  <!-- The other frameworks of a multi-targeting project say so, at a low importance, instead of writing nothing in silence. -->
+  <Target
+    Name="OpenTransportCatalogNotWriter"
+    AfterTargets="CoreCompile"
+    Condition="'$(OpenTransportCatalogOutput)' != '' And '$(OpenTransportCatalogWrites)' != 'true' And '$(DesignTimeBuild)' != 'true' And '$(SkipCompilerExecution)' != 'true'"
+  >
+    <Message
+      Importance="low"
+      Text="OpenTransport catalog: $(TargetFramework) does not write $(OpenTransportCatalogOutput); $(OpenTransportCatalogTargetFramework) is the framework that writes it (set OpenTransportCatalogTargetFramework to change that)"
+    />
+  </Target>
+
+  <!-- The stamp and the response file are build outputs: Clean removes them, and IncrementalClean keeps them while the target is skipped. -->
+  <Target
+    Name="OpenTransportCatalogFileWrites"
+    BeforeTargets="_CleanGetCurrentAndPriorFileWrites"
+    Condition="'$(OpenTransportCatalogWrites)' == 'true'"
+  >
+    <ItemGroup>
+      <FileWrites Include="$(IntermediateOutputPath)opentransport-catalog.stamp" />
+      <FileWrites Include="$(IntermediateOutputPath)opentransport-catalog.rsp" />
+    </ItemGroup>
+  </Target>
+
+  <!-- A deleted catalog file is a stale output: the stamp goes, so the extract below runs again. -->
+  <Target Name="OpenTransportCatalogStale" Condition="'$(OpenTransportCatalogWrites)' == 'true'">
+    <Delete
+      Files="$(IntermediateOutputPath)opentransport-catalog.stamp"
+      Condition="!Exists('$(OpenTransportCatalogOutput)')"
+    />
+  </Target>
+
+  <Target
+    Name="OpenTransportExtractCatalog"
+    AfterTargets="CoreCompile"
+    DependsOnTargets="OpenTransportCatalogStale"
+    Condition="'$(OpenTransportCatalogWrites)' == 'true'"
+    Inputs="@(IntermediateAssembly)"
+    Outputs="$(IntermediateOutputPath)opentransport-catalog.stamp"
+  >
+    <ItemGroup>
+      <_OpenTransportCatalogArgument Include="extract-catalog" />
+      <_OpenTransportCatalogArgument Include="--assembly" />
+      <_OpenTransportCatalogArgument Include="@(IntermediateAssembly->'%(FullPath)')" />
+      <_OpenTransportCatalogArgument Include="--output" />
+      <_OpenTransportCatalogArgument Include="$([MSBuild]::Escape('$(OpenTransportCatalogOutput)'))" />
+    </ItemGroup>
+    <WriteLinesToFile
+      File="$(IntermediateOutputPath)opentransport-catalog.rsp"
+      Lines="@(_OpenTransportCatalogArgument)"
+      Overwrite="true"
+    />
+    <Exec
+      Command="$(OpenTransportGenCommand) &quot;@$(IntermediateOutputPath)opentransport-catalog.rsp&quot;"
+      WorkingDirectory="$(MSBuildProjectDirectory)"
+    />
+    <Touch Files="$(IntermediateOutputPath)opentransport-catalog.stamp" AlwaysCreate="true" />
+  </Target>
+</Project>

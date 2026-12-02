@@ -380,12 +380,14 @@ public sealed class GenerationResult
     internal GenerationResult(
         IReadOnlyList<RootWalk> roots,
         IReadOnlyList<GeneratedSource> sources,
-        IReadOnlyList<Diagnostic> diagnostics
+        IReadOnlyList<Diagnostic> diagnostics,
+        CatalogOutput? catalog
     )
     {
         Roots = roots;
         Sources = sources;
         Diagnostics = diagnostics;
+        Catalog = catalog;
     }
 
     /// <summary>One entry per root, in the order the roots were given.</summary>
@@ -396,4 +398,7 @@ public sealed class GenerationResult
 
     /// <summary>The <c>OTS</c> diagnostics, in a stable order.</summary>
     public IReadOnlyList<Diagnostic> Diagnostics { get; }
+
+    /// <summary>The catalog of the walked types; <see langword="null"/> when none was asked for or an error was reported.</summary>
+    public CatalogOutput? Catalog { get; }
 }

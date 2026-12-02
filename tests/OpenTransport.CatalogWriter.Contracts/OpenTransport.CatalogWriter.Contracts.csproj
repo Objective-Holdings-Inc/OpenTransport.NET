@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The producer half of the loop (slice S2b): the C# contract types that mirror the object-vector fixture are built with the
+    serialization generator, which writes their catalog as a constant of the generated class OpenTransportCatalog, and the build
+    writes that catalog to obj/catalog/objects.catalog.json (opentransport-gen extract-catalog, no code of the assembly runs).
+    OpenTransport.CatalogWriter.E2E reads that file with the contract-type generator and runs every case of objects.json
+    through the types it makes.
+  -->
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <RootNamespace>OpenTransport.CatalogWriter.Contracts</RootNamespace>
+    <OpenTransportCatalogTitle>Fixture of the object vectors</OpenTransportCatalogTitle>
+    <OpenTransportCatalogVersion>1.0</OpenTransportCatalogVersion>
+    <OpenTransportCatalogOutput>$(MSBuildProjectDirectory)/obj/catalog/objects.catalog.json</OpenTransportCatalogOutput>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/OpenTransport.Serialization/OpenTransport.Serialization.csproj" />
+    <ProjectReference
+      Include="../../src/OpenTransport.Serialization.Generator/OpenTransport.Serialization.Generator.csproj"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+    />
+    <Compile
+      Include="../OpenTransport.Serialization.Tests/Contracts/FixtureContracts.cs"
+      Link="FixtureContracts.cs"
+    />
+  </ItemGroup>
+  <Import Project="../../src/OpenTransport.Serialization.Generator/build/OpenTransport.Serialization.Generator.targets" />
+  <Import Project="../ExtractCatalog.targets" />
+</Project>

@@ -259,6 +259,124 @@ Fix: do not use a larger version of the generic inside it; give the recursion a 
 [DataContract] public sealed record Box<T>([property: DataMember] T Value, [property: DataMember] Box<Box<T>>? Next);
 ```
 
+## Catalog diagnostics (OTS0029 to OTS0035)
+
+These are raised only when a catalog is wanted (the MSBuild property `OpenTransportCatalog` is `true`, or `OpenTransportCatalogOutput` is
+set; see `docs/design/catalog-writer.md`). The catalog format (`spec/catalog.md`) refuses things S2 accepts, and the writer never
+emits a catalog that the format refuses: the fault is an error, at the symbol, and nothing is generated. The message starts with the
+code of `spec/catalog.md` section 12 (`reserved-word:`), so one id covers a family and each message names its code. A contract that
+publishes no catalog is not affected.
+
+## OTS0029
+
+`catalog-info`. The catalog is wanted and `OpenTransportCatalogTitle` or `OpenTransportCatalogVersion` is missing or malformed. The
+title is one line of 1 to 256 UTF-16 code units (OT-CAT-011); the version is `<major>.<minor>` with decimal integers and no leading
+zero (OT-CAT-003).
+
+A title or version that holds `;`, `#`, a line break (CR, LF, U+0085, U+2028, U+2029) or a space at either end, or an
+`OpenTransportCatalogTargetFramework` that is not one of `TargetFrameworks`, is the same error, raised by the package's targets
+before the compile (the generator would otherwise read a title cut at the first of those characters).
+
+Fix: Set both properties in the project file.
+
+```xml
+<OpenTransportCatalogTitle>Notes API</OpenTransportCatalogTitle>
+<OpenTransportCatalogVersion>1.0</OpenTransportCatalogVersion>
+```
+
+## OTS0030
+
+`catalog-name`. A name the format refuses (OT-CAT-010, 091 to 094). The message starts with one of `invalid-type-name` (a type name
+outside `^[A-Z][A-Za-z0-9]*$`), `reserved-type-name` (a type named `Guid`, `Duration`, `List`, ...: the list is OT-CAT-091),
+`name-case-collision` (two type names, or two enum constants, that differ only in ASCII case), `reserved-word` (a type `Function`; a
+member or an enum constant whose lowered wire name is a reserved word of Dart such as `class`, `in`, `default`, or the lower-case
+core type `int`, `double`, `bool`, `num`, `dynamic`), `reserved-member-name` (a member that C# or Dart defines on every object, such
+as `HashCode`, `ToString`, `RuntimeType`; an enum constant `Name`, `Index`, `Values`), `member-named-as-its-type` (a member `foo` in
+`Foo`), `member-named-as-type-parameter` (a member `t` in `Box<T>`), `parameter-shadows-type` (a type parameter named like a
+contract type), `reserved-type-parameter-name` (a type parameter named `String`, `List`, ...) `invalid-name` (a type parameter
+that is not `^[A-Z][A-Za-z0-9]*$`, or an enum constant with an underscore) and `duplicate-type-name` (two types with one simple name
+that S2 does not claim, such as two abstract bases `A.Base` and `B.Base`). Two names that the format accepts but the C# contract-type
+generator refuses are refused here too, as `reserved-type-name`, so the loop through that tool never breaks: `ClosedUseRoots` and
+the Windows device names (`CON`, `AUX`, `NUL`, `COMn`, `LPTn`, compared after upper-casing: `Aux` counts).
+
+Fix: Rename the type, the member, the constant or the type parameter; the message names it.
+
+```csharp
+[DataContract] public sealed record A { [DataMember] public required int Class { get; init; } }  // reserved-word
+```
+
+## OTS0031
+
+`catalog-enum`. An enum the format refuses: `duplicate-enum-value` (two constants with one value: an alias is a second name for one
+value), `flags-negative-value` (a `[Flags]` enum with a negative value: a flags value is a set of bits) or `schema` (an enum with no
+constant: an enum entry needs at least one).
+
+Fix: Give each constant its own value, keep a flags enum non-negative, declare at least one constant.
+
+```csharp
+[DataContract] public enum E { [EnumMember] A = 1, [EnumMember] B = 1 }
+```
+
+## OTS0032
+
+`invalid-text`. A `[System.ComponentModel.Description]` that the format refuses (OT-CAT-011): more than 4,096 UTF-16 code units, no
+text at all, a control character other than a line feed and a tab (a carriage return, NEL, an escape), U+2028 or U+2029, a format
+character (zero width, bidirectional marks, a byte-order mark), a private-use or non-character code point, or a lone surrogate. A
+description is **refused, never stripped**: the writer does not change what its author wrote. `obsolete` is not written (S2b-Q2).
+
+Fix: Write the description as plain text; use a line feed for a line break.
+
+```csharp
+[DataContract, Description("a\u200Bb")] public sealed record A { }
+```
+
+## OTS0033
+
+`catalog-generic`. A generic or a type expression the format refuses: `generic-argument-is-collection` (a `list`, `map` or `byte[]`
+as a type argument, or a nullable of one; wrap it in a contract type), `nullable-type-parameter` (`T?` of an unconstrained type
+parameter has no faithful C# form, so a closed use says `Box<int?>` itself), `type-nesting-too-deep` (more than 64 levels of
+`list`, `map` and closed generics, OT-CAT-053), `non-regular-generic` (a template that names itself, or a template on a path back to
+it, with arguments other than its own parameters in order: `Node<T>` naming `Node<int>` or `Node<List<T>>`), `generic-instantiation-limit`
+(closing one use leads to more than 512 closed uses or an expression of more than 1,024 parts), `invalid-map-key` (a map key that is
+not `string` or `System.Guid`; a **type parameter is refused as a key even if every closed use gives a Guid or a string**, because
+a template is written once and OT-CAT-051 refuses a parameter as a key), `invalid-type-expression` (a type with no expression, such
+as an array of a type parameter) and `schema` (a type expression longer than 4,096 characters, more than 1,024 `closedUses`, or a
+type nested in a generic type: `Outer<T>.Inner` has the type parameters of `Outer` in its members, and the closed use
+`Outer<int>.Inner` would be written as `Inner` without them; move it out of the generic type).
+
+Fix: Wrap the collection, close the template with `nullable` arguments, flatten the nesting, or name the recursion with the
+template's own parameters.
+
+```csharp
+[DataContract] public sealed record A { [DataMember] public required Page<IReadOnlyList<int>> P { get; init; } }
+```
+
+## OTS0034
+
+`catalog-union`. A union the format cannot express (OT-CAT-040): `schema` (a generic union, or a union base that derives from another
+contract: a `union` entry has no `parameters` and no `parent`; declare the shared members in the union itself), `case-not-object`
+(a `[KnownType]` that names a closed generic: a case is a concrete, non-generic object type), `union-subtype-not-case` (a concrete
+contract that derives from a union and is not one of its `[KnownType]` cases) and `case-of-two-unions` (a type with two unions in
+its chain).
+
+Fix: List every concrete subtype as a `[KnownType]` of its union, and keep a union at the root of its hierarchy.
+
+```csharp
+[DataContract] [KnownType(typeof(A))] public abstract record U;
+[DataContract] public sealed record B : U { }  // union-subtype-not-case
+```
+
+## OTS0035
+
+`uninhabitable-type`. A type has no finite value (OT-CAT-023): its required members, outside lists, maps and nullable slots, lead back
+to the type itself, so no value of it can ever be built. A union has a value when one of its cases has.
+
+Fix: Make one member on the cycle nullable or a list.
+
+```csharp
+[DataContract] public sealed record A { [DataMember] public required A Self { get; init; } }
+```
+
 ## OTG diagnostics (`opentransport-gen`)
 
 The C# contract-type generator (`src/OpenTransport.ClientGenerator`) reports **catalog faults** with the codes of
@@ -315,6 +433,21 @@ manifest cannot be read, or the manifest lists something that is not a plain `<N
 is written or removed.
 
 Fix: Use a real folder of its own for the namespace; delete a manifest that cannot be read.
+
+### OTG0010
+
+`no-catalog`. `opentransport-gen extract-catalog` found no `OpenTransport.Serialization.Generated.OpenTransportCatalog.Json` in the
+assembly: the project did not turn the catalog on, or the assembly is not the output of a project that references
+`OpenTransport.Serialization.Generator`. Nothing is written. Exit code 1.
+
+Fix: Set `OpenTransportCatalog` to `true` (or `OpenTransportCatalogOutput`) and the title and version, and build.
+
+### OTG0011
+
+`not-an-assembly`. `opentransport-gen extract-catalog` was given a file that is not a readable .NET assembly: an empty file, a text
+file, a truncated one, or one whose metadata headers are damaged (a stream that claims more bytes than an int holds, which the metadata reader reports as an overflow). It is a finding about the input, not a defect of the tool. Nothing is written. Exit code 1.
+
+Fix: Give it the `.dll` that the compiler wrote (`@(IntermediateAssembly)`), not a copy that was cut short.
 
 ### services-not-validated (catalog code, no OTG id)
 

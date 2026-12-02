@@ -7,6 +7,7 @@ using System.Reflection;
 using System.Runtime.Loader;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Diagnostics;
 
 namespace OpenTransport.Serialization.Generator.Tests;
 
@@ -95,6 +96,24 @@ internal static class Harness
     /// <summary>Runs the generator over <paramref name="source"/> with the usual usings in front of it.</summary>
     internal static Run Generate(string source) => GenerateRaw(PRELUDE + source);
 
+    /// <summary>The build properties that turn the catalog on, as the package's targets hand them to the generator.</summary>
+    internal static IReadOnlyDictionary<string, string> CatalogProperties(
+        string title = "Test API",
+        string version = "1.0"
+    ) =>
+        new Dictionary<string, string>
+        {
+            ["build_property.OpenTransportCatalog"] = "true",
+            ["build_property.OpenTransportCatalogTitle"] = title,
+            ["build_property.OpenTransportCatalogVersion"] = version,
+        };
+
+    /// <summary>Runs the generator with the catalog on, over <paramref name="source"/> with the usual usings in front of it.</summary>
+    internal static Run GenerateCatalog(
+        string source,
+        IReadOnlyDictionary<string, string>? properties = null
+    ) => GenerateRaw(PRELUDE + source, buildProperties: properties ?? CatalogProperties());
+
     /// <summary>The usings that <see cref="Generate"/> puts in front of a source.</summary>
     internal static string Prelude => PRELUDE;
 
@@ -102,13 +121,15 @@ internal static class Harness
     internal static Run GenerateRaw(
         string source,
         string? name = null,
-        IEnumerable<MetadataReference>? extraReferences = null
+        IEnumerable<MetadataReference>? extraReferences = null,
+        IReadOnlyDictionary<string, string>? buildProperties = null
     )
     {
         var compilation = Compile(source, name, extraReferences);
         GeneratorDriver driver = CSharpGeneratorDriver.Create(
             [new SerializationGenerator().AsSourceGenerator()],
-            parseOptions: ParseOptions
+            parseOptions: ParseOptions,
+            optionsProvider: buildProperties is null ? null : new BuildProperties(buildProperties)
         );
         driver = driver.RunGeneratorsAndUpdateCompilation(
             compilation,

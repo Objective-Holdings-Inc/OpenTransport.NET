@@ -1,0 +1,446 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using OpenTransport.Serialization.Tests;
+using TUnit.Core;
+
+namespace OpenTransport.Serialization.Generator.Tests;
+
+/// <summary>The catalog the writer emits for the C# mirror of the object-vector fixture, against the spec's catalog of it.</summary>
+internal sealed class CatalogWriterTests
+{
+    private const string FIXTURE_ROOTS = """
+
+
+        internal abstract class FixtureRoots
+        {
+            [global::OpenTransport.Serialization.Generated.WireRoots]
+            public abstract void Of(Page<int> a, Page<string> b, Page<Flat5> c);
+        }
+        """;
+
+    private static string FixtureSource() =>
+        File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "FixtureContracts.cs.txt"))
+        + FIXTURE_ROOTS;
+
+    /// <summary>The catalog text of the mirror contracts, as the generator emits it into <c>OpenTransportCatalog.Json</c>.</summary>
+    internal static string FixtureCatalog()
+    {
+        var run = Harness.GenerateRaw(
+            FixtureSource(),
+            buildProperties: Harness.CatalogProperties("Fixture of the object vectors", "1.0")
+        );
+        Expect.That(
+            run.GeneratorDiagnostics.Length == 0
+                && run.Output.GetDiagnostics()
+                    .All(d => d.Severity != Microsoft.CodeAnalysis.DiagnosticSeverity.Error),
+            string.Join("\n", run.Output.GetDiagnostics().Select(d => d.ToString()))
+        );
+        return Extract(run);
+    }
+
+    /// <summary>The value of the generated constant, read out of the emitted source.</summary>
+    internal static string Extract(Run run)
+    {
+        var text = run.Files["OpenTransportCatalog.g.cs"];
+        var open = text.IndexOf("Json = \"\"\"", StringComparison.Ordinal);
+        Expect.That(open >= 0, "no Json constant in " + text);
+        var start = text.IndexOf('\n', open, StringComparison.Ordinal) + 1;
+        var end = text.LastIndexOf("\n\"\"\";", StringComparison.Ordinal);
+        return text.Substring(start, end - start);
+    }
+
+    [Test]
+    public void TheMirrorOfTheObjectFixtureWritesTheSpecCatalog()
+    {
+        var expected = File.ReadAllText(
+            Path.Combine(SpecLocator.Find(), "conformance", "catalog", "objects.catalog.json")
+        );
+        var difference = CatalogCompare.Difference(
+            CatalogCompare.Canonical(expected, withoutText: true, withoutServices: false),
+            CatalogCompare.Canonical(FixtureCatalog(), withoutText: true, withoutServices: false)
+        );
+        Expect.That(difference is null, difference ?? string.Empty);
+    }
+
+    private static string Sink() => Written(CatalogSamples.KITCHEN_SINK, "Sink", "2.1");
+
+    private static string Written(string source, string title, string version)
+    {
+        var run = Harness.GenerateRaw(
+            source,
+            buildProperties: Harness.CatalogProperties(title, version)
+        );
+        Expect.That(
+            run.GeneratorDiagnostics.Length == 0
+                && run.Output.GetDiagnostics()
+                    .All(d => d.Severity != Microsoft.CodeAnalysis.DiagnosticSeverity.Error),
+            string.Join(
+                "\n",
+                run.GeneratorDiagnostics.Concat(
+                        run.Output.GetDiagnostics()
+                            .Where(d =>
+                                d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error
+                            )
+                    )
+                    .Select(d => d.ToString())
+            )
+        );
+        return Extract(run);
+    }
+
+    [Test]
+    public void TheKitchenSinkCatalogIsByteForByteTheGoldenText()
+    {
+        var golden = File.ReadAllText(
+            Path.Combine(AppContext.BaseDirectory, "Golden", "kitchen-sink.catalog.json")
+        );
+        Expect.That(
+            Sink() == golden,
+            "the kitchen sink catalog differs from Golden/kitchen-sink.catalog.json"
+        );
+    }
+
+    [Test]
+    public void TheConstantCompilesAndIsTheTextTheWriterPromises()
+    {
+        var run = Harness.GenerateRaw(
+            CatalogSamples.KITCHEN_SINK,
+            buildProperties: Harness.CatalogProperties("Sink", "2.1")
+        );
+        var text = Extract(run);
+        Expect.That(
+            text.StartsWith("{\n  \"format\": \"1.0\",\n", StringComparison.Ordinal),
+            "the head"
+        );
+        Expect.That(text.EndsWith("\n}\n", StringComparison.Ordinal), "ends in one line feed");
+        Expect.That(!text.Contains('\r', StringComparison.Ordinal), "a carriage return");
+        // the compiler's value of the constant is the text
+        var type = run.Output.GetTypeByMetadataName(
+            "OpenTransport.Serialization.Generated.OpenTransportCatalog"
+        )!;
+        var field = (Microsoft.CodeAnalysis.IFieldSymbol)type.GetMembers("Json").Single();
+        Expect.That((string)field.ConstantValue! == text, "the constant is not the text");
+        Expect.That(
+            field.DeclaredAccessibility == Microsoft.CodeAnalysis.Accessibility.Internal
+                && type.IsStatic,
+            "internal static"
+        );
+    }
+
+    [Test]
+    public void TheCatalogHoldsTheFactsOfTheKitchenSink()
+    {
+        using var catalog = JsonDocument.Parse(Sink());
+        var root = catalog.RootElement;
+        Expect.That(root.GetProperty("format").GetString() == "1.0", "format");
+        Expect.That(root.GetProperty("info").GetProperty("title").GetString() == "Sink", "title");
+        Expect.That(
+            root.GetProperty("info").GetProperty("version").GetString() == "2.1",
+            "version"
+        );
+        Expect.That(
+            root.GetProperty("services").GetArrayLength() == 0,
+            "services are out of scope"
+        );
+        var types = root.GetProperty("types")
+            .EnumerateArray()
+            .ToDictionary(t => t.GetProperty("name").GetString()!);
+        // the names are ascending by their bytes
+        var names = types.Keys.ToList();
+        Expect.That(
+            root.GetProperty("types")
+                .EnumerateArray()
+                .Select(t => t.GetProperty("name").GetString()!)
+                .SequenceEqual(names.OrderBy(n => n, StringComparer.Ordinal)),
+            "types are not ascending"
+        );
+        // closedUses: the two that only the [WireRoots] method names, and none that a member names or closing reaches
+        Expect.That(
+            root.GetProperty("closedUses")
+                .EnumerateArray()
+                .Select(u => u.GetString())
+                .SequenceEqual(["Chain<string>", "Pair<string,uuid>"]),
+            "closedUses"
+        );
+        // a union: its own members first, the cases by the rank of their ids, an abstract level between
+        var @event = types["Event"];
+        Expect.That(@event.GetProperty("entry").GetString() == "union", "Event is a union");
+        Expect.That(
+            @event
+                .GetProperty("cases")
+                .EnumerateArray()
+                .Select(c =>
+                    c.GetProperty("id").GetString()
+                    + ":"
+                    + c.GetProperty("type").GetString()
+                    + ":"
+                    + c.GetProperty("tag").GetInt32()
+                )
+                .SequenceEqual(["noted:Noted:0", "started:Started:1", "stopped:Stopped:2"]),
+            "the cases of Event"
+        );
+        Expect.That(
+            @event
+                .GetProperty("members")
+                .EnumerateArray()
+                .Select(m =>
+                    m.GetProperty("name").GetString() + "@" + m.GetProperty("position").GetInt32()
+                )
+                .SequenceEqual(["source@0", "at@1"]),
+            "members of Event"
+        );
+        Expect.That(
+            @event.GetProperty("members")[0].GetProperty("order").GetInt32() == 0,
+            "the order of source"
+        );
+        Expect.That(
+            types["Audited"].GetProperty("abstract").GetBoolean()
+                && types["Audited"].GetProperty("parent").GetString() == "Event",
+            "Audited is an abstract level below the union"
+        );
+        Expect.That(
+            types["Audited"].GetProperty("members")[0].GetProperty("position").GetInt32() == 2,
+            "by follows the union's level"
+        );
+        Expect.That(
+            types["Noted"].GetProperty("parent").GetString() == "Audited"
+                && types["Noted"].GetProperty("members")[0].GetProperty("position").GetInt32() == 3,
+            "Noted below Audited"
+        );
+        // generics: an open definition with parameters, a generic abstract base, a closed parent
+        Expect.That(
+            types["Page"]
+                .GetProperty("parameters")
+                .EnumerateArray()
+                .Select(p => p.GetString())
+                .SequenceEqual(["T"]),
+            "Page<T>"
+        );
+        Expect.That(
+            types["Pair"]
+                .GetProperty("parameters")
+                .EnumerateArray()
+                .Select(p => p.GetString())
+                .SequenceEqual(["K", "V"]),
+            "Pair<K,V>"
+        );
+        Expect.That(
+            types["Envelope"].GetProperty("abstract").GetBoolean(),
+            "Envelope<T> is abstract"
+        );
+        Expect.That(
+            types["Letter"].GetProperty("parent").GetString() == "Envelope<string>",
+            "the parent is a closed use"
+        );
+        Expect.That(
+            types["Letter"].GetProperty("members")[0].GetProperty("position").GetInt32() == 1,
+            "subject follows payload"
+        );
+        Expect.That(
+            types["Chain"].GetProperty("members")[0].GetProperty("type").GetString()
+                == "nullable<Chain<T>>",
+            "regular recursion"
+        );
+        // enums: the underlying kind is always written, 64-bit values exactly, flags only on [Flags]
+        Expect.That(types["Level8"].GetProperty("underlying").GetString() == "int8", "int8");
+        Expect.That(types["Code64"].GetProperty("underlying").GetString() == "uint64", "uint64");
+        Expect.That(
+            types["Code64"]
+                .GetProperty("members")
+                .EnumerateArray()
+                .Select(m => m.GetProperty("value").GetRawText())
+                .SequenceEqual(["0", "9223372036854775808", "18446744073709551615"]),
+            "uint64 values"
+        );
+        Expect.That(
+            types["Level64"]
+                .GetProperty("members")
+                .EnumerateArray()
+                .Select(m => m.GetProperty("value").GetRawText())
+                .SequenceEqual(["9007199254740992", "9007199254740993"]),
+            "two values one double apart"
+        );
+        Expect.That(
+            types["Rights"].GetProperty("flags").GetBoolean()
+                && !types["Level8"].TryGetProperty("flags", out _),
+            "flags"
+        );
+        // descriptions come from [Description] and nothing else
+        Expect.That(
+            types["Page"].GetProperty("description").GetString() == "One page of T.",
+            "a type description"
+        );
+        Expect.That(
+            types["Rights"].GetProperty("members")[1].GetProperty("description").GetString()
+                == "May read.",
+            "an enum member description"
+        );
+        Expect.That(
+            types["Containers"].GetProperty("description").GetString()
+                == "First line.\nSecond line\twith a tab and \"\"\"three quotes\"\"\".",
+            "a description with a line break, a tab and quotes"
+        );
+        Expect.That(
+            !types["Started"].TryGetProperty("description", out _),
+            "an XML summary is not a description"
+        );
+    }
+
+    [Test]
+    public void ACatalogWithoutTypesIsTheMinimalCatalog()
+    {
+        var text = Written("namespace N { }", "Minimal API", "1.0");
+        var expected = File.ReadAllText(
+            Path.Combine(SpecLocator.Find(), "conformance", "catalog", "minimal.catalog.json")
+        );
+        Expect.That(
+            CatalogCompare.Canonical(expected, withoutText: true, withoutServices: false)
+                == CatalogCompare.Canonical(text, withoutText: true, withoutServices: false),
+            text
+        );
+    }
+
+    private static string ClosedUsesOf(string contracts)
+    {
+        using var catalog = JsonDocument.Parse(Written(Harness.Prelude + contracts, "T", "1.0"));
+        return catalog.RootElement.TryGetProperty("closedUses", out var uses)
+            ? string.Join(" ", uses.EnumerateArray().Select(u => u.GetString()))
+            : "(none)";
+    }
+
+    private const string TEMPLATES = """
+        [DataContract] public sealed record Page<T> { [DataMember] public required IReadOnlyList<T> Items { get; init; } }
+        [DataContract] public sealed record Pair<K, V> { [DataMember] public required K First { get; init; } [DataMember] public required V Second { get; init; } }
+        [DataContract] public sealed record Outer<T> { [DataMember] public required Page<T> Inner { get; init; } }
+        [DataContract] public sealed record Ping<T> { [DataMember] public Pong<T>? Other { get; init; } [DataMember] public required T Value { get; init; } }
+        [DataContract] public sealed record Pong<T> { [DataMember] public Ping<T>? Other { get; init; } [DataMember] public required T Value { get; init; } }
+        """;
+
+    private static string Roots(string parameters) =>
+        $$"""
+            internal abstract class Roots { [global::OpenTransport.Serialization.Generated.WireRoots] public abstract void Of({{parameters}}); }
+            """;
+
+    [Test]
+    public void ARootThatNothingNamesIsAClosedUse()
+    {
+        Expect.That(ClosedUsesOf(TEMPLATES + Roots("Page<int> a")) == "Page<int32>", "a root");
+    }
+
+    [Test]
+    public void ARootThatAMemberNamesIsNotAClosedUse()
+    {
+        var holder =
+            "[DataContract] public sealed record Holder { [DataMember] public required Page<int> P { get; init; } }";
+        Expect.That(
+            ClosedUsesOf(TEMPLATES + holder + Roots("Page<int> a")) == "(none)",
+            "named by a member"
+        );
+    }
+
+    [Test]
+    public void ARootThatClosingATemplateReachesIsNotAClosedUse()
+    {
+        var holder =
+            "[DataContract] public sealed record Holder { [DataMember] public required Outer<int> O { get; init; } }";
+        Expect.That(
+            ClosedUsesOf(TEMPLATES + holder + Roots("Page<int> a, Page<string> b"))
+                == "Page<string>",
+            "Outer<int> reaches Page<int> and not Page<string>"
+        );
+    }
+
+    [Test]
+    public void AUseThatAnotherRootHoldsIsNotAClosedUse()
+    {
+        Expect.That(
+            ClosedUsesOf(TEMPLATES + Roots("Page<Pair<int, string>> a"))
+                == "Page<Pair<int32,string>>",
+            "the argument is held by the use that has it"
+        );
+    }
+
+    [Test]
+    public void OfTwoRootsThatReachEachOtherTheLaterOneIsDropped()
+    {
+        Expect.That(
+            ClosedUsesOf(TEMPLATES + Roots("Pong<int> b, Ping<int> a")) == "Ping<int32>",
+            "Ping<int32> sorts before Pong<int32>"
+        );
+    }
+
+    [Test]
+    public void ARootThatIsAListOfAClosedUseGivesTheClosedUseAndNotTheList()
+    {
+        Expect.That(
+            ClosedUsesOf(TEMPLATES + Roots("IReadOnlyList<Page<int>> a")) == "Page<int32>",
+            "the list is no closed use"
+        );
+    }
+
+    [Test]
+    public void TheClosedUsesAreAscendingByTheirBytes()
+    {
+        Expect.That(
+            ClosedUsesOf(
+                TEMPLATES + Roots("Page<string> c, Page<int> b, Pair<int, int> a, Page<bool> d")
+            ) == "Page<boolean> Page<int32> Page<string> Pair<int32,int32>",
+            "ascending, the uses spelled as the catalog spells them"
+        );
+    }
+
+    [Test]
+    public void AGenericThatNothingClosesIsNotACatalogType()
+    {
+        using var catalog = JsonDocument.Parse(Written(Harness.Prelude + TEMPLATES, "T", "1.0"));
+        Expect.That(
+            catalog.RootElement.GetProperty("types").GetArrayLength() == 0,
+            "an open generic has no codec and so no catalog type"
+        );
+    }
+
+    [Test]
+    public void TwoRunsAndAnotherOrderOfTheDeclarationsWriteOneCatalog()
+    {
+        var first = Sink();
+        var parts = CatalogSamples.KITCHEN_SINK.Split("\n\n", StringSplitOptions.None);
+        var reversed =
+            parts[0] + "\n\n" + parts[1] + "\n\n" + string.Join("\n\n", parts.Skip(2).Reverse());
+        Expect.That(first == Sink(), "two runs differ");
+        Expect.That(
+            first == Written(reversed, "Sink", "2.1"),
+            "the order of the declarations changed the catalog"
+        );
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    [Arguments(4)]
+    [Arguments(9)]
+    public void ARunOfQuotesInTheTextGetsALongerDelimiterAndTheConstantIsStillTheText(int quotes)
+    {
+        // the writer never makes such a text (a quote in it is escaped and no string is empty); the emitter does not rely on that
+        var text = "{\n  \"a\": \"x" + new string('"', quotes) + "y\"\n}\n";
+        var source = CatalogEmitter.ForCatalog(text).Text;
+        var compilation = Harness
+            .Compile(source)
+            .AddSyntaxTrees(
+                Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(
+                    WireGenerator.EmbeddedAttributeSource
+                )
+            );
+        var errors = compilation
+            .GetDiagnostics()
+            .Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error)
+            .ToList();
+        Expect.That(errors.Count == 0, string.Join("\n", errors));
+        var type = compilation.GetTypeByMetadataName(
+            "OpenTransport.Serialization.Generated.OpenTransportCatalog"
+        )!;
+        var field = (Microsoft.CodeAnalysis.IFieldSymbol)type.GetMembers("Json").Single();
+        Expect.That((string)field.ConstantValue! == text, "the constant is not the text");
+    }
+}

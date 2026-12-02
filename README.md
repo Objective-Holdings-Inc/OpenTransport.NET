@@ -11,14 +11,29 @@ Status: **pre-alpha, private**. Nothing is published.
 | Path | What |
 | --- | --- |
 | `src/OpenTransport.Serialization` | the strict readers and writers for every slot kind (no options), the IEEE number types, the vector runner support |
-| `src/OpenTransport.Serialization.Generator` | the build-time generator of the strict JSON and MessagePack codecs of `[DataContract]` types (analyzer-only package) |
-| `src/OpenTransport.ClientGenerator` | `opentransport-gen`: the C# contract types (immutable records) of a catalog, for the generator above; see its README |
+| `src/OpenTransport.Serialization.Generator` | the build-time generator of the strict JSON and MessagePack codecs of `[DataContract]` types, and, when asked, of their catalog (analyzer-only package; `docs/design/catalog-writer.md`) |
+| `src/OpenTransport.ClientGenerator` | `opentransport-gen`: the C# contract types (immutable records) of a catalog, for the generator above, and `extract-catalog`, which writes the catalog the generator put into a built assembly; see its README |
 | `tests/` | TUnit tests, the shared vector runner, `AotSmoke` |
 | `DESIGN-LOCK.md` | decisions that change only with the owner's say-so |
 
 The spec, the slot table and the vectors live in the sibling repository `OpenTransport`
 (`/repos/OpenTransport` beside this clone; the vector runner finds it through the `OPENTRANSPORT_SPEC`
 environment variable or the sibling folder).
+
+## Publishing a catalog from contract types
+
+```xml
+<PropertyGroup>
+  <OpenTransportCatalogTitle>Notes API</OpenTransportCatalogTitle>
+  <OpenTransportCatalogVersion>1.0</OpenTransportCatalogVersion>
+  <OpenTransportCatalogOutput>$(MSBuildProjectDirectory)/notes.catalog.json</OpenTransportCatalogOutput>
+</PropertyGroup>
+```
+
+With `OpenTransport.Serialization.Generator` referenced, the catalog of every `[DataContract]` type is the constant
+`OpenTransport.Serialization.Generated.OpenTransportCatalog.Json` (serve it or write it; no reflection), and the file is written after
+the compile by `opentransport-gen extract-catalog` (a local tool). A contract the catalog format refuses is an `OTS0029` to
+`OTS0035` error, never an invalid catalog. Services are not in this catalog (`services` is `[]`; the server generator adds them).
 
 ## Build
 
