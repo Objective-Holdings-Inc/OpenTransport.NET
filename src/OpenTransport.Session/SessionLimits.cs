@@ -6,6 +6,9 @@ public static class SessionLimits
     /// <summary>Payload of a <c>MESSAGE</c> or <c>PUSH</c>: 4 MiB, also the ceiling.</summary>
     public const int MessagePayload = 4 * 1024 * 1024;
 
+    /// <summary><c>OPEN</c> after a stream opened, in seconds. The server resets <c>timeout</c> (OT-SES-510).</summary>
+    public const int OpenTimeoutSeconds = 10;
+
     /// <summary>Payload of <c>HELLO</c>, <c>AUTHENTICATE</c>, <c>AUTHENTICATED</c>, <c>REFRESH</c>, <c>REFRESHED</c> and <c>OPEN</c>: 16 KiB.</summary>
     public const int ControlPayload = 16 * 1024;
 
@@ -44,6 +47,15 @@ public static class SessionLimits
 
     /// <summary>Ceiling of <c>rejudgeDeadline</c>, in seconds (OT-SES-259).</summary>
     public const int RejudgeDeadlineCeilingSeconds = 30;
+
+    /// <summary>
+    /// Bytes buffered per session, received and queued to send. Past this the session closes
+    /// <c>overloaded</c> (section 12, OT-SES-950).
+    /// </summary>
+    public const int SessionBufferedBytes = 16 * 1024 * 1024;
+
+    /// <summary>A started frame, in seconds. The server resets <c>timeout</c> (OT-SES-510).</summary>
+    public const int StartedFrameSeconds = 30;
 
     /// <summary>Maximum <c>REFRESH</c> frames in sixty seconds (OT-SES-256).</summary>
     public const int RefreshFloodCount = 10;

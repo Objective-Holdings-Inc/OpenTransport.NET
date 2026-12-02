@@ -58,6 +58,7 @@ OpenTransport.Session.IDuplexSession.CloseCode.get -> OpenTransport.Session.Sess
 OpenTransport.Session.IDuplexSession.Codec.get -> OpenTransport.Session.SessionCodecKind
 OpenTransport.Session.IDuplexSession.Control.get -> OpenTransport.Session.IDuplexStream!
 OpenTransport.Session.IDuplexSession.DatagramReceived -> System.Action<System.ReadOnlyMemory<byte>>?
+OpenTransport.Session.IDuplexSession.ObservePeerClose(OpenTransport.Session.SessionCloseCode code) -> void
 OpenTransport.Session.IDuplexSession.OpenStreamAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.IDuplexStream!>
 OpenTransport.Session.IDuplexSession.SendDatagramAsync(System.ReadOnlyMemory<byte> payload, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.IDuplexSession.Transport.get -> OpenTransport.Session.SessionTransportKind
@@ -213,6 +214,8 @@ OpenTransport.Session.SessionOptions.RefreshPolicy.init -> void
 OpenTransport.Session.SessionOptions.RejudgeDeadline.get -> System.TimeSpan
 OpenTransport.Session.SessionOptions.RejudgeDeadline.init -> void
 OpenTransport.Session.SessionOptions.SessionOptions() -> void
+OpenTransport.Session.SessionOptions.StreamResetDisposeTimeout.get -> System.TimeSpan
+OpenTransport.Session.SessionOptions.StreamResetDisposeTimeout.init -> void
 OpenTransport.Session.SessionOptions.TimeProvider.get -> System.TimeProvider!
 OpenTransport.Session.SessionOptions.TimeProvider.init -> void
 OpenTransport.Session.SessionOptions.Validate() -> void
@@ -279,6 +282,7 @@ const OpenTransport.Session.SessionLimits.FrameCeiling = 16777216 -> int
 const OpenTransport.Session.SessionLimits.HandshakeTimeoutSeconds = 10 -> int
 const OpenTransport.Session.SessionLimits.MaximumCredentialLifetimeHours = 1 -> int
 const OpenTransport.Session.SessionLimits.MessagePayload = 4194304 -> int
+const OpenTransport.Session.SessionLimits.OpenTimeoutSeconds = 10 -> int
 const OpenTransport.Session.SessionLimits.OperationStreams = 98 -> int
 const OpenTransport.Session.SessionLimits.ProblemPayload = 65536 -> int
 const OpenTransport.Session.SessionLimits.RefreshBeforeExpirationMinutes = 5 -> int
@@ -287,7 +291,10 @@ const OpenTransport.Session.SessionLimits.RefreshFloodWindowSeconds = 60 -> int
 const OpenTransport.Session.SessionLimits.RefreshMinIntervalSeconds = 5 -> int
 const OpenTransport.Session.SessionLimits.RejudgeDeadlineCeilingSeconds = 30 -> int
 const OpenTransport.Session.SessionLimits.RejudgeDeadlineSeconds = 5 -> int
+const OpenTransport.Session.SessionLimits.SessionBufferedBytes = 16777216 -> int
+const OpenTransport.Session.SessionLimits.StartedFrameSeconds = 30 -> int
 const OpenTransport.Session.SessionLimits.TokenUtf8Bytes = 8192 -> int
+const OpenTransport.Session.SessionOptions.DefaultStreamResetDisposeSeconds = 5 -> int
 const OpenTransport.Session.SessionVarint.MaxValue = 4611686018427387903 -> ulong
 static OpenTransport.Session.CatalogVersion.IsWellFormed(string! version) -> bool
 static OpenTransport.Session.CatalogVersion.Major(string! version) -> int

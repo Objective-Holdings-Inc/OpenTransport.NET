@@ -24,6 +24,20 @@ public sealed class SessionOptions
     public TimeSpan HandshakeTimeout { get; init; } =
         TimeSpan.FromSeconds(SessionLimits.HandshakeTimeoutSeconds);
 
+    /// <summary>
+    /// Seconds a stream reset may wait for the local abort to finish disposing the transport stream.
+    /// The specification does not set this. The abort itself is immediate (OT-SES-500); this only bounds
+    /// the dispose that follows it. Default <see cref="DefaultStreamResetDisposeSeconds"/>.
+    /// </summary>
+    public const int DefaultStreamResetDisposeSeconds = 5;
+
+    /// <summary>
+    /// How long disposal of an aborted stream may wait. Zero or less throws. The library does not pick a
+    /// specification limit: none exists.
+    /// </summary>
+    public TimeSpan StreamResetDisposeTimeout { get; init; } =
+        TimeSpan.FromSeconds(DefaultStreamResetDisposeSeconds);
+
     /// <summary>After <c>DRAIN</c>, how long open streams may run before the session closes <c>going-away</c>.</summary>
     public TimeSpan DrainDeadline { get; init; } = TimeSpan.FromSeconds(30);
 
@@ -56,7 +70,7 @@ public sealed class SessionOptions
     /// <summary>Throws when a value is outside the specification's ceiling.</summary>
     /// <exception cref="ArgumentOutOfRangeException">
     /// The grace is negative or above 30 s, the re-judge deadline is not greater than zero and at most 30 s,
-    /// or a lifetime is not positive.
+    /// a lifetime is not positive, or the stream-reset dispose bound is not positive.
     /// </exception>
     public void Validate()
     {
@@ -79,6 +93,10 @@ public sealed class SessionOptions
             TimeSpan.Zero
         );
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(HandshakeTimeout, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(
+            StreamResetDisposeTimeout,
+            TimeSpan.Zero
+        );
         if (
             RejudgeDeadline <= TimeSpan.Zero
             || RejudgeDeadline > TimeSpan.FromSeconds(SessionLimits.RejudgeDeadlineCeilingSeconds)

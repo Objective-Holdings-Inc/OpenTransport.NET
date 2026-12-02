@@ -1,0 +1,268 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
+using System.Threading;
+using System.Threading.Tasks;
+using OpenTransport.Session;
+using OpenTransport.WebTransport;
+
+namespace OpenTransport.Session.WebTransport;
+
+/// <summary>Connects a <see cref="SessionClient"/> over <see cref="WebTransportSession.ConnectAsync"/>.</summary>
+public static class WebTransportSessionConnector
+{
+    /// <summary>
+    /// Connects. The credential is not put on the URL or in a header; <paramref name="tokens"/> supplies it to
+    /// <see cref="SessionClient"/> for the <c>AUTHENTICATE</c> frame. The transport clock is the clock on
+    /// <paramref name="transportOptions"/>, not <see cref="SessionClientOptions.TimeProvider"/>.
+    /// </summary>
+    /// <param name="uri">The absolute https URL of the mount. No query, fragment, or user info.</param>
+    /// <param name="transportOptions">The WebTransport options. Certificate hashes and headers are copied.</param>
+    /// <param name="sessionOptions">The session client options.</param>
+    /// <param name="tokens">The access-token provider.</param>
+    /// <param name="offeredProtocols">The protocol tokens, in preference order.</param>
+    /// <param name="cancellationToken">Cancels the connect.</param>
+    /// <returns>The client session. The caller disposes it.</returns>
+    /// <exception cref="InvalidOperationException">The URL, an authorization header, or the answered protocol is refused.</exception>
+    public static async ValueTask<WebTransportClientSession> ConnectAsync(
+        Uri uri,
+        WebTransportClientOptions transportOptions,
+        SessionClientOptions sessionOptions,
+        AccessTokenProvider tokens,
+        IReadOnlyList<string> offeredProtocols,
+        CancellationToken cancellationToken = default
+    )
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        ArgumentNullException.ThrowIfNull(transportOptions);
+        ArgumentNullException.ThrowIfNull(sessionOptions);
+        ArgumentNullException.ThrowIfNull(tokens);
+        ArgumentNullException.ThrowIfNull(offeredProtocols);
+        RefuseTarget(uri, transportOptions);
+        var options = CopyOptions(transportOptions, offeredProtocols);
+        var session = await WebTransportSession
+            .ConnectAsync(uri, options, cancellationToken)
+            .ConfigureAwait(false);
+        var releaseSession = true;
+        try
+        {
+            return await OpenClientAsync(
+                    session,
+                    sessionOptions,
+                    tokens,
+                    offeredProtocols,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            if (releaseSession)
+            {
+                releaseSession = false;
+                await session.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+
+        async ValueTask<WebTransportClientSession> OpenClientAsync(
+            WebTransportSession connected,
+            SessionClientOptions clientOptions,
+            AccessTokenProvider tokenProvider,
+            IReadOnlyList<string> offered,
+            CancellationToken cancel
+        )
+        {
+            if (!SessionConnect.TryAcceptAnswer(offered, connected.Protocol, out var codec))
+            {
+                await connected
+                    .CloseAsync(
+                        (uint)SessionCloseCode.ProtocolViolation,
+                        SessionCloseCode.ProtocolViolation.ToReason(),
+                        cancel
+                    )
+                    .ConfigureAwait(false);
+                throw new InvalidOperationException(
+                    "The server's protocol is not one the client offered (OT-SES-010)."
+                );
+            }
+
+            var control = await connected
+                .OpenBidirectionalStreamAsync(cancel)
+                .ConfigureAwait(false);
+            releaseSession = false;
+            return CreateClient(connected, codec, control, clientOptions, tokenProvider);
+        }
+    }
+
+    [SuppressMessage(
+        "Reliability",
+        "CA2000:Dispose objects before losing scope",
+        Justification = "WebTransportClientSession.DisposeAsync disposes the duplex and the session client."
+    )]
+    private static WebTransportClientSession CreateClient(
+        WebTransportSession session,
+        SessionCodecKind codec,
+        WebTransportStream control,
+        SessionClientOptions sessionOptions,
+        AccessTokenProvider tokens
+    )
+    {
+        var duplex = WebTransportDuplex.ForClient(
+            session,
+            codec,
+            control,
+            sessionOptions.TimeProvider
+        );
+        var client = new SessionClient(duplex, sessionOptions, tokens);
+        return new WebTransportClientSession(client, duplex);
+    }
+
+    private static void RefuseTarget(Uri uri, WebTransportClientOptions transportOptions)
+    {
+        if (
+            !uri.IsAbsoluteUri
+            || !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+        )
+        {
+            throw new InvalidOperationException("The session URL must be an absolute https URL.");
+        }
+
+        if (uri.Query.Length > 0)
+        {
+            throw new InvalidOperationException(
+                "The session URL must not have a query (OT-SES-005)."
+            );
+        }
+
+        if (uri.Fragment.Length > 0)
+        {
+            throw new InvalidOperationException(
+                "The session URL must not have a fragment (OT-SES-005)."
+            );
+        }
+
+        if (uri.UserInfo.Length > 0)
+        {
+            throw new InvalidOperationException("The session URL must not carry user info.");
+        }
+
+        foreach (var header in transportOptions.Headers)
+        {
+            if (string.Equals(header.Key, "authorization", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    "The credential is not an Authorization header (OT-SES-013)."
+                );
+            }
+        }
+    }
+
+    private static WebTransportClientOptions CopyOptions(
+        WebTransportClientOptions source,
+        IReadOnlyList<string> offered
+    )
+    {
+        if (source.Protocols.Count > 0 && !SameSequence(source.Protocols, offered))
+        {
+            throw new InvalidOperationException(
+                "Protocols on the transport options must equal the offered list."
+            );
+        }
+
+        var copy = new WebTransportClientOptions
+        {
+            RemoteCertificateValidationCallback = source.RemoteCertificateValidationCallback,
+            IdleTimeout = source.IdleTimeout,
+            ReceivedDatagramQueueCapacity = source.ReceivedDatagramQueueCapacity,
+            ReceivedDatagramQueueMaxBytes = source.ReceivedDatagramQueueMaxBytes,
+            MaxIncomingStreams = source.MaxIncomingStreams,
+            MaxPendingIncomingStreams = source.MaxPendingIncomingStreams,
+            MaxStreamsPerSession = source.MaxStreamsPerSession,
+            MaxConnectionMemory = source.MaxConnectionMemory,
+            SettingsTimeout = source.SettingsTimeout,
+            StreamPrefaceTimeout = source.StreamPrefaceTimeout,
+            BufferedStreamTimeout = source.BufferedStreamTimeout,
+            CapsuleReadTimeout = source.CapsuleReadTimeout,
+            Drafts = source.Drafts,
+            TimeProvider = source.TimeProvider,
+        };
+        foreach (var hash in source.ServerCertificateHashes)
+        {
+            copy.ServerCertificateHashes.Add(hash);
+        }
+
+        foreach (var header in source.Headers)
+        {
+            copy.Headers.Add(header);
+        }
+
+        if (source.Protocols.Count == 0)
+        {
+            foreach (var protocol in offered)
+            {
+                copy.Protocols.Add(protocol);
+            }
+        }
+        else
+        {
+            foreach (var protocol in source.Protocols)
+            {
+                copy.Protocols.Add(protocol);
+            }
+        }
+
+        return copy;
+    }
+
+    private static bool SameSequence(IList<string> left, IReadOnlyList<string> right)
+    {
+        if (left.Count != right.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < left.Count; i++)
+        {
+            if (!string.Equals(left[i], right[i], StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+}
+
+/// <summary>One connected client session. Dispose closes the transport, then the <see cref="SessionClient"/>.</summary>
+public sealed class WebTransportClientSession : IAsyncDisposable
+{
+    private readonly WebTransportDuplex _transport;
+    private int _disposed;
+
+    internal WebTransportClientSession(SessionClient client, WebTransportDuplex transport)
+    {
+        Client = client;
+        _transport = transport;
+    }
+
+    /// <summary>The session protocol.</summary>
+    public SessionClient Client { get; }
+
+    /// <summary>The abstract duplex session.</summary>
+    public IDuplexSession Transport => _transport;
+
+    /// <summary>The WebTransport session.</summary>
+    public WebTransportSession Session => _transport.Session;
+
+    /// <summary>Closes the WebTransport session, then disposes the <see cref="SessionClient"/>.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        await _transport.DisposeAsync().ConfigureAwait(false);
+        await Client.DisposeAsync().ConfigureAwait(false);
+    }
+}

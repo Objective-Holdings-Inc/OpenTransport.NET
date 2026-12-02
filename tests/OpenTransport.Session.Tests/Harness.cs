@@ -576,6 +576,8 @@ internal sealed class ControlWriteGateSession : IDuplexSession
         CancellationToken cancellationToken
     ) => _inner.SendDatagramAsync(payload, cancellationToken);
 
+    public void ObservePeerClose(SessionCloseCode code) => _inner.ObservePeerClose(code);
+
     public async ValueTask CloseAsync(SessionCloseCode code, CancellationToken cancellationToken)
     {
         var hold = HoldClose;

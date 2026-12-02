@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PublishAot>true</PublishAot>
+    <IsPackable>false</IsPackable>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <RootNamespace>OpenTransport.Session.WebTransport.AotSmoke</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/OpenTransport.Session.WebTransport/OpenTransport.Session.WebTransport.csproj" />
+    <ProjectReference Include="../../src/OpenTransport.Session/OpenTransport.Session.csproj" />
+  </ItemGroup>
+  <Import Project="../../build/QuicReference.props" />
+</Project>

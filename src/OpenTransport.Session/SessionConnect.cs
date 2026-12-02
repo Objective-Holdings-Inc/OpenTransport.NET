@@ -4,8 +4,8 @@ using System.Collections.Generic;
 namespace OpenTransport.Session;
 
 /// <summary>
-/// A CONNECT or WebSocket upgrade as the session layer sees it (OT-SES-001, 005, 010, 012, 013). The WebTransport
-/// binding is a later slice; this type is the check, not the transport.
+/// A CONNECT or WebSocket upgrade as the session layer sees it (OT-SES-001, 005, 010, 012, 013). This type is the
+/// check. The WebTransport transport is <c>OpenTransport.Session.WebTransport</c>.
 /// </summary>
 public sealed class SessionConnectRequest
 {

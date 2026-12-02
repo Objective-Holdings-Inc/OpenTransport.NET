@@ -15,12 +15,19 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Added
 
+- `OpenTransport.Session.WebTransport` (slice S7c): `SessionServer` and `SessionClient` over a real
+  WebTransport session. The core session project stays free of QUIC. Until a package is published, the
+  binding is a `ProjectReference` to a sibling OpenTransport.Quic checkout (`OPENTRANSPORT_QUIC`, else
+  the folder `OpenTransport.Quic` searched upward from the project). The minimum commit is
+  `build/quic-pin.txt`. A peer close code reaches the session before the control read returns empty.
+  Design: `docs/design/session-webtransport.md`.
+
 - `OpenTransport.Session` (slice S7b, first cut): the session protocol of `spec/session.md` over an abstract duplex
   transport (control stream, client-opened streams, datagrams; no `OpenTransport.Quic`). Frame codec (type + shortest
   QUIC varint length + payload, OT-SES-100 to 106), HELLO/AUTHENTICATE/AUTHENTICATED, REFRESH in the order of
   OT-SES-252, expiry at the token's `exp` plus grace (OT-SES-224, 225), the client refresh schedule of OT-SES-258
   (`AccessTokenProvider`, `TimeProvider`), CONNECT judgment (OT-SES-001, 005, 010, 012, 013), and OPEN of operations
-  (OT-SES-310 to 312). Record hubs, client hubs, anonymous sessions and the WebTransport binding are a later slice.
+  (OT-SES-310 to 312). Record hubs, client hubs and anonymous sessions are a later slice.
   Tests replay `vectors/session.json` (81 cases) and the in-slice scenarios of `session.json` and `refresh.json`, and
   cover the SignalR parity checklist of appendix A.
 

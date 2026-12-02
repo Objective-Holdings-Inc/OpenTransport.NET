@@ -7,7 +7,7 @@ namespace OpenTransport.Session;
 
 /// <summary>
 /// One bidirectional stream of an abstract duplex session: the control stream or a client-opened operation stream.
-/// Bytes are whole frames. The WebTransport binding is a later slice.
+/// Bytes are whole frames. The WebTransport binding is <c>OpenTransport.Session.WebTransport</c>.
 /// </summary>
 [SuppressMessage(
     "Naming",

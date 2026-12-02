@@ -127,6 +127,9 @@ The vectors fix the preferred exponents and the refusals; these cases they do no
 - **Spec lookup of the runner.** `OPENTRANSPORT_SPEC`, else the folder `OpenTransport` beside the repository root,
   searched upward from the root so that a worktree under `.worktrees` finds the sibling of the main checkout. A missing
   spec fails with every path tried.
+- **Quic checkout of the WebTransport binding.** The same shape: `OPENTRANSPORT_QUIC`, else a folder
+  `OpenTransport.Quic` searched upward from the binding project. The pin and the replacement are in
+  `docs/design/session-webtransport.md`.
 - **Design lock `built`.** `DESIGN-LOCK.md` still says `built: false`; the guards named in it now exist
   (`VectorRunnerTests.EveryVectorPasses`, `EveryDecimalVectorPasses`, `NoConfigurationPointsTests.SerializationSurfaceHasNoOptions`;
   `PublishAotAndRun` is the AOT publish step). Flipping the flag is the owner's change record.

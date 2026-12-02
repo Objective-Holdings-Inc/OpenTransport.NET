@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>OpenTransport.Session.WebTransport</RootNamespace>
+    <Description>
+      OpenTransport session protocol 1 over WebTransport. The core session project does not reference this.
+    </Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference
+      Include="Microsoft.CodeAnalysis.PublicApiAnalyzers"
+      Version="5.6.0"
+      PrivateAssets="all"
+    />
+    <AdditionalFiles Include="PublicAPI.Shipped.txt" />
+    <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
+    <ProjectReference Include="../OpenTransport.Session/OpenTransport.Session.csproj" />
+    <InternalsVisibleTo Include="OpenTransport.Session.WebTransport.Tests" />
+  </ItemGroup>
+  <Import Project="../../build/QuicReference.props" />
+</Project>

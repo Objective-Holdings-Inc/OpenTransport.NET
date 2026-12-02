@@ -19,7 +19,11 @@ public interface IDuplexSession
     /// <summary>The session codec named by the chosen protocol token.</summary>
     SessionCodecKind Codec { get; }
 
-    /// <summary>The control stream, already open.</summary>
+    /// <summary>
+    /// The control stream. A memory pair's control stream is already open. A binding may hold the first read until
+    /// the peer opens the stream, so a handshake deadline armed before that read still covers a peer that never
+    /// opens it.
+    /// </summary>
     IDuplexStream Control { get; }
 
     /// <summary>Opens a bidirectional stream the client owns.</summary>
@@ -44,6 +48,14 @@ public interface IDuplexSession
         Justification = "The payload is the datagram bytes; an EventArgs wrapper would add a type with no extra data."
     )]
     event Action<ReadOnlyMemory<byte>>? DatagramReceived;
+
+    /// <summary>
+    /// Records a close the peer already performed. A binding calls this, then completes the control read, so
+    /// <see cref="CloseCode"/> is set before that read returns empty (issue 36, OT-SES-240, OT-SES-242). A binding
+    /// must not infer a close from a control-stream FIN alone (OT-SES-201).
+    /// </summary>
+    /// <param name="code">The peer's close code.</param>
+    void ObservePeerClose(SessionCloseCode code);
 
     /// <summary>Closes the session with <paramref name="code"/> and the code's name as the reason (OT-SES-240).</summary>
     /// <param name="code">The close code.</param>

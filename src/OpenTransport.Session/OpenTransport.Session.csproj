@@ -16,5 +16,6 @@
     <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
     <ProjectReference Include="../OpenTransport.Serialization/OpenTransport.Serialization.csproj" />
     <InternalsVisibleTo Include="OpenTransport.Session.Tests" />
+    <InternalsVisibleTo Include="OpenTransport.Session.WebTransport.Tests" />
   </ItemGroup>
 </Project>

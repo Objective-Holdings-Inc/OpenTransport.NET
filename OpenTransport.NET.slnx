@@ -5,9 +5,11 @@
     <Project Path="src/OpenTransport.Serialization.Generator/OpenTransport.Serialization.Generator.csproj" />
     <Project Path="src/OpenTransport.Serialization/OpenTransport.Serialization.csproj" />
     <Project Path="src/OpenTransport.Session/OpenTransport.Session.csproj" />
+    <Project Path="src/OpenTransport.Session.WebTransport/OpenTransport.Session.WebTransport.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/AotSmoke/AotSmoke.csproj" />
+    <Project Path="tests/AotSmoke.SessionWebTransport/AotSmoke.SessionWebTransport.csproj" />
     <Project Path="tests/Benchmarks/Benchmarks.csproj" />
     <Project Path="tests/OpenTransport.CatalogWriter.Contracts/OpenTransport.CatalogWriter.Contracts.csproj" />
     <Project Path="tests/OpenTransport.CatalogWriter.E2E/OpenTransport.CatalogWriter.E2E.csproj" />
@@ -17,5 +19,6 @@
     <Project Path="tests/OpenTransport.Serialization.Generator.Tests/OpenTransport.Serialization.Generator.Tests.csproj" />
     <Project Path="tests/OpenTransport.Serialization.Tests/OpenTransport.Serialization.Tests.csproj" />
     <Project Path="tests/OpenTransport.Session.Tests/OpenTransport.Session.Tests.csproj" />
+    <Project Path="tests/OpenTransport.Session.WebTransport.Tests/OpenTransport.Session.WebTransport.Tests.csproj" />
   </Folder>
 </Solution>

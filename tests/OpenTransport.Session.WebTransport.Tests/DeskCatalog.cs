@@ -1,0 +1,31 @@
+using System.Collections.Generic;
+using OpenTransport.Session;
+
+namespace OpenTransport.Session.WebTransport.Tests;
+
+/// <summary>The two operations the loopback tests open.</summary>
+internal sealed class DeskCatalog : IOperationCatalog
+{
+    private readonly Dictionary<string, OperationDescriptor> _operations = new(
+        System.StringComparer.Ordinal
+    )
+    {
+        ["v1/items/get/{id}"] = new(
+            "v1/items/get/{id}",
+            CallShape.Unary,
+            [new ParameterSlot("id", SlotKind.Uuid)],
+            []
+        ),
+        ["v1/boards/open/{id}"] = new(
+            "v1/boards/open/{id}",
+            CallShape.Duplex,
+            [new ParameterSlot("id", SlotKind.NullableUuid)],
+            ["member"]
+        ),
+    };
+
+    public string Version => "2.1";
+
+    public bool TryGet(string key, out OperationDescriptor? operation) =>
+        _operations.TryGetValue(key, out operation);
+}

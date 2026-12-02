@@ -1,0 +1,20 @@
+#nullable enable
+OpenTransport.Session.WebTransport.WebTransportClientSession
+OpenTransport.Session.WebTransport.WebTransportClientSession.Client.get -> OpenTransport.Session.SessionClient!
+OpenTransport.Session.WebTransport.WebTransportClientSession.DisposeAsync() -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.WebTransport.WebTransportClientSession.Session.get -> OpenTransport.WebTransport.WebTransportSession!
+OpenTransport.Session.WebTransport.WebTransportClientSession.Transport.get -> OpenTransport.Session.IDuplexSession!
+OpenTransport.Session.WebTransport.WebTransportServerSession
+OpenTransport.Session.WebTransport.WebTransportServerSession.DisposeAsync() -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.WebTransport.WebTransportServerSession.Server.get -> OpenTransport.Session.SessionServer!
+OpenTransport.Session.WebTransport.WebTransportServerSession.Session.get -> OpenTransport.WebTransport.WebTransportSession!
+OpenTransport.Session.WebTransport.WebTransportServerSession.Transport.get -> OpenTransport.Session.IDuplexSession!
+OpenTransport.Session.WebTransport.WebTransportSessionConnector
+OpenTransport.Session.WebTransport.WebTransportSessionHost
+OpenTransport.Session.WebTransport.WebTransportSessionHost.AcceptAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<OpenTransport.Session.WebTransport.WebTransportServerSession!>!
+OpenTransport.Session.WebTransport.WebTransportSessionHost.DisposeAsync() -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.WebTransport.WebTransportSessionHost.Listener.get -> OpenTransport.WebTransport.WebTransportListener!
+OpenTransport.Session.WebTransport.WebTransportSessionHost.TakingSessions.get -> bool
+OpenTransport.Session.WebTransport.WebTransportSessionHost.TakingSessions.set -> void
+static OpenTransport.Session.WebTransport.WebTransportSessionConnector.ConnectAsync(System.Uri! uri, OpenTransport.WebTransport.WebTransportClientOptions! transportOptions, OpenTransport.Session.SessionClientOptions! sessionOptions, OpenTransport.Session.AccessTokenProvider! tokens, System.Collections.Generic.IReadOnlyList<string!>! offeredProtocols, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.WebTransport.WebTransportClientSession!>
+static OpenTransport.Session.WebTransport.WebTransportSessionHost.Start(OpenTransport.WebTransport.WebTransportListener! listener, string! mount, System.Collections.Generic.IReadOnlyList<string!>! allowedOrigins, OpenTransport.Session.SessionOptions! options, OpenTransport.Session.ICredentialValidator! validator, OpenTransport.Session.IOperationCatalog! catalog, OpenTransport.Session.IOperationHandler? handler = null) -> OpenTransport.Session.WebTransport.WebTransportSessionHost!

@@ -144,6 +144,16 @@ public sealed class MemoryDuplexPair
             return ValueTask.CompletedTask;
         }
 
+        public void ObservePeerClose(SessionCloseCode code)
+        {
+            lock (_gate)
+            {
+                _closeCode ??= code;
+            }
+
+            _closed.TrySetResult();
+        }
+
         public async ValueTask CloseAsync(
             SessionCloseCode code,
             CancellationToken cancellationToken
@@ -156,6 +166,7 @@ public sealed class MemoryDuplexPair
             }
 
             _closed.TrySetResult();
+            Peer?.ObservePeerClose(code);
             _incoming.Writer.TryComplete();
             _peerIncoming.Writer.TryComplete();
             await Control.FinishAsync(CancellationToken.None).ConfigureAwait(false);

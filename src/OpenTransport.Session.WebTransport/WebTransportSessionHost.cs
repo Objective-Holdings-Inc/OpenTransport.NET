@@ -1,0 +1,378 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using System.Threading.Channels;
+using System.Threading.Tasks;
+using OpenTransport.Session;
+using OpenTransport.WebTransport;
+
+namespace OpenTransport.Session.WebTransport;
+
+/// <summary>
+/// Accepts WebTransport sessions and runs a <see cref="SessionServer"/> on each one the CONNECT checks accept.
+/// The caller owns <see cref="Listener"/>.
+/// </summary>
+public sealed class WebTransportSessionHost : IAsyncDisposable
+{
+    private readonly WebTransportListener _listener;
+    private readonly string _mount;
+    private readonly string[] _allowedOrigins;
+    private readonly SessionOptions _options;
+    private readonly ICredentialValidator _validator;
+    private readonly IOperationCatalog _catalog;
+    private readonly IOperationHandler? _handler;
+    private readonly CancellationTokenSource _run = new();
+    private readonly Channel<WebTransportServerSession> _accepted;
+    private readonly List<WebTransportServerSession> _tracked = [];
+    private readonly Task _loop;
+    private volatile bool _takingSessions = true;
+    private int _disposed;
+
+    private WebTransportSessionHost(
+        WebTransportListener listener,
+        string mount,
+        string[] allowedOrigins,
+        SessionOptions options,
+        ICredentialValidator validator,
+        IOperationCatalog catalog,
+        IOperationHandler? handler
+    )
+    {
+        _listener = listener;
+        _mount = mount;
+        _allowedOrigins = allowedOrigins;
+        _options = options;
+        _validator = validator;
+        _catalog = catalog;
+        _handler = handler;
+        _accepted = Channel.CreateBounded<WebTransportServerSession>(
+            new BoundedChannelOptions(16)
+            {
+                FullMode = BoundedChannelFullMode.Wait,
+                SingleReader = true,
+                SingleWriter = true,
+            }
+        );
+        _loop = Task.Run(() => ServeAsync(_run.Token));
+    }
+
+    /// <summary>The listener this host accepts from. Disposing the host does not dispose it.</summary>
+    public WebTransportListener Listener => _listener;
+
+    /// <summary>Whether another session is accepted. False answers 503 (OT-SES-005).</summary>
+    public bool TakingSessions
+    {
+        get => _takingSessions;
+        set => _takingSessions = value;
+    }
+
+    /// <summary>Sessions still referenced because they have not ended. Tests assert a long-lived host drops them.</summary>
+    internal int TrackedSessions
+    {
+        get
+        {
+            lock (_tracked)
+            {
+                return _tracked.Count;
+            }
+        }
+    }
+
+    /// <summary>Starts accepting. The accept loop is running before this returns.</summary>
+    /// <param name="listener">The listener. The caller keeps it.</param>
+    /// <param name="mount">The service mount, without a leading slash.</param>
+    /// <param name="allowedOrigins">Origins a browser may use. A request without Origin is not refused for it.</param>
+    /// <param name="options">The session options. The transport clock is not this clock.</param>
+    /// <param name="validator">The credential validator.</param>
+    /// <param name="catalog">The operations of this service.</param>
+    /// <param name="handler">The application handler. Omit when the caller only handshakes.</param>
+    /// <returns>The host.</returns>
+    public static WebTransportSessionHost Start(
+        WebTransportListener listener,
+        string mount,
+        IReadOnlyList<string> allowedOrigins,
+        SessionOptions options,
+        ICredentialValidator validator,
+        IOperationCatalog catalog,
+        IOperationHandler? handler = null
+    )
+    {
+        ArgumentNullException.ThrowIfNull(listener);
+        ArgumentNullException.ThrowIfNull(mount);
+        ArgumentNullException.ThrowIfNull(allowedOrigins);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(validator);
+        ArgumentNullException.ThrowIfNull(catalog);
+        var origins = new string[allowedOrigins.Count];
+        for (var i = 0; i < allowedOrigins.Count; i++)
+        {
+            origins[i] = allowedOrigins[i];
+        }
+
+        return new WebTransportSessionHost(
+            listener,
+            mount,
+            origins,
+            options,
+            validator,
+            catalog,
+            handler
+        );
+    }
+
+    /// <summary>Sessions the CONNECT checks accepted. The caller disposes each one.</summary>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>The sessions.</returns>
+    public async IAsyncEnumerable<WebTransportServerSession> AcceptAsync(
+        [EnumeratorCancellation] CancellationToken cancellationToken = default
+    )
+    {
+        while (await _accepted.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            while (_accepted.Reader.TryRead(out var session))
+            {
+                yield return session;
+            }
+        }
+    }
+
+    /// <summary>Stops accepting and disposes sessions the caller has not disposed. The listener stays open.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        await _run.CancelAsync().ConfigureAwait(false);
+        _accepted.Writer.TryComplete();
+        try
+        {
+            await _loop.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // The accept loop ends with dispose.
+        }
+
+        WebTransportServerSession[] tracked;
+        lock (_tracked)
+        {
+            tracked = [.. _tracked];
+            _tracked.Clear();
+        }
+
+        foreach (var session in tracked)
+        {
+            await session.DisposeAsync().ConfigureAwait(false);
+        }
+
+        _run.Dispose();
+    }
+
+    private async Task ServeAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                WebTransportSessionRequest request;
+                try
+                {
+                    request = await _listener.AcceptAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch (ObjectDisposedException)
+                {
+                    return;
+                }
+                catch (WebTransportException)
+                {
+                    return;
+                }
+
+                await AnswerAsync(request, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _accepted.Writer.TryComplete();
+        }
+    }
+
+    private async Task AnswerAsync(
+        WebTransportSessionRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        var connect = new SessionConnectRequest(
+            SessionTransportKind.WebTransport,
+            request.Path,
+            request.Protocols,
+            request.Origin,
+            HasAuthorization(request.Headers)
+        );
+        var response = SessionConnect.Accept(connect, _mount, _allowedOrigins, TakingSessions);
+        if (!response.Accepted || response.Protocol is null || response.Codec is not { } codec)
+        {
+            try
+            {
+                await request
+                    .RejectAsync(response.Status, cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (WebTransportException)
+            {
+                // The client left before the refusal was written.
+            }
+
+            return;
+        }
+
+        WebTransportSession session;
+        try
+        {
+            session = await request
+                .AcceptAsync(response.Protocol, cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (WebTransportException)
+        {
+            // The client left while the session was accepted.
+            return;
+        }
+        catch (ArgumentException ex)
+        {
+            _accepted.Writer.TryComplete(ex);
+            return;
+        }
+
+        WebTransportServerSession wrapped;
+        try
+        {
+            wrapped = StartServer(session, codec);
+        }
+        catch (ArgumentException ex)
+        {
+            await session.DisposeAsync().ConfigureAwait(false);
+            _accepted.Writer.TryComplete(ex);
+            return;
+        }
+
+        try
+        {
+            await _accepted.Writer.WriteAsync(wrapped, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            await wrapped.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    [SuppressMessage(
+        "Reliability",
+        "CA2000:Dispose objects before losing scope",
+        Justification = "WebTransportServerSession.DisposeAsync disposes the server and the duplex."
+    )]
+    private WebTransportServerSession StartServer(
+        WebTransportSession session,
+        SessionCodecKind codec
+    )
+    {
+        var duplex = WebTransportDuplex.ForServer(
+            session,
+            codec,
+            _options.TimeProvider,
+            _options.StreamResetDisposeTimeout
+        );
+        var server = new SessionServer(duplex, _options, _validator, _catalog, _handler);
+        server.Start();
+        var wrapped = new WebTransportServerSession(server, duplex, Forget);
+        lock (_tracked)
+        {
+            _tracked.Add(wrapped);
+        }
+
+        duplex.AttachClosed(() => Forget(wrapped));
+        return wrapped;
+    }
+
+    private void Forget(WebTransportServerSession session)
+    {
+        lock (_tracked)
+        {
+            _tracked.Remove(session);
+        }
+    }
+
+    private static bool HasAuthorization(IReadOnlyList<KeyValuePair<string, string>> headers)
+    {
+        foreach (var header in headers)
+        {
+            if (string.Equals(header.Key, "authorization", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+}
+
+/// <summary>One accepted server session. Dispose closes the transport, then the <see cref="SessionServer"/>.</summary>
+public sealed class WebTransportServerSession : IAsyncDisposable
+{
+    private readonly WebTransportDuplex _transport;
+    private readonly Action<WebTransportServerSession> _forget;
+    private int _disposed;
+
+    internal WebTransportServerSession(
+        SessionServer server,
+        WebTransportDuplex transport,
+        Action<WebTransportServerSession> forget
+    )
+    {
+        Server = server;
+        _transport = transport;
+        _forget = forget;
+    }
+
+    /// <summary>The session protocol.</summary>
+    public SessionServer Server { get; }
+
+    /// <summary>The abstract duplex session.</summary>
+    public IDuplexSession Transport => _transport;
+
+    /// <summary>The WebTransport session.</summary>
+    public WebTransportSession Session => _transport.Session;
+
+    internal int BufferedBytes => _transport.BufferedBytes;
+
+    internal long AcceptedBytes => _transport.AcceptedBytes;
+
+    /// <summary>Tests observe that a started frame armed its 30 s deadline. Production leaves it null.</summary>
+    internal Action? FrameDeadlineArmed
+    {
+        get => _transport.FrameDeadlineArmed;
+        set => _transport.FrameDeadlineArmed = value;
+    }
+
+    /// <summary>Closes the WebTransport session, then disposes the <see cref="SessionServer"/>.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        _forget(this);
+        await _transport.DisposeAsync().ConfigureAwait(false);
+        await Server.DisposeAsync().ConfigureAwait(false);
+    }
+}

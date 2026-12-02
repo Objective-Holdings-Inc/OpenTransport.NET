@@ -1,0 +1,527 @@
+using System;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using System.Threading.Channels;
+using System.Threading.Tasks;
+using OpenTransport.Quic;
+using OpenTransport.Session;
+using OpenTransport.WebTransport;
+
+namespace OpenTransport.Session.WebTransport;
+
+/// <summary>A WebTransport session as an <see cref="IDuplexSession"/>.</summary>
+internal sealed class WebTransportDuplex : IDuplexSession, IAsyncDisposable
+{
+    private readonly WebTransportSession _session;
+    private readonly bool _server;
+    private readonly CancellationTokenSource _run = new();
+    private readonly object _gate = new();
+    private readonly TaskCompletionSource _whenClosed = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+    private readonly TaskCompletionSource<WebTransportStream?> _pendingControl = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+    private readonly Channel<IDuplexStream> _operations;
+    private readonly ServerControlStream _serverControl;
+    private readonly Task _accept;
+    private readonly Task _datagrams;
+    private readonly Task _watch;
+    private readonly WebTransportFrameStream? _clientControl;
+    private readonly BindingLimits _limits;
+    private SessionCloseCode? _closeCode;
+    private Action? _onClosed;
+    private bool _closeSignaled;
+    private int _disposed;
+
+    private WebTransportDuplex(
+        WebTransportSession session,
+        SessionCodecKind codec,
+        bool server,
+        TimeProvider clock,
+        TimeSpan resetDisposeTimeout,
+        bool armFrameDeadlines,
+        WebTransportStream? clientControl
+    )
+    {
+        _session = session;
+        _server = server;
+        Codec = codec;
+        Transport = SessionTransportKind.WebTransport;
+        _limits = new BindingLimits(
+            clock,
+            resetDisposeTimeout,
+            armFrameDeadlines,
+            (code, token) => CloseAsync(code, token)
+        );
+        _operations = Channel.CreateBounded<IDuplexStream>(
+            new BoundedChannelOptions(SessionLimits.OperationStreams + 2)
+            {
+                FullMode = BoundedChannelFullMode.Wait,
+                SingleReader = true,
+                SingleWriter = true,
+            }
+        );
+        _serverControl = new ServerControlStream(this);
+        if (clientControl is not null)
+        {
+            _clientControl = new WebTransportFrameStream(
+                clientControl,
+                session,
+                PublishFromClosed,
+                _limits,
+                frameDeadlineClosesSession: false
+            );
+        }
+
+        _accept = Task.Run(() => AcceptLoopAsync(_run.Token));
+        _datagrams = Task.Run(() => DatagramLoopAsync(_run.Token));
+        _watch = Task.Run(WatchClosedAsync);
+    }
+
+    internal static WebTransportDuplex ForServer(
+        WebTransportSession session,
+        SessionCodecKind codec,
+        TimeProvider deadlines,
+        TimeSpan resetDisposeTimeout
+    ) =>
+        new(
+            session,
+            codec,
+            server: true,
+            deadlines,
+            resetDisposeTimeout,
+            armFrameDeadlines: true,
+            clientControl: null
+        );
+
+    internal static WebTransportDuplex ForClient(
+        WebTransportSession session,
+        SessionCodecKind codec,
+        WebTransportStream control,
+        TimeProvider clock
+    ) =>
+        new(
+            session,
+            codec,
+            server: false,
+            clock,
+            TimeSpan.FromSeconds(SessionOptions.DefaultStreamResetDisposeSeconds),
+            armFrameDeadlines: false,
+            control
+        );
+
+    /// <summary>Tests observe that a started frame armed its 30 s deadline. Production leaves it null.</summary>
+    internal Action? FrameDeadlineArmed
+    {
+        get => _limits.FrameDeadlineArmed;
+        set => _limits.FrameDeadlineArmed = value;
+    }
+
+    /// <summary>
+    /// Runs once, before <see cref="WhenClosed"/> completes, when the session ends. A close that already happened
+    /// runs it on this call.
+    /// </summary>
+    /// <param name="onClosed">The callback. It must not block or take the duplex lock.</param>
+    internal void AttachClosed(Action onClosed)
+    {
+        bool run;
+        lock (_gate)
+        {
+            run = _closeSignaled;
+            if (!run)
+            {
+                _onClosed = onClosed;
+            }
+        }
+
+        if (run)
+        {
+            onClosed();
+        }
+    }
+
+    internal WebTransportSession Session => _session;
+
+    internal int BufferedBytes => _limits.Budget.Held;
+
+    internal long AcceptedBytes => _limits.Budget.Accepted;
+
+    public SessionTransportKind Transport { get; }
+
+    public SessionCodecKind Codec { get; }
+
+    public IDuplexStream Control => _server ? _serverControl : _clientControl!;
+
+    public SessionCloseCode? CloseCode
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _closeCode;
+            }
+        }
+    }
+
+    public Task WhenClosed => _whenClosed.Task;
+
+    public event Action<ReadOnlyMemory<byte>>? DatagramReceived;
+
+    public async ValueTask<IDuplexStream> OpenStreamAsync(CancellationToken cancellationToken)
+    {
+        if (_server)
+        {
+            throw new InvalidOperationException("A server does not open a stream (OT-SES-020).");
+        }
+
+        var opened = await _session
+            .OpenBidirectionalStreamAsync(cancellationToken)
+            .ConfigureAwait(false);
+        return new WebTransportFrameStream(
+            opened,
+            _session,
+            PublishFromClosed,
+            _limits,
+            frameDeadlineClosesSession: false
+        );
+    }
+
+    public async IAsyncEnumerable<IDuplexStream> AcceptStreamsAsync(
+        [EnumeratorCancellation] CancellationToken cancellationToken
+    )
+    {
+        while (await _operations.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            while (_operations.Reader.TryRead(out var stream))
+            {
+                yield return stream;
+            }
+        }
+    }
+
+    public ValueTask SendDatagramAsync(
+        ReadOnlyMemory<byte> payload,
+        CancellationToken cancellationToken
+    )
+    {
+        _ = payload;
+        return CloseAsync(SessionCloseCode.ProtocolViolation, cancellationToken);
+    }
+
+    public void ObservePeerClose(SessionCloseCode code)
+    {
+        lock (_gate)
+        {
+            _closeCode ??= code;
+        }
+
+        CompleteClosed();
+    }
+
+    public async ValueTask CloseAsync(SessionCloseCode code, CancellationToken cancellationToken)
+    {
+        var send = false;
+        lock (_gate)
+        {
+            if (_closeCode is null)
+            {
+                _closeCode = code;
+                send = true;
+            }
+        }
+
+        if (!send)
+        {
+            return;
+        }
+
+        CompleteClosed();
+        try
+        {
+            await _session
+                .CloseAsync((uint)code, code.ToReason(), cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (WebTransportException)
+        {
+            // The peer already ended the session. The local code stands.
+        }
+        catch (ObjectDisposedException)
+        {
+            // The connection is already released.
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        if (CloseCode is null)
+        {
+            await CloseAsync(SessionCloseCode.GoingAway, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+
+        PublishFromClosed();
+        AbandonPendingControl();
+        _operations.Writer.TryComplete();
+        await _run.CancelAsync().ConfigureAwait(false);
+        await _session.DisposeAsync().ConfigureAwait(false);
+        await Join(_accept).ConfigureAwait(false);
+        await Join(_datagrams).ConfigureAwait(false);
+        await Join(_watch).ConfigureAwait(false);
+        _run.Dispose();
+    }
+
+    private async Task AcceptLoopAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                WebTransportStream incoming;
+                try
+                {
+                    incoming = await _session
+                        .AcceptStreamAsync(cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch (WebTransportException)
+                {
+                    PublishFromClosed();
+                    AbandonPendingControl();
+                    return;
+                }
+                catch (ObjectDisposedException)
+                {
+                    PublishFromClosed();
+                    AbandonPendingControl();
+                    return;
+                }
+
+                if (incoming.Type == QuicStreamType.Unidirectional || !_server)
+                {
+                    await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                if (_pendingControl.TrySetResult(incoming))
+                {
+                    continue;
+                }
+
+                await OfferAsync(incoming, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The duplex is disposing.
+        }
+        finally
+        {
+            _operations.Writer.TryComplete();
+        }
+    }
+
+    private async Task OfferAsync(WebTransportStream incoming, CancellationToken cancellationToken)
+    {
+        var framed = new WebTransportFrameStream(
+            incoming,
+            _session,
+            PublishFromClosed,
+            _limits,
+            frameDeadlineClosesSession: false
+        );
+        try
+        {
+            await _operations.Writer.WriteAsync(framed, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ChannelClosedException)
+        {
+            // The session already ended.
+        }
+    }
+
+    private async Task DatagramLoopAsync(CancellationToken cancellationToken)
+    {
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            ReadOnlyMemory<byte> payload;
+            try
+            {
+                payload = await _session
+                    .ReceiveDatagramAsync(cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (WebTransportException)
+            {
+                return;
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+
+            await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                .ConfigureAwait(false);
+            DatagramReceived?.Invoke(payload);
+            return;
+        }
+    }
+
+    private async Task WatchClosedAsync()
+    {
+        try
+        {
+            await _session.Closed.WaitAsync(_run.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (WebTransportException)
+        {
+            // An abrupt end is going-away.
+        }
+
+        PublishFromClosed();
+        AbandonPendingControl();
+        _operations.Writer.TryComplete();
+    }
+
+    private void CompleteClosed()
+    {
+        Action? onClosed;
+        lock (_gate)
+        {
+            onClosed = _onClosed;
+            _onClosed = null;
+            _closeSignaled = true;
+        }
+
+        onClosed?.Invoke();
+        _whenClosed.TrySetResult();
+    }
+
+    private void PublishFromClosed()
+    {
+        if (!_session.Closed.IsCompleted)
+        {
+            return;
+        }
+
+        var code = _session.Closed.IsCompletedSuccessfully
+            ? WebTransportCloseCodes.Map(_session.Closed.Result)
+            : SessionCloseCode.GoingAway;
+        ObservePeerClose(code);
+    }
+
+    private void AbandonPendingControl() => _pendingControl.TrySetResult(null);
+
+    private static async Task Join(Task task)
+    {
+        try
+        {
+            await task.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // The loop ended because the duplex is disposing.
+        }
+    }
+
+    private sealed class ServerControlStream : IDuplexStream
+    {
+        private readonly WebTransportDuplex _duplex;
+        private WebTransportFrameStream? _inner;
+
+        internal ServerControlStream(WebTransportDuplex duplex) => _duplex = duplex;
+
+        public StreamResetCode? PeerReset => _inner?.PeerReset;
+
+        public async ValueTask<ReadOnlyMemory<byte>> ReadAsync(CancellationToken cancellationToken)
+        {
+            var stream = await InnerAsync(cancellationToken).ConfigureAwait(false);
+            if (stream is null)
+            {
+                return ReadOnlyMemory<byte>.Empty;
+            }
+
+            return await stream.ReadAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        public async ValueTask WriteAsync(
+            ReadOnlyMemory<byte> frame,
+            CancellationToken cancellationToken
+        )
+        {
+            var stream =
+                await InnerAsync(cancellationToken).ConfigureAwait(false)
+                ?? throw new InvalidOperationException("The control stream closed before a write.");
+            await stream.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
+        }
+
+        public async ValueTask FinishAsync(CancellationToken cancellationToken)
+        {
+            var stream = await InnerAsync(cancellationToken).ConfigureAwait(false);
+            if (stream is null)
+            {
+                return;
+            }
+
+            await stream.FinishAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        public async ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken)
+        {
+            var stream = await InnerAsync(cancellationToken).ConfigureAwait(false);
+            if (stream is null)
+            {
+                return;
+            }
+
+            await stream.ResetAsync(code, cancellationToken).ConfigureAwait(false);
+        }
+
+        private async ValueTask<WebTransportFrameStream?> InnerAsync(
+            CancellationToken cancellationToken
+        )
+        {
+            if (_inner is not null)
+            {
+                return _inner;
+            }
+
+            var raw = await _duplex
+                ._pendingControl.Task.WaitAsync(cancellationToken)
+                .ConfigureAwait(false);
+            if (raw is null)
+            {
+                return null;
+            }
+
+            _inner = new WebTransportFrameStream(
+                raw,
+                _duplex._session,
+                _duplex.PublishFromClosed,
+                _duplex._limits,
+                frameDeadlineClosesSession: true
+            );
+            return _inner;
+        }
+    }
+}

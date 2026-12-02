@@ -1,0 +1,77 @@
+using System;
+
+namespace OpenTransport.Session.WebTransport;
+
+/// <summary>
+/// One count of bytes this session has buffered, received and still queued to send (section 12, OT-SES-950).
+/// </summary>
+internal sealed class SessionByteBudget
+{
+    private readonly int _cap;
+    private readonly object _gate = new();
+    private int _held;
+    private long _accepted;
+
+    internal SessionByteBudget(int cap) => _cap = cap;
+
+    internal int Held
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _held;
+            }
+        }
+    }
+
+    internal bool TryHold(int bytes)
+    {
+        if (bytes <= 0)
+        {
+            return true;
+        }
+
+        lock (_gate)
+        {
+            if ((long)_held + bytes > _cap)
+            {
+                return false;
+            }
+
+            _held += bytes;
+            _accepted += bytes;
+            return true;
+        }
+    }
+
+    internal long Accepted
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _accepted;
+            }
+        }
+    }
+
+    internal void Release(int bytes)
+    {
+        if (bytes <= 0)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            _held -= bytes;
+            if (_held < 0)
+            {
+                throw new InvalidOperationException(
+                    "The session buffer budget was released twice."
+                );
+            }
+        }
+    }
+}

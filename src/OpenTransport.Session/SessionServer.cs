@@ -39,7 +39,7 @@ public sealed class SessionServer : IAsyncDisposable
     private Task? _run;
 
     /// <summary>Builds a server for one duplex session.</summary>
-    /// <param name="transport">The abstract duplex session. The WebTransport binding is a later slice.</param>
+    /// <param name="transport">The abstract duplex session. The WebTransport binding supplies one.</param>
     /// <param name="options">The options; <see cref="SessionOptions.Validate"/> runs here.</param>
     /// <param name="validator">The credential validator. The library never parses a token.</param>
     /// <param name="catalog">The operations of this service.</param>
@@ -119,6 +119,12 @@ public sealed class SessionServer : IAsyncDisposable
     /// Tests observe that a re-judge has armed its deadline and is about to wait. Production leaves it null.
     /// </summary>
     internal Action? OnRejudgeWaiting;
+
+    /// <summary>
+    /// Tests observe that an operation stream has armed the 10 s <c>OPEN</c> deadline and is about to read.
+    /// Production leaves it null.
+    /// </summary>
+    internal Action? OnOpenDeadlineArmed;
 
     /// <summary>Tests observe that a re-judge entry has left its gate. Production leaves it null.</summary>
     internal Action? OnRejudgeFinished;
@@ -474,6 +480,18 @@ public sealed class SessionServer : IAsyncDisposable
             try
             {
                 frame = await ReadControlAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // A started control frame that does not finish is a control-stream fault (OT-SES-202),
+                // not a stream reset. The binding closes here when it owns the deadline.
+                if (_transport.CloseCode is null)
+                {
+                    await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+
+                return;
             }
             catch (OperationCanceledException)
             {
@@ -869,7 +887,33 @@ public sealed class SessionServer : IAsyncDisposable
         LiveStream? live = null;
         try
         {
-            var raw = await stream.ReadAsync(cancellationToken).ConfigureAwait(false);
+            ReadOnlyMemory<byte> raw;
+            try
+            {
+                using var openDeadline = CancellationTokenSource.CreateLinkedTokenSource(
+                    cancellationToken
+                );
+                using var openTimer = _options.TimeProvider.CreateTimer(
+                    static state => ((CancellationTokenSource)state!).Cancel(),
+                    openDeadline,
+                    TimeSpan.FromSeconds(SessionLimits.OpenTimeoutSeconds),
+                    Timeout.InfiniteTimeSpan
+                );
+                OnOpenDeadlineArmed?.Invoke();
+                raw = await stream.ReadAsync(openDeadline.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                if (stream.PeerReset != StreamResetCode.Timeout)
+                {
+                    await stream
+                        .ResetAsync(StreamResetCode.Timeout, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+
+                return;
+            }
+
             if (raw.Length == 0)
             {
                 await stream
