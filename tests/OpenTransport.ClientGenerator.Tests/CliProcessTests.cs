@@ -14,6 +14,7 @@ namespace OpenTransport.ClientGenerator.Tests;
 /// errors, the repository's analyzers on), runs it and gets the wire text back. Heavy: it builds a project. Run it through
 /// the build runner.
 /// </summary>
+[NotInParallel("dotnet-build")]
 internal sealed class CliProcessTests
 {
     private static string ToolDll()

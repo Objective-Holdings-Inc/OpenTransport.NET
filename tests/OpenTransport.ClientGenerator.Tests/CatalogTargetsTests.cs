@@ -12,6 +12,7 @@ namespace OpenTransport.ClientGenerator.Tests;
 /// changed, a title MSBuild would cut is refused, and a project that targets several frameworks writes the file once. Heavy:
 /// it builds a project; run it through the build runner.
 /// </summary>
+[NotInParallel("dotnet-build")]
 internal sealed class CatalogTargetsTests
 {
     private static readonly string _targets = Path.Combine(

@@ -12,6 +12,7 @@ namespace OpenTransport.ClientGenerator.Tests;
 /// names its catalog with a Windows backslash (<c>data\notes.catalog.json</c>), the way a Windows checkout breaks a JSON
 /// string (<c>D:\a\repo</c>: <c>\a</c> is no escape, <c>\n</c> is a line feed). Heavy: it builds a project; run it through the build runner.
 /// </summary>
+[NotInParallel("dotnet-build")]
 internal sealed class TargetsTests
 {
     [Test]
