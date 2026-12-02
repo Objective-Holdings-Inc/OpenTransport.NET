@@ -1,0 +1,674 @@
+using System;
+using System.Buffers;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using System.Threading.Channels;
+using System.Threading.Tasks;
+using OpenTransport.Serialization;
+
+namespace OpenTransport.Session.Tests;
+
+internal sealed class ScriptableHandler : IOperationHandler
+{
+    internal readonly System.Collections.Generic.Dictionary<string, TaskCompletionSource> Holds =
+        new(StringComparer.Ordinal);
+
+    internal readonly TaskCompletionSource Entered = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+
+    internal readonly TaskCompletionSource HandleReturned = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+
+    internal int EnteredCount;
+
+    internal int CompletedCalls;
+
+    internal bool WriteUntilCancelled { get; set; }
+
+    /// <summary>The hold does not observe the call token, so a re-judge cannot unblock it by cancelling.</summary>
+    internal bool IgnoreHoldCancellation { get; set; }
+
+    /// <summary>After the call token fires, the handler throws a non-cancellation exception.</summary>
+    internal bool ThrowAfterCancel { get; set; }
+
+    /// <summary>After the call token fires, the handler attempts another terminal write.</summary>
+    internal bool WriteAfterCancel { get; set; }
+
+    /// <summary>A write fault is the application observing a stream the session already ended.</summary>
+    internal bool CatchWriteFault { get; set; }
+
+    /// <summary>
+    /// Writes this many messages, signals <see cref="UnreadFilled"/>, then waits for the call token without
+    /// another write. A peer that never reads leaves the stream full for the demote's terminal frame.
+    /// </summary>
+    internal int UnreadFramesBeforeHold { get; set; }
+
+    /// <summary>Set after <see cref="UnreadFramesBeforeHold"/> messages have been written.</summary>
+    internal TaskCompletionSource? UnreadFilled { get; set; }
+
+    internal string ItemText { get; set; } = "first";
+
+    internal SessionPrincipal? LastPrincipal { get; private set; }
+
+    public async ValueTask HandleAsync(OperationCall operation, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await HandleCoreAsync(operation, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            HandleReturned.TrySetResult();
+        }
+    }
+
+    private async ValueTask HandleCoreAsync(
+        OperationCall operation,
+        CancellationToken cancellationToken
+    )
+    {
+        LastPrincipal = operation.Principal;
+        Interlocked.Increment(ref EnteredCount);
+        Entered.TrySetResult();
+        if (Holds.TryGetValue(operation.Operation.Key, out var hold))
+        {
+            if (IgnoreHoldCancellation)
+            {
+                await hold.Task.ConfigureAwait(false);
+            }
+            else
+            {
+                try
+                {
+                    await hold.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ThrowAfterCancel)
+                {
+                    throw new InvalidOperationException("The handler failed.");
+                }
+                catch (OperationCanceledException) when (WriteAfterCancel)
+                {
+                    try
+                    {
+                        await operation.WriteEndAsync(CancellationToken.None).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (CatchWriteFault)
+                    {
+                        // The gate refused the write because the re-judge already owns the stream.
+                    }
+
+                    return;
+                }
+            }
+        }
+
+        if (operation.Operation.Key == "v1/items/get/{id}")
+        {
+            var id = ((SlotValue.UuidValue)operation.Open.Parameters[0].Value).Value;
+            var payload = new ArrayBufferWriter<byte>();
+            var reason = ProtocolCodec.WriteItem(operation.Codec, payload, id, ItemText);
+            Expect.That(reason == WireReason.None, $"WriteItem: {reason}");
+            await operation
+                .WriteMessageAsync(payload.WrittenMemory, cancellationToken)
+                .ConfigureAwait(false);
+            await operation.WriteEndAsync(cancellationToken).ConfigureAwait(false);
+            Interlocked.Increment(ref CompletedCalls);
+            return;
+        }
+
+        if (operation.Operation.Key == "v1/items/watch/{id}")
+        {
+            var payload = new ArrayBufferWriter<byte>();
+            var reason = ProtocolCodec.WriteTick(operation.Codec, payload, 7);
+            Expect.That(reason == WireReason.None, $"WriteTick: {reason}");
+            await operation
+                .WriteMessageAsync(payload.WrittenMemory, cancellationToken)
+                .ConfigureAwait(false);
+            await operation.WriteEndAsync(cancellationToken).ConfigureAwait(false);
+            Interlocked.Increment(ref CompletedCalls);
+            return;
+        }
+
+        if (UnreadFramesBeforeHold > 0)
+        {
+            var payload = new ArrayBufferWriter<byte>();
+            var reason = ProtocolCodec.WriteTick(operation.Codec, payload, 7);
+            Expect.That(reason == WireReason.None, $"WriteTick: {reason}");
+            for (var i = 0; i < UnreadFramesBeforeHold; i++)
+            {
+                await operation
+                    .WriteMessageAsync(payload.WrittenMemory, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            UnreadFilled?.TrySetResult();
+            await new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+                .Task.WaitAsync(cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (WriteUntilCancelled)
+        {
+            var payload = new ArrayBufferWriter<byte>();
+            var reason = ProtocolCodec.WriteTick(operation.Codec, payload, 7);
+            Expect.That(reason == WireReason.None, $"WriteTick: {reason}");
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                await operation
+                    .WriteMessageAsync(payload.WrittenMemory, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            return;
+        }
+
+        try
+        {
+            await operation.WriteEndAsync(cancellationToken).ConfigureAwait(false);
+            Interlocked.Increment(ref CompletedCalls);
+        }
+        catch (OperationCanceledException) when (CatchWriteFault)
+        {
+            // The gate refused the write because the re-judge already owns the stream.
+        }
+        catch (ChannelClosedException) when (CatchWriteFault)
+        {
+            // The session reset the stream while this write was still in flight.
+        }
+        catch (ObjectDisposedException) when (CatchWriteFault)
+        {
+            // The gate was disposed after the re-judge and the handler had both released it.
+        }
+    }
+}
+
+internal sealed class SessionHarness : IAsyncDisposable
+{
+    internal static readonly DateTimeOffset Start = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+    internal static readonly Guid ItemId = Guid.Parse("0b9e3f2a-4c1d-4e8f-9a7b-1c2d3e4f5a6b");
+
+    private SessionHarness(
+        ManualTimeProvider time,
+        MemoryDuplexPair duplex,
+        SessionServer server,
+        ScriptableHandler handler,
+        ControlWriteGateSession controlGate
+    )
+    {
+        Time = time;
+        Duplex = duplex;
+        Server = server;
+        Handler = handler;
+        _controlGate = controlGate;
+    }
+
+    private readonly ControlWriteGateSession _controlGate;
+
+    internal ManualTimeProvider Time { get; }
+
+    internal MemoryDuplexPair Duplex { get; }
+
+    internal SessionServer Server { get; }
+
+    internal ScriptableHandler Handler { get; }
+
+    /// <summary>
+    /// When set, the next server control write waits for this task. Tests use it to fire the expiry
+    /// timer while an accepted <c>REFRESH</c> is still writing <c>REFRESHED</c>.
+    /// </summary>
+    internal TaskCompletionSource? HoldServerControlWrites
+    {
+        get => _controlGate.HoldWrites;
+        set => _controlGate.HoldWrites = value;
+    }
+
+    /// <summary>Completes when a held control write is reached.</summary>
+    internal TaskCompletionSource? ServerControlWriteEntered
+    {
+        get => _controlGate.WriteEntered;
+        set => _controlGate.WriteEntered = value;
+    }
+
+    /// <summary>When set, the server's transport close waits for this task. Tests hold an in-flight expiry close.</summary>
+    internal TaskCompletionSource? HoldServerClose
+    {
+        get => _controlGate.HoldClose;
+        set => _controlGate.HoldClose = value;
+    }
+
+    /// <summary>Completes when a held transport close is reached.</summary>
+    internal TaskCompletionSource? ServerCloseEntered
+    {
+        get => _controlGate.CloseEntered;
+        set => _controlGate.CloseEntered = value;
+    }
+
+    /// <summary>
+    /// When set, the next server operation write waits for this task and does not observe cancellation.
+    /// The wait is inside the stream write, so the handler holds the operation write lock.
+    /// </summary>
+    internal TaskCompletionSource? BlockOperationWrite
+    {
+        get => _controlGate.BlockOperationWrite;
+        set => _controlGate.BlockOperationWrite = value;
+    }
+
+    /// <summary>Completes when a blocked operation write is reached.</summary>
+    internal TaskCompletionSource? OperationWriteEntered
+    {
+        get => _controlGate.OperationWriteEntered;
+        set => _controlGate.OperationWriteEntered = value;
+    }
+
+    internal static SessionHarness StartReady(
+        IRefreshPolicy? policy = null,
+        Task? holdAuthentication = null,
+        SessionTransportKind transport = SessionTransportKind.WebTransport,
+        SessionCodecKind codec = SessionCodecKind.MessagePack,
+        Action<SessionPrincipal>? onCredentialRefreshed = null
+    )
+    {
+        var harness = Create(policy, holdAuthentication, transport, codec, onCredentialRefreshed);
+        harness.Server.Start();
+        return harness;
+    }
+
+    internal static SessionHarness Create(
+        IRefreshPolicy? policy = null,
+        Task? holdAuthentication = null,
+        SessionTransportKind transport = SessionTransportKind.WebTransport,
+        SessionCodecKind codec = SessionCodecKind.MessagePack,
+        Action<SessionPrincipal>? onCredentialRefreshed = null
+    )
+    {
+        var time = new ManualTimeProvider(Start);
+        var duplex = new MemoryDuplexPair(transport, codec);
+        var handler = new ScriptableHandler();
+        var options = new SessionOptions
+        {
+            TimeProvider = time,
+            RefreshPolicy = policy ?? DefaultRefreshPolicy.Instance,
+            HoldAuthentication = holdAuthentication,
+            OnCredentialRefreshed = onCredentialRefreshed,
+        };
+        var controlGate = new ControlWriteGateSession(duplex.Server);
+        SessionServer? server = null;
+        try
+        {
+            server = new SessionServer(
+                controlGate,
+                options,
+                new FixtureValidator(),
+                new DeskCatalog(),
+                handler
+            );
+            var harness = new SessionHarness(time, duplex, server, handler, controlGate);
+            server = null;
+            return harness;
+        }
+        finally
+        {
+            server?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        }
+    }
+
+    internal Task WriteHelloAsync(string version = "2.1") =>
+        WriteControlAsync(
+            FrameType.Hello,
+            (c, o) => ProtocolCodec.WriteHello(c, o, new Hello(version))
+        );
+
+    internal Task WriteAuthenticateAsync(string? token) =>
+        WriteControlAsync(
+            FrameType.Authenticate,
+            (c, o) => ProtocolCodec.WriteAuthenticate(c, o, new Authenticate(token))
+        );
+
+    internal Task WriteRefreshAsync(string token) =>
+        WriteControlAsync(
+            FrameType.Refresh,
+            (c, o) => ProtocolCodec.WriteRefresh(c, o, new Refresh(token))
+        );
+
+    internal async Task<SessionFrame> HandshakeAsync(string token = "member")
+    {
+        await WriteHelloAsync().ConfigureAwait(false);
+        await WriteAuthenticateAsync(token).ConfigureAwait(false);
+        var hello = await ReadControlAsync().ConfigureAwait(false);
+        Expect.That(hello is { Type: FrameType.Hello }, $"expected HELLO, got {hello?.Type}");
+        var authenticated = await ReadControlAsync().ConfigureAwait(false);
+        Expect.That(
+            authenticated is { Type: FrameType.Authenticated },
+            $"expected AUTHENTICATED, got {authenticated?.Type}"
+        );
+        Expect.That(Server.IsReady, "server is not ready");
+        return authenticated!;
+    }
+
+    internal Authenticated ReadAuthenticated(SessionFrame frame)
+    {
+        var reason = ProtocolCodec.ReadAuthenticated(
+            Duplex.Client.Codec,
+            frame.Payload.Span,
+            out var value
+        );
+        Expect.That(reason == WireReason.None && value is not null, $"AUTHENTICATED {reason}");
+        return value!;
+    }
+
+    internal Refreshed ReadRefreshed(SessionFrame frame)
+    {
+        var reason = ProtocolCodec.ReadRefreshed(
+            Duplex.Client.Codec,
+            frame.Payload.Span,
+            out var value
+        );
+        Expect.That(reason == WireReason.None && value is not null, $"REFRESHED {reason}");
+        return value!;
+    }
+
+    internal Problem ReadProblem(SessionFrame frame)
+    {
+        var reason = ProtocolCodec.ReadProblem(
+            Duplex.Client.Codec,
+            frame.Payload.Span,
+            out var value
+        );
+        Expect.That(reason == WireReason.None && value is not null, $"PROBLEM {reason}");
+        return value!;
+    }
+
+    internal async Task<IDuplexStream> OpenOperationAsync(
+        string operation,
+        params OpenParameter[] parameters
+    )
+    {
+        var stream = await Duplex
+            .Client.OpenStreamAsync(CancellationToken.None)
+            .ConfigureAwait(false);
+        await stream
+            .WriteAsync(
+                FrameBytes.Encode(
+                    FrameType.Open,
+                    Duplex.Client.Codec,
+                    (c, o) => ProtocolCodec.WriteOpen(c, o, new Open(operation, parameters))
+                ),
+                CancellationToken.None
+            )
+            .ConfigureAwait(false);
+        return stream;
+    }
+
+    internal Task<IDuplexStream> OpenGetAsync() =>
+        OpenOperationAsync(
+            "v1/items/get/{id}",
+            new OpenParameter("id", new SlotValue.UuidValue(ItemId))
+        );
+
+    internal Task WriteEndAsync(IDuplexStream stream) =>
+        stream.WriteAsync(FrameBytes.Encode(SessionFrame.End), CancellationToken.None).AsTask();
+
+    internal async Task<SessionFrame?> ReadStreamAsync(IDuplexStream stream)
+    {
+        var raw = await stream.ReadAsync(CancellationToken.None).ConfigureAwait(false);
+        if (raw.Length == 0)
+        {
+            return null;
+        }
+
+        var reason = FrameCodec.TryRead(
+            raw.Span,
+            Duplex.Client.Transport,
+            SessionLimits.MessagePayload,
+            out var frame,
+            out _
+        );
+        Expect.That(reason == FrameReason.None, $"stream read {reason.ToCode()}");
+        return frame;
+    }
+
+    internal async Task WaitPeerResetAsync(IDuplexStream stream, StreamResetCode code)
+    {
+        while (true)
+        {
+            var raw = await stream
+                .ReadAsync(CancellationToken.None)
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(2))
+                .ConfigureAwait(false);
+            if (raw.Length == 0)
+            {
+                break;
+            }
+        }
+
+        Expect.That(
+            stream.PeerReset == code,
+            $"Stream reset {code.ToReason()} did not arrive; peer={stream.PeerReset?.ToReason() ?? "null"}."
+        );
+    }
+
+    internal Task WriteControlAsync(
+        FrameType type,
+        Func<SessionCodecKind, IBufferWriter<byte>, WireReason> write
+    ) =>
+        Duplex
+            .Client.Control.WriteAsync(
+                FrameBytes.Encode(type, Duplex.Client.Codec, write),
+                CancellationToken.None
+            )
+            .AsTask();
+
+    internal Task WriteControlFrameAsync(SessionFrame frame) =>
+        Duplex.Client.Control.WriteAsync(FrameBytes.Encode(frame), CancellationToken.None).AsTask();
+
+    internal async Task<SessionFrame?> ReadControlAsync()
+    {
+        var raw = await Duplex
+            .Client.Control.ReadAsync(CancellationToken.None)
+            .ConfigureAwait(false);
+        if (raw.Length == 0)
+        {
+            return null;
+        }
+
+        var reason = FrameCodec.TryRead(
+            raw.Span,
+            Duplex.Client.Transport,
+            SessionLimits.MessagePayload,
+            out var frame,
+            out _
+        );
+        Expect.That(reason == FrameReason.None, $"control read {reason.ToCode()}");
+        return frame;
+    }
+
+    internal async Task WaitClosedAsync(SessionCloseCode code)
+    {
+        await Duplex.Server.WhenClosed.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        var got = Server.CloseCode ?? Duplex.Server.CloseCode;
+        Expect.That(
+            got == code,
+            $"Session did not close {code.ToReason()}; server={Server.CloseCode?.ToReason() ?? "null"} transport={Duplex.Server.CloseCode?.ToReason() ?? "null"}."
+        );
+    }
+
+    public async ValueTask DisposeAsync() => await Server.DisposeAsync().ConfigureAwait(false);
+}
+
+/// <summary>Forwards an <see cref="IDuplexSession"/> and can hold the next control write.</summary>
+internal sealed class ControlWriteGateSession : IDuplexSession
+{
+    private readonly IDuplexSession _inner;
+    private readonly ControlWriteGateStream _control;
+
+    internal ControlWriteGateSession(IDuplexSession inner)
+    {
+        _inner = inner;
+        _control = new ControlWriteGateStream(inner.Control, this);
+    }
+
+    internal TaskCompletionSource? HoldWrites;
+
+    internal TaskCompletionSource? WriteEntered;
+
+    internal TaskCompletionSource? HoldClose;
+
+    internal TaskCompletionSource? CloseEntered;
+
+    internal TaskCompletionSource? BlockOperationWrite;
+
+    internal TaskCompletionSource? OperationWriteEntered;
+
+    internal readonly object WriteGate = new();
+
+    public SessionTransportKind Transport => _inner.Transport;
+
+    public SessionCodecKind Codec => _inner.Codec;
+
+    public IDuplexStream Control => _control;
+
+    public SessionCloseCode? CloseCode => _inner.CloseCode;
+
+    public Task WhenClosed => _inner.WhenClosed;
+
+    public event Action<ReadOnlyMemory<byte>>? DatagramReceived
+    {
+        add => _inner.DatagramReceived += value;
+        remove => _inner.DatagramReceived -= value;
+    }
+
+    public ValueTask<IDuplexStream> OpenStreamAsync(CancellationToken cancellationToken) =>
+        _inner.OpenStreamAsync(cancellationToken);
+
+    public IAsyncEnumerable<IDuplexStream> AcceptStreamsAsync(
+        CancellationToken cancellationToken
+    ) => WrapAccepted(cancellationToken);
+
+    private async IAsyncEnumerable<IDuplexStream> WrapAccepted(
+        [EnumeratorCancellation] CancellationToken cancellationToken
+    )
+    {
+        await foreach (
+            var stream in _inner.AcceptStreamsAsync(cancellationToken).ConfigureAwait(false)
+        )
+        {
+            yield return new OperationWriteGateStream(stream, this);
+        }
+    }
+
+    public ValueTask SendDatagramAsync(
+        ReadOnlyMemory<byte> payload,
+        CancellationToken cancellationToken
+    ) => _inner.SendDatagramAsync(payload, cancellationToken);
+
+    public async ValueTask CloseAsync(SessionCloseCode code, CancellationToken cancellationToken)
+    {
+        var hold = HoldClose;
+        if (hold is not null)
+        {
+            CloseEntered?.TrySetResult();
+            await hold.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        await _inner.CloseAsync(code, cancellationToken).ConfigureAwait(false);
+    }
+}
+
+/// <summary>
+/// Forwards an operation stream and can hold the next server write without observing cancellation,
+/// so a re-judge has to time out the write lock instead of unblocking the write.
+/// </summary>
+internal sealed class OperationWriteGateStream : IDuplexStream
+{
+    private readonly IDuplexStream _inner;
+    private readonly ControlWriteGateSession _session;
+
+    internal OperationWriteGateStream(IDuplexStream inner, ControlWriteGateSession session)
+    {
+        _inner = inner;
+        _session = session;
+    }
+
+    public StreamResetCode? PeerReset => _inner.PeerReset;
+
+    public async ValueTask WriteAsync(
+        ReadOnlyMemory<byte> frame,
+        CancellationToken cancellationToken
+    )
+    {
+        TaskCompletionSource? block;
+        lock (_session.WriteGate)
+        {
+            block = _session.BlockOperationWrite;
+            if (block is not null)
+            {
+                _session.BlockOperationWrite = null;
+            }
+        }
+
+        if (block is not null)
+        {
+            _session.OperationWriteEntered?.TrySetResult();
+            // This write already entered and does not observe cancellation, which is the demote
+            // case the deadline has to bound. The frame is attempted when the test releases it.
+            await block.Task.ConfigureAwait(false);
+            await _inner.WriteAsync(frame, CancellationToken.None).ConfigureAwait(false);
+            return;
+        }
+
+        await _inner.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
+    }
+
+    public ValueTask<ReadOnlyMemory<byte>> ReadAsync(CancellationToken cancellationToken) =>
+        _inner.ReadAsync(cancellationToken);
+
+    public ValueTask FinishAsync(CancellationToken cancellationToken) =>
+        _inner.FinishAsync(cancellationToken);
+
+    public ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken) =>
+        _inner.ResetAsync(code, cancellationToken);
+}
+
+internal sealed class ControlWriteGateStream : IDuplexStream
+{
+    private readonly IDuplexStream _inner;
+    private readonly ControlWriteGateSession _session;
+
+    internal ControlWriteGateStream(IDuplexStream inner, ControlWriteGateSession session)
+    {
+        _inner = inner;
+        _session = session;
+    }
+
+    public StreamResetCode? PeerReset => _inner.PeerReset;
+
+    public async ValueTask WriteAsync(
+        ReadOnlyMemory<byte> frame,
+        CancellationToken cancellationToken
+    )
+    {
+        var hold = _session.HoldWrites;
+        if (hold is not null)
+        {
+            _session.WriteEntered?.TrySetResult();
+            await hold.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        await _inner.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
+    }
+
+    public ValueTask<ReadOnlyMemory<byte>> ReadAsync(CancellationToken cancellationToken) =>
+        _inner.ReadAsync(cancellationToken);
+
+    public ValueTask FinishAsync(CancellationToken cancellationToken) =>
+        _inner.FinishAsync(cancellationToken);
+
+    public ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken) =>
+        _inner.ResetAsync(code, cancellationToken);
+}

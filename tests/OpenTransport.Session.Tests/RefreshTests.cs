@@ -1,0 +1,380 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using TUnit.Core;
+
+namespace OpenTransport.Session.Tests;
+
+internal sealed class RefuseRefreshPolicy : IRefreshPolicy
+{
+    public bool Accept(SessionPrincipal previous, SessionPrincipal incoming)
+    {
+        _ = previous;
+        _ = incoming;
+        return false;
+    }
+}
+
+internal sealed class RefreshTests
+{
+    [Test]
+    public async Task OtSes252_AcceptedRefreshAnswersRefreshed()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        harness.Time.Advance(TimeSpan.FromSeconds(150));
+        await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+        var refreshed = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(refreshed is { Type: FrameType.Refreshed }, $"got {refreshed?.Type}");
+        var body = harness.ReadRefreshed(refreshed!);
+        Expect.That(body.ExpiresInMicroseconds == 300_000_000, $"{body.ExpiresInMicroseconds}");
+        Expect.That(harness.Server.Principal is { Subject: "s1" }, "subject");
+    }
+
+    [Test]
+    public async Task OtSes252_TooSoonIs429()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        harness.Time.Advance(TimeSpan.FromSeconds(150));
+        await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+        var first = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(first is { Type: FrameType.Refreshed }, $"got {first?.Type}");
+        harness.Time.Advance(TimeSpan.FromSeconds(1));
+        await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+        var problem = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(problem is { Type: FrameType.Problem }, $"got {problem?.Type}");
+        var body = harness.ReadProblem(problem!);
+        Expect.That(body.Status == 429 && body.Title == "too-many-calls", body.Title);
+        harness.Time.Advance(TimeSpan.FromSeconds(5));
+        await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+        var second = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(second is { Type: FrameType.Refreshed }, $"got {second?.Type}");
+    }
+
+    [Test]
+    public async Task OtSes252_ExpiredTokenIs401()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        harness.Time.Advance(TimeSpan.FromSeconds(150));
+        await harness.WriteRefreshAsync("member-expired").ConfigureAwait(false);
+        var problem = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(problem is { Type: FrameType.Problem }, $"got {problem?.Type}");
+        var body = harness.ReadProblem(problem!);
+        Expect.That(body.Status == 401 && body.Title == "unauthenticated", body.Title);
+        Expect.That(harness.Server.CloseCode is null, "session closed");
+    }
+
+    [Test]
+    public async Task OtSes252_254_OtherSubjectClosesSubjectChanged()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        harness.Time.Advance(TimeSpan.FromSeconds(150));
+        await harness.WriteRefreshAsync("admin").ConfigureAwait(false);
+        var problem = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(problem is { Type: FrameType.Problem }, $"got {problem?.Type}");
+        var body = harness.ReadProblem(problem!);
+        Expect.That(body.Status == 403 && body.Title == "subject-changed", body.Title);
+        await harness.WaitClosedAsync(SessionCloseCode.SubjectChanged).ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task OtSes252_OtherIssuerIsAnotherSubject()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        await harness.WriteRefreshAsync("member-other-issuer").ConfigureAwait(false);
+        var problem = await harness.ReadControlAsync().ConfigureAwait(false);
+        var body = harness.ReadProblem(problem!);
+        Expect.That(body.Status == 403 && body.Title == "subject-changed", body.Title);
+        await harness.WaitClosedAsync(SessionCloseCode.SubjectChanged).ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task OtSes252_StaleCredentialIs409AndSessionContinues()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        harness.Time.Advance(TimeSpan.FromSeconds(10));
+        await harness.WriteRefreshAsync("member-stale").ConfigureAwait(false);
+        var problem = await harness.ReadControlAsync().ConfigureAwait(false);
+        var body = harness.ReadProblem(problem!);
+        Expect.That(body.Status == 409 && body.Title == "stale-credential", body.Title);
+        var stream = await harness.OpenGetAsync().ConfigureAwait(false);
+        await harness.WriteEndAsync(stream).ConfigureAwait(false);
+        var message = await harness.ReadStreamAsync(stream).ConfigureAwait(false);
+        Expect.That(message is { Type: FrameType.Message }, $"got {message?.Type}");
+        Expect.That(harness.Server.CloseCode is null, "session closed");
+    }
+
+    [Test]
+    public async Task OtSes252_PolicyRefuseIs403AndSessionContinues()
+    {
+        await using var harness = SessionHarness.StartReady(new RefuseRefreshPolicy());
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        harness.Time.Advance(TimeSpan.FromSeconds(10));
+        await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+        var problem = await harness.ReadControlAsync().ConfigureAwait(false);
+        var body = harness.ReadProblem(problem!);
+        Expect.That(body.Status == 403 && body.Title == "forbidden", body.Title);
+        Expect.That(harness.Server.CloseCode is null, "session closed");
+    }
+
+    [Test]
+    public async Task OtSes252_OldIatIsForbidden()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        harness.Time.Advance(TimeSpan.FromSeconds(10));
+        await harness.WriteRefreshAsync("member-old-iat").ConfigureAwait(false);
+        var problem = await harness.ReadControlAsync().ConfigureAwait(false);
+        var body = harness.ReadProblem(problem!);
+        Expect.That(body.Status == 403 && body.Title == "forbidden", body.Title);
+        Expect.That(harness.Server.CloseCode is null, "session closed");
+    }
+
+    [Test]
+    public async Task OtSes256_EleventhRefreshInSixtySecondsClosesOverloaded()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        harness.Time.Advance(TimeSpan.FromSeconds(150));
+        await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+        var first = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(first is { Type: FrameType.Refreshed }, $"got {first?.Type}");
+        for (var i = 0; i < 9; i++)
+        {
+            await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+            var problem = await harness.ReadControlAsync().ConfigureAwait(false);
+            Expect.That(problem is { Type: FrameType.Problem }, $"n={i} {problem?.Type}");
+            var body = harness.ReadProblem(problem!);
+            Expect.That(body.Title == "too-many-calls", $"n={i} {body.Title}");
+        }
+
+        await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+        await harness.WaitClosedAsync(SessionCloseCode.Overloaded).ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task OtSes258_ReplayedTokenIsStale()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        harness.Time.Advance(TimeSpan.FromSeconds(150));
+        await harness.WriteRefreshAsync("member-replay").ConfigureAwait(false);
+        var refreshed = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(refreshed is { Type: FrameType.Refreshed }, $"got {refreshed?.Type}");
+        harness.Time.Advance(TimeSpan.FromSeconds(10));
+        await harness.WriteRefreshAsync("member-replay").ConfigureAwait(false);
+        var problem = await harness.ReadControlAsync().ConfigureAwait(false);
+        var body = harness.ReadProblem(problem!);
+        Expect.That(body.Status == 409 && body.Title == "stale-credential", body.Title);
+    }
+
+    [Test]
+    public async Task OtSes250_RefreshBeforeReadyIsProtocolViolation()
+    {
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var harness = SessionHarness.Create(holdAuthentication: hold.Task);
+        harness.Server.Start();
+        await harness.WriteHelloAsync().ConfigureAwait(false);
+        await harness.WriteAuthenticateAsync("member").ConfigureAwait(false);
+        var hello = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(hello is { Type: FrameType.Hello }, $"got {hello?.Type}");
+        await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+        await harness.WaitClosedAsync(SessionCloseCode.ProtocolViolation).ConfigureAwait(false);
+        hold.TrySetResult();
+    }
+
+    [Test]
+    public async Task OtSes253_UnaryKeepsThePrincipalAtOpen()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        harness.Handler.Holds["v1/items/get/{id}"] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var stream = await harness.OpenGetAsync().ConfigureAwait(false);
+        await harness.WriteEndAsync(stream).ConfigureAwait(false);
+        await harness.Handler.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        var opened = harness.Handler.LastPrincipal;
+        Expect.That(opened is { Subject: "s1" }, "open principal");
+        harness.Time.Advance(TimeSpan.FromSeconds(150));
+        await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+        var refreshed = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(refreshed is { Type: FrameType.Refreshed }, $"got {refreshed?.Type}");
+        harness.Handler.Holds["v1/items/get/{id}"].TrySetResult();
+        var message = await harness.ReadStreamAsync(stream).ConfigureAwait(false);
+        Expect.That(message is { Type: FrameType.Message }, $"got {message?.Type}");
+        Expect.That(
+            ReferenceEquals(harness.Handler.LastPrincipal, opened),
+            "unary principal replaced"
+        );
+    }
+
+    [Test]
+    public async Task OtSes253_DemoteEndsALongLivedStream()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        harness.Handler.Holds["v1/boards/open/{id}"] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var stream = await harness
+            .OpenOperationAsync(
+                "v1/boards/open/{id}",
+                new OpenParameter("id", new SlotValue.UuidValue(SessionHarness.ItemId))
+            )
+            .ConfigureAwait(false);
+        await harness.Handler.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        harness.Time.Advance(TimeSpan.FromSeconds(150));
+        await harness.WriteRefreshAsync("member-demoted").ConfigureAwait(false);
+        var refreshed = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(refreshed is { Type: FrameType.Refreshed }, $"got {refreshed?.Type}");
+        var problem = await harness.ReadStreamAsync(stream).ConfigureAwait(false);
+        Expect.That(problem is { Type: FrameType.Problem }, $"got {problem?.Type}");
+        var body = harness.ReadProblem(problem!);
+        Expect.That(body.Status == 403 && body.Title == "forbidden", body.Title);
+        harness.Handler.Holds["v1/boards/open/{id}"].TrySetCanceled();
+    }
+
+    [Test]
+    public async Task OtSes253_DemoteCancelsTheHandlerThenWritesProblem()
+    {
+        await using var harness = SessionHarness.StartReady();
+        harness.Handler.Holds["v1/boards/open/{id}"] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        var stream = await harness
+            .OpenOperationAsync(
+                "v1/boards/open/{id}",
+                new OpenParameter("id", new SlotValue.UuidValue(SessionHarness.ItemId))
+            )
+            .ConfigureAwait(false);
+        await harness.Handler.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        harness.Time.Advance(TimeSpan.FromSeconds(150));
+        await harness.WriteRefreshAsync("member-demoted").ConfigureAwait(false);
+        var refreshed = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(refreshed is { Type: FrameType.Refreshed }, $"got {refreshed?.Type}");
+        var problem = await harness.ReadStreamAsync(stream).ConfigureAwait(false);
+        Expect.That(problem is { Type: FrameType.Problem }, $"got {problem?.Type}");
+        var body = harness.ReadProblem(problem!);
+        Expect.That(body.Status == 403 && body.Title == "forbidden", body.Title);
+        await harness
+            .Handler.HandleReturned.Task.WaitAsync(TimeSpan.FromSeconds(2))
+            .ConfigureAwait(false);
+        Expect.That(
+            !harness.Handler.Holds["v1/boards/open/{id}"].Task.IsCompleted,
+            "handler ran after PROBLEM without being cancelled"
+        );
+        Expect.That(harness.Server.CloseCode is null, "session closed");
+    }
+
+    [Test]
+    public async Task OtSes253_PromoteAppliesToLaterCalls()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        var forbidden = await harness.OpenOperationAsync("v1/alerts/raise").ConfigureAwait(false);
+        var problem = await harness.ReadStreamAsync(forbidden).ConfigureAwait(false);
+        Expect.That(problem is { Type: FrameType.Problem }, $"got {problem?.Type}");
+        var body = harness.ReadProblem(problem!);
+        Expect.That(body.Status == 403 && body.Title == "forbidden", body.Title);
+        harness.Time.Advance(TimeSpan.FromSeconds(60));
+        await harness.WriteRefreshAsync("member-promoted").ConfigureAwait(false);
+        var refreshed = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(refreshed is { Type: FrameType.Refreshed }, $"got {refreshed?.Type}");
+        var allowed = await harness.OpenOperationAsync("v1/alerts/raise").ConfigureAwait(false);
+        var end = await harness.ReadStreamAsync(allowed).ConfigureAwait(false);
+        Expect.That(end is { Type: FrameType.End }, $"got {end?.Type}");
+    }
+
+    [Test]
+    public async Task OtSes224_225_RefreshWithinGraceIsAccepted()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        harness.Time.Advance(TimeSpan.FromSeconds(303));
+        await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+        var refreshed = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(refreshed is { Type: FrameType.Refreshed }, $"got {refreshed?.Type}");
+        var body = harness.ReadRefreshed(refreshed!);
+        Expect.That(body.ExpiresInMicroseconds == 300_000_000, $"{body.ExpiresInMicroseconds}");
+    }
+
+    [Test]
+    public async Task OtSes225_AcceptedRefreshIsNotClosedByTheOldExpiryTimer()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        harness.Time.Advance(TimeSpan.FromSeconds(303));
+        harness.HoldServerControlWrites = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.ServerControlWriteEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+        await harness
+            .ServerControlWriteEntered.Task.WaitAsync(TimeSpan.FromSeconds(2))
+            .ConfigureAwait(false);
+        harness.Time.Advance(TimeSpan.FromSeconds(2));
+        harness.HoldServerControlWrites.TrySetResult();
+        var refreshed = await harness
+            .ReadControlAsync()
+            .WaitAsync(TimeSpan.FromSeconds(2))
+            .ConfigureAwait(false);
+        Expect.That(refreshed is { Type: FrameType.Refreshed }, $"got {refreshed?.Type}");
+        Expect.That(
+            harness.Server.CloseCode is null && harness.Duplex.Server.CloseCode is null,
+            $"closed {harness.Server.CloseCode?.ToReason() ?? "null"}"
+        );
+        harness.Time.Advance(TimeSpan.FromSeconds(303));
+        await harness.WaitClosedAsync(SessionCloseCode.AuthExpired).ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task OtSes253_FinishedStreamsLeaveTheLiveSet()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        for (var i = 0; i < 20; i++)
+        {
+            var stream = await harness.OpenGetAsync().ConfigureAwait(false);
+            await harness.WriteEndAsync(stream).ConfigureAwait(false);
+            var message = await harness.ReadStreamAsync(stream).ConfigureAwait(false);
+            Expect.That(message is { Type: FrameType.Message }, $"n={i} {message?.Type}");
+            var end = await harness.ReadStreamAsync(stream).ConfigureAwait(false);
+            Expect.That(end is { Type: FrameType.End }, $"n={i} {end?.Type}");
+        }
+
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+        while (harness.Handler.CompletedCalls < 20 && DateTime.UtcNow < deadline)
+        {
+            await Task.Yield();
+        }
+
+        Expect.That(
+            harness.Handler.CompletedCalls == 20,
+            $"completed {harness.Handler.CompletedCalls}"
+        );
+        deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+        while (harness.Server.LiveCount != 0 && DateTime.UtcNow < deadline)
+        {
+            await Task.Yield();
+        }
+
+        Expect.That(harness.Server.LiveCount == 0, $"live {harness.Server.LiveCount}");
+        harness.Time.Advance(TimeSpan.FromSeconds(150));
+        await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+        var refreshed = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(refreshed is { Type: FrameType.Refreshed }, $"got {refreshed?.Type}");
+        Expect.That(
+            harness.Server.LiveCount == 0,
+            $"live after refresh {harness.Server.LiveCount}"
+        );
+    }
+}

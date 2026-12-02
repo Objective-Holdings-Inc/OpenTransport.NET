@@ -1,0 +1,98 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace OpenTransport.Session;
+
+/// <summary>The application handler of an accepted <c>OPEN</c>. This slice does not run record hubs or client channels.</summary>
+public interface IOperationHandler
+{
+    /// <summary>Runs the call. The session layer has already judged the <c>OPEN</c> (OT-SES-310 to 312).</summary>
+    /// <param name="operation">The accepted call.</param>
+    /// <param name="cancellationToken">Cancels when the session or the stream ends.</param>
+    ValueTask HandleAsync(OperationCall operation, CancellationToken cancellationToken);
+}
+
+/// <summary>One accepted operation stream.</summary>
+public sealed class OperationCall
+{
+    internal OperationCall(
+        OperationDescriptor operation,
+        Open open,
+        SessionPrincipal principal,
+        IDuplexStream stream,
+        SessionCodecKind codec,
+        SessionTransportKind transport
+    )
+    {
+        Operation = operation;
+        Open = open;
+        Principal = principal;
+        Stream = stream;
+        Codec = codec;
+        Transport = transport;
+    }
+
+    /// <summary>The catalog descriptor.</summary>
+    public OperationDescriptor Operation { get; }
+
+    /// <summary>The <c>OPEN</c>.</summary>
+    public Open Open { get; }
+
+    /// <summary>The principal at <c>OPEN</c> time. A unary or client-stream call keeps this across a refresh (OT-SES-253).</summary>
+    public SessionPrincipal Principal { get; }
+
+    /// <summary>The stream.</summary>
+    public IDuplexStream Stream { get; }
+
+    /// <summary>The session codec.</summary>
+    public SessionCodecKind Codec { get; }
+
+    /// <summary>The session transport.</summary>
+    public SessionTransportKind Transport { get; }
+
+    /// <summary>Writes one <c>MESSAGE</c> whose payload is already encoded.</summary>
+    /// <param name="payload">The encoded value.</param>
+    /// <param name="cancellationToken">Cancels the write.</param>
+    public ValueTask WriteMessageAsync(
+        ReadOnlyMemory<byte> payload,
+        CancellationToken cancellationToken
+    ) =>
+        Stream.WriteAsync(
+            FrameBytes.Encode(new SessionFrame(FrameType.Message, payload)),
+            cancellationToken
+        );
+
+    /// <summary>Writes <c>END</c> and finishes this direction.</summary>
+    /// <param name="cancellationToken">Cancels the write.</param>
+    public ValueTask WriteEndAsync(CancellationToken cancellationToken) =>
+        WriteTerminalAsync(FrameBytes.Encode(SessionFrame.End), cancellationToken);
+
+    /// <summary>Writes a terminal <c>PROBLEM</c> and finishes this direction.</summary>
+    /// <param name="problem">The problem.</param>
+    /// <param name="cancellationToken">Cancels the write.</param>
+    public ValueTask WriteProblemAsync(Problem problem, CancellationToken cancellationToken)
+    {
+        var bytes = FrameBytes.Encode(
+            FrameType.Problem,
+            Codec,
+            (codec, output) => ProtocolCodec.WriteProblem(codec, output, problem)
+        );
+        return WriteTerminalAsync(bytes, cancellationToken);
+    }
+
+    private async ValueTask WriteTerminalAsync(
+        ReadOnlyMemory<byte> frame,
+        CancellationToken cancellationToken
+    )
+    {
+        if (Stream is ITerminalStream terminal)
+        {
+            await terminal.WriteTerminalAsync(frame, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        await Stream.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
+        await Stream.FinishAsync(cancellationToken).ConfigureAwait(false);
+    }
+}

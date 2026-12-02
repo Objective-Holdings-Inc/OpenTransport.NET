@@ -1,0 +1,58 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace OpenTransport.Session;
+
+/// <summary>
+/// An abstract duplex session: a control stream, client-opened bidirectional streams, and datagrams. There is no
+/// dependency on OpenTransport.Quic. A datagram, a unidirectional stream or a server-opened stream is a protocol
+/// violation (OT-SES-020).
+/// </summary>
+public interface IDuplexSession
+{
+    /// <summary>The session transport.</summary>
+    SessionTransportKind Transport { get; }
+
+    /// <summary>The session codec named by the chosen protocol token.</summary>
+    SessionCodecKind Codec { get; }
+
+    /// <summary>The control stream, already open.</summary>
+    IDuplexStream Control { get; }
+
+    /// <summary>Opens a bidirectional stream the client owns.</summary>
+    /// <param name="cancellationToken">Cancels the open.</param>
+    /// <returns>The new stream.</returns>
+    ValueTask<IDuplexStream> OpenStreamAsync(CancellationToken cancellationToken);
+
+    /// <summary>The streams the peer opened. A server-opened stream is a defect of the transport binding.</summary>
+    /// <param name="cancellationToken">Cancels the enumeration.</param>
+    /// <returns>The streams.</returns>
+    IAsyncEnumerable<IDuplexStream> AcceptStreamsAsync(CancellationToken cancellationToken);
+
+    /// <summary>Sends a datagram. The session layer must refuse it (OT-SES-020).</summary>
+    /// <param name="payload">The datagram.</param>
+    /// <param name="cancellationToken">Cancels the send.</param>
+    ValueTask SendDatagramAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken);
+
+    /// <summary>Raised when a datagram arrives. The session layer closes the session.</summary>
+    [SuppressMessage(
+        "Design",
+        "CA1003:Use generic EventHandler",
+        Justification = "The payload is the datagram bytes; an EventArgs wrapper would add a type with no extra data."
+    )]
+    event Action<ReadOnlyMemory<byte>>? DatagramReceived;
+
+    /// <summary>Closes the session with <paramref name="code"/> and the code's name as the reason (OT-SES-240).</summary>
+    /// <param name="code">The close code.</param>
+    /// <param name="cancellationToken">Cancels the close.</param>
+    ValueTask CloseAsync(SessionCloseCode code, CancellationToken cancellationToken);
+
+    /// <summary>The close code when the session has closed.</summary>
+    SessionCloseCode? CloseCode { get; }
+
+    /// <summary>Completes when <see cref="CloseCode"/> is set.</summary>
+    Task WhenClosed { get; }
+}

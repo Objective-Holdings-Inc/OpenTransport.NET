@@ -1,0 +1,57 @@
+using System;
+using System.Buffers;
+using OpenTransport.Serialization;
+using OpenTransport.Session;
+
+namespace OpenTransport.AotSmoke;
+
+/// <summary>A Native AOT probe of the session frame codec: write and read one HELLO.</summary>
+internal static class SessionProbe
+{
+    internal static void Run(Action<string, bool> check)
+    {
+        var payload = new ArrayBufferWriter<byte>();
+        var reason = ProtocolCodec.WriteHello(
+            SessionCodecKind.MessagePack,
+            payload,
+            new Hello("2.1")
+        );
+        var frameBytes = new ArrayBufferWriter<byte>();
+        FrameCodec.Write(frameBytes, new SessionFrame(FrameType.Hello, payload.WrittenMemory));
+        var read = FrameCodec.TryRead(
+            frameBytes.WrittenSpan,
+            SessionTransportKind.WebTransport,
+            SessionLimits.MessagePayload,
+            out var frame,
+            out var consumed
+        );
+        check("session frame hello write", reason == WireReason.None);
+        check(
+            "session frame hello read",
+            read == FrameReason.None
+                && frame is { Type: FrameType.Hello }
+                && consumed == frameBytes.WrittenCount
+        );
+        check(
+            "session connect exact mount",
+            SessionConnect
+                .Accept(
+                    new SessionConnectRequest(
+                        SessionTransportKind.WebTransport,
+                        "/desk/.well-known/desk",
+                        [ProtocolTokens.MessagePack],
+                        null,
+                        false
+                    ),
+                    "desk/.well-known/desk",
+                    []
+                )
+                .Status == 200
+        );
+        check(
+            "session refresh schedule 300s",
+            RefreshSchedule.Delay(TimeSpan.FromSeconds(300), TimeSpan.FromMinutes(5))
+                == TimeSpan.FromSeconds(150)
+        );
+    }
+}

@@ -11,6 +11,7 @@ Status: **pre-alpha, private**. Nothing is published.
 | Path | What |
 | --- | --- |
 | `src/OpenTransport.Serialization` | the strict readers and writers for every slot kind (no options), the IEEE number types, the vector runner support |
+| `src/OpenTransport.Session` | session protocol 1: frame codec, control handshake and refresh, abstract duplex transport (no QUIC) |
 | `src/OpenTransport.Serialization.Generator` | the build-time generator of the strict JSON and MessagePack codecs of `[DataContract]` types, and, when asked, of their catalog (analyzer-only package; `docs/design/catalog-writer.md`) |
 | `src/OpenTransport.ClientGenerator` | `opentransport-gen`: the C# contract types (immutable records) of a catalog, for the generator above, and `extract-catalog`, which writes the catalog the generator put into a built assembly; see its README |
 | `tests/` | TUnit tests, the shared vector runner, `AotSmoke` |

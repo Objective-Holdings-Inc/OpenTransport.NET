@@ -1,0 +1,75 @@
+using System.Collections.Generic;
+
+namespace OpenTransport.Session.Tests;
+
+/// <summary>The operations of <c>conformance/scenarios/session.catalog.json</c> this slice opens.</summary>
+internal sealed class DeskCatalog : IOperationCatalog
+{
+    private readonly Dictionary<string, OperationDescriptor> _operations;
+
+    internal DeskCatalog()
+    {
+        _operations = new Dictionary<string, OperationDescriptor>(System.StringComparer.Ordinal)
+        {
+            ["v1/items/get/{id}"] = Op(
+                "v1/items/get/{id}",
+                CallShape.Unary,
+                [new ParameterSlot("id", SlotKind.Uuid)],
+                []
+            ),
+            ["v1/items/at/{index}/{day}"] = Op(
+                "v1/items/at/{index}/{day}",
+                CallShape.Unary,
+                [
+                    new ParameterSlot("index", SlotKind.Int32),
+                    new ParameterSlot("day", SlotKind.Date),
+                ],
+                []
+            ),
+            ["v1/items"] = Op("v1/items", CallShape.Unary, [], []),
+            ["v1/items/client"] = Op("v1/items/client", CallShape.ClientChannel, [], []),
+            ["v1/items/watch/{id}"] = Op(
+                "v1/items/watch/{id}",
+                CallShape.ServerStream,
+                [new ParameterSlot("id", SlotKind.Uuid)],
+                []
+            ),
+            ["v1/items/chat/{id}"] = Op(
+                "v1/items/chat/{id}",
+                CallShape.Duplex,
+                [new ParameterSlot("id", SlotKind.Uuid)],
+                []
+            ),
+            ["v1/items/notify"] = Op("v1/items/notify", CallShape.Push, [], []),
+            ["v1/items/remove/{id}"] = Op(
+                "v1/items/remove/{id}",
+                CallShape.Unary,
+                [new ParameterSlot("id", SlotKind.Uuid)],
+                []
+            ),
+            ["v1/items/upload"] = Op("v1/items/upload", CallShape.ClientStream, [], []),
+            ["v1/alerts/client"] = Op("v1/alerts/client", CallShape.ClientChannel, [], ["admin"]),
+            ["v1/alerts/alert"] = Op("v1/alerts/alert", CallShape.Push, [], ["admin"]),
+            ["v1/alerts/raise"] = Op("v1/alerts/raise", CallShape.Unary, [], ["admin"]),
+            ["v1/boards/open/{id}"] = Op(
+                "v1/boards/open/{id}",
+                CallShape.Duplex,
+                [new ParameterSlot("id", SlotKind.NullableUuid)],
+                ["member"]
+            ),
+            ["v1/echo"] = Op("v1/echo", CallShape.Unary, [], ["member"]),
+        };
+    }
+
+    public string Version => "2.1";
+
+    public bool TryGet(string key, out OperationDescriptor? operation) =>
+        _operations.TryGetValue(key, out operation);
+
+    private static OperationDescriptor Op(
+        string key,
+        CallShape shape,
+        ParameterSlot[] parameters,
+        string[] roles
+    ) => new(key, shape, parameters, roles);
+}

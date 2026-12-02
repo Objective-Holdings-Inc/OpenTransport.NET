@@ -1,0 +1,58 @@
+using System;
+using System.Collections.Generic;
+
+namespace OpenTransport.Session;
+
+/// <summary>The protocol problem codes of spec/session.md section 6.2.</summary>
+public static class ProblemCodes
+{
+    /// <summary>The type URI prefix.</summary>
+    public const string TypePrefix = "https://opentransport.dev/problems/";
+
+    /// <summary>Builds a protocol problem whose <c>title</c> is the code and whose <c>type</c> is the prefix plus the code.</summary>
+    /// <param name="status">The HTTP status.</param>
+    /// <param name="code">The code, such as <c>unauthenticated</c>.</param>
+    /// <param name="detail">A text or <see langword="null"/>; never a token or an exception message (OT-SES-402).</param>
+    /// <param name="errors">Validation errors; omit for every problem that is not a validation problem.</param>
+    /// <returns>The problem.</returns>
+    public static Problem Create(
+        int status,
+        string code,
+        string? detail = null,
+        IReadOnlyList<ProblemError>? errors = null
+    )
+    {
+        ArgumentNullException.ThrowIfNull(code);
+        return new Problem(detail, errors ?? [], status, code, TypePrefix + code);
+    }
+
+    /// <summary>401 <c>unauthenticated</c>, <c>detail</c> null (OT-SES-221).</summary>
+    public static Problem Unauthenticated { get; } = Create(401, "unauthenticated");
+
+    /// <summary>403 <c>subject-changed</c>.</summary>
+    public static Problem SubjectChanged { get; } = Create(403, "subject-changed");
+
+    /// <summary>403 <c>forbidden</c>.</summary>
+    public static Problem Forbidden { get; } = Create(403, "forbidden");
+
+    /// <summary>409 <c>stale-credential</c>.</summary>
+    public static Problem StaleCredential { get; } = Create(409, "stale-credential");
+
+    /// <summary>429 <c>too-many-calls</c>.</summary>
+    public static Problem TooManyCalls { get; } = Create(429, "too-many-calls");
+
+    /// <summary>404 <c>unknown-operation</c>.</summary>
+    public static Problem UnknownOperation { get; } = Create(404, "unknown-operation");
+
+    /// <summary>405 <c>not-allowed</c>.</summary>
+    public static Problem NotAllowed { get; } = Create(405, "not-allowed");
+
+    /// <summary>400 <c>invalid-data</c>.</summary>
+    public static Problem InvalidData { get; } = Create(400, "invalid-data");
+
+    /// <summary>413 <c>payload-too-large</c>.</summary>
+    public static Problem PayloadTooLarge { get; } = Create(413, "payload-too-large");
+
+    /// <summary>409 <c>client-already-open</c>.</summary>
+    public static Problem ClientAlreadyOpen { get; } = Create(409, "client-already-open");
+}

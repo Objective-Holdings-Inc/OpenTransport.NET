@@ -1,0 +1,67 @@
+namespace OpenTransport.Session;
+
+/// <summary>The defaults and ceilings of spec/session.md section 12 (OT-SES-950).</summary>
+public static class SessionLimits
+{
+    /// <summary>Payload of a <c>MESSAGE</c> or <c>PUSH</c>: 4 MiB, also the ceiling.</summary>
+    public const int MessagePayload = 4 * 1024 * 1024;
+
+    /// <summary>Payload of <c>HELLO</c>, <c>AUTHENTICATE</c>, <c>AUTHENTICATED</c>, <c>REFRESH</c>, <c>REFRESHED</c> and <c>OPEN</c>: 16 KiB.</summary>
+    public const int ControlPayload = 16 * 1024;
+
+    /// <summary>Payload of a <c>PROBLEM</c>: 64 KiB.</summary>
+    public const int ProblemPayload = 64 * 1024;
+
+    /// <summary>Ceiling of every frame: 16 MiB (OT-WIRE-602, OT-SES-101).</summary>
+    public const int FrameCeiling = 16 * 1024 * 1024;
+
+    /// <summary>A bearer token is 1 to 8,192 UTF-8 bytes (OT-SES-111).</summary>
+    public const int TokenUtf8Bytes = 8192;
+
+    /// <summary>Operation streams open at once per session (OT-SES-951).</summary>
+    public const int OperationStreams = 98;
+
+    /// <summary>Handshake: <c>HELLO</c> and <c>AUTHENTICATE</c> after the session is established, in seconds.</summary>
+    public const int HandshakeTimeoutSeconds = 10;
+
+    /// <summary>Default credential lifetime from the moment the server accepted the token, in hours.</summary>
+    public const int MaximumCredentialLifetimeHours = 1;
+
+    /// <summary>Default grace after the credential's expiry, in seconds.</summary>
+    public const int ExpiryGraceSeconds = 5;
+
+    /// <summary>Ceiling of the expiry grace, in seconds.</summary>
+    public const int ExpiryGraceCeilingSeconds = 30;
+
+    /// <summary>Minimum seconds between accepted <c>REFRESH</c> frames (OT-SES-252 check 1).</summary>
+    public const int RefreshMinIntervalSeconds = 5;
+
+    /// <summary>
+    /// Default seconds a re-judge waits for a live stream to stop writing and for its handler to return.
+    /// OT-SES-253 names no deadline; this is the server default behind <c>SessionOptions.RejudgeDeadline</c>.
+    /// </summary>
+    public const int RejudgeDeadlineSeconds = 5;
+
+    /// <summary>Maximum <c>REFRESH</c> frames in sixty seconds (OT-SES-256).</summary>
+    public const int RefreshFloodCount = 10;
+
+    /// <summary>The window of the <c>REFRESH</c> flood count, in seconds.</summary>
+    public const int RefreshFloodWindowSeconds = 60;
+
+    /// <summary>Default client <c>refreshBeforeExpiration</c>, in minutes (OT-SES-258).</summary>
+    public const int RefreshBeforeExpirationMinutes = 5;
+
+    /// <summary>The payload limit of <paramref name="type"/>, or <paramref name="messageLimit"/> for <c>MESSAGE</c> and <c>PUSH</c>.</summary>
+    /// <param name="type">The frame type.</param>
+    /// <param name="messageLimit">The operation's message limit; at most <see cref="MessagePayload"/>.</param>
+    /// <returns>The limit in bytes; 0 for <c>END</c> and <c>DRAIN</c>, 1 for <c>RESET</c>.</returns>
+    public static int PayloadLimit(FrameType type, int messageLimit) =>
+        type switch
+        {
+            FrameType.End or FrameType.Drain => 0,
+            FrameType.Reset => 1,
+            FrameType.Problem => ProblemPayload,
+            FrameType.Message or FrameType.Push => messageLimit,
+            _ => ControlPayload,
+        };
+}

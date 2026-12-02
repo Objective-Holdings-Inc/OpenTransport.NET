@@ -1,0 +1,349 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using OpenTransport.Serialization;
+using TUnit.Core;
+
+namespace OpenTransport.Session.Tests;
+
+internal sealed class HandshakeTests
+{
+    [Test]
+    public async Task OtSes200_FirstControlFrameMustBeHello()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.WriteAuthenticateAsync("member").ConfigureAwait(false);
+        await harness.WaitClosedAsync(SessionCloseCode.ProtocolViolation).ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task OtSes211_ServerAnswersHelloBeforeAuthenticate()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.WriteHelloAsync().ConfigureAwait(false);
+        var hello = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(hello is { Type: FrameType.Hello }, $"got {hello?.Type}");
+        Expect.That(!harness.Server.IsReady, "ready before AUTHENTICATE");
+        await harness.WriteAuthenticateAsync("member").ConfigureAwait(false);
+        var authenticated = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(
+            authenticated is { Type: FrameType.Authenticated },
+            $"got {authenticated?.Type}"
+        );
+        Expect.That(harness.Server.IsReady, "not ready");
+    }
+
+    [Test]
+    public async Task OtSes111_202_MalformedHelloVersionClosesWithoutAnswering()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.WriteHelloAsync("2.01").ConfigureAwait(false);
+        await harness.WaitClosedAsync(SessionCloseCode.ProtocolViolation).ConfigureAwait(false);
+        Expect.That(!harness.Server.IsReady, "ready after malformed HELLO");
+    }
+
+    [Test]
+    public async Task OtSes210_VersionMismatchAnswersHelloThenCloses()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.WriteHelloAsync("3.0").ConfigureAwait(false);
+        var hello = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(hello is { Type: FrameType.Hello }, $"got {hello?.Type}");
+        await harness.WaitClosedAsync(SessionCloseCode.VersionMismatch).ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task OtSes210_SameMajorDifferentMinorIsAccepted()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.WriteHelloAsync("2.0").ConfigureAwait(false);
+        await harness.WriteAuthenticateAsync("member").ConfigureAwait(false);
+        var hello = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(hello is { Type: FrameType.Hello }, $"got {hello?.Type}");
+        var authenticated = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(
+            authenticated is { Type: FrameType.Authenticated },
+            $"got {authenticated?.Type}"
+        );
+        Expect.That(harness.Server.IsReady, "not ready");
+    }
+
+    [Test]
+    public async Task OtSes221_RefusedTokenIs401ThenUnauthenticatedClose()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.WriteHelloAsync().ConfigureAwait(false);
+        await harness.WriteAuthenticateAsync("refused").ConfigureAwait(false);
+        var hello = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(hello is { Type: FrameType.Hello }, $"got {hello?.Type}");
+        var problem = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(problem is { Type: FrameType.Problem }, $"got {problem?.Type}");
+        var body = harness.ReadProblem(problem!);
+        Expect.That(body.Status == 401, $"{body.Status}");
+        Expect.That(body.Title == "unauthenticated", body.Title);
+        await harness.WaitClosedAsync(SessionCloseCode.Unauthenticated).ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task OtSes221_AuthenticatedExpiresInIsThreeHundredSeconds()
+    {
+        await using var harness = SessionHarness.StartReady();
+        var authenticated = await harness.HandshakeAsync().ConfigureAwait(false);
+        var body = harness.ReadAuthenticated(authenticated);
+        Expect.That(body.ExpiresInMicroseconds == 300_000_000, $"{body.ExpiresInMicroseconds}");
+        Expect.That(harness.Server.Principal is { Subject: "s1" }, "subject");
+    }
+
+    [Test]
+    public async Task OtSes224_TokenWithoutExpiryGetsTheCap()
+    {
+        await using var harness = SessionHarness.StartReady();
+        var authenticated = await harness.HandshakeAsync("member-no-expiry").ConfigureAwait(false);
+        var body = harness.ReadAuthenticated(authenticated);
+        Expect.That(body.ExpiresInMicroseconds == 3_600_000_000, $"{body.ExpiresInMicroseconds}");
+    }
+
+    [Test]
+    public void OtSes225_ExpiryGraceAboveThirtySecondsThrows()
+    {
+        Expect.Throws<ArgumentOutOfRangeException>(static () =>
+            new SessionOptions { ExpiryGrace = TimeSpan.FromSeconds(31) }.Validate()
+        );
+    }
+
+    [Test]
+    public async Task OtSes222_HandshakeTimeoutAfterTenSeconds()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.WriteHelloAsync().ConfigureAwait(false);
+        var hello = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(hello is { Type: FrameType.Hello }, $"got {hello?.Type}");
+        harness.Time.Advance(TimeSpan.FromSeconds(10));
+        await harness.WaitClosedAsync(SessionCloseCode.HandshakeTimeout).ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task OtSes222_SecondAuthenticateIsFrameOrder()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        await harness.WriteAuthenticateAsync("admin").ConfigureAwait(false);
+        await harness.WaitClosedAsync(SessionCloseCode.ProtocolViolation).ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task OtSes223_StreamBeforeReadyIsResetRefused()
+    {
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var harness = SessionHarness.Create(holdAuthentication: hold.Task);
+        harness.Server.Start();
+        await harness.WriteHelloAsync().ConfigureAwait(false);
+        await harness.WriteAuthenticateAsync("member").ConfigureAwait(false);
+        var hello = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(hello is { Type: FrameType.Hello }, $"got {hello?.Type}");
+        var stream = await harness.OpenGetAsync().ConfigureAwait(false);
+        await harness.WaitPeerResetAsync(stream, StreamResetCode.Refused).ConfigureAwait(false);
+        Expect.That(!harness.Handler.Entered.Task.IsCompleted, "handler ran before ready");
+        hold.TrySetResult();
+        var authenticated = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(
+            authenticated is { Type: FrameType.Authenticated },
+            $"got {authenticated?.Type}"
+        );
+    }
+
+    [Test]
+    public async Task OtSes020_DatagramClosesProtocolViolation()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        await harness
+            .Duplex.Client.SendDatagramAsync(new byte[] { 1 }, CancellationToken.None)
+            .ConfigureAwait(false);
+        await harness.WaitClosedAsync(SessionCloseCode.ProtocolViolation).ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task OtSes200_HelloOnOperationStreamClosesSession()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        var stream = await harness
+            .Duplex.Client.OpenStreamAsync(CancellationToken.None)
+            .ConfigureAwait(false);
+        await stream
+            .WriteAsync(
+                FrameBytes.Encode(
+                    FrameType.Hello,
+                    harness.Duplex.Client.Codec,
+                    (c, o) => ProtocolCodec.WriteHello(c, o, new Hello("2.1"))
+                ),
+                CancellationToken.None
+            )
+            .ConfigureAwait(false);
+        await harness.WaitClosedAsync(SessionCloseCode.ProtocolViolation).ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task OtSes225_SessionClosesAuthExpiredAtExpiryPlusGrace()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        harness.Time.Advance(TimeSpan.FromSeconds(305));
+        await harness.WaitClosedAsync(SessionCloseCode.AuthExpired).ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task OtSes225_RevokeClosesAuthExpiredAtOnce()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        await harness.Server.RevokeAsync(CancellationToken.None).ConfigureAwait(false);
+        await harness.WaitClosedAsync(SessionCloseCode.AuthExpired).ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task OtSes201_ControlStreamEndIsProtocolViolation()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        await harness
+            .Duplex.Client.Control.FinishAsync(CancellationToken.None)
+            .ConfigureAwait(false);
+        await harness.WaitClosedAsync(SessionCloseCode.ProtocolViolation).ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task OtSes201_ControlStreamEndDuringHandshakeIsProtocolViolation()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness
+            .Duplex.Client.Control.FinishAsync(CancellationToken.None)
+            .ConfigureAwait(false);
+        await harness.WaitClosedAsync(SessionCloseCode.ProtocolViolation).ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task OtSes201_ControlStreamEndAfterHelloIsProtocolViolation()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.WriteHelloAsync().ConfigureAwait(false);
+        var hello = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(hello is { Type: FrameType.Hello }, $"got {hello?.Type}");
+        await harness
+            .Duplex.Client.Control.FinishAsync(CancellationToken.None)
+            .ConfigureAwait(false);
+        await harness.WaitClosedAsync(SessionCloseCode.ProtocolViolation).ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task OtSes104_UnknownControlFrameClosesSession()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        await harness
+            .WriteControlFrameAsync(new SessionFrame((FrameType)0x07, ReadOnlyMemory<byte>.Empty))
+            .ConfigureAwait(false);
+        await harness.WaitClosedAsync(SessionCloseCode.ProtocolViolation).ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task OtSes230_DrainRefusesNewStreamsThenClosesGoingAway()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        harness.Handler.Holds["v1/items/watch/{id}"] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var watch = await harness
+            .OpenOperationAsync(
+                "v1/items/watch/{id}",
+                new OpenParameter("id", new SlotValue.UuidValue(SessionHarness.ItemId))
+            )
+            .ConfigureAwait(false);
+        await harness.Handler.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        var drain = harness.Server.DrainAsync(CancellationToken.None).AsTask();
+        var drainFrame = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(drainFrame is { Type: FrameType.Drain }, $"got {drainFrame?.Type}");
+        var late = await harness.OpenGetAsync().ConfigureAwait(false);
+        await harness.WaitPeerResetAsync(late, StreamResetCode.Refused).ConfigureAwait(false);
+        harness.Handler.Holds["v1/items/watch/{id}"].TrySetResult();
+        var message = await harness.ReadStreamAsync(watch).ConfigureAwait(false);
+        Expect.That(message is { Type: FrameType.Message }, $"got {message?.Type}");
+        await drain.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        await harness.WaitClosedAsync(SessionCloseCode.GoingAway).ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task OtSes951_TheNinetyNinthOperationStreamIsResetRefused()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        harness.Handler.Holds["v1/items/watch/{id}"] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        for (var i = 0; i < SessionLimits.OperationStreams; i++)
+        {
+            await harness
+                .OpenOperationAsync(
+                    "v1/items/watch/{id}",
+                    new OpenParameter("id", new SlotValue.UuidValue(SessionHarness.ItemId))
+                )
+                .ConfigureAwait(false);
+        }
+
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+        while (
+            harness.Server.OpenOperations != SessionLimits.OperationStreams
+            && DateTime.UtcNow < deadline
+        )
+        {
+            await Task.Yield();
+        }
+
+        Expect.That(
+            harness.Server.OpenOperations == SessionLimits.OperationStreams,
+            $"open {harness.Server.OpenOperations}"
+        );
+        var extra = await harness
+            .OpenOperationAsync(
+                "v1/items/watch/{id}",
+                new OpenParameter("id", new SlotValue.UuidValue(SessionHarness.ItemId))
+            )
+            .ConfigureAwait(false);
+        await harness.WaitPeerResetAsync(extra, StreamResetCode.Refused).ConfigureAwait(false);
+        Expect.That(
+            harness.Server.OpenOperations == SessionLimits.OperationStreams,
+            $"open after extra {harness.Server.OpenOperations}"
+        );
+    }
+
+    [Test]
+    public async Task OtSes230_DrainRefusesANewStreamBeforeTheDrainFrameIsWritten()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        harness.HoldServerControlWrites = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.ServerControlWriteEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var drain = harness.Server.DrainAsync(CancellationToken.None).AsTask();
+        await harness
+            .ServerControlWriteEntered.Task.WaitAsync(TimeSpan.FromSeconds(2))
+            .ConfigureAwait(false);
+        Expect.That(harness.Server.OpenOperations == 0, $"open {harness.Server.OpenOperations}");
+        var late = await harness.OpenGetAsync().ConfigureAwait(false);
+        await harness.WaitPeerResetAsync(late, StreamResetCode.Refused).ConfigureAwait(false);
+        Expect.That(
+            harness.Server.OpenOperations == 0,
+            $"open after late {harness.Server.OpenOperations}"
+        );
+        harness.HoldServerControlWrites.TrySetResult();
+        var drainFrame = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(drainFrame is { Type: FrameType.Drain }, $"got {drainFrame?.Type}");
+        await drain.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        await harness.WaitClosedAsync(SessionCloseCode.GoingAway).ConfigureAwait(false);
+    }
+}

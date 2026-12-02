@@ -1,0 +1,52 @@
+using System;
+using System.Diagnostics.CodeAnalysis;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace OpenTransport.Session;
+
+/// <summary>
+/// One bidirectional stream of an abstract duplex session: the control stream or a client-opened operation stream.
+/// Bytes are whole frames. The WebTransport binding is a later slice.
+/// </summary>
+[SuppressMessage(
+    "Naming",
+    "CA1711:Identifiers should not have incorrect suffix",
+    Justification = "The specification names this a stream (OT-SES-020)."
+)]
+public interface IDuplexStream
+{
+    /// <summary>Writes one complete frame.</summary>
+    /// <param name="frame">The frame bytes.</param>
+    /// <param name="cancellationToken">Cancels the write.</param>
+    ValueTask WriteAsync(ReadOnlyMemory<byte> frame, CancellationToken cancellationToken);
+
+    /// <summary>Reads one complete frame, or an empty memory when the peer finished this direction.</summary>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <returns>The frame bytes; empty when the direction ended.</returns>
+    ValueTask<ReadOnlyMemory<byte>> ReadAsync(CancellationToken cancellationToken);
+
+    /// <summary>Finishes this direction (WebTransport FIN).</summary>
+    /// <param name="cancellationToken">Cancels the finish.</param>
+    ValueTask FinishAsync(CancellationToken cancellationToken);
+
+    /// <summary>Resets the stream with <paramref name="code"/>.</summary>
+    /// <param name="code">The reset code.</param>
+    /// <param name="cancellationToken">Cancels the reset.</param>
+    ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken);
+
+    /// <summary>The reset code when the peer reset the stream.</summary>
+    StreamResetCode? PeerReset { get; }
+}
+
+/// <summary>
+/// A stream whose terminal write (END or PROBLEM plus finish) is one gated operation so a re-judge
+/// cannot interleave with the handler (OT-SES-253).
+/// </summary>
+internal interface ITerminalStream
+{
+    /// <summary>Writes one terminal frame and finishes this direction under the stream's write gate.</summary>
+    /// <param name="frame">The encoded <c>END</c> or <c>PROBLEM</c>.</param>
+    /// <param name="cancellationToken">Cancels the write.</param>
+    ValueTask WriteTerminalAsync(ReadOnlyMemory<byte> frame, CancellationToken cancellationToken);
+}

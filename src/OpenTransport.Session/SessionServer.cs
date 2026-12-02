@@ -1,0 +1,1490 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using OpenTransport.Serialization;
+
+namespace OpenTransport.Session;
+
+/// <summary>
+/// The server side of spec/session.md over an abstract duplex session: handshake, refresh in the order of OT-SES-252,
+/// expiry plus grace, drain, and <c>OPEN</c> of operations. No OpenTransport.Quic dependency.
+/// </summary>
+public sealed class SessionServer : IAsyncDisposable
+{
+    private readonly IDuplexSession _transport;
+    private readonly SessionOptions _options;
+    private readonly ICredentialValidator _validator;
+    private readonly IOperationCatalog _catalog;
+    private readonly IOperationHandler? _handler;
+    private readonly SemaphoreSlim _controlWrite = new(1, 1);
+    private readonly object _gate = new();
+    private readonly List<DateTimeOffset> _refreshReceipts = [];
+    private readonly List<LiveStream> _live = [];
+    private readonly CancellationTokenSource _runCts = new();
+    private SessionPrincipal? _principal;
+    private DateTimeOffset? _expiry;
+    private DateTimeOffset? _lastAcceptedRefresh;
+    private bool _ready;
+    private bool _draining;
+    private bool _anonymous;
+    private bool _closing;
+    private int _openOperations;
+    private int _disposed;
+    private long _expiryGeneration;
+    private ITimer? _handshakeTimer;
+    private ITimer? _expiryTimer;
+    private TaskCompletionSource? _idle;
+    private Task? _run;
+
+    /// <summary>Builds a server for one duplex session.</summary>
+    /// <param name="transport">The abstract duplex session. The WebTransport binding is a later slice.</param>
+    /// <param name="options">The options; <see cref="SessionOptions.Validate"/> runs here.</param>
+    /// <param name="validator">The credential validator. The library never parses a token.</param>
+    /// <param name="catalog">The operations of this service.</param>
+    /// <param name="handler">The application handler of an accepted <c>OPEN</c>; omit when tests only handshake.</param>
+    public SessionServer(
+        IDuplexSession transport,
+        SessionOptions options,
+        ICredentialValidator validator,
+        IOperationCatalog catalog,
+        IOperationHandler? handler = null
+    )
+    {
+        ArgumentNullException.ThrowIfNull(transport);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(validator);
+        ArgumentNullException.ThrowIfNull(catalog);
+        options.Validate();
+        _transport = transport;
+        _options = options;
+        _validator = validator;
+        _catalog = catalog;
+        _handler = handler;
+    }
+
+    /// <summary>The principal after a successful <c>AUTHENTICATE</c> or <c>REFRESH</c>.</summary>
+    public SessionPrincipal? Principal
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _principal;
+            }
+        }
+    }
+
+    /// <summary>The capped credential expiry, or <see langword="null"/> before readiness.</summary>
+    public DateTimeOffset? Expiry
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _expiry;
+            }
+        }
+    }
+
+    /// <summary>Whether the server has sent <c>AUTHENTICATED</c>.</summary>
+    public bool IsReady
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _ready;
+            }
+        }
+    }
+
+    /// <summary>The close code when the session has closed.</summary>
+    public SessionCloseCode? CloseCode => _transport.CloseCode;
+
+    /// <summary>
+    /// Tests block here after an expiry callback has captured its generation and before that callback
+    /// commits the close. Production leaves it null.
+    /// </summary>
+    internal Action? BeforeExpiryCommit;
+
+    /// <summary>
+    /// Tests observe the refresh store. The argument is false when the session was already closing, so the
+    /// refresh did not replace the expiry. Production leaves it null.
+    /// </summary>
+    internal Action<bool>? AfterRefreshLocked;
+
+    /// <summary>
+    /// Tests observe that a re-judge has armed its deadline and is about to wait. Production leaves it null.
+    /// </summary>
+    internal Action? OnRejudgeWaiting;
+
+    /// <summary>Tests observe that a re-judge entry has left its gate. Production leaves it null.</summary>
+    internal Action? OnRejudgeFinished;
+
+    /// <summary>
+    /// Tests observe that the terminal <c>PROBLEM</c> write is about to wait on the stream. The callback must not
+    /// block or take the write lock. Production leaves it null.
+    /// </summary>
+    internal Action? OnTerminalWriteWaiting;
+
+    /// <summary>Operation streams still running; tests assert the set does not retain finished calls.</summary>
+    internal int LiveCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _live.Count;
+            }
+        }
+    }
+
+    /// <summary>Streams reserved against the operation cap, including those still reading <c>OPEN</c>.</summary>
+    internal int OpenOperations
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _openOperations;
+            }
+        }
+    }
+
+    /// <summary>Runs the handshake, then the control loop, until the session closes.</summary>
+    /// <param name="cancellationToken">Cancels the run.</param>
+    public async Task RunAsync(CancellationToken cancellationToken)
+    {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            _runCts.Token
+        );
+        _transport.DatagramReceived += OnDatagram;
+        var accept = AcceptLoopAsync(linked.Token);
+        try
+        {
+            await HandshakeAsync(linked.Token).ConfigureAwait(false);
+            if (_transport.CloseCode is not null)
+            {
+                return;
+            }
+
+            await ControlLoopAsync(linked.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (linked.IsCancellationRequested)
+        {
+            if (_transport.CloseCode is null && !_closing)
+            {
+                await CloseAsync(SessionCloseCode.Done, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _transport.DatagramReceived -= OnDatagram;
+            await linked.CancelAsync().ConfigureAwait(false);
+            try
+            {
+                await accept.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // The accept loop ends with the session.
+            }
+        }
+    }
+
+    /// <summary>Starts <see cref="RunAsync"/> on the thread pool.</summary>
+    public void Start() => _run = Task.Run(() => RunAsync(_runCts.Token));
+
+    /// <summary>Writes <c>DRAIN</c>, refuses new operation streams, then closes <c>going-away</c> (OT-SES-230).</summary>
+    /// <param name="cancellationToken">Cancels the drain write.</param>
+    public async ValueTask DrainAsync(CancellationToken cancellationToken)
+    {
+        Task idle;
+        lock (_gate)
+        {
+            _draining = true;
+            if (_openOperations == 0)
+            {
+                idle = Task.CompletedTask;
+            }
+            else
+            {
+                _idle = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                idle = _idle.Task;
+            }
+        }
+
+        await WriteControlAsync(FrameBytes.Encode(SessionFrame.Drain), cancellationToken)
+            .ConfigureAwait(false);
+
+        if (!idle.IsCompleted)
+        {
+            var deadline = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            using var timer = _options.TimeProvider.CreateTimer(
+                static state => ((TaskCompletionSource)state!).TrySetResult(),
+                deadline,
+                _options.DrainDeadline,
+                Timeout.InfiniteTimeSpan
+            );
+            using var linked = cancellationToken.Register(
+                static state => ((TaskCompletionSource)state!).TrySetCanceled(),
+                deadline
+            );
+            await Task.WhenAny(idle, deadline.Task).ConfigureAwait(false);
+        }
+
+        await CloseAsync(SessionCloseCode.GoingAway, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Closes at once as <c>auth-expired</c> (OT-SES-225 revocation).</summary>
+    /// <param name="cancellationToken">Cancels the close.</param>
+    public ValueTask RevokeAsync(CancellationToken cancellationToken) =>
+        CloseAsync(SessionCloseCode.AuthExpired, cancellationToken);
+
+    /// <inheritdoc />
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        await _runCts.CancelAsync().ConfigureAwait(false);
+        _handshakeTimer?.Dispose();
+        _expiryTimer?.Dispose();
+        if (_run is not null)
+        {
+            try
+            {
+                await _run.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // The run ends with dispose.
+            }
+        }
+
+        _controlWrite.Dispose();
+        _runCts.Dispose();
+    }
+
+    private async Task HandshakeAsync(CancellationToken cancellationToken)
+    {
+        using var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        _handshakeTimer = _options.TimeProvider.CreateTimer(
+            static state => ((CancellationTokenSource)state!).Cancel(),
+            handshakeCts,
+            _options.HandshakeTimeout,
+            Timeout.InfiniteTimeSpan
+        );
+        try
+        {
+            var first = await ReadControlAsync(handshakeCts.Token).ConfigureAwait(false);
+            if (first is null)
+            {
+                if (_transport.CloseCode is null)
+                {
+                    await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+
+                return;
+            }
+
+            if (first.Type != FrameType.Hello)
+            {
+                await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            var helloReason = ProtocolCodec.ReadHello(
+                _transport.Codec,
+                first.Payload.Span,
+                out var hello
+            );
+            if (helloReason != WireReason.None || hello is null || !hello.IsVersionWellFormed)
+            {
+                await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            var serverHello = FrameBytes.Encode(
+                FrameType.Hello,
+                _transport.Codec,
+                (codec, output) =>
+                    ProtocolCodec.WriteHello(codec, output, new Hello(_catalog.Version))
+            );
+            await WriteControlAsync(serverHello, cancellationToken).ConfigureAwait(false);
+
+            if (hello.Major != CatalogVersion.Major(_catalog.Version))
+            {
+                await CloseAsync(SessionCloseCode.VersionMismatch, CancellationToken.None)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            var second = await ReadControlAsync(handshakeCts.Token).ConfigureAwait(false);
+            if (second is null)
+            {
+                if (_transport.CloseCode is null)
+                {
+                    await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+
+                return;
+            }
+
+            if (second.Type != FrameType.Authenticate)
+            {
+                await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            var authReason = ProtocolCodec.ReadAuthenticate(
+                _transport.Codec,
+                second.Payload.Span,
+                out var authenticate
+            );
+            if (authReason != WireReason.None || authenticate is null)
+            {
+                await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            if (authenticate.Token is { } token && !ProtocolText.IsTokenWellFormed(token))
+            {
+                await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            if (authenticate.Token is null && !_options.AllowAnonymous)
+            {
+                await RefuseAuthenticateAsync().ConfigureAwait(false);
+                return;
+            }
+
+            var now = _options.TimeProvider.GetUtcNow();
+            var validation = await _validator
+                .ValidateAsync(authenticate.Token, now, cancellationToken)
+                .ConfigureAwait(false);
+            if (!validation.Accepted || validation.Principal is null)
+            {
+                await RefuseAuthenticateAsync().ConfigureAwait(false);
+                return;
+            }
+
+            var expiry = CredentialExpiry.Cap(
+                now,
+                validation.Expiry,
+                _options.MaximumCredentialLifetime
+            );
+            if (!CredentialExpiry.IsLaterThan(expiry, now))
+            {
+                await RefuseAuthenticateAsync().ConfigureAwait(false);
+                return;
+            }
+
+            if (_options.HoldAuthentication is not null)
+            {
+                using var peekCts = CancellationTokenSource.CreateLinkedTokenSource(
+                    handshakeCts.Token
+                );
+                var peek = ReadControlAsync(peekCts.Token).AsTask();
+                var held = _options.HoldAuthentication.WaitAsync(handshakeCts.Token);
+                _ = await Task.WhenAny(held, peek).ConfigureAwait(false);
+                if (peek.IsCompleted)
+                {
+                    await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                await peekCts.CancelAsync().ConfigureAwait(false);
+                try
+                {
+                    await peek.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // The peek is abandoned so the control loop owns the next read.
+                }
+
+                await held.ConfigureAwait(false);
+            }
+
+            now = _options.TimeProvider.GetUtcNow();
+            if (!CredentialExpiry.IsLaterThan(expiry, now))
+            {
+                await RefuseAuthenticateAsync().ConfigureAwait(false);
+                return;
+            }
+
+            lock (_gate)
+            {
+                _principal = validation.Principal;
+                _expiry = expiry;
+                _anonymous = authenticate.Token is null;
+                _ready = true;
+            }
+
+            var microseconds = CredentialExpiry.ExpiresInMicroseconds(expiry, now);
+            var authenticated = FrameBytes.Encode(
+                FrameType.Authenticated,
+                _transport.Codec,
+                (codec, output) =>
+                    ProtocolCodec.WriteAuthenticated(codec, output, new Authenticated(microseconds))
+            );
+            await WriteControlAsync(authenticated, cancellationToken).ConfigureAwait(false);
+            lock (_gate)
+            {
+                ScheduleExpiry(expiry);
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            await CloseAsync(SessionCloseCode.HandshakeTimeout, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            _handshakeTimer?.Dispose();
+            _handshakeTimer = null;
+        }
+    }
+
+    private async Task ControlLoopAsync(CancellationToken cancellationToken)
+    {
+        while (!cancellationToken.IsCancellationRequested && _transport.CloseCode is null)
+        {
+            SessionFrame? frame;
+            try
+            {
+                frame = await ReadControlAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (frame is null)
+            {
+                if (_transport.CloseCode is null)
+                {
+                    await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+
+                return;
+            }
+
+            switch (frame.Type)
+            {
+                case FrameType.Refresh:
+                    await HandleRefreshAsync(frame, cancellationToken).ConfigureAwait(false);
+                    break;
+                case FrameType.Authenticate:
+                case FrameType.Hello:
+                case FrameType.Message:
+                case FrameType.Open:
+                case FrameType.End:
+                case FrameType.Push:
+                case FrameType.Drain:
+                case FrameType.Authenticated:
+                case FrameType.Refreshed:
+                case FrameType.Problem:
+                case FrameType.Reset:
+                    await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    return;
+                default:
+                    await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    return;
+            }
+        }
+    }
+
+    private async Task HandleRefreshAsync(SessionFrame frame, CancellationToken cancellationToken)
+    {
+        bool anonymous;
+        lock (_gate)
+        {
+            anonymous = _anonymous;
+        }
+
+        if (!_ready || anonymous)
+        {
+            await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        var now = _options.TimeProvider.GetUtcNow();
+        var flooded = false;
+        lock (_gate)
+        {
+            _refreshReceipts.Add(now);
+            var window = TimeSpan.FromSeconds(SessionLimits.RefreshFloodWindowSeconds);
+            _refreshReceipts.RemoveAll(at => now - at > window);
+            flooded = _refreshReceipts.Count > SessionLimits.RefreshFloodCount;
+        }
+
+        if (flooded)
+        {
+            await CloseAsync(SessionCloseCode.Overloaded, CancellationToken.None)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        var refreshReason = ProtocolCodec.ReadRefresh(
+            _transport.Codec,
+            frame.Payload.Span,
+            out var refresh
+        );
+        if (
+            refreshReason != WireReason.None
+            || refresh is null
+            || !ProtocolText.IsTokenWellFormed(refresh.Token)
+        )
+        {
+            await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        DateTimeOffset? lastAccepted;
+        DateTimeOffset? currentExpiry;
+        SessionPrincipal? current;
+        lock (_gate)
+        {
+            lastAccepted = _lastAcceptedRefresh;
+            currentExpiry = _expiry;
+            current = _principal;
+        }
+
+        if (
+            lastAccepted is { } last
+            && now - last < TimeSpan.FromSeconds(SessionLimits.RefreshMinIntervalSeconds)
+        )
+        {
+            await WriteProblemAsync(ProblemCodes.TooManyCalls, cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        var validation = await _validator
+            .ValidateAsync(refresh.Token, now, cancellationToken)
+            .ConfigureAwait(false);
+        var nextExpiry = CredentialExpiry.Cap(
+            now,
+            validation.Expiry,
+            _options.MaximumCredentialLifetime
+        );
+        var incoming = validation.Principal;
+        if (
+            !validation.Accepted
+            || incoming is null
+            || !CredentialExpiry.IsLaterThan(nextExpiry, now)
+        )
+        {
+            await WriteProblemAsync(ProblemCodes.Unauthenticated, cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (current is null || !incoming.SameSubject(current))
+        {
+            await WriteProblemAsync(ProblemCodes.SubjectChanged, cancellationToken)
+                .ConfigureAwait(false);
+            await CloseAsync(SessionCloseCode.SubjectChanged, CancellationToken.None)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (currentExpiry is { } sessionExpiry && nextExpiry <= sessionExpiry)
+        {
+            await WriteProblemAsync(ProblemCodes.StaleCredential, cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (!_options.RefreshPolicy.Accept(current, incoming))
+        {
+            await WriteProblemAsync(ProblemCodes.Forbidden, cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        var stored = false;
+        LiveStream[] live = [];
+        lock (_gate)
+        {
+            // The expiry callback commits _closing under this same lock. A refresh that arrives after
+            // that mark is a closed session (OT-SES-225); one that stores first bumps the generation
+            // so the callback that already captured the old generation does not close.
+            if (!_closing)
+            {
+                _principal = incoming;
+                _expiry = nextExpiry;
+                _lastAcceptedRefresh = now;
+                live = [.. _live];
+                ScheduleExpiry(nextExpiry);
+                stored = true;
+            }
+        }
+
+        AfterRefreshLocked?.Invoke(stored);
+        if (!stored)
+        {
+            return;
+        }
+
+        var microseconds = CredentialExpiry.ExpiresInMicroseconds(nextExpiry, now);
+        var refreshed = FrameBytes.Encode(
+            FrameType.Refreshed,
+            _transport.Codec,
+            (codec, output) =>
+                ProtocolCodec.WriteRefreshed(codec, output, new Refreshed(microseconds))
+        );
+        await WriteControlAsync(refreshed, cancellationToken).ConfigureAwait(false);
+        _options.OnCredentialRefreshed?.Invoke(incoming);
+        await RejudgeLiveAsync(live, incoming, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task RejudgeLiveAsync(
+        IReadOnlyList<LiveStream> live,
+        SessionPrincipal next,
+        CancellationToken cancellationToken
+    )
+    {
+        foreach (var stream in live)
+        {
+            bool stillLive;
+            lock (_gate)
+            {
+                stillLive = _live.Contains(stream);
+            }
+
+            if (!stillLive || !stream.Descriptor.IsLongLived || stream.ServerEnded)
+            {
+                continue;
+            }
+
+            if (next.HoldsAny(stream.Descriptor.Roles))
+            {
+                continue;
+            }
+
+            await RejudgeOneAsync(stream, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task RejudgeOneAsync(LiveStream stream, CancellationToken cancellationToken)
+    {
+        if (!stream.TryAddUser())
+        {
+            return;
+        }
+
+        var holdLock = false;
+        try
+        {
+            // Cancel before any wait on the write lock, so a write blocked on the call token releases it.
+            stream.StopAndCancel();
+            using var bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            using var timer = _options.TimeProvider.CreateTimer(
+                static state =>
+                {
+                    try
+                    {
+                        ((CancellationTokenSource)state!).Cancel();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        // The wait already finished and disposed the source.
+                    }
+                },
+                bound,
+                _options.RejudgeDeadline,
+                Timeout.InfiniteTimeSpan
+            );
+            OnRejudgeWaiting?.Invoke();
+
+            try
+            {
+                holdLock = await stream.WaitForWriteAsync(bound.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                holdLock = false;
+            }
+
+            if (!holdLock)
+            {
+                if (!cancellationToken.IsCancellationRequested)
+                {
+                    await stream.ResetAbandonedAsync().ConfigureAwait(false);
+                }
+
+                return;
+            }
+
+            // The in-flight write has stopped. Release so the handler can observe the stop and return.
+            stream.WriteLock.Release();
+            holdLock = false;
+
+            try
+            {
+                await stream.Completed.Task.WaitAsync(bound.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (OperationCanceledException)
+            {
+                await stream.ResetAbandonedAsync().ConfigureAwait(false);
+                return;
+            }
+
+            if (stream.ServerEnded)
+            {
+                return;
+            }
+
+            var bytes = FrameBytes.Encode(
+                FrameType.Problem,
+                _transport.Codec,
+                (codec, output) => ProtocolCodec.WriteProblem(codec, output, ProblemCodes.Forbidden)
+            );
+            try
+            {
+                await stream
+                    .WriteTerminalOnceAsync(bytes, OnTerminalWriteWaiting, bound.Token)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (OperationCanceledException)
+            {
+                // The same deadline that armed `bound` expired while PROBLEM waited on a full stream.
+                await stream.ResetAbandonedAsync().ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            if (holdLock)
+            {
+                stream.WriteLock.Release();
+            }
+
+            stream.ReleaseUser();
+            OnRejudgeFinished?.Invoke();
+        }
+    }
+
+    private async Task AcceptLoopAsync(CancellationToken cancellationToken)
+    {
+        await foreach (
+            var stream in _transport.AcceptStreamsAsync(cancellationToken).ConfigureAwait(false)
+        )
+        {
+            bool refuse;
+            lock (_gate)
+            {
+                if (!_ready || _draining || _openOperations >= SessionLimits.OperationStreams)
+                {
+                    refuse = true;
+                }
+                else
+                {
+                    _openOperations++;
+                    refuse = false;
+                }
+            }
+
+            if (refuse)
+            {
+                await stream
+                    .ResetAsync(StreamResetCode.Refused, cancellationToken)
+                    .ConfigureAwait(false);
+                continue;
+            }
+
+            _ = Task.Run(() => RunOperationAsync(stream, cancellationToken), cancellationToken);
+        }
+    }
+
+    private async Task RunOperationAsync(IDuplexStream stream, CancellationToken cancellationToken)
+    {
+        LiveStream? live = null;
+        try
+        {
+            var raw = await stream.ReadAsync(cancellationToken).ConfigureAwait(false);
+            if (raw.Length == 0)
+            {
+                await stream
+                    .ResetAsync(StreamResetCode.FrameError, cancellationToken)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            var reason = FrameCodec.TryRead(
+                raw.Span,
+                _transport.Transport,
+                SessionLimits.MessagePayload,
+                out var frame,
+                out var consumed
+            );
+            if (reason == FrameReason.FrameTooLarge)
+            {
+                await stream
+                    .ResetAsync(StreamResetCode.TooLarge, cancellationToken)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            if (reason != FrameReason.None || frame is null || consumed != raw.Length)
+            {
+                if (reason == FrameReason.FrameOrder || frame?.Type == FrameType.Hello)
+                {
+                    await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                await stream
+                    .ResetAsync(StreamResetCode.FrameError, cancellationToken)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            if (frame.Type == FrameType.Hello)
+            {
+                await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            if (frame.Type != FrameType.Open)
+            {
+                await stream
+                    .ResetAsync(StreamResetCode.FrameError, cancellationToken)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            var openReason = ProtocolCodec.ReadOpen(
+                _transport.Codec,
+                frame.Payload.Span,
+                _catalog,
+                out var open
+            );
+            if (openReason == WireReason.UnknownMember)
+            {
+                await WriteStreamProblemAsync(
+                        stream,
+                        ProblemCodes.UnknownOperation,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            if (openReason != WireReason.None || open is null)
+            {
+                await WriteStreamProblemAsync(
+                        stream,
+                        ProblemCodes.Create(400, "invalid-data", openReason.ToCode()),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            if (!_catalog.TryGet(open.Operation, out var descriptor) || descriptor is null)
+            {
+                await WriteStreamProblemAsync(
+                        stream,
+                        ProblemCodes.UnknownOperation,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            if (descriptor.Shape == CallShape.Push)
+            {
+                await WriteStreamProblemAsync(stream, ProblemCodes.NotAllowed, cancellationToken)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            SessionPrincipal? principal;
+            bool anonymous;
+            lock (_gate)
+            {
+                principal = _principal;
+                anonymous = _anonymous;
+            }
+
+            if (principal is null || anonymous)
+            {
+                await WriteStreamProblemAsync(
+                        stream,
+                        ProblemCodes.Unauthenticated,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            if (!principal.HoldsAny(descriptor.Roles))
+            {
+                await WriteStreamProblemAsync(stream, ProblemCodes.Forbidden, cancellationToken)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            live = new LiveStream(descriptor, stream);
+            lock (_gate)
+            {
+                _live.Add(live);
+            }
+
+            if (_handler is null)
+            {
+                live.ServerEnded = true;
+                await stream
+                    .WriteAsync(FrameBytes.Encode(SessionFrame.End), cancellationToken)
+                    .ConfigureAwait(false);
+                await stream.FinishAsync(cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            using var callLinked = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken,
+                live.CallCts.Token
+            );
+            var call = new OperationCall(
+                descriptor,
+                open,
+                principal,
+                live.Gated,
+                _transport.Codec,
+                _transport.Transport
+            );
+            await _handler.HandleAsync(call, callLinked.Token).ConfigureAwait(false);
+            if (!live.Stopping)
+            {
+                live.ServerEnded = true;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The session is closing, or this call was cancelled for a re-judge.
+        }
+        finally
+        {
+            live?.Completed.TrySetResult();
+            lock (_gate)
+            {
+                if (live is not null)
+                {
+                    _live.Remove(live);
+                }
+
+                _openOperations = Math.Max(0, _openOperations - 1);
+                if (_openOperations == 0)
+                {
+                    _idle?.TrySetResult();
+                }
+            }
+
+            live?.Dispose();
+        }
+    }
+
+    private async Task WriteStreamProblemAsync(
+        IDuplexStream stream,
+        Problem problem,
+        CancellationToken cancellationToken
+    )
+    {
+        var bytes = FrameBytes.Encode(
+            FrameType.Problem,
+            _transport.Codec,
+            (codec, output) => ProtocolCodec.WriteProblem(codec, output, problem)
+        );
+        await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+        await stream.FinishAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask RefuseAuthenticateAsync()
+    {
+        await WriteProblemAsync(ProblemCodes.Unauthenticated, CancellationToken.None)
+            .ConfigureAwait(false);
+        await CloseAsync(SessionCloseCode.Unauthenticated, CancellationToken.None)
+            .ConfigureAwait(false);
+    }
+
+    private async ValueTask WriteProblemAsync(Problem problem, CancellationToken cancellationToken)
+    {
+        var bytes = FrameBytes.Encode(
+            FrameType.Problem,
+            _transport.Codec,
+            (codec, output) => ProtocolCodec.WriteProblem(codec, output, problem)
+        );
+        await WriteControlAsync(bytes, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask WriteControlAsync(
+        ReadOnlyMemory<byte> frame,
+        CancellationToken cancellationToken
+    )
+    {
+        await _controlWrite.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await _transport.Control.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _controlWrite.Release();
+        }
+    }
+
+    private async ValueTask<SessionFrame?> ReadControlAsync(CancellationToken cancellationToken)
+    {
+        var raw = await _transport.Control.ReadAsync(cancellationToken).ConfigureAwait(false);
+        if (raw.Length == 0)
+        {
+            return null;
+        }
+
+        var reason = FrameCodec.TryRead(
+            raw.Span,
+            _transport.Transport,
+            SessionLimits.MessagePayload,
+            out var frame,
+            out var consumed
+        );
+        if (reason != FrameReason.None || frame is null || consumed != raw.Length)
+        {
+            await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                .ConfigureAwait(false);
+            return null;
+        }
+
+        return frame;
+    }
+
+    private void OnDatagram(ReadOnlyMemory<byte> payload)
+    {
+        _ = payload;
+        CloseFireAndForget(SessionCloseCode.ProtocolViolation);
+    }
+
+    private void ScheduleExpiry(DateTimeOffset expiry)
+    {
+        _expiryTimer?.Dispose();
+        var generation = ++_expiryGeneration;
+        var due = expiry + _options.ExpiryGrace - _options.TimeProvider.GetUtcNow();
+        if (due < TimeSpan.Zero)
+        {
+            due = TimeSpan.Zero;
+        }
+
+        _expiryTimer = _options.TimeProvider.CreateTimer(
+            static state =>
+            {
+                var (server, generation) = ((SessionServer Server, long Generation))state!;
+                server.OnExpiry(generation);
+            },
+            (this, generation),
+            due,
+            Timeout.InfiniteTimeSpan
+        );
+    }
+
+    private void OnExpiry(long generation)
+    {
+        // The callback already captured `generation` when the timer was armed. A refresh may store a
+        // newer expiry before this runs; the commit below re-reads under the same lock the refresh uses.
+        BeforeExpiryCommit?.Invoke();
+        var commit = false;
+        lock (_gate)
+        {
+            var expiry = _expiry;
+            commit =
+                !_closing
+                && _expiryGeneration == generation
+                && expiry is not null
+                && _options.TimeProvider.GetUtcNow() >= expiry.Value + _options.ExpiryGrace;
+            if (commit)
+            {
+                _closing = true;
+            }
+        }
+
+        if (commit)
+        {
+            CloseFireAndForget(SessionCloseCode.AuthExpired);
+        }
+    }
+
+    private void CloseFireAndForget(SessionCloseCode code) =>
+        _ = CloseAsync(code, CancellationToken.None).AsTask();
+
+    private async ValueTask CloseAsync(SessionCloseCode code, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            if (_closing && _transport.CloseCode is not null)
+            {
+                return;
+            }
+
+            _closing = true;
+        }
+
+        _handshakeTimer?.Dispose();
+        _expiryTimer?.Dispose();
+        await _transport.CloseAsync(code, cancellationToken).ConfigureAwait(false);
+        await _runCts.CancelAsync().ConfigureAwait(false);
+    }
+
+    private sealed class LiveStream
+    {
+        private readonly object _sync = new();
+        private int _users;
+        private bool _disposeRequested;
+        private bool _disposed;
+        private bool _abandoned;
+
+        internal LiveStream(OperationDescriptor descriptor, IDuplexStream inner)
+        {
+            Descriptor = descriptor;
+            Inner = inner;
+            Gated = new GatedStream(this);
+            CallCts = new CancellationTokenSource();
+            WriteLock = new SemaphoreSlim(1, 1);
+            Completed = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+        }
+
+        internal OperationDescriptor Descriptor { get; }
+
+        internal IDuplexStream Inner { get; }
+
+        internal GatedStream Gated { get; }
+
+        internal CancellationTokenSource CallCts { get; }
+
+        internal SemaphoreSlim WriteLock { get; }
+
+        internal TaskCompletionSource Completed { get; }
+
+        internal bool ServerEnded { get; set; }
+
+        internal bool Stopping { get; private set; }
+
+        internal bool TryAddUser()
+        {
+            lock (_sync)
+            {
+                if (_disposed || _disposeRequested)
+                {
+                    return false;
+                }
+
+                _users++;
+                return true;
+            }
+        }
+
+        internal void ReleaseUser()
+        {
+            var disposeNow = false;
+            lock (_sync)
+            {
+                if (_users == 0)
+                {
+                    throw new InvalidOperationException(
+                        "The stream gate was released too many times."
+                    );
+                }
+
+                _users--;
+                if (_users == 0 && _disposeRequested && !_disposed)
+                {
+                    _disposed = true;
+                    disposeNow = true;
+                }
+            }
+
+            if (disposeNow)
+            {
+                DisposeCore();
+            }
+        }
+
+        internal void StopAndCancel()
+        {
+            lock (_sync)
+            {
+                Stopping = true;
+            }
+
+            CallCts.Cancel();
+        }
+
+        internal async Task<bool> WaitForWriteAsync(CancellationToken cancellationToken)
+        {
+            await WriteLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+
+        internal void MarkAbandoned()
+        {
+            lock (_sync)
+            {
+                _abandoned = true;
+                Stopping = true;
+            }
+        }
+
+        internal ValueTask ResetAbandonedAsync()
+        {
+            MarkAbandoned();
+            return Inner.ResetAsync(StreamResetCode.InternalError, CancellationToken.None);
+        }
+
+        internal async Task WriteTerminalOnceAsync(
+            ReadOnlyMemory<byte> frame,
+            Action? onWaiting,
+            CancellationToken cancellationToken
+        )
+        {
+            await WriteLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                // Stopping refuses the handler. This write is the re-judge's own terminal frame.
+                bool skip;
+                lock (_sync)
+                {
+                    skip = ServerEnded || _abandoned;
+                }
+
+                if (skip)
+                {
+                    return;
+                }
+
+                onWaiting?.Invoke();
+                await Inner.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
+                await Inner.FinishAsync(cancellationToken).ConfigureAwait(false);
+                ServerEnded = true;
+            }
+            finally
+            {
+                WriteLock.Release();
+            }
+        }
+
+        internal void Dispose()
+        {
+            var disposeNow = false;
+            lock (_sync)
+            {
+                _disposeRequested = true;
+                if (_users > 0 || _disposed)
+                {
+                    return;
+                }
+
+                _disposed = true;
+                disposeNow = true;
+            }
+
+            if (disposeNow)
+            {
+                DisposeCore();
+            }
+        }
+
+        internal bool RefuseWrite()
+        {
+            lock (_sync)
+            {
+                return Stopping || _abandoned || _disposed;
+            }
+        }
+
+        private void DisposeCore()
+        {
+            CallCts.Dispose();
+            WriteLock.Dispose();
+        }
+
+        internal sealed class GatedStream : IDuplexStream, ITerminalStream
+        {
+            private readonly LiveStream _live;
+
+            internal GatedStream(LiveStream live) => _live = live;
+
+            public StreamResetCode? PeerReset => _live.Inner.PeerReset;
+
+            public async ValueTask WriteAsync(
+                ReadOnlyMemory<byte> frame,
+                CancellationToken cancellationToken
+            )
+            {
+                if (!_live.TryAddUser())
+                {
+                    throw new OperationCanceledException();
+                }
+
+                var held = false;
+                try
+                {
+                    await _live.WriteLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    held = true;
+                    ThrowIfStopping(cancellationToken);
+                    await _live.Inner.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    if (held)
+                    {
+                        _live.WriteLock.Release();
+                    }
+
+                    _live.ReleaseUser();
+                }
+            }
+
+            public ValueTask<ReadOnlyMemory<byte>> ReadAsync(CancellationToken cancellationToken) =>
+                _live.Inner.ReadAsync(cancellationToken);
+
+            public async ValueTask FinishAsync(CancellationToken cancellationToken)
+            {
+                if (!_live.TryAddUser())
+                {
+                    throw new OperationCanceledException();
+                }
+
+                var held = false;
+                try
+                {
+                    await _live.WriteLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    held = true;
+                    ThrowIfStopping(cancellationToken);
+                    await _live.Inner.FinishAsync(cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    if (held)
+                    {
+                        _live.WriteLock.Release();
+                    }
+
+                    _live.ReleaseUser();
+                }
+            }
+
+            public async ValueTask ResetAsync(
+                StreamResetCode code,
+                CancellationToken cancellationToken
+            )
+            {
+                // A re-judge owns the ending. A handler reset while that entry is in flight would close
+                // the channel under the PROBLEM write or under disposal of the gate.
+                if (!_live.TryAddUser())
+                {
+                    return;
+                }
+
+                var held = false;
+                try
+                {
+                    await _live.WriteLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    held = true;
+                    if (_live.RefuseWrite())
+                    {
+                        return;
+                    }
+
+                    await _live
+                        .Inner.ResetAsync(code, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+                finally
+                {
+                    if (held)
+                    {
+                        _live.WriteLock.Release();
+                    }
+
+                    _live.ReleaseUser();
+                }
+            }
+
+            public async ValueTask WriteTerminalAsync(
+                ReadOnlyMemory<byte> frame,
+                CancellationToken cancellationToken
+            )
+            {
+                if (!_live.TryAddUser())
+                {
+                    throw new OperationCanceledException();
+                }
+
+                var held = false;
+                try
+                {
+                    await _live.WriteLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    held = true;
+                    ThrowIfStopping(cancellationToken);
+                    await _live.Inner.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
+                    await _live.Inner.FinishAsync(cancellationToken).ConfigureAwait(false);
+                    _live.ServerEnded = true;
+                }
+                finally
+                {
+                    if (held)
+                    {
+                        _live.WriteLock.Release();
+                    }
+
+                    _live.ReleaseUser();
+                }
+            }
+
+            private void ThrowIfStopping(CancellationToken cancellationToken)
+            {
+                if (_live.RefuseWrite())
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    throw new OperationCanceledException();
+                }
+            }
+        }
+    }
+}

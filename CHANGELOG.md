@@ -6,6 +6,15 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Added
 
+- `OpenTransport.Session` (slice S7b, first cut): the session protocol of `spec/session.md` over an abstract duplex
+  transport (control stream, client-opened streams, datagrams; no `OpenTransport.Quic`). Frame codec (type + shortest
+  QUIC varint length + payload, OT-SES-100 to 106), HELLO/AUTHENTICATE/AUTHENTICATED, REFRESH in the order of
+  OT-SES-252, expiry at the token's `exp` plus grace (OT-SES-224, 225), the client refresh schedule of OT-SES-258
+  (`AccessTokenProvider`, `TimeProvider`), CONNECT judgment (OT-SES-001, 005, 010, 012, 013), and OPEN of operations
+  (OT-SES-310 to 312). Record hubs, client hubs, anonymous sessions and the WebTransport binding are a later slice.
+  Tests replay `vectors/session.json` (81 cases) and the in-slice scenarios of `session.json` and `refresh.json`, and
+  cover the SignalR parity checklist of appendix A.
+
 - `opentransport-gen` (`src/OpenTransport.ClientGenerator`, slice S7 phase 1): reads an OpenTransport catalog (format 1.0)
   and writes immutable C# contract types (sealed records with `[DataContract]` and `[DataMember]`, `required` init-only
   members, `System.Guid` for every `uuid`, `IReadOnlyList` and `IReadOnlyDictionary` collections, item-wise `Equals` and
