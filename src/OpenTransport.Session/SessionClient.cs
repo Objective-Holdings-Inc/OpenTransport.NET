@@ -40,6 +40,7 @@ public sealed class SessionClient : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(tokens);
         ArgumentNullException.ThrowIfNull(options.CatalogVersion);
         ArgumentNullException.ThrowIfNull(options.TimeProvider);
+        options.Validate();
         _transport = transport;
         _options = options;
         _tokens = tokens;

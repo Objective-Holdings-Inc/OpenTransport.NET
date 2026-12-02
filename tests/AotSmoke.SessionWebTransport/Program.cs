@@ -4,8 +4,8 @@ using OpenTransport.Session;
 using OpenTransport.Session.WebTransport;
 using OpenTransport.WebTransport;
 
-// Roots the binding for Native AOT. A bad target throws before any connection, and a null listener throws
-// before the host listens. Exit 0 means both entry points were linked.
+// Roots the binding for Native AOT. A null listener and a null validator throw before any socket is bound,
+// and a bad target throws before any connection. Exit 0 means those entry points were linked.
 var options = new SessionClientOptions { CatalogVersion = "2.1", EnableAutoRefresh = false };
 
 try
@@ -16,6 +16,25 @@ try
 catch (ArgumentNullException)
 {
     // The host entry point is in the binary.
+}
+
+try
+{
+    _ = await WebTransportSessionHost
+        .ListenAsync(
+            new WebTransportListenerOptions(),
+            "desk",
+            [],
+            new SessionOptions(),
+            null!,
+            null!
+        )
+        .ConfigureAwait(false);
+    return 1;
+}
+catch (ArgumentNullException)
+{
+    // ListenAsync is in the binary. A null validator throws before the socket is bound.
 }
 
 try

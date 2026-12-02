@@ -149,11 +149,16 @@ OpenTransport.Session.SessionClientOptions.CatalogVersion.get -> string!
 OpenTransport.Session.SessionClientOptions.CatalogVersion.init -> void
 OpenTransport.Session.SessionClientOptions.EnableAutoRefresh.get -> bool
 OpenTransport.Session.SessionClientOptions.EnableAutoRefresh.init -> void
+OpenTransport.Session.SessionClientOptions.IdleTimeout.get -> System.TimeSpan
+OpenTransport.Session.SessionClientOptions.IdleTimeout.init -> void
+OpenTransport.Session.SessionClientOptions.KeepAliveInterval.get -> System.TimeSpan
+OpenTransport.Session.SessionClientOptions.KeepAliveInterval.init -> void
 OpenTransport.Session.SessionClientOptions.RefreshBeforeExpiration.get -> System.TimeSpan
 OpenTransport.Session.SessionClientOptions.RefreshBeforeExpiration.init -> void
 OpenTransport.Session.SessionClientOptions.SessionClientOptions() -> void
 OpenTransport.Session.SessionClientOptions.TimeProvider.get -> System.TimeProvider!
 OpenTransport.Session.SessionClientOptions.TimeProvider.init -> void
+OpenTransport.Session.SessionClientOptions.Validate() -> void
 OpenTransport.Session.SessionCloseCode
 OpenTransport.Session.SessionCloseCode.AuthExpired = 4 -> OpenTransport.Session.SessionCloseCode
 OpenTransport.Session.SessionCloseCode.Done = 0 -> OpenTransport.Session.SessionCloseCode
@@ -205,6 +210,10 @@ OpenTransport.Session.SessionOptions.HandshakeTimeout.get -> System.TimeSpan
 OpenTransport.Session.SessionOptions.HandshakeTimeout.init -> void
 OpenTransport.Session.SessionOptions.HoldAuthentication.get -> System.Threading.Tasks.Task?
 OpenTransport.Session.SessionOptions.HoldAuthentication.init -> void
+OpenTransport.Session.SessionOptions.IdleTimeout.get -> System.TimeSpan
+OpenTransport.Session.SessionOptions.IdleTimeout.init -> void
+OpenTransport.Session.SessionOptions.KeepAliveInterval.get -> System.TimeSpan
+OpenTransport.Session.SessionOptions.KeepAliveInterval.init -> void
 OpenTransport.Session.SessionOptions.MaximumCredentialLifetime.get -> System.TimeSpan
 OpenTransport.Session.SessionOptions.MaximumCredentialLifetime.init -> void
 OpenTransport.Session.SessionOptions.OnCredentialRefreshed.get -> System.Action<OpenTransport.Session.SessionPrincipal!>?
@@ -280,6 +289,11 @@ const OpenTransport.Session.SessionLimits.ExpiryGraceCeilingSeconds = 30 -> int
 const OpenTransport.Session.SessionLimits.ExpiryGraceSeconds = 5 -> int
 const OpenTransport.Session.SessionLimits.FrameCeiling = 16777216 -> int
 const OpenTransport.Session.SessionLimits.HandshakeTimeoutSeconds = 10 -> int
+const OpenTransport.Session.SessionLimits.IdleTimeoutFloorSeconds = 30 -> int
+const OpenTransport.Session.SessionLimits.IdleTimeoutSeconds = 30 -> int
+const OpenTransport.Session.SessionLimits.KeepAliveIntervalMaximumSeconds = 10 -> int
+const OpenTransport.Session.SessionLimits.KeepAliveIntervalMinimumSeconds = 1 -> int
+const OpenTransport.Session.SessionLimits.KeepAliveIntervalSeconds = 10 -> int
 const OpenTransport.Session.SessionLimits.MaximumCredentialLifetimeHours = 1 -> int
 const OpenTransport.Session.SessionLimits.MessagePayload = 4194304 -> int
 const OpenTransport.Session.SessionLimits.OpenTimeoutSeconds = 10 -> int

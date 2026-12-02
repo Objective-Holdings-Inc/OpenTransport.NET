@@ -14,31 +14,49 @@ namespace OpenTransport.Session.WebTransport.Tests;
 internal sealed class Loopback : IAsyncDisposable
 {
     private readonly X509Certificate2 _certificate;
+    private readonly WebTransportListenerOptions _listenerOptions;
     private readonly WebTransportListener _listener;
     private readonly WebTransportSessionHost _host;
+    private readonly TimeSpan _idleTimeout;
+    private readonly TimeSpan _keepAliveInterval;
     private readonly byte[] _hash;
     private Task<WebTransportServerSession>? _pending;
     private int _disposed;
 
     private Loopback(
         X509Certificate2 certificate,
+        WebTransportListenerOptions listenerOptions,
         WebTransportListener listener,
         WebTransportSessionHost host,
         ManualTimeProvider time,
-        NamedTokens tokens
+        NamedTokens tokens,
+        TimeSpan idleTimeout,
+        TimeSpan keepAliveInterval
     )
     {
         _certificate = certificate;
+        _listenerOptions = listenerOptions;
         _listener = listener;
         _host = host;
         Time = time;
         Tokens = tokens;
+        _idleTimeout = idleTimeout;
+        _keepAliveInterval = keepAliveInterval;
         _hash = SHA256.HashData(certificate.RawData);
     }
 
     internal ManualTimeProvider Time { get; }
 
     internal NamedTokens Tokens { get; }
+
+    /// <summary>The listener. Disposing it ends connections with no session close code.</summary>
+    internal WebTransportListener Listener => _listener;
+
+    /// <summary>The idle timeout copied onto the listener (OT-SES-021).</summary>
+    internal TimeSpan IdleTimeout => _listenerOptions.IdleTimeout;
+
+    /// <summary>The keep-alive interval copied onto the listener (OT-SES-021).</summary>
+    internal TimeSpan KeepAliveInterval => _listenerOptions.KeepAliveInterval;
 
     /// <summary>Sessions the host still references.</summary>
     internal int TrackedSessions => _host.TrackedSessions;
@@ -48,36 +66,53 @@ internal sealed class Loopback : IAsyncDisposable
 
     internal static async Task<Loopback> StartAsync(
         IOperationHandler? handler = null,
-        bool takingSessions = true
+        bool takingSessions = true,
+        TimeSpan? idleTimeout = null,
+        TimeSpan? keepAliveInterval = null
     )
     {
         var certificate = LoopbackCertificate.Create();
         try
         {
-            var listener = await WebTransportListener
-                .ListenAsync(
-                    new WebTransportListenerOptions
-                    {
-                        ListenEndPoint = new IPEndPoint(IPAddress.Loopback, 0),
-                        ServerCertificate = certificate,
-                    }
-                )
-                .Bound()
-                .ConfigureAwait(false);
             var time = new ManualTimeProvider(
                 new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)
             );
-            var host = WebTransportSessionHost.Start(
-                listener,
-                "desk",
-                ["https://app.example"],
-                new SessionOptions { TimeProvider = time },
-                new FixtureValidator(),
-                new DeskCatalog(),
-                handler ?? new ItemHandler()
-            );
+            var idle = idleTimeout ?? TimeSpan.FromSeconds(SessionLimits.IdleTimeoutSeconds);
+            var keepAlive =
+                keepAliveInterval ?? TimeSpan.FromSeconds(SessionLimits.KeepAliveIntervalSeconds);
+            var listenerOptions = new WebTransportListenerOptions
+            {
+                ListenEndPoint = new IPEndPoint(IPAddress.Loopback, 0),
+                ServerCertificate = certificate,
+            };
+            var host = await WebTransportSessionHost
+                .ListenAsync(
+                    listenerOptions,
+                    "desk",
+                    ["https://app.example"],
+                    new SessionOptions
+                    {
+                        TimeProvider = time,
+                        IdleTimeout = idle,
+                        KeepAliveInterval = keepAlive,
+                    },
+                    new FixtureValidator(),
+                    new DeskCatalog(),
+                    handler ?? new ItemHandler()
+                )
+                .Bound()
+                .ConfigureAwait(false);
             host.TakingSessions = takingSessions;
-            return new Loopback(certificate, listener, host, time, new NamedTokens("member"));
+            return new Loopback(
+                certificate,
+                listenerOptions,
+                host.Listener,
+                host,
+                time,
+                new NamedTokens("member"),
+                idle,
+                keepAlive
+            );
         }
         catch
         {
@@ -86,10 +121,10 @@ internal sealed class Loopback : IAsyncDisposable
         }
     }
 
-    internal async Task<Connected> OpenAsync()
+    internal async Task<Connected> OpenAsync(Action<WebTransportClientOptions>? tune = null)
     {
         var pending = AcceptServerAsync();
-        var client = await ConnectClientAsync().Bound().ConfigureAwait(false);
+        var client = await ConnectClientAsync(tune).Bound().ConfigureAwait(false);
         WebTransportServerSession server;
         try
         {
@@ -122,9 +157,12 @@ internal sealed class Loopback : IAsyncDisposable
         return _pending;
     }
 
-    internal async Task<WebTransportClientSession> ConnectClientAsync()
+    internal async Task<WebTransportClientSession> ConnectClientAsync(
+        Action<WebTransportClientOptions>? tune = null
+    )
     {
         var transport = TransportOptions();
+        tune?.Invoke(transport);
         transport.Headers.Add(new KeyValuePair<string, string>("origin", "https://app.example"));
         return await WebTransportSessionConnector
             .ConnectAsync(
@@ -187,6 +225,8 @@ internal sealed class Loopback : IAsyncDisposable
             TimeProvider = Time,
             CatalogVersion = "2.1",
             EnableAutoRefresh = false,
+            IdleTimeout = _idleTimeout,
+            KeepAliveInterval = _keepAliveInterval,
         };
 
     internal Uri Target(string pathAndQuery) =>

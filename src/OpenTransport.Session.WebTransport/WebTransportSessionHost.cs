@@ -80,6 +80,59 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Listens, then accepts. <paramref name="options"/> is validated first. <see cref="SessionOptions.IdleTimeout"/>
+    /// and <see cref="SessionOptions.KeepAliveInterval"/> are copied onto <paramref name="listenerOptions"/> before
+    /// the socket is bound (OT-SES-021). A value outside those bounds throws here, and nothing is bound.
+    /// </summary>
+    /// <param name="listenerOptions">The listener options. Liveness fields are overwritten from <paramref name="options"/>.</param>
+    /// <param name="mount">The service mount, without a leading slash.</param>
+    /// <param name="allowedOrigins">Origins a browser may use. A request without Origin is not refused for it.</param>
+    /// <param name="options">The session options. The transport clock is not this clock.</param>
+    /// <param name="validator">The credential validator.</param>
+    /// <param name="catalog">The operations of this service.</param>
+    /// <param name="handler">The application handler. Omit when the caller only handshakes.</param>
+    /// <param name="cancellationToken">Cancels the listen.</param>
+    /// <returns>The host. The caller disposes <see cref="Listener"/>.</returns>
+    [SuppressMessage(
+        "Reliability",
+        "CA2000:Dispose objects before losing scope",
+        Justification = "The caller owns Listener and disposes it. The catch disposes it when Start fails."
+    )]
+    public static async Task<WebTransportSessionHost> ListenAsync(
+        WebTransportListenerOptions listenerOptions,
+        string mount,
+        IReadOnlyList<string> allowedOrigins,
+        SessionOptions options,
+        ICredentialValidator validator,
+        IOperationCatalog catalog,
+        IOperationHandler? handler = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        ArgumentNullException.ThrowIfNull(listenerOptions);
+        ArgumentNullException.ThrowIfNull(mount);
+        ArgumentNullException.ThrowIfNull(allowedOrigins);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(validator);
+        ArgumentNullException.ThrowIfNull(catalog);
+        options.Validate();
+        listenerOptions.IdleTimeout = options.IdleTimeout;
+        listenerOptions.KeepAliveInterval = options.KeepAliveInterval;
+        var listener = await WebTransportListener
+            .ListenAsync(listenerOptions, cancellationToken)
+            .ConfigureAwait(false);
+        try
+        {
+            return Start(listener, mount, allowedOrigins, options, validator, catalog, handler);
+        }
+        catch
+        {
+            await listener.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
     /// <summary>Starts accepting. The accept loop is running before this returns.</summary>
     /// <param name="listener">The listener. The caller keeps it.</param>
     /// <param name="mount">The service mount, without a leading slash.</param>
@@ -105,6 +158,7 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(validator);
         ArgumentNullException.ThrowIfNull(catalog);
+        options.Validate();
         var origins = new string[allowedOrigins.Count];
         for (var i = 0; i < allowedOrigins.Count; i++)
         {

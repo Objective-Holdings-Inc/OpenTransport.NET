@@ -25,6 +25,22 @@ public sealed class SessionOptions
         TimeSpan.FromSeconds(SessionLimits.HandshakeTimeoutSeconds);
 
     /// <summary>
+    /// The WebTransport idle timeout of OT-SES-021, default thirty seconds. The floor is thirty seconds and the
+    /// ceiling is one hour. A value outside that range throws; the library does not cap it silently. Zero is not a
+    /// value of this option.
+    /// </summary>
+    public TimeSpan IdleTimeout { get; init; } =
+        TimeSpan.FromSeconds(SessionLimits.IdleTimeoutSeconds);
+
+    /// <summary>
+    /// The WebTransport keep-alive interval of OT-SES-021, default ten seconds. The minimum is one second and ten
+    /// seconds is also the maximum. A value outside that range throws; the library does not cap it silently. Zero is
+    /// not a value of this option. The QUIC layer sends the PING. This is not a session frame.
+    /// </summary>
+    public TimeSpan KeepAliveInterval { get; init; } =
+        TimeSpan.FromSeconds(SessionLimits.KeepAliveIntervalSeconds);
+
+    /// <summary>
     /// Seconds a stream reset may wait for the local abort to finish disposing the transport stream.
     /// The specification does not set this. The abort itself is immediate (OT-SES-500); this only bounds
     /// the dispose that follows it. Default <see cref="DefaultStreamResetDisposeSeconds"/>.
@@ -69,7 +85,8 @@ public sealed class SessionOptions
 
     /// <summary>Throws when a value is outside the specification's ceiling.</summary>
     /// <exception cref="ArgumentOutOfRangeException">
-    /// The grace is negative or above 30 s, the re-judge deadline is not greater than zero and at most 30 s,
+    /// The grace is negative or above 30 s, the idle timeout is below 30 s or above one hour, the keep-alive
+    /// interval is below 1 s or above 10 s, the re-judge deadline is not greater than zero and at most 30 s,
     /// a lifetime is not positive, or the stream-reset dispose bound is not positive.
     /// </exception>
     public void Validate()
@@ -93,6 +110,31 @@ public sealed class SessionOptions
             TimeSpan.Zero
         );
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(HandshakeTimeout, TimeSpan.Zero);
+        if (
+            IdleTimeout < TimeSpan.FromSeconds(SessionLimits.IdleTimeoutFloorSeconds)
+            || IdleTimeout > TimeSpan.FromHours(SessionLimits.MaximumCredentialLifetimeHours)
+        )
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(IdleTimeout),
+                IdleTimeout,
+                "idleTimeout is at least 30 seconds and at most one hour (OT-SES-021)."
+            );
+        }
+
+        if (
+            KeepAliveInterval < TimeSpan.FromSeconds(SessionLimits.KeepAliveIntervalMinimumSeconds)
+            || KeepAliveInterval
+                > TimeSpan.FromSeconds(SessionLimits.KeepAliveIntervalMaximumSeconds)
+        )
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(KeepAliveInterval),
+                KeepAliveInterval,
+                "keepAliveInterval is at least 1 second and at most 10 seconds (OT-SES-021)."
+            );
+        }
+
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(
             StreamResetDisposeTimeout,
             TimeSpan.Zero
@@ -129,6 +171,53 @@ public sealed class SessionClientOptions
     public TimeSpan RefreshBeforeExpiration { get; init; } =
         TimeSpan.FromMinutes(SessionLimits.RefreshBeforeExpirationMinutes);
 
+    /// <summary>
+    /// The client's WebTransport idle timeout (OT-SES-021). The default, floor and ceiling are the server's:
+    /// thirty seconds, thirty seconds and one hour. Any other value throws before a session is opened.
+    /// </summary>
+    public TimeSpan IdleTimeout { get; init; } =
+        TimeSpan.FromSeconds(SessionLimits.IdleTimeoutSeconds);
+
+    /// <summary>
+    /// The client's WebTransport keep-alive interval (OT-SES-021). A client that controls its QUIC stack sends the
+    /// same traffic as the server. The default is ten seconds, the minimum one second and the maximum ten seconds.
+    /// </summary>
+    public TimeSpan KeepAliveInterval { get; init; } =
+        TimeSpan.FromSeconds(SessionLimits.KeepAliveIntervalSeconds);
+
     /// <summary>The catalog version the client writes in <c>HELLO</c>.</summary>
     public required string CatalogVersion { get; init; }
+
+    /// <summary>Throws when <see cref="IdleTimeout"/> or <see cref="KeepAliveInterval"/> is outside OT-SES-021.</summary>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// The idle timeout is below 30 s or above one hour, or the keep-alive interval is below 1 s or above 10 s.
+    /// </exception>
+    public void Validate()
+    {
+        ArgumentNullException.ThrowIfNull(TimeProvider);
+        if (
+            IdleTimeout < TimeSpan.FromSeconds(SessionLimits.IdleTimeoutFloorSeconds)
+            || IdleTimeout > TimeSpan.FromHours(SessionLimits.MaximumCredentialLifetimeHours)
+        )
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(IdleTimeout),
+                IdleTimeout,
+                "idleTimeout is at least 30 seconds and at most one hour (OT-SES-021)."
+            );
+        }
+
+        if (
+            KeepAliveInterval < TimeSpan.FromSeconds(SessionLimits.KeepAliveIntervalMinimumSeconds)
+            || KeepAliveInterval
+                > TimeSpan.FromSeconds(SessionLimits.KeepAliveIntervalMaximumSeconds)
+        )
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(KeepAliveInterval),
+                KeepAliveInterval,
+                "keepAliveInterval is at least 1 second and at most 10 seconds (OT-SES-021)."
+            );
+        }
+    }
 }

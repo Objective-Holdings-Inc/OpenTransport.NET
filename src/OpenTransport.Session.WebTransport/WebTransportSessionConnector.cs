@@ -18,11 +18,16 @@ public static class WebTransportSessionConnector
     /// </summary>
     /// <param name="uri">The absolute https URL of the mount. No query, fragment, or user info.</param>
     /// <param name="transportOptions">The WebTransport options. Certificate hashes and headers are copied.</param>
-    /// <param name="sessionOptions">The session client options.</param>
+    /// <param name="sessionOptions">
+    /// The session client options. <see cref="SessionClientOptions.IdleTimeout"/> and
+    /// <see cref="SessionClientOptions.KeepAliveInterval"/> replace the transport values before the connection opens
+    /// (OT-SES-021). A value outside those bounds throws here.
+    /// </param>
     /// <param name="tokens">The access-token provider.</param>
     /// <param name="offeredProtocols">The protocol tokens, in preference order.</param>
     /// <param name="cancellationToken">Cancels the connect.</param>
     /// <returns>The client session. The caller disposes it.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The idle timeout or keep-alive interval is outside OT-SES-021.</exception>
     /// <exception cref="InvalidOperationException">The URL, an authorization header, or the answered protocol is refused.</exception>
     public static async ValueTask<WebTransportClientSession> ConnectAsync(
         Uri uri,
@@ -38,8 +43,9 @@ public static class WebTransportSessionConnector
         ArgumentNullException.ThrowIfNull(sessionOptions);
         ArgumentNullException.ThrowIfNull(tokens);
         ArgumentNullException.ThrowIfNull(offeredProtocols);
+        sessionOptions.Validate();
         RefuseTarget(uri, transportOptions);
-        var options = CopyOptions(transportOptions, offeredProtocols);
+        var options = CopyOptions(transportOptions, offeredProtocols, sessionOptions);
         var session = await WebTransportSession
             .ConnectAsync(uri, options, cancellationToken)
             .ConfigureAwait(false);
@@ -159,7 +165,8 @@ public static class WebTransportSessionConnector
 
     private static WebTransportClientOptions CopyOptions(
         WebTransportClientOptions source,
-        IReadOnlyList<string> offered
+        IReadOnlyList<string> offered,
+        SessionClientOptions sessionOptions
     )
     {
         if (source.Protocols.Count > 0 && !SameSequence(source.Protocols, offered))
@@ -172,7 +179,8 @@ public static class WebTransportSessionConnector
         var copy = new WebTransportClientOptions
         {
             RemoteCertificateValidationCallback = source.RemoteCertificateValidationCallback,
-            IdleTimeout = source.IdleTimeout,
+            IdleTimeout = sessionOptions.IdleTimeout,
+            KeepAliveInterval = sessionOptions.KeepAliveInterval,
             ReceivedDatagramQueueCapacity = source.ReceivedDatagramQueueCapacity,
             ReceivedDatagramQueueMaxBytes = source.ReceivedDatagramQueueMaxBytes,
             MaxIncomingStreams = source.MaxIncomingStreams,

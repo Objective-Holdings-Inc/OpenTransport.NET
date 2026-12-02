@@ -30,7 +30,7 @@ pin file, and the ancestor test go away in that change.
 ## Pin
 
 `build/quic-pin.txt` is the one record of the minimum OpenTransport.Quic commit the binding is
-built and tested against. The current pin is `31e1c391ee087d960418fd880e96681379cf1268`. The
+built and tested against. The current pin is `2efd5fee3d861ca8c601ac4b0a7b346b261026a3`. The
 binding tests run `git merge-base --is-ancestor` of that commit against `HEAD` of the located
 checkout. A checkout behind the pin fails the test. A missing checkout fails the build, and the
 test does not skip.
@@ -40,6 +40,18 @@ test does not skip.
 The session clock (`SessionOptions.TimeProvider` and `SessionClientOptions.TimeProvider`) is not
 the transport clock. WebTransport deadlines and the certificate-hash validity check use the
 transport options, which stay on `TimeProvider.System` in the loopback tests.
+
+Liveness is the QUIC layer's (OT-SES-021). `WebTransportSessionHost.ListenAsync` validates
+`SessionOptions` and copies `IdleTimeout` (default 30 seconds, floor 30 seconds, ceiling one
+hour) and `KeepAliveInterval` (default 10 seconds, minimum 1 second, maximum 10 seconds) onto
+the listener before the socket is bound. `WebTransportSessionConnector.ConnectAsync` does the
+same for the client before it connects. A value outside those bounds throws
+`ArgumentOutOfRangeException` and nothing is bound. Zero is not a session value: the QUIC
+library treats zero as its own default and `InfiniteTimeSpan` as never, and this binding does
+not pass either through. The QUIC stack sends the PING. There is no session ping frame, and
+that traffic is not a `REFRESH` and not activity for any session deadline. A connection that
+ends with no session close code is reported as `going-away` (OT-SES-242). The binding does
+not invent a close code for it. WebSocket keep-alive (OT-SES-940) is a later slice.
 
 The control stream is the first bidirectional stream the client opens. On the server the first
 read waits for that stream, so a handshake deadline armed before the read still covers a client

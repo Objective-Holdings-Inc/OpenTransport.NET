@@ -38,6 +38,9 @@ internal sealed class ConformanceTests
         "control-stream-ended",
         "control-stream-unknown-frame",
         "datagram-refused",
+        "server-keep-alive",
+        "idle-timeout-below-floor-refused",
+        "keep-alive-interval-above-maximum-refused",
     };
 
     private static readonly HashSet<string> SessionLaterSlice = new(System.StringComparer.Ordinal)
@@ -46,7 +49,6 @@ internal sealed class ConformanceTests
         "unidirectional-stream-refused",
         "server-opened-stream-refused",
         "anonymous-session",
-        "server-keep-alive",
     };
 
     private static readonly HashSet<string> RefreshInSlice = new(System.StringComparer.Ordinal)

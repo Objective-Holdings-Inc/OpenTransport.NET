@@ -6,6 +6,12 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Fixed
 
+- A quiet WebTransport session is no longer closed by the QUIC idle timeout (OT-SES-021, #44).
+  `idleTimeout` defaults to 30 seconds (floor 30 seconds, ceiling one hour) and `keepAliveInterval`
+  defaults to 10 seconds (minimum 1 second, maximum 10 seconds). Values outside those bounds are
+  refused before the listener binds or the client connects. The QUIC stack sends the keep-alive.
+  A transport end with no session close code is reported as `going-away` (OT-SES-242). The QUIC
+  pin is `2efd5fee3d861ca8c601ac4b0a7b346b261026a3`.
 - Session re-judge deadline (`rejudgeDeadline`) is refused unless it is greater than zero and at
   most 30 seconds, before a session is served (OT-SES-259). A huge due time no longer reaches
   `CreateTimer` (#39).

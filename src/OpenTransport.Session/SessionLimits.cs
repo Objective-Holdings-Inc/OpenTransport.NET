@@ -27,6 +27,24 @@ public static class SessionLimits
     /// <summary>Handshake: <c>HELLO</c> and <c>AUTHENTICATE</c> after the session is established, in seconds.</summary>
     public const int HandshakeTimeoutSeconds = 10;
 
+    /// <summary>Default WebTransport idle timeout, in seconds (OT-SES-021). The floor is the same value.</summary>
+    public const int IdleTimeoutSeconds = 30;
+
+    /// <summary>Floor of <c>idleTimeout</c>, in seconds. Below this is refused before serving (OT-SES-021).</summary>
+    public const int IdleTimeoutFloorSeconds = 30;
+
+    /// <summary>
+    /// Default WebTransport keep-alive interval, in seconds (OT-SES-021). Also the maximum: the server must not
+    /// send this traffic less often.
+    /// </summary>
+    public const int KeepAliveIntervalSeconds = 10;
+
+    /// <summary>Minimum <c>keepAliveInterval</c>, in seconds. Below this is refused before serving (OT-SES-021).</summary>
+    public const int KeepAliveIntervalMinimumSeconds = 1;
+
+    /// <summary>Maximum <c>keepAliveInterval</c>, in seconds (OT-SES-021).</summary>
+    public const int KeepAliveIntervalMaximumSeconds = 10;
+
     /// <summary>Default credential lifetime from the moment the server accepted the token, in hours.</summary>
     public const int MaximumCredentialLifetimeHours = 1;
 
