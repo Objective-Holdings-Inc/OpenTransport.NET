@@ -7,6 +7,9 @@
     <Project Path="src/OpenTransport.Session/OpenTransport.Session.csproj" />
     <Project Path="src/OpenTransport.Session.WebTransport/OpenTransport.Session.WebTransport.csproj" />
   </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/Notes/OpenTransport.Samples.Notes.csproj" />
+  </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/AotSmoke/AotSmoke.csproj" />
     <Project Path="tests/AotSmoke.SessionWebTransport/AotSmoke.SessionWebTransport.csproj" />

@@ -7,12 +7,13 @@ is a separate project.
 
 ## Pre-publication wiring
 
-Nothing in either repository is published. This slice does not pack a package, copy source, or
-add a feed. Publishing is a later decision of the owner, and it is not part of this change.
+Nothing in either repository is published. `Scripts/PackAll.cs` writes a local folder of packages
+for an adopter that cannot keep a sibling checkout (`docs/adoption.md`). That script does not
+push. Publishing to a feed is a later decision of the owner.
 
-Until a package exists, the binding compiles against a sibling checkout of OpenTransport.Quic
-through a `ProjectReference`. `build/QuicReference.props` is imported only by the binding
-project, `tests/OpenTransport.Session.WebTransport.Tests`, and
+Until a consumer restores a package from a feed, the binding compiles against a sibling checkout
+of OpenTransport.Quic through a `ProjectReference`. `build/QuicReference.props` is imported only
+by the binding project, `tests/OpenTransport.Session.WebTransport.Tests`, and
 `tests/AotSmoke.SessionWebTransport`.
 
 The checkout is `OPENTRANSPORT_QUIC` (an environment variable or `-p:OPENTRANSPORT_QUIC`). When
@@ -24,8 +25,9 @@ fails the build and names `OPENTRANSPORT_QUIC` and every path tried. The same pr
 located path as assembly metadata `OpenTransportQuicRoot` so a test can see the path that
 MSBuild resolved, including a path passed only with `-p`.
 
-What replaces this: a `PackageReference` to the published WebTransport package. The locator, the
-pin file, and the ancestor test go away in that change.
+What replaces the sibling reference for an adopter: a `PackageReference` to the packed
+`OpenTransport.WebTransport` package (`docs/adoption.md`). The locator and the pin stay for this
+repo's own build.
 
 ## Pin
 
@@ -107,4 +109,5 @@ a record outbox keeps one pending snapshot, and a client channel keeps at most 1
 
 ## Out of this slice
 
-WebSocket fallback, anonymous sessions, and publishing a package.
+WebSocket fallback, anonymous sessions, and publishing a package to a feed. A local folder from
+`Scripts/PackAll.cs` is not a publish (`docs/adoption.md`).

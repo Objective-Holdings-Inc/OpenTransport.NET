@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <RootNamespace>OpenTransport.Session</RootNamespace>
+    <PackageId>OpenTransport.Session</PackageId>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
     <Description>
       OpenTransport session protocol 1: the frame codec, control-stream handshake and refresh, and an abstract duplex
       transport. No dependency on a QUIC or WebTransport stack.
@@ -18,5 +20,6 @@
     <InternalsVisibleTo Include="OpenTransport.Session.Tests" />
     <InternalsVisibleTo Include="OpenTransport.Session.WebTransport" />
     <InternalsVisibleTo Include="OpenTransport.Session.WebTransport.Tests" />
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 </Project>

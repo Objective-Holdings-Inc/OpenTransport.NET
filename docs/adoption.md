@@ -1,0 +1,219 @@
+# Adopting the session layer
+
+This is the short list of decisions for a server and a C# client on OpenTransport session
+protocol 1. The wiring is `samples/Notes`: one unary, one record hub, and a client channel, on
+`WebTransportSessionHost.ListenAsync` and `SessionClient` through `WebTransportSessionConnector`.
+Rule text stays in the spec. This page names the rule and the consequence.
+
+The sample compiles against the projects in this repo. An adopter replaces those
+`ProjectReference` items with `PackageReference` items for the same package ids. The feed is
+below. Nothing here is published.
+
+## Decisions
+
+### Token lifetime and the refresh schedule
+
+The client schedules its own refresh at `max(L/2, min(0.8 L, L - refreshBeforeExpiration))` from
+the moment it read `expiresIn` ([OT-SES-258](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
+The margin defaults to five minutes (`SessionLimits.RefreshBeforeExpirationMinutes`). Auto-refresh
+defaults on.
+
+A 300 s token with that default margin schedules at 150 s. Half of 300 s is 150 s. The margin
+subtracts to zero, and `min(240 s, 0)` is 0, so the half-life floor wins. The sample uses a 300 s
+token, prints that delay, and sends one `REFRESH` itself. It does not wait 150 s.
+`tests/OpenTransport.Session.WebTransport.Tests/NotesSampleTests.cs` advances a `TimeProvider` by
+the same delay and asserts the timer.
+
+The server caps a credential at one hour from accept ([OT-SES-224](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
+A token without `exp` gets that cap. A validator's clock tolerance must not stretch `exp`. The
+grace after expiry defaults to 5 s and is at most 30 s ([OT-SES-225](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
+Two accepted refreshes must be at least 5 s apart, and more than ten `REFRESH` frames in 60 s
+closes the session ([OT-SES-252](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md) check 1,
+[OT-SES-256](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
+Do not issue tokens shorter than 30 s: the schedule then meets the 5 s rate limit (OT-SES-224).
+
+Check 3 of OT-SES-252 refuses a different subject and issuer, then closes the session.
+Check 5 is the policy hook. The sample's `SameSubjectRefreshPolicy` requires the same subject and
+a newer `iat` when both tokens have one. The library already rejects a different subject before
+the hook.
+
+### Keep-alive
+
+[OT-SES-021](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md).
+`idleTimeout` defaults to 30 s, floor 30 s, ceiling 1 h. `keepAliveInterval` defaults to 10 s,
+minimum 1 s, maximum 10 s. A value outside those bounds throws before the listener binds or the
+client connects. The QUIC stack sends the PING. The session clock is not the transport clock: a
+test can advance `TimeProvider` without moving QUIC's idle timer.
+
+### Byte budget and per-type limits
+
+The per-session buffer is 16 MiB ([OT-SES-950](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md),
+`SessionLimits.SessionBufferedBytes`). It is not a `SessionOptions` property. Past it the session
+closes `overloaded`. The other ceilings are the section 12 table: a `MESSAGE` or `PUSH` is at most
+4 MiB, control frames 16 KiB, a `PROBLEM` 64 KiB, a token 8 KiB, and 98 operation streams at once
+([OT-SES-951](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
+
+### Re-judge
+
+`rejudgeDeadline` defaults to 5 s. A configured value must be greater than zero and at most 30 s
+([OT-SES-259](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
+The sample sets the default. Only streams that live on are re-judged: a running unary keeps the
+principal that started it ([OT-SES-253](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
+
+`OnCredentialRefreshed` must not throw ([OT-SES-260](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
+A throw leaves the new credential in place, the re-judge still runs, and the session then closes
+`internal-error` with the code name only.
+
+### OPEN deadlines
+
+[OT-SES-510](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md).
+No deadline is on the wire. The server resets `timeout` when `OPEN` has not arrived 10 s after the
+stream opened, or when a frame it started reading has not finished 30 s after its first byte.
+
+### Client channel
+
+A client channel is the hub's `client` operation ([OT-SES-610](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)
+to [OT-SES-613](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
+The queue holds 1,024 calls or 4 MiB of `PUSH` payload, whichever comes first.
+`OpenClientChannelAsync` returns after the client writes `END`. The server accepts the channel
+only after it reads that frame, and there is no public signal for that accept. A push in the same
+turn can be `ClientPushResult.Closed`. The plain sample opens the channel and does not push. The
+loopback test waits on the session's channel-ready task, then asserts the push.
+
+### Not available yet
+
+- A Dart binding. The Dart repository is separate. This sample is C#.
+- Anonymous sessions ([OT-SES-226](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
+  Catalog format 1.0 marks no anonymous operation. The sample sets `AllowAnonymous` false.
+- WebSocket fallback. The binding is WebTransport only.
+- Typed hub generators. The adopter writes `IOperationCatalog`, `IOperationHandler`, and `IRecordHub`.
+- Session flow-control capsules (OpenTransport.Quic Q2-Q20). Drafts 15 and 17 are opt-in. The
+  capsules are skipped by length. This endpoint does not hold sends back to limits a peer announced.
+
+### Credential validator
+
+The library never parses a token ([OT-SES-224](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
+`ICredentialValidator.ValidateAsync` returns `CredentialValidation.Accept(principal, expiry)` or
+`Refused`. The expiry is the token's own, or null when the one-hour cap should apply. The validator
+checks the signature, issuer, and audience. It must not stretch `exp`, must not log the token, and
+must not echo it (OT-SES-221).
+
+`PlaceholderCredentialValidator` accepts one test spelling (`ot-test1|...|signed`). It does not
+check a signature. Replace it.
+
+Validation is outside every library deadline today
+([OpenTransport.NET #30](https://github.com/Objective-Holdings-Inc/OpenTransport.NET/issues/30)).
+The handshake reads `HELLO` and `AUTHENTICATE` on the 10 s handshake timer, then calls
+`ValidateAsync` with the run token (`SessionServer.cs` around the handshake `ValidateAsync`, not
+the handshake timer). A refresh calls `ValidateAsync` with the session token as well. A validator
+that ignores cancellation can stick the session. The library does not add a deadline for that call.
+
+### Logging
+
+Do not log bearer tokens, refresh tokens, or the placeholder spelling. Log the session close code
+name when a session ends. A throwing `OnCredentialRefreshed` must not put the exception text on
+the wire (OT-SES-260).
+
+## Migration from a SignalR-style hub
+
+The spec's appendix A is the parity table. It adds no rule. A practical cut:
+
+1. One session per mount replaces the hub connection. Nothing resumes ([OT-SES-960](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
+2. The access-token provider is the callback on `WebTransportSessionConnector.ConnectAsync`.
+   `EnableAutoRefresh` defaults true. There is no second refresh route and no token in a header or
+   a query.
+3. The same-user check and `OnAuthenticationRefresh` become check 3 and the `IRefreshPolicy` hook
+   (OT-SES-252). A different subject closes the session.
+4. `OnAuthenticationRefreshed` becomes `OnCredentialRefreshed`. It must not throw (OT-SES-260).
+5. A hub method that returns one value is a unary. A stream of record snapshots is a record hub
+   (OT-SES-700). A server push to the caller is the client channel, not a method the client invoked.
+6. Groups stay on the server. No frame names a group or a user (OT-SES-601).
+
+## Getting the libraries
+
+`VERSION` in this repo and in OpenTransport.Quic is `0.1.0`. That number is not published.
+`Scripts/PackAll.cs` overrides it for a local folder only:
+
+```text
+0.0.0-local.<12 hex chars of this repo's HEAD>
+```
+
+The same string is applied to every package in the set, so the dependency versions match. The
+script refuses a dirty tree and refuses an OpenTransport.Quic checkout whose `HEAD` is not
+`build/quic-pin.txt`. It writes `.artifacts/packages` (gitignored) and does not push.
+
+| Package | Role |
+| --- | --- |
+| `OpenTransport.Serialization` | strict MessagePack and JSON readers and writers |
+| `OpenTransport.Serialization.Generator` | analyzer package: incremental codecs and the catalog writer |
+| `OpenTransport.ClientGenerator` | `opentransport-gen` tool |
+| `OpenTransport.Session` | session protocol 1, no QUIC |
+| `OpenTransport.Session.WebTransport` | `WebTransportSessionHost` and `WebTransportSessionConnector` |
+| `OpenTransport.WebTransport` | WebTransport over HTTP/3 (OpenTransport.Quic) |
+| `OpenTransport.Quic` | QUIC binding |
+| `OpenTransport.Quic.Native` | `msquic.dll` for `win-x64` and `win-arm64` |
+
+`OpenTransport.Serialization.Generator.Core` is not a package. It is compiled into the generator.
+
+Linux ships no native asset. The loader tries `libmsquic.so.2` and then `libmsquic.so`
+(`MsQuicApi.TryLoadMsQuic` in OpenTransport.Quic). Windows and macOS load the file
+`OpenTransport.Quic.Native` packs. This machine staged the pinned Windows libraries with
+`dotnet Scripts/FetchNative.cs` and did not stage `osx-arm64`. A loopback on Linux x64 is the
+runtime this repo has run. `win-x64`, `win-arm64`, and `osx-arm64` are untested here.
+
+### Which feed
+
+| | What the adopter does | Consequence |
+| --- | --- | --- |
+| 1. Sibling checkout | Leave the `ProjectReference` from `build/QuicReference.props`. Set `OPENTRANSPORT_QUIC` when the checkout is not a parent of the project. | Works for this repo's own build. A solution whose worktrees and CI agents do not share that parent cannot use the search. |
+| 2. Local folder | Run `dotnet Scripts/PackAll.cs` on the pinned commits. Point `nuget.config` at `.artifacts/packages` and at nuget.org, with `<clear />` first. | No registry token. The folder is the bytes of those commits. Rebuild it when the pin or this repo's `HEAD` changes. |
+| 3. Private feed | The owner publishes. Not done by this change. | One feed for every build agent. Needs the owner's registry and an explicit publish decision. |
+
+Use option 2 for the first adoption. Option 1 fails as soon as the solution root is not a parent
+of the Quic checkout. Option 3 needs a publish this repository is not allowed to perform. The
+local folder is the same set a private feed would serve, and the consumer's `nuget.config` lists
+only that folder and nuget.org.
+
+### Private feed, when the owner decides
+
+This page does not publish. The owner has to provide all of the following:
+
+- An explicit decision to publish. Packing a local folder is not that decision.
+- The feed URL. For GitHub Packages of this org that is `https://nuget.pkg.github.com/Objective-Holdings-Inc/index.json`.
+- A write token for the push, stored as a secret the owner controls. It does not go in this repo.
+- A read token or a credential the adopter's restore can use.
+- The version number. Use the committed `VERSION` (or a newer number the owner commits). Do not push `0.0.0-local.*`.
+
+Once that exists, the owner packs the same projects `Scripts/PackAll.cs` packs, with
+`-p:Version=` set to that number, then:
+
+```bash
+dotnet nuget push "*.nupkg" --source https://nuget.pkg.github.com/Objective-Holdings-Inc/index.json --api-key "$TOKEN"
+```
+
+Consumers add that source. They still add nuget.org for packages this set does not contain.
+
+### What a packed dependency looks like
+
+`dotnet pack` of `OpenTransport.Session.WebTransport` turns the sibling `ProjectReference` into a
+package dependency. The recorded run is the `pack-evidence` block below, from
+`.artifacts/pack-evidence.txt` after `dotnet Scripts/PackAll.cs` on a clean tree. The consumer
+project lives in `.artifacts/consumer` (gitignored). Its `nuget.config` clears every other source,
+then adds the local folder and nuget.org. It compiles `samples/Notes` against the packages and
+runs the plain loop: handshake, unary, record create and edit, and one explicit refresh. It does
+not push. The in-repo test covers the push.
+
+Recorded from `dotnet Scripts/PackAll.cs` at `0468e41` (OpenTransport.Quic
+`2efd5fee3d861ca8c601ac4b0a7b346b261026a3`). A later docs commit does not change those packages.
+Re-running the script on a newer `HEAD` writes a new `0.0.0-local.<sha>`.
+
+```text
+version=0.0.0-local.0468e41c9a54
+OpenTransport.Session.WebTransport -> OpenTransport.WebTransport 0.0.0-local.0468e41c9a54
+OpenTransport.Session.WebTransport -> OpenTransport.Session 0.0.0-local.0468e41c9a54
+OpenTransport.Quic -> OpenTransport.Quic.Native 0.0.0-local.0468e41c9a54
+native win-x64=True win-arm64=True osx=False linux=False
+smoke_exit=0
+notes: unary 5f0c8a1e-2b3d-4c5e-8f9a-0b1c2d3e4f50, opened draft, edited revised
+notes: refreshed, 300 s left, subject notes-user
+```

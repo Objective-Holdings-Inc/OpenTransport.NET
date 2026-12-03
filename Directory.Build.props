@@ -13,6 +13,12 @@
       >true</ContinuousIntegrationBuild>
     <NuGetAuditMode>all</NuGetAuditMode>
     <RestoreEnablePackagePruning>true</RestoreEnablePackagePruning>
+    <!--
+      MinVer-free. The number is the trimmed text of VERSION (0.1.0 today).
+      A local feed does not publish that number: Scripts/PackAll.cs packs
+      0.0.0-local.<12 hex chars of this repo's HEAD> and overrides Version.
+      Nothing in this file publishes a package.
+    -->
     <Version>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)VERSION').Trim())</Version>
     <Authors>Objective Holdings Inc</Authors>
     <Copyright>Copyright (c) Objective Holdings Inc and contributors</Copyright>

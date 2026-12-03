@@ -16,6 +16,8 @@
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <DevelopmentDependency>true</DevelopmentDependency>
+    <PackageId>OpenTransport.Serialization.Generator</PackageId>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
     <Description>The incremental generator and the OTS analyzer of OpenTransport.Serialization: one strict JSON and MessagePack codec per contract type.</Description>
   </PropertyGroup>
   <ItemGroup>
@@ -56,5 +58,6 @@
       PackagePath="analyzers/dotnet/cs"
       Visible="false"
     />
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 </Project>

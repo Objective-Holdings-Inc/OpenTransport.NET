@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <RootNamespace>OpenTransport.Serialization</RootNamespace>
+    <PackageId>OpenTransport.Serialization</PackageId>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
     <Description>Strict, hard-coded MessagePack and JSON codecs for OpenTransport: integers, IEEE binary floats and decimals, strings, bytes, uuids, dates and times, lists, maps, nullables, objects, unions and json trees, on both wires. The generator that writes the codec of a contract type is the separate package OpenTransport.Serialization.Generator. No options, one wire form per type.</Description>
   </PropertyGroup>
   <ItemGroup>
@@ -12,5 +14,6 @@
     <AdditionalFiles Include="PublicAPI.Shipped.txt" />
     <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
     <InternalsVisibleTo Include="OpenTransport.Serialization.Tests" />
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 </Project>

@@ -27,6 +27,8 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Added
 
+- A notes sample (`samples/Notes`) and `docs/adoption.md`. `Scripts/PackAll.cs` packs the pinned
+  libraries, including the OpenTransport.Quic packages, into a local folder. Nothing is published.
 - Record hubs and client channels (slice S7d-2). A record stream's first message is the record and
   later messages are whole-record changes (OT-SES-700 to 706). A refresh re-judges a long-lived
   stream and leaves an in-flight unary on the principal that started it (OT-SES-253). A client

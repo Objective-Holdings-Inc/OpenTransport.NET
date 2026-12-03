@@ -7,6 +7,7 @@ TestResults/
 *.user
 *.log
 artifacts/
+.artifacts/
 BenchmarkDotNet.Artifacts/
 .DS_Store
 # native build output

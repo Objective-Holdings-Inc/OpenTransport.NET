@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    This repository compiles the sample against the projects.
+    An adopter replaces the ProjectReference items with PackageReference items
+    for the same package ids. The feed and the version are in docs/adoption.md.
+    The binding's sibling OpenTransport.Quic checkout is a ProjectReference today
+    (build/QuicReference.props). A packed OpenTransport.Session.WebTransport
+    depends on the packed OpenTransport.WebTransport package instead.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>OpenTransport.Samples.Notes</RootNamespace>
+    <AssemblyName>OpenTransport.Samples.Notes</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <Description>A notes service and client on the OpenTransport session layer.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="OpenTransport.Session.WebTransport.Tests" />
+    <ProjectReference Include="..\..\src\OpenTransport.Session.WebTransport\OpenTransport.Session.WebTransport.csproj" />
+    <ProjectReference Include="..\..\src\OpenTransport.Session\OpenTransport.Session.csproj" />
+    <ProjectReference Include="..\..\src\OpenTransport.Serialization\OpenTransport.Serialization.csproj" />
+  </ItemGroup>
+</Project>

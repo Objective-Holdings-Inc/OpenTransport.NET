@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <RootNamespace>OpenTransport.Session.WebTransport</RootNamespace>
+    <PackageId>OpenTransport.Session.WebTransport</PackageId>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
     <Description>
       OpenTransport session protocol 1 over WebTransport. The core session project does not reference this.
     </Description>
@@ -17,4 +19,7 @@
     <InternalsVisibleTo Include="OpenTransport.Session.WebTransport.Tests" />
   </ItemGroup>
   <Import Project="../../build/QuicReference.props" />
+  <ItemGroup>
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
 </Project>
