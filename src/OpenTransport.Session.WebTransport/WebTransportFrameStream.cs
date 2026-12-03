@@ -13,7 +13,7 @@ namespace OpenTransport.Session.WebTransport;
 /// frame's section 12 limit is returned as the header alone (OT-SES-101). Bytes enter the shared session
 /// budget before they are pulled from QUIC (OT-SES-950).
 /// </summary>
-internal sealed class WebTransportFrameStream : IDuplexStream
+internal sealed class WebTransportFrameStream : IDuplexStream, IPrechargedWrite
 {
     private const int StartCapacity = 256;
     private const int CompactAt = 4096;
@@ -47,13 +47,28 @@ internal sealed class WebTransportFrameStream : IDuplexStream
 
     public StreamResetCode? PeerReset => _peerReset;
 
-    public async ValueTask WriteAsync(
+    public ValueTask WriteAsync(ReadOnlyMemory<byte> frame, CancellationToken cancellationToken) =>
+        WriteChargedAsync(frame, charged: 0, cancellationToken);
+
+    public async ValueTask WriteChargedAsync(
         ReadOnlyMemory<byte> frame,
+        int charged,
         CancellationToken cancellationToken
     )
     {
-        var held = frame.Length > 0 && _limits.Budget.TryHold(frame.Length);
-        if (frame.Length > 0 && !held)
+        if (charged < 0 || charged > frame.Length)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(charged),
+                "A precharged write cannot exceed the frame."
+            );
+        }
+
+        // Bytes already on the session buffer stay there until the caller releases them. Holding them
+        // again would be a second cap (OT-SES-950).
+        var extra = frame.Length - charged;
+        var held = extra > 0 && _limits.Budget.TryHold(extra);
+        if (extra > 0 && !held)
         {
             await _limits.Close(SessionCloseCode.Overloaded).ConfigureAwait(false);
             throw new OperationCanceledException();
@@ -63,14 +78,38 @@ internal sealed class WebTransportFrameStream : IDuplexStream
         {
             await _stream.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
         }
+        catch (WebTransportException ex) when (StreamIsGone(ex))
+        {
+            if (ex.StreamErrorCode is uint code)
+            {
+                _peerReset =
+                    code <= byte.MaxValue
+                        ? StreamResetCodeExtensions.FromByte((byte)code)
+                        : StreamResetCode.InternalError;
+            }
+
+            // The operation task is not observed. A peer abort or a closed session ends the write.
+            throw new OperationCanceledException("The stream write ended with the peer.", ex);
+        }
+        catch (ObjectDisposedException ex)
+        {
+            throw new OperationCanceledException("The stream is closed.", ex);
+        }
         finally
         {
             if (held)
             {
-                _limits.Budget.Release(frame.Length);
+                _limits.Budget.Release(extra);
             }
         }
     }
+
+    private static bool StreamIsGone(WebTransportException exception) =>
+        exception.Error
+            is WebTransportError.SessionClosed
+                or WebTransportError.SessionReset
+                or WebTransportError.StreamAborted
+                or WebTransportError.OperationAborted;
 
     public async ValueTask<ReadOnlyMemory<byte>> ReadAsync(CancellationToken cancellationToken)
     {
@@ -205,6 +244,14 @@ internal sealed class WebTransportFrameStream : IDuplexStream
     {
         _ = cancellationToken;
         _stream.CompleteWrites();
+        return ValueTask.CompletedTask;
+    }
+
+    public ValueTask StopSendingAsync(StreamResetCode code, CancellationToken cancellationToken)
+    {
+        _ = cancellationToken;
+        // Read abort is STOP_SENDING. The send direction, including a FIN already written, stays.
+        _stream.Abort(QuicAbortDirection.Read, (uint)code);
         return ValueTask.CompletedTask;
     }
 

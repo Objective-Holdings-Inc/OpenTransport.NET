@@ -27,6 +27,12 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Added
 
+- Record hubs and client channels (slice S7d-2). A record stream's first message is the record and
+  later messages are whole-record changes (OT-SES-700 to 706). A refresh re-judges a long-lived
+  stream and leaves an in-flight unary on the principal that started it (OT-SES-253). A client
+  channel is `<hub>/client`, capped at 1,024 calls or 4 MiB of `PUSH` payload, whichever is
+  reached first (OT-SES-610 to 613). Closing the session cancels every open call (OT-SES-240,
+  OT-SES-241). Anonymous sessions and WebSocket fallback stay later.
 - `ClientDefaultAttribute` (`OpenTransport.Serialization`, no arguments) marks a request member whose initializer is a
   client constructor constant (OT-CAT-110). The S2b catalog writer emits `clientDefault` in the member's slot JSON form
   (boolean, integer, plain enum integer, string, or null of those) and refuses the marker with `OTS0036` (`client-default-missing`,
@@ -46,7 +52,7 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   QUIC varint length + payload, OT-SES-100 to 106), HELLO/AUTHENTICATE/AUTHENTICATED, REFRESH in the order of
   OT-SES-252, expiry at the token's `exp` plus grace (OT-SES-224, 225), the client refresh schedule of OT-SES-258
   (`AccessTokenProvider`, `TimeProvider`), CONNECT judgment (OT-SES-001, 005, 010, 012, 013), and OPEN of operations
-  (OT-SES-310 to 312). Record hubs, client hubs and anonymous sessions are a later slice.
+  (OT-SES-310 to 312). Record hubs and client channels are slice S7d-2. Anonymous sessions are a later slice.
   Tests replay `vectors/session.json` (81 cases) and the in-slice scenarios of `session.json` and `refresh.json`, and
   cover the SignalR parity checklist of appendix A.
 

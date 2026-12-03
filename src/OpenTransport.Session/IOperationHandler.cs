@@ -4,7 +4,10 @@ using System.Threading.Tasks;
 
 namespace OpenTransport.Session;
 
-/// <summary>The application handler of an accepted <c>OPEN</c>. This slice does not run record hubs or client channels.</summary>
+/// <summary>
+/// The application handler of an accepted <c>OPEN</c> that is not a record hub with a registered
+/// <see cref="IRecordHub"/> and not a client channel. Those two are driven by the session.
+/// </summary>
 public interface IOperationHandler
 {
     /// <summary>Runs the call. The session layer has already judged the <c>OPEN</c> (OT-SES-310 to 312).</summary>

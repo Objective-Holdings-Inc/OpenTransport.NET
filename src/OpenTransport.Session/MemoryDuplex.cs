@@ -246,5 +246,19 @@ public sealed class MemoryDuplexPair
             _inbound.Writer.TryComplete();
             return ValueTask.CompletedTask;
         }
+
+        public ValueTask StopSendingAsync(StreamResetCode code, CancellationToken cancellationToken)
+        {
+            _ = cancellationToken;
+            // Their writes land in our inbound. Completing it stops our read and fails their write.
+            // Their inbound stays open so frames already sent remain readable (OT-SES-332).
+            if (_peer is not null)
+            {
+                _peer._peerReset = code;
+            }
+
+            _inbound.Writer.TryComplete();
+            return ValueTask.CompletedTask;
+        }
     }
 }

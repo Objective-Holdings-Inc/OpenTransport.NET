@@ -5,7 +5,7 @@ namespace OpenTransport.Session.WebTransport;
 /// <summary>
 /// One count of bytes this session has buffered, received and still queued to send (section 12, OT-SES-950).
 /// </summary>
-internal sealed class SessionByteBudget
+internal sealed class SessionByteBudget : ISessionBuffer
 {
     private readonly int _cap;
     private readonly object _gate = new();
@@ -14,7 +14,7 @@ internal sealed class SessionByteBudget
 
     internal SessionByteBudget(int cap) => _cap = cap;
 
-    internal int Held
+    public int Held
     {
         get
         {
@@ -25,7 +25,7 @@ internal sealed class SessionByteBudget
         }
     }
 
-    internal bool TryHold(int bytes)
+    public bool TryHold(int bytes)
     {
         if (bytes <= 0)
         {
@@ -56,7 +56,7 @@ internal sealed class SessionByteBudget
         }
     }
 
-    internal void Release(int bytes)
+    public void Release(int bytes)
     {
         if (bytes <= 0)
         {

@@ -11,20 +11,41 @@ public sealed class OperationDescriptor
     /// <param name="shape">The shape.</param>
     /// <param name="parameters">The parameters in catalog order.</param>
     /// <param name="roles">The effective <c>security.roles</c>; empty means no role gate (OT-SES-312).</param>
+    /// <param name="hubKey">The hub path of a client channel, a <c>push</c>, or a record <c>Open</c>.</param>
+    /// <param name="recordHub"><see langword="true"/> when this descriptor is a record hub's <c>Open</c> (OT-SES-700).</param>
     public OperationDescriptor(
         string key,
         CallShape shape,
         IReadOnlyList<ParameterSlot> parameters,
-        IReadOnlyList<string> roles
+        IReadOnlyList<string> roles,
+        string? hubKey = null,
+        bool recordHub = false
     )
     {
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(parameters);
         ArgumentNullException.ThrowIfNull(roles);
+        if (shape == CallShape.ClientChannel && string.IsNullOrEmpty(hubKey))
+        {
+            throw new ArgumentException("A client channel names its hub.", nameof(hubKey));
+        }
+
+        if (shape == CallShape.Push && string.IsNullOrEmpty(hubKey))
+        {
+            throw new ArgumentException("A push operation names its hub.", nameof(hubKey));
+        }
+
+        if (recordHub && shape != CallShape.Duplex)
+        {
+            throw new ArgumentException("A record hub Open is duplex.", nameof(recordHub));
+        }
+
         Key = key;
         Shape = shape;
         Parameters = parameters;
         Roles = roles;
+        HubKey = hubKey;
+        IsRecordHub = recordHub;
     }
 
     /// <summary>The composed path.</summary>
@@ -38,6 +59,12 @@ public sealed class OperationDescriptor
 
     /// <summary>The effective roles; empty means no role gate.</summary>
     public IReadOnlyList<string> Roles { get; }
+
+    /// <summary>The hub path, when this operation belongs to a hub.</summary>
+    public string? HubKey { get; }
+
+    /// <summary>Whether this is a record hub's <c>Open</c> (OT-SES-700).</summary>
+    public bool IsRecordHub { get; }
 
     /// <summary>Whether this stream lives on across a refresh and must be re-judged (OT-SES-253).</summary>
     public bool IsLongLived =>

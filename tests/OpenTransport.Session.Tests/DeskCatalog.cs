@@ -27,7 +27,13 @@ internal sealed class DeskCatalog : IOperationCatalog
                 []
             ),
             ["v1/items"] = Op("v1/items", CallShape.Unary, [], []),
-            ["v1/items/client"] = Op("v1/items/client", CallShape.ClientChannel, [], []),
+            ["v1/items/client"] = Op(
+                "v1/items/client",
+                CallShape.ClientChannel,
+                [],
+                [],
+                "v1/items"
+            ),
             ["v1/items/watch/{id}"] = Op(
                 "v1/items/watch/{id}",
                 CallShape.ServerStream,
@@ -40,7 +46,7 @@ internal sealed class DeskCatalog : IOperationCatalog
                 [new ParameterSlot("id", SlotKind.Uuid)],
                 []
             ),
-            ["v1/items/notify"] = Op("v1/items/notify", CallShape.Push, [], []),
+            ["v1/items/notify"] = Op("v1/items/notify", CallShape.Push, [], [], "v1/items"),
             ["v1/items/remove/{id}"] = Op(
                 "v1/items/remove/{id}",
                 CallShape.Unary,
@@ -48,14 +54,22 @@ internal sealed class DeskCatalog : IOperationCatalog
                 []
             ),
             ["v1/items/upload"] = Op("v1/items/upload", CallShape.ClientStream, [], []),
-            ["v1/alerts/client"] = Op("v1/alerts/client", CallShape.ClientChannel, [], ["admin"]),
-            ["v1/alerts/alert"] = Op("v1/alerts/alert", CallShape.Push, [], ["admin"]),
+            ["v1/alerts/client"] = Op(
+                "v1/alerts/client",
+                CallShape.ClientChannel,
+                [],
+                ["admin"],
+                "v1/alerts"
+            ),
+            ["v1/alerts/alert"] = Op("v1/alerts/alert", CallShape.Push, [], ["admin"], "v1/alerts"),
             ["v1/alerts/raise"] = Op("v1/alerts/raise", CallShape.Unary, [], ["admin"]),
             ["v1/boards/open/{id}"] = Op(
                 "v1/boards/open/{id}",
                 CallShape.Duplex,
                 [new ParameterSlot("id", SlotKind.NullableUuid)],
-                ["member"]
+                ["member"],
+                "v1/boards",
+                recordHub: true
             ),
             ["v1/echo"] = Op("v1/echo", CallShape.Unary, [], ["member"]),
         };
@@ -70,6 +84,8 @@ internal sealed class DeskCatalog : IOperationCatalog
         string key,
         CallShape shape,
         ParameterSlot[] parameters,
-        string[] roles
-    ) => new(key, shape, parameters, roles);
+        string[] roles,
+        string? hubKey = null,
+        bool recordHub = false
+    ) => new(key, shape, parameters, roles, hubKey, recordHub);
 }

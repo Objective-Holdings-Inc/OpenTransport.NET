@@ -41,11 +41,11 @@ internal sealed class ConformanceTests
         "server-keep-alive",
         "idle-timeout-below-floor-refused",
         "keep-alive-interval-above-maximum-refused",
+        "client-close",
     };
 
     private static readonly HashSet<string> SessionLaterSlice = new(System.StringComparer.Ordinal)
     {
-        "client-close",
         "unidirectional-stream-refused",
         "server-opened-stream-refused",
         "anonymous-session",
@@ -75,18 +75,54 @@ internal sealed class ConformanceTests
         "client-new-token-after-stale",
         "refresh-demote-deadline-expires",
         "refresh-hook-throw-closes",
+        "refresh-during-record-stream",
+        "refresh-demotes-ends-stream",
+        "refresh-demote-unary-finishes",
     };
 
     private static readonly HashSet<string> RefreshLaterSlice = new(System.StringComparer.Ordinal)
     {
         "refresh-websocket-fallback",
-        "refresh-during-record-stream",
-        "refresh-demotes-ends-stream",
         "refresh-expired-in-tolerance",
         "refresh-zero-lifetime",
         "authenticate-expired-in-tolerance",
         "authenticate-zero-lifetime",
-        "refresh-demote-unary-finishes",
+    };
+
+    private static readonly HashSet<string> HubsInSlice = new(System.StringComparer.Ordinal)
+    {
+        "client-channel-push",
+        "client-channel-second-open",
+        "client-channel-cancel-then-reopen",
+        "client-channel-forbidden",
+        "client-channel-with-role",
+        "client-channel-of-hub-without-push",
+        "client-channel-message-refused",
+        "client-channel-too-slow",
+        "push-of-another-operation",
+    };
+
+    private static readonly HashSet<string> HubsLaterSlice = new(System.StringComparer.Ordinal)
+    {
+        "hub-state-per-session",
+    };
+
+    private static readonly HashSet<string> RecordInSlice = new(System.StringComparer.Ordinal)
+    {
+        "open-update-delete",
+        "open-create",
+        "open-unknown-id",
+        "open-forbidden",
+        "client-end-keeps-watching",
+    };
+
+    private static readonly HashSet<string> RecordLaterSlice = new(System.StringComparer.Ordinal)
+    {
+        "stale-patch-conflict",
+        "refused-patch-kept-open",
+        "patch-validation",
+        "deleted-by-another-writer",
+        "stop-watching",
     };
 
     [Test]
@@ -99,6 +135,18 @@ internal sealed class ConformanceTests
     public void OtSes_RefreshJsonInSliceIdsAreKnown()
     {
         AssertFile("refresh.json", RefreshInSlice, RefreshLaterSlice);
+    }
+
+    [Test]
+    public void OtSes_HubsJsonInSliceIdsAreKnown()
+    {
+        AssertFile("hubs.json", HubsInSlice, HubsLaterSlice);
+    }
+
+    [Test]
+    public void OtSes_RecordHubJsonInSliceIdsAreKnown()
+    {
+        AssertFile("record-hub.json", RecordInSlice, RecordLaterSlice);
     }
 
     private static void AssertFile(string file, HashSet<string> inSlice, HashSet<string> laterSlice)

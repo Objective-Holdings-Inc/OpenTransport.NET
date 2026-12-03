@@ -35,6 +35,14 @@ public interface IDuplexStream
     /// <param name="cancellationToken">Cancels the reset.</param>
     ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Stops reading this stream (WebTransport <c>STOP_SENDING</c>) without resetting the direction already
+    /// finished (OT-SES-332).
+    /// </summary>
+    /// <param name="code">The reset code, <see cref="StreamResetCode.Cancel"/> when this side will not read further.</param>
+    /// <param name="cancellationToken">Cancels the signal.</param>
+    ValueTask StopSendingAsync(StreamResetCode code, CancellationToken cancellationToken);
+
     /// <summary>The reset code when the peer reset the stream.</summary>
     StreamResetCode? PeerReset { get; }
 }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
@@ -176,6 +177,63 @@ public sealed class SessionClient : IAsyncDisposable
             _refreshWait = null;
             _refreshGate.Release();
         }
+    }
+
+    /// <summary>Closes the session with <c>done</c> and stops local reads (OT-SES-240, OT-SES-241).</summary>
+    /// <param name="cancellationToken">Cancels the close write.</param>
+    public async ValueTask CloseAsync(CancellationToken cancellationToken = default)
+    {
+        await _runCts.CancelAsync().ConfigureAwait(false);
+        _refreshTimer?.Dispose();
+        await _transport.CloseAsync(SessionCloseCode.Done, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Opens a call and writes its <c>OPEN</c> (OT-SES-300).</summary>
+    /// <param name="open">The operation and its parameters.</param>
+    /// <param name="cancellationToken">Cancels the open.</param>
+    /// <returns>The call stream.</returns>
+    public async ValueTask<IDuplexStream> OpenCallAsync(
+        Open open,
+        CancellationToken cancellationToken
+    )
+    {
+        ArgumentNullException.ThrowIfNull(open);
+        var stream = await _transport.OpenStreamAsync(cancellationToken).ConfigureAwait(false);
+        var bytes = FrameBytes.Encode(
+            FrameType.Open,
+            _transport.Codec,
+            (codec, output) => ProtocolCodec.WriteOpen(codec, output, open)
+        );
+        await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+        return stream;
+    }
+
+    /// <summary>
+    /// Opens <c>&lt;hub&gt;/client</c>, writes <c>END</c>, and reads the server's pushes (OT-SES-610).
+    /// </summary>
+    /// <param name="operationKey">The client-channel key.</param>
+    /// <param name="pushOperations">The <c>push</c> keys of that hub. Any other <c>PUSH</c> resets <c>frame-error</c>.</param>
+    /// <param name="cancellationToken">Cancels the open.</param>
+    /// <returns>The channel.</returns>
+    public async ValueTask<SessionClientChannel> OpenClientChannelAsync(
+        string operationKey,
+        IReadOnlySet<string> pushOperations,
+        CancellationToken cancellationToken
+    )
+    {
+        ArgumentException.ThrowIfNullOrEmpty(operationKey);
+        ArgumentNullException.ThrowIfNull(pushOperations);
+        var stream = await OpenCallAsync(new Open(operationKey, []), cancellationToken)
+            .ConfigureAwait(false);
+        await stream
+            .WriteAsync(FrameBytes.Encode(SessionFrame.End), cancellationToken)
+            .ConfigureAwait(false);
+        return new SessionClientChannel(
+            stream,
+            _transport.Codec,
+            _transport.Transport,
+            pushOperations
+        );
     }
 
     /// <inheritdoc />

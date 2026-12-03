@@ -11,13 +11,15 @@ namespace OpenTransport.Session;
 /// The server side of spec/session.md over an abstract duplex session: handshake, refresh in the order of OT-SES-252,
 /// expiry plus grace, drain, and <c>OPEN</c> of operations. No OpenTransport.Quic dependency.
 /// </summary>
-public sealed class SessionServer : IAsyncDisposable
+public sealed partial class SessionServer : IAsyncDisposable
 {
     private readonly IDuplexSession _transport;
     private readonly SessionOptions _options;
     private readonly ICredentialValidator _validator;
     private readonly IOperationCatalog _catalog;
     private readonly IOperationHandler? _handler;
+    private readonly Dictionary<string, IRecordHub> _recordHubs;
+    private readonly Dictionary<string, LiveStream> _channels = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _controlWrite = new(1, 1);
     private readonly object _gate = new();
     private readonly List<DateTimeOffset> _refreshReceipts = [];
@@ -31,6 +33,7 @@ public sealed class SessionServer : IAsyncDisposable
     private bool _anonymous;
     private bool _closing;
     private int _openOperations;
+    private ISessionBuffer _buffer = new LocalSessionBuffer(SessionLimits.SessionBufferedBytes);
     private int _disposed;
     private long _expiryGeneration;
     private ITimer? _handshakeTimer;
@@ -44,12 +47,14 @@ public sealed class SessionServer : IAsyncDisposable
     /// <param name="validator">The credential validator. The library never parses a token.</param>
     /// <param name="catalog">The operations of this service.</param>
     /// <param name="handler">The application handler of an accepted <c>OPEN</c>; omit when tests only handshake.</param>
+    /// <param name="recordHubs">Record operations this session drives. Omit when none are registered.</param>
     public SessionServer(
         IDuplexSession transport,
         SessionOptions options,
         ICredentialValidator validator,
         IOperationCatalog catalog,
-        IOperationHandler? handler = null
+        IOperationHandler? handler = null,
+        IReadOnlyList<IRecordHub>? recordHubs = null
     )
     {
         ArgumentNullException.ThrowIfNull(transport);
@@ -62,6 +67,44 @@ public sealed class SessionServer : IAsyncDisposable
         _validator = validator;
         _catalog = catalog;
         _handler = handler;
+        _recordHubs = new Dictionary<string, IRecordHub>(StringComparer.Ordinal);
+        if (recordHubs is null)
+        {
+            return;
+        }
+
+        foreach (var hub in recordHubs)
+        {
+            ArgumentNullException.ThrowIfNull(hub);
+            ArgumentException.ThrowIfNullOrEmpty(hub.OperationKey);
+            if (!_recordHubs.TryAdd(hub.OperationKey, hub))
+            {
+                throw new ArgumentException(
+                    "Two record hubs use the same operation key.",
+                    nameof(recordHubs)
+                );
+            }
+        }
+    }
+
+    /// <summary>
+    /// Counts this session's queued sends on <paramref name="buffer"/>, the same cap the transport uses for
+    /// bytes it has received and bytes a write still holds (OT-SES-950). Call before <see cref="Start"/>.
+    /// </summary>
+    internal void UseSessionBuffer(ISessionBuffer buffer)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        lock (_gate)
+        {
+            if (_run is not null)
+            {
+                throw new InvalidOperationException(
+                    "The session buffer is shared before the server starts."
+                );
+            }
+
+            _buffer = buffer;
+        }
     }
 
     /// <summary>The principal after a successful <c>AUTHENTICATE</c> or <c>REFRESH</c>.</summary>
@@ -135,6 +178,35 @@ public sealed class SessionServer : IAsyncDisposable
     /// </summary>
     internal Action? OnTerminalWriteWaiting;
 
+    /// <summary>Tests wait until a client channel has read <c>END</c> and can take calls. Production leaves it null.</summary>
+    internal TaskCompletionSource? ChannelReady;
+
+    /// <summary>Tests wait until a client channel's operation task has left the session. Production leaves it null.</summary>
+    internal TaskCompletionSource? ChannelEnded;
+
+    /// <summary>
+    /// Tests hold the next operation stream's first write without observing cancellation, so a queue can fill
+    /// while that write has the stream. Production leaves it null. The test releases it, including on failure.
+    /// </summary>
+    internal TaskCompletionSource? BlockNextOperationWrite;
+
+    /// <summary>
+    /// Tests run after a record publish has chosen its streams and before it offers, so the stream can end in
+    /// between. Production leaves it null. The callback must not take the session lock.
+    /// </summary>
+    internal Action? AfterRecordPublishScan;
+
+    /// <summary>
+    /// Tests observe that a record stream's outbox was closed and released. Production leaves it null.
+    /// The callback must not take the session lock.
+    /// </summary>
+    internal Action? RecordStreamReleased;
+
+    /// <summary>
+    /// Tests observe that the held write has entered. Production leaves it null. Copied onto the next stream only.
+    /// </summary>
+    internal TaskCompletionSource? OperationWriteEntered;
+
     /// <summary>Operation streams still running; tests assert the set does not retain finished calls.</summary>
     internal int LiveCount
     {
@@ -169,6 +241,7 @@ public sealed class SessionServer : IAsyncDisposable
         );
         _transport.DatagramReceived += OnDatagram;
         var accept = AcceptLoopAsync(linked.Token);
+        var peerClose = WatchPeerCloseAsync();
         try
         {
             await HandshakeAsync(linked.Token).ConfigureAwait(false);
@@ -199,6 +272,46 @@ public sealed class SessionServer : IAsyncDisposable
             {
                 // The accept loop ends with the session.
             }
+
+            try
+            {
+                await _runCts.CancelAsync().ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException)
+            {
+                // Dispose already released the source.
+            }
+
+            await peerClose.ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// A peer close ends every stream without waiting for the control loop to notice (OT-SES-241).
+    /// </summary>
+    private async Task WatchPeerCloseAsync()
+    {
+        try
+        {
+            var stop = Task.Delay(Timeout.InfiniteTimeSpan, _runCts.Token);
+            var finished = await Task.WhenAny(_transport.WhenClosed, stop).ConfigureAwait(false);
+            if (!ReferenceEquals(finished, _transport.WhenClosed))
+            {
+                return;
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+
+        try
+        {
+            await _runCts.CancelAsync().ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            // Dispose already released the source.
         }
     }
 
@@ -735,12 +848,20 @@ public sealed class SessionServer : IAsyncDisposable
                 continue;
             }
 
-            if (next.HoldsAny(stream.Descriptor.Roles))
+            if (!next.HoldsAny(stream.Descriptor.Roles))
             {
+                await RejudgeOneAsync(stream, cancellationToken).ConfigureAwait(false);
                 continue;
             }
 
-            await RejudgeOneAsync(stream, cancellationToken).ConfigureAwait(false);
+            if (
+                stream.RecordHub is not null
+                && stream.RecordId is Guid recordId
+                && !stream.RecordHub.MayRead(recordId, next)
+            )
+            {
+                await RejudgeOneAsync(stream, cancellationToken).ConfigureAwait(false);
+            }
         }
     }
 
@@ -1039,7 +1160,36 @@ public sealed class SessionServer : IAsyncDisposable
                 return;
             }
 
-            live = new LiveStream(descriptor, stream);
+            if (
+                descriptor.IsRecordHub && _recordHubs.TryGetValue(descriptor.Key, out var recordHub)
+            )
+            {
+                await DriveRecordAsync(
+                        stream,
+                        descriptor,
+                        open,
+                        principal,
+                        recordHub,
+                        created => live = created,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            if (descriptor.Shape == CallShape.ClientChannel)
+            {
+                await DriveClientChannelAsync(
+                        stream,
+                        descriptor,
+                        created => live = created,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            live = CreateLive(descriptor, stream);
             lock (_gate)
             {
                 _live.Add(live);
@@ -1080,11 +1230,23 @@ public sealed class SessionServer : IAsyncDisposable
         finally
         {
             live?.Completed.TrySetResult();
+            var channelEnded = live?.Channel is not null;
+            var releasedRecord = false;
             lock (_gate)
             {
                 if (live is not null)
                 {
                     _live.Remove(live);
+                    releasedRecord = CloseRecordLocked(live);
+                    ReleaseLiveQueueLocked(live);
+                    if (
+                        live.Channel is { } channel
+                        && _channels.TryGetValue(channel.HubKey, out var current)
+                        && ReferenceEquals(current, live)
+                    )
+                    {
+                        _channels.Remove(channel.HubKey);
+                    }
                 }
 
                 _openOperations = Math.Max(0, _openOperations - 1);
@@ -1095,6 +1257,15 @@ public sealed class SessionServer : IAsyncDisposable
             }
 
             live?.Dispose();
+            if (releasedRecord)
+            {
+                RecordStreamReleased?.Invoke();
+            }
+
+            if (channelEnded)
+            {
+                ChannelEnded?.TrySetResult();
+            }
         }
     }
 
@@ -1110,6 +1281,10 @@ public sealed class SessionServer : IAsyncDisposable
             (codec, output) => ProtocolCodec.WriteProblem(codec, output, problem)
         );
         await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+        // OT-SES-332: a PROBLEM sent before the client's END stops the read.
+        await stream
+            .StopSendingAsync(StreamResetCode.Cancel, CancellationToken.None)
+            .ConfigureAwait(false);
         await stream.FinishAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -1247,6 +1422,19 @@ public sealed class SessionServer : IAsyncDisposable
         await _runCts.CancelAsync().ConfigureAwait(false);
     }
 
+    private LiveStream CreateLive(OperationDescriptor descriptor, IDuplexStream inner)
+    {
+        var live = new LiveStream(descriptor, inner);
+        lock (_gate)
+        {
+            live.ArmWriteGate(BlockNextOperationWrite, OperationWriteEntered);
+            BlockNextOperationWrite = null;
+            OperationWriteEntered = null;
+        }
+
+        return live;
+    }
+
     private sealed class LiveStream
     {
         private readonly object _sync = new();
@@ -1254,6 +1442,9 @@ public sealed class SessionServer : IAsyncDisposable
         private bool _disposeRequested;
         private bool _disposed;
         private bool _abandoned;
+
+        private TaskCompletionSource? _blockWrite;
+        private TaskCompletionSource? _writeEntered;
 
         internal LiveStream(OperationDescriptor descriptor, IDuplexStream inner)
         {
@@ -1265,6 +1456,22 @@ public sealed class SessionServer : IAsyncDisposable
             Completed = new TaskCompletionSource(
                 TaskCreationOptions.RunContinuationsAsynchronously
             );
+        }
+
+        internal void ArmWriteGate(TaskCompletionSource? block, TaskCompletionSource? entered)
+        {
+            _blockWrite = block;
+            _writeEntered = entered;
+        }
+
+        internal bool TryEnterBlockedWrite(out TaskCompletionSource? block)
+        {
+            var entered = _writeEntered;
+            _writeEntered = null;
+            entered?.TrySetResult();
+            block = _blockWrite;
+            _blockWrite = null;
+            return block is not null;
         }
 
         internal OperationDescriptor Descriptor { get; }
@@ -1282,6 +1489,14 @@ public sealed class SessionServer : IAsyncDisposable
         internal bool ServerEnded { get; set; }
 
         internal bool Stopping { get; private set; }
+
+        internal IRecordHub? RecordHub { get; set; }
+
+        internal Guid? RecordId { get; set; }
+
+        internal RecordMailbox? Mailbox { get; set; }
+
+        internal ClientChannelBox? Channel { get; set; }
 
         internal bool TryAddUser()
         {
@@ -1432,8 +1647,20 @@ public sealed class SessionServer : IAsyncDisposable
 
             public StreamResetCode? PeerReset => _live.Inner.PeerReset;
 
-            public async ValueTask WriteAsync(
+            public ValueTask WriteAsync(
                 ReadOnlyMemory<byte> frame,
+                CancellationToken cancellationToken
+            ) => WriteCoreAsync(frame, charged: 0, cancellationToken);
+
+            internal ValueTask WriteChargedAsync(
+                ReadOnlyMemory<byte> frame,
+                int charged,
+                CancellationToken cancellationToken
+            ) => WriteCoreAsync(frame, charged, cancellationToken);
+
+            private async ValueTask WriteCoreAsync(
+                ReadOnlyMemory<byte> frame,
+                int charged,
                 CancellationToken cancellationToken
             )
             {
@@ -1448,7 +1675,18 @@ public sealed class SessionServer : IAsyncDisposable
                     await _live.WriteLock.WaitAsync(cancellationToken).ConfigureAwait(false);
                     held = true;
                     ThrowIfStopping(cancellationToken);
-                    await _live.Inner.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
+                    if (_live.TryEnterBlockedWrite(out var block))
+                    {
+                        // The test holds this write so the queue can fill. Cancellation must not release it.
+                        await block!.Task.ConfigureAwait(false);
+                        await WriteInnerAsync(frame, charged, CancellationToken.None)
+                            .ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await WriteInnerAsync(frame, charged, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
                 }
                 finally
                 {
@@ -1459,6 +1697,20 @@ public sealed class SessionServer : IAsyncDisposable
 
                     _live.ReleaseUser();
                 }
+            }
+
+            private ValueTask WriteInnerAsync(
+                ReadOnlyMemory<byte> frame,
+                int charged,
+                CancellationToken cancellationToken
+            )
+            {
+                if (charged > 0 && _live.Inner is IPrechargedWrite chargedWrite)
+                {
+                    return chargedWrite.WriteChargedAsync(frame, charged, cancellationToken);
+                }
+
+                return _live.Inner.WriteAsync(frame, cancellationToken);
             }
 
             public ValueTask<ReadOnlyMemory<byte>> ReadAsync(CancellationToken cancellationToken) =>
@@ -1489,6 +1741,11 @@ public sealed class SessionServer : IAsyncDisposable
                     _live.ReleaseUser();
                 }
             }
+
+            public ValueTask StopSendingAsync(
+                StreamResetCode code,
+                CancellationToken cancellationToken
+            ) => _live.Inner.StopSendingAsync(code, cancellationToken);
 
             public async ValueTask ResetAsync(
                 StreamResetCode code,

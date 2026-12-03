@@ -98,6 +98,13 @@ copies nothing on Linux; a loopback connect that completes is the check that the
 found. On Windows and macOS the native project copies `msquic.dll` or `libmsquic.dylib` beside
 project-reference consumers, and that copy rides the existing reference chain.
 
+## Record hubs and client channels
+
+`ListenAsync` and `Start` take the record hubs for that mount. The session drives a record `Open`
+when one is registered, and a client channel on the hub's `client` operation. The binding adds no second queue:
+a record outbox keeps one pending snapshot, and a client channel keeps at most 1,024 calls or
+4 MiB of `PUSH` payload. Anonymous sessions and WebSocket fallback stay later.
+
 ## Out of this slice
 
-WebSocket fallback, record hubs, client hubs, anonymous sessions, and publishing a package.
+WebSocket fallback, anonymous sessions, and publishing a package.

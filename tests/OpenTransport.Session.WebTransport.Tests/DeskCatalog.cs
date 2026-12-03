@@ -20,8 +20,12 @@ internal sealed class DeskCatalog : IOperationCatalog
             "v1/boards/open/{id}",
             CallShape.Duplex,
             [new ParameterSlot("id", SlotKind.NullableUuid)],
-            ["member"]
+            ["member"],
+            "v1/boards",
+            recordHub: true
         ),
+        ["v1/items/client"] = new("v1/items/client", CallShape.ClientChannel, [], [], "v1/items"),
+        ["v1/items/notify"] = new("v1/items/notify", CallShape.Push, [], [], "v1/items"),
     };
 
     public string Version => "2.1";

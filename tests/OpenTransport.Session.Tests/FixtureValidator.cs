@@ -72,6 +72,7 @@ internal sealed class FixtureValidator : ICredentialValidator
                 now.AddSeconds(300)
             ),
             "member-demoted" => Member("s1", ISSUER, [], now, now.AddSeconds(300)),
+            "outsider" => Member("s3", ISSUER, [], now, now.AddSeconds(300)),
             "member-old-iat" => Member(
                 "s1",
                 ISSUER,

@@ -72,6 +72,12 @@ public static class SessionLimits
     /// </summary>
     public const int SessionBufferedBytes = 16 * 1024 * 1024;
 
+    /// <summary>Calls queued on one client channel before <c>client-too-slow</c> (OT-SES-613). A server may not raise it.</summary>
+    public const int ClientChannelQueueCalls = 1024;
+
+    /// <summary>Payload bytes queued on one client channel before <c>client-too-slow</c> (OT-SES-613). The ceiling is the message limit.</summary>
+    public const int ClientChannelQueueBytes = MessagePayload;
+
     /// <summary>A started frame, in seconds. The server resets <c>timeout</c> (OT-SES-510).</summary>
     public const int StartedFrameSeconds = 30;
 

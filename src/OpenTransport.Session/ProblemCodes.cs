@@ -55,4 +55,10 @@ public static class ProblemCodes
 
     /// <summary>409 <c>client-already-open</c>.</summary>
     public static Problem ClientAlreadyOpen { get; } = Create(409, "client-already-open");
+
+    /// <summary>404 <c>record-not-found</c> (OT-SES-700).</summary>
+    public static Problem RecordNotFound { get; } = Create(404, "record-not-found");
+
+    /// <summary>503 <c>client-too-slow</c> (OT-SES-613).</summary>
+    public static Problem ClientTooSlow { get; } = Create(503, "client-too-slow");
 }

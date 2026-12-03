@@ -23,6 +23,7 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
     private readonly ICredentialValidator _validator;
     private readonly IOperationCatalog _catalog;
     private readonly IOperationHandler? _handler;
+    private readonly IReadOnlyList<IRecordHub>? _recordHubs;
     private readonly CancellationTokenSource _run = new();
     private readonly Channel<WebTransportServerSession> _accepted;
     private readonly List<WebTransportServerSession> _tracked = [];
@@ -37,7 +38,8 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
         SessionOptions options,
         ICredentialValidator validator,
         IOperationCatalog catalog,
-        IOperationHandler? handler
+        IOperationHandler? handler,
+        IReadOnlyList<IRecordHub>? recordHubs
     )
     {
         _listener = listener;
@@ -47,6 +49,7 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
         _validator = validator;
         _catalog = catalog;
         _handler = handler;
+        _recordHubs = recordHubs;
         _accepted = Channel.CreateBounded<WebTransportServerSession>(
             new BoundedChannelOptions(16)
             {
@@ -92,6 +95,7 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
     /// <param name="validator">The credential validator.</param>
     /// <param name="catalog">The operations of this service.</param>
     /// <param name="handler">The application handler. Omit when the caller only handshakes.</param>
+    /// <param name="recordHubs">Record operations this host drives. Omit when none are registered.</param>
     /// <param name="cancellationToken">Cancels the listen.</param>
     /// <returns>The host. The caller disposes <see cref="Listener"/>.</returns>
     [SuppressMessage(
@@ -107,6 +111,7 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
         ICredentialValidator validator,
         IOperationCatalog catalog,
         IOperationHandler? handler = null,
+        IReadOnlyList<IRecordHub>? recordHubs = null,
         CancellationToken cancellationToken = default
     )
     {
@@ -124,7 +129,16 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
             .ConfigureAwait(false);
         try
         {
-            return Start(listener, mount, allowedOrigins, options, validator, catalog, handler);
+            return Start(
+                listener,
+                mount,
+                allowedOrigins,
+                options,
+                validator,
+                catalog,
+                handler,
+                recordHubs
+            );
         }
         catch
         {
@@ -141,6 +155,7 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
     /// <param name="validator">The credential validator.</param>
     /// <param name="catalog">The operations of this service.</param>
     /// <param name="handler">The application handler. Omit when the caller only handshakes.</param>
+    /// <param name="recordHubs">Record operations this host drives. Omit when none are registered.</param>
     /// <returns>The host.</returns>
     public static WebTransportSessionHost Start(
         WebTransportListener listener,
@@ -149,7 +164,8 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
         SessionOptions options,
         ICredentialValidator validator,
         IOperationCatalog catalog,
-        IOperationHandler? handler = null
+        IOperationHandler? handler = null,
+        IReadOnlyList<IRecordHub>? recordHubs = null
     )
     {
         ArgumentNullException.ThrowIfNull(listener);
@@ -172,7 +188,8 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
             options,
             validator,
             catalog,
-            handler
+            handler,
+            recordHubs
         );
     }
 
@@ -345,7 +362,15 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
             _options.TimeProvider,
             _options.StreamResetDisposeTimeout
         );
-        var server = new SessionServer(duplex, _options, _validator, _catalog, _handler);
+        var server = new SessionServer(
+            duplex,
+            _options,
+            _validator,
+            _catalog,
+            _handler,
+            _recordHubs
+        );
+        server.UseSessionBuffer(duplex.Budget);
         server.Start();
         var wrapped = new WebTransportServerSession(server, duplex, Forget);
         lock (_tracked)

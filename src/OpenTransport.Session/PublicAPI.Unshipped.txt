@@ -13,6 +13,12 @@ OpenTransport.Session.CallShape.Duplex = 3 -> OpenTransport.Session.CallShape
 OpenTransport.Session.CallShape.Push = 4 -> OpenTransport.Session.CallShape
 OpenTransport.Session.CallShape.ServerStream = 1 -> OpenTransport.Session.CallShape
 OpenTransport.Session.CallShape.Unary = 0 -> OpenTransport.Session.CallShape
+OpenTransport.Session.ClientPushResult
+OpenTransport.Session.ClientPushResult.Closed = 2 -> OpenTransport.Session.ClientPushResult
+OpenTransport.Session.ClientPushResult.Queued = 0 -> OpenTransport.Session.ClientPushResult
+OpenTransport.Session.ClientPushResult.Refused = 1 -> OpenTransport.Session.ClientPushResult
+OpenTransport.Session.ClientPushWrite
+virtual OpenTransport.Session.ClientPushWrite.Invoke(OpenTransport.Session.SessionCodecKind codec, System.Buffers.IBufferWriter<byte>! output) -> OpenTransport.Serialization.WireReason
 OpenTransport.Session.CatalogVersion
 OpenTransport.Session.CredentialExpiry
 OpenTransport.Session.CredentialValidation
@@ -68,12 +74,18 @@ OpenTransport.Session.IDuplexStream.FinishAsync(System.Threading.CancellationTok
 OpenTransport.Session.IDuplexStream.PeerReset.get -> OpenTransport.Session.StreamResetCode?
 OpenTransport.Session.IDuplexStream.ReadAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<System.ReadOnlyMemory<byte>>
 OpenTransport.Session.IDuplexStream.ResetAsync(OpenTransport.Session.StreamResetCode code, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.IDuplexStream.StopSendingAsync(OpenTransport.Session.StreamResetCode code, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.IDuplexStream.WriteAsync(System.ReadOnlyMemory<byte> frame, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.IOperationCatalog
 OpenTransport.Session.IOperationCatalog.TryGet(string! key, out OpenTransport.Session.OperationDescriptor? operation) -> bool
 OpenTransport.Session.IOperationCatalog.Version.get -> string!
 OpenTransport.Session.IOperationHandler
 OpenTransport.Session.IOperationHandler.HandleAsync(OpenTransport.Session.OperationCall! operation, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.IRecordHub
+OpenTransport.Session.IRecordHub.ApplyAsync(System.Guid id, System.ReadOnlyMemory<byte> message, OpenTransport.Session.SessionPrincipal! principal, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.RecordApplyResult!>
+OpenTransport.Session.IRecordHub.MayRead(System.Guid id, OpenTransport.Session.SessionPrincipal! principal) -> bool
+OpenTransport.Session.IRecordHub.OpenAsync(System.Guid? id, OpenTransport.Session.SessionPrincipal! principal, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.RecordOpenResult!>
+OpenTransport.Session.IRecordHub.OperationKey.get -> string!
 OpenTransport.Session.IRefreshPolicy
 OpenTransport.Session.IRefreshPolicy.Accept(OpenTransport.Session.SessionPrincipal! previous, OpenTransport.Session.SessionPrincipal! incoming) -> bool
 OpenTransport.Session.MemoryDuplexPair
@@ -99,9 +111,11 @@ OpenTransport.Session.OperationCall.WriteEndAsync(System.Threading.CancellationT
 OpenTransport.Session.OperationCall.WriteMessageAsync(System.ReadOnlyMemory<byte> payload, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.OperationCall.WriteProblemAsync(OpenTransport.Session.Problem! problem, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.OperationDescriptor
+OpenTransport.Session.OperationDescriptor.HubKey.get -> string?
 OpenTransport.Session.OperationDescriptor.IsLongLived.get -> bool
+OpenTransport.Session.OperationDescriptor.IsRecordHub.get -> bool
 OpenTransport.Session.OperationDescriptor.Key.get -> string!
-OpenTransport.Session.OperationDescriptor.OperationDescriptor(string! key, OpenTransport.Session.CallShape shape, System.Collections.Generic.IReadOnlyList<OpenTransport.Session.ParameterSlot!>! parameters, System.Collections.Generic.IReadOnlyList<string!>! roles) -> void
+OpenTransport.Session.OperationDescriptor.OperationDescriptor(string! key, OpenTransport.Session.CallShape shape, System.Collections.Generic.IReadOnlyList<OpenTransport.Session.ParameterSlot!>! parameters, System.Collections.Generic.IReadOnlyList<string!>! roles, string? hubKey = null, bool recordHub = false) -> void
 OpenTransport.Session.OperationDescriptor.Parameters.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.Session.ParameterSlot!>!
 OpenTransport.Session.OperationDescriptor.Roles.get -> System.Collections.Generic.IReadOnlyList<string!>!
 OpenTransport.Session.OperationDescriptor.Shape.get -> OpenTransport.Session.CallShape
@@ -128,6 +142,23 @@ OpenTransport.Session.Push
 OpenTransport.Session.Push.Operation.get -> string!
 OpenTransport.Session.Push.Push(string! operation, System.ReadOnlyMemory<byte> valuePayload) -> void
 OpenTransport.Session.Push.ValuePayload.get -> System.ReadOnlyMemory<byte>
+OpenTransport.Session.RecordApplyKind
+OpenTransport.Session.RecordApplyKind.Fault = 2 -> OpenTransport.Session.RecordApplyKind
+OpenTransport.Session.RecordApplyKind.Gone = 3 -> OpenTransport.Session.RecordApplyKind
+OpenTransport.Session.RecordApplyKind.InBand = 1 -> OpenTransport.Session.RecordApplyKind
+OpenTransport.Session.RecordApplyKind.Snapshot = 0 -> OpenTransport.Session.RecordApplyKind
+OpenTransport.Session.RecordApplyResult
+OpenTransport.Session.RecordApplyResult.Kind.get -> OpenTransport.Session.RecordApplyKind
+OpenTransport.Session.RecordApplyResult.Payload.get -> System.ReadOnlyMemory<byte>
+OpenTransport.Session.RecordApplyResult.Problem.get -> OpenTransport.Session.Problem?
+OpenTransport.Session.RecordOpenKind
+OpenTransport.Session.RecordOpenKind.Forbidden = 2 -> OpenTransport.Session.RecordOpenKind
+OpenTransport.Session.RecordOpenKind.NotFound = 1 -> OpenTransport.Session.RecordOpenKind
+OpenTransport.Session.RecordOpenKind.Opened = 0 -> OpenTransport.Session.RecordOpenKind
+OpenTransport.Session.RecordOpenResult
+OpenTransport.Session.RecordOpenResult.Id.get -> System.Guid
+OpenTransport.Session.RecordOpenResult.Kind.get -> OpenTransport.Session.RecordOpenKind
+OpenTransport.Session.RecordOpenResult.Payload.get -> System.ReadOnlyMemory<byte>
 OpenTransport.Session.Refresh
 OpenTransport.Session.Refresh.Refresh(string! token) -> void
 OpenTransport.Session.Refresh.Token.get -> string!
@@ -138,12 +169,18 @@ OpenTransport.Session.Refreshed.Refreshed(long expiresInMicroseconds) -> void
 OpenTransport.Session.SessionClient
 OpenTransport.Session.SessionClient.AuthenticationRefreshFailed -> System.Action<OpenTransport.Session.Problem!>?
 OpenTransport.Session.SessionClient.AuthenticationRefreshed -> System.Action<System.TimeSpan>?
+OpenTransport.Session.SessionClient.CloseAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.SessionClient.CloseCode.get -> OpenTransport.Session.SessionCloseCode?
 OpenTransport.Session.SessionClient.DisposeAsync() -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.SessionClient.HandshakeAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.SessionClient.Lifetime.get -> System.TimeSpan?
+OpenTransport.Session.SessionClient.OpenCallAsync(OpenTransport.Session.Open! open, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.IDuplexStream!>
+OpenTransport.Session.SessionClient.OpenClientChannelAsync(string! operationKey, System.Collections.Generic.IReadOnlySet<string!>! pushOperations, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.SessionClientChannel!>
 OpenTransport.Session.SessionClient.RefreshAuthenticationAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<System.TimeSpan>
 OpenTransport.Session.SessionClient.SessionClient(OpenTransport.Session.IDuplexSession! transport, OpenTransport.Session.SessionClientOptions! options, OpenTransport.Session.AccessTokenProvider! tokens) -> void
+OpenTransport.Session.SessionClientChannel
+OpenTransport.Session.SessionClientChannel.ReadAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.SessionFrame?>
+OpenTransport.Session.SessionClientChannel.Stream.get -> OpenTransport.Session.IDuplexStream!
 OpenTransport.Session.SessionClientOptions
 OpenTransport.Session.SessionClientOptions.CatalogVersion.get -> string!
 OpenTransport.Session.SessionClientOptions.CatalogVersion.init -> void
@@ -240,12 +277,15 @@ OpenTransport.Session.SessionServer
 OpenTransport.Session.SessionServer.CloseCode.get -> OpenTransport.Session.SessionCloseCode?
 OpenTransport.Session.SessionServer.DisposeAsync() -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.SessionServer.DrainAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.SessionServer.EndClientChannel(string! hubKey) -> void
 OpenTransport.Session.SessionServer.Expiry.get -> System.DateTimeOffset?
 OpenTransport.Session.SessionServer.IsReady.get -> bool
 OpenTransport.Session.SessionServer.Principal.get -> OpenTransport.Session.SessionPrincipal?
+OpenTransport.Session.SessionServer.PublishRecord(string! operationKey, System.Guid id, System.ReadOnlyMemory<byte> payload) -> void
+OpenTransport.Session.SessionServer.PushAsync(string! operationKey, OpenTransport.Session.ClientPushWrite! write, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.ClientPushResult>
 OpenTransport.Session.SessionServer.RevokeAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.SessionServer.RunAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
-OpenTransport.Session.SessionServer.SessionServer(OpenTransport.Session.IDuplexSession! transport, OpenTransport.Session.SessionOptions! options, OpenTransport.Session.ICredentialValidator! validator, OpenTransport.Session.IOperationCatalog! catalog, OpenTransport.Session.IOperationHandler? handler = null) -> void
+OpenTransport.Session.SessionServer.SessionServer(OpenTransport.Session.IDuplexSession! transport, OpenTransport.Session.SessionOptions! options, OpenTransport.Session.ICredentialValidator! validator, OpenTransport.Session.IOperationCatalog! catalog, OpenTransport.Session.IOperationHandler? handler = null, System.Collections.Generic.IReadOnlyList<OpenTransport.Session.IRecordHub!>? recordHubs = null) -> void
 OpenTransport.Session.SessionServer.Start() -> void
 OpenTransport.Session.SessionTransportKind
 OpenTransport.Session.SessionTransportKind.WebSocket = 1 -> OpenTransport.Session.SessionTransportKind
@@ -284,6 +324,8 @@ OpenTransport.Session.WebsocketMessage
 const OpenTransport.Session.ProblemCodes.TypePrefix = "https://opentransport.dev/problems/" -> string!
 const OpenTransport.Session.ProtocolTokens.Json = "opentransport.1.json" -> string!
 const OpenTransport.Session.ProtocolTokens.MessagePack = "opentransport.1.msgpack" -> string!
+const OpenTransport.Session.SessionLimits.ClientChannelQueueBytes = 4194304 -> int
+const OpenTransport.Session.SessionLimits.ClientChannelQueueCalls = 1024 -> int
 const OpenTransport.Session.SessionLimits.ControlPayload = 16384 -> int
 const OpenTransport.Session.SessionLimits.ExpiryGraceCeilingSeconds = 30 -> int
 const OpenTransport.Session.SessionLimits.ExpiryGraceSeconds = 5 -> int
@@ -322,21 +364,31 @@ static OpenTransport.Session.FrameCodec.TryRead(System.ReadOnlySpan<byte> input,
 static OpenTransport.Session.FrameCodec.Write(System.Buffers.IBufferWriter<byte>! output, OpenTransport.Session.SessionFrame! frame) -> void
 static OpenTransport.Session.FrameReasonExtensions.ToCode(this OpenTransport.Session.FrameReason reason) -> string!
 static OpenTransport.Session.ProblemCodes.ClientAlreadyOpen.get -> OpenTransport.Session.Problem!
+static OpenTransport.Session.ProblemCodes.ClientTooSlow.get -> OpenTransport.Session.Problem!
 static OpenTransport.Session.ProblemCodes.Create(int status, string! code, string? detail = null, System.Collections.Generic.IReadOnlyList<OpenTransport.Session.ProblemError!>? errors = null) -> OpenTransport.Session.Problem!
 static OpenTransport.Session.ProblemCodes.Forbidden.get -> OpenTransport.Session.Problem!
 static OpenTransport.Session.ProblemCodes.InvalidData.get -> OpenTransport.Session.Problem!
 static OpenTransport.Session.ProblemCodes.NotAllowed.get -> OpenTransport.Session.Problem!
 static OpenTransport.Session.ProblemCodes.PayloadTooLarge.get -> OpenTransport.Session.Problem!
+static OpenTransport.Session.ProblemCodes.RecordNotFound.get -> OpenTransport.Session.Problem!
 static OpenTransport.Session.ProblemCodes.StaleCredential.get -> OpenTransport.Session.Problem!
 static OpenTransport.Session.ProblemCodes.SubjectChanged.get -> OpenTransport.Session.Problem!
 static OpenTransport.Session.ProblemCodes.TooManyCalls.get -> OpenTransport.Session.Problem!
 static OpenTransport.Session.ProblemCodes.Unauthenticated.get -> OpenTransport.Session.Problem!
 static OpenTransport.Session.ProblemCodes.UnknownOperation.get -> OpenTransport.Session.Problem!
+static OpenTransport.Session.RecordApplyResult.Fault(OpenTransport.Session.Problem! problem) -> OpenTransport.Session.RecordApplyResult!
+static OpenTransport.Session.RecordApplyResult.Gone(System.ReadOnlyMemory<byte> payload) -> OpenTransport.Session.RecordApplyResult!
+static OpenTransport.Session.RecordApplyResult.InBand(System.ReadOnlyMemory<byte> payload) -> OpenTransport.Session.RecordApplyResult!
+static OpenTransport.Session.RecordApplyResult.Snapshot(System.ReadOnlyMemory<byte> payload) -> OpenTransport.Session.RecordApplyResult!
+static OpenTransport.Session.RecordOpenResult.Forbidden() -> OpenTransport.Session.RecordOpenResult!
+static OpenTransport.Session.RecordOpenResult.NotFound() -> OpenTransport.Session.RecordOpenResult!
+static OpenTransport.Session.RecordOpenResult.Opened(System.Guid id, System.ReadOnlyMemory<byte> payload) -> OpenTransport.Session.RecordOpenResult!
 static OpenTransport.Session.ProtocolCodec.ReadAuthenticate(OpenTransport.Session.SessionCodecKind codec, System.ReadOnlySpan<byte> payload, out OpenTransport.Session.Authenticate? value) -> OpenTransport.Serialization.WireReason
 static OpenTransport.Session.ProtocolCodec.ReadAuthenticated(OpenTransport.Session.SessionCodecKind codec, System.ReadOnlySpan<byte> payload, out OpenTransport.Session.Authenticated? value) -> OpenTransport.Serialization.WireReason
 static OpenTransport.Session.ProtocolCodec.ReadHello(OpenTransport.Session.SessionCodecKind codec, System.ReadOnlySpan<byte> payload, out OpenTransport.Session.Hello? value) -> OpenTransport.Serialization.WireReason
 static OpenTransport.Session.ProtocolCodec.ReadOpen(OpenTransport.Session.SessionCodecKind codec, System.ReadOnlySpan<byte> payload, OpenTransport.Session.IOperationCatalog! catalog, out OpenTransport.Session.Open? value) -> OpenTransport.Serialization.WireReason
 static OpenTransport.Session.ProtocolCodec.ReadProblem(OpenTransport.Session.SessionCodecKind codec, System.ReadOnlySpan<byte> payload, out OpenTransport.Session.Problem? value) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Session.ProtocolCodec.ReadPush(OpenTransport.Session.SessionCodecKind codec, System.ReadOnlySpan<byte> payload, out OpenTransport.Session.Push? value) -> OpenTransport.Serialization.WireReason
 static OpenTransport.Session.ProtocolCodec.ReadRefresh(OpenTransport.Session.SessionCodecKind codec, System.ReadOnlySpan<byte> payload, out OpenTransport.Session.Refresh? value) -> OpenTransport.Serialization.WireReason
 static OpenTransport.Session.ProtocolCodec.ReadRefreshed(OpenTransport.Session.SessionCodecKind codec, System.ReadOnlySpan<byte> payload, out OpenTransport.Session.Refreshed? value) -> OpenTransport.Serialization.WireReason
 static OpenTransport.Session.ProtocolCodec.WriteAuthenticate(OpenTransport.Session.SessionCodecKind codec, System.Buffers.IBufferWriter<byte>! output, OpenTransport.Session.Authenticate! value) -> OpenTransport.Serialization.WireReason
@@ -348,6 +400,7 @@ static OpenTransport.Session.ProtocolCodec.WriteHello(OpenTransport.Session.Sess
 static OpenTransport.Session.ProtocolCodec.WriteItem(OpenTransport.Session.SessionCodecKind codec, System.Buffers.IBufferWriter<byte>! output, System.Guid id, string! text) -> OpenTransport.Serialization.WireReason
 static OpenTransport.Session.ProtocolCodec.WriteOpen(OpenTransport.Session.SessionCodecKind codec, System.Buffers.IBufferWriter<byte>! output, OpenTransport.Session.Open! value) -> OpenTransport.Serialization.WireReason
 static OpenTransport.Session.ProtocolCodec.WriteProblem(OpenTransport.Session.SessionCodecKind codec, System.Buffers.IBufferWriter<byte>! output, OpenTransport.Session.Problem! value) -> OpenTransport.Serialization.WireReason
+static OpenTransport.Session.ProtocolCodec.WritePush(OpenTransport.Session.SessionCodecKind codec, System.Buffers.IBufferWriter<byte>! output, string! operation, System.ReadOnlySpan<byte> value) -> OpenTransport.Serialization.WireReason
 static OpenTransport.Session.ProtocolCodec.WritePushTick(OpenTransport.Session.SessionCodecKind codec, System.Buffers.IBufferWriter<byte>! output, string! operation, long count) -> OpenTransport.Serialization.WireReason
 static OpenTransport.Session.ProtocolCodec.WriteRefresh(OpenTransport.Session.SessionCodecKind codec, System.Buffers.IBufferWriter<byte>! output, OpenTransport.Session.Refresh! value) -> OpenTransport.Serialization.WireReason
 static OpenTransport.Session.ProtocolCodec.WriteRefreshed(OpenTransport.Session.SessionCodecKind codec, System.Buffers.IBufferWriter<byte>! output, OpenTransport.Session.Refreshed! value) -> OpenTransport.Serialization.WireReason

@@ -119,6 +119,35 @@ internal sealed class ScriptableHandler : IOperationHandler
             return;
         }
 
+        if (operation.Operation.Key == "v1/echo")
+        {
+            var raw = await operation.Stream.ReadAsync(cancellationToken).ConfigureAwait(false);
+            if (raw.Length == 0)
+            {
+                return;
+            }
+
+            var read = FrameCodec.TryRead(
+                raw.Span,
+                operation.Transport,
+                SessionLimits.MessagePayload,
+                out var frame,
+                out var consumed
+            );
+            Expect.That(
+                read == FrameReason.None
+                    && frame is { Type: FrameType.Message }
+                    && consumed == raw.Length,
+                $"echo read {read}"
+            );
+            await operation
+                .WriteMessageAsync(frame!.Payload, cancellationToken)
+                .ConfigureAwait(false);
+            await operation.WriteEndAsync(cancellationToken).ConfigureAwait(false);
+            Interlocked.Increment(ref CompletedCalls);
+            return;
+        }
+
         if (operation.Operation.Key == "v1/items/watch/{id}")
         {
             var payload = new ArrayBufferWriter<byte>();
@@ -271,7 +300,8 @@ internal sealed class SessionHarness : IAsyncDisposable
         SessionTransportKind transport = SessionTransportKind.WebTransport,
         SessionCodecKind codec = SessionCodecKind.MessagePack,
         Action<SessionPrincipal>? onCredentialRefreshed = null,
-        IOperationHandler? handler = null
+        IOperationHandler? handler = null,
+        IReadOnlyList<IRecordHub>? recordHubs = null
     )
     {
         var harness = Create(
@@ -280,7 +310,8 @@ internal sealed class SessionHarness : IAsyncDisposable
             transport,
             codec,
             onCredentialRefreshed,
-            handler
+            handler,
+            recordHubs
         );
         harness.Server.Start();
         return harness;
@@ -292,7 +323,8 @@ internal sealed class SessionHarness : IAsyncDisposable
         SessionTransportKind transport = SessionTransportKind.WebTransport,
         SessionCodecKind codec = SessionCodecKind.MessagePack,
         Action<SessionPrincipal>? onCredentialRefreshed = null,
-        IOperationHandler? handler = null
+        IOperationHandler? handler = null,
+        IReadOnlyList<IRecordHub>? recordHubs = null
     )
     {
         var time = new ManualTimeProvider(Start);
@@ -314,7 +346,8 @@ internal sealed class SessionHarness : IAsyncDisposable
                 options,
                 new FixtureValidator(),
                 new DeskCatalog(),
-                handler ?? script
+                handler ?? script,
+                recordHubs
             );
             var harness = new SessionHarness(time, duplex, server, script, controlGate);
             server = null;
@@ -644,6 +677,9 @@ internal sealed class OperationWriteGateStream : IDuplexStream
 
     public ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken) =>
         _inner.ResetAsync(code, cancellationToken);
+
+    public ValueTask StopSendingAsync(StreamResetCode code, CancellationToken cancellationToken) =>
+        _inner.StopSendingAsync(code, cancellationToken);
 }
 
 internal sealed class ControlWriteGateStream : IDuplexStream
@@ -682,4 +718,7 @@ internal sealed class ControlWriteGateStream : IDuplexStream
 
     public ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken) =>
         _inner.ResetAsync(code, cancellationToken);
+
+    public ValueTask StopSendingAsync(StreamResetCode code, CancellationToken cancellationToken) =>
+        _inner.StopSendingAsync(code, cancellationToken);
 }

@@ -68,7 +68,8 @@ internal sealed class Loopback : IAsyncDisposable
         IOperationHandler? handler = null,
         bool takingSessions = true,
         TimeSpan? idleTimeout = null,
-        TimeSpan? keepAliveInterval = null
+        TimeSpan? keepAliveInterval = null,
+        IReadOnlyList<IRecordHub>? recordHubs = null
     )
     {
         var certificate = LoopbackCertificate.Create();
@@ -98,7 +99,8 @@ internal sealed class Loopback : IAsyncDisposable
                     },
                     new FixtureValidator(),
                     new DeskCatalog(),
-                    handler ?? new ItemHandler()
+                    handler ?? new ItemHandler(),
+                    recordHubs
                 )
                 .Bound()
                 .ConfigureAwait(false);

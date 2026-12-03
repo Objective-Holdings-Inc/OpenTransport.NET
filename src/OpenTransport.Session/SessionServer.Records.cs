@@ -1,0 +1,627 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace OpenTransport.Session;
+
+public sealed partial class SessionServer
+{
+    /// <summary>
+    /// Bytes this session still holds against the one session cap: copies queued to send, and bytes a write
+    /// has not finished sending (OT-SES-613, OT-SES-950).
+    /// </summary>
+    internal int QueuedBytes => _buffer.Held;
+
+    /// <summary>
+    /// Queues the whole record for every live stream of <paramref name="operationKey"/> and <paramref name="id"/>.
+    /// A slow reader keeps one pending record (OT-SES-701). This does not wait for the peer to read.
+    /// </summary>
+    /// <param name="operationKey">The record <c>Open</c> key.</param>
+    /// <param name="id">The record.</param>
+    /// <param name="payload">The encoded record. It is copied.</param>
+    public void PublishRecord(string operationKey, Guid id, ReadOnlyMemory<byte> payload)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(operationKey);
+        var copy = payload.ToArray();
+        List<LiveStream>? found = null;
+        lock (_gate)
+        {
+            foreach (var stream in _live)
+            {
+                if (
+                    stream.Mailbox is not null
+                    && stream.RecordId == id
+                    && string.Equals(stream.Descriptor.Key, operationKey, StringComparison.Ordinal)
+                )
+                {
+                    found ??= [];
+                    found.Add(stream);
+                }
+            }
+        }
+
+        if (found is null)
+        {
+            return;
+        }
+
+        AfterRecordPublishScan?.Invoke();
+        foreach (var stream in found)
+        {
+            OfferSnapshot(stream, copy);
+        }
+    }
+
+    private async Task DriveRecordAsync(
+        IDuplexStream stream,
+        OperationDescriptor descriptor,
+        Open open,
+        SessionPrincipal principal,
+        IRecordHub hub,
+        Action<LiveStream> register,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!TryRecordId(open, out var requested))
+        {
+            await WriteStreamProblemAsync(stream, ProblemCodes.InvalidData, cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        // OT-SES-253: a duplex whose server direction has not ended is re-judged at REFRESHED.
+        // The open is that stream, so it joins the set before OpenAsync can outlast a refresh.
+        var live = CreateLive(descriptor, stream);
+        live.RecordHub = hub;
+        if (requested is Guid known)
+        {
+            live.RecordId = known;
+        }
+
+        register(live);
+        lock (_gate)
+        {
+            _live.Add(live);
+        }
+
+        using var callStop = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            live.CallCts.Token
+        );
+        RecordOpenResult opened;
+        try
+        {
+            opened = await hub.OpenAsync(requested, principal, callStop.Token)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        if (live.Stopping || callStop.IsCancellationRequested)
+        {
+            return;
+        }
+
+        if (opened.Kind == RecordOpenKind.NotFound)
+        {
+            await WriteTerminalAndStopReadingAsync(
+                    stream,
+                    ProblemCodes.RecordNotFound,
+                    callStop.Token
+                )
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (opened.Kind == RecordOpenKind.Forbidden)
+        {
+            await WriteTerminalAndStopReadingAsync(stream, ProblemCodes.Forbidden, callStop.Token)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (opened.Kind != RecordOpenKind.Opened)
+        {
+            await WriteStreamProblemAsync(stream, ProblemCodes.InvalidData, callStop.Token)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        var payload = opened.Payload.ToArray();
+        if (payload.Length > SessionLimits.MessagePayload)
+        {
+            await stream.ResetAsync(StreamResetCode.TooLarge, callStop.Token).ConfigureAwait(false);
+            return;
+        }
+
+        live.RecordId = opened.Id;
+        var box = new RecordMailbox();
+        live.Mailbox = box;
+        bool overload;
+        lock (_gate)
+        {
+            overload = !TryReserveLocked(payload.Length);
+            if (!overload)
+            {
+                box.Sticky = payload;
+                box.StickyCharge = payload.Length;
+            }
+        }
+
+        if (overload)
+        {
+            CloseFireAndForget(SessionCloseCode.Overloaded);
+            return;
+        }
+        using var readerStop = CancellationTokenSource.CreateLinkedTokenSource(callStop.Token);
+        var reading = ReadRecordAsync(live, hub, opened.Id, readerStop.Token);
+        try
+        {
+            await WriteRecordAsync(live, callStop.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            await readerStop.CancelAsync().ConfigureAwait(false);
+            try
+            {
+                await reading.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // The reader stops with the stream.
+            }
+        }
+    }
+
+    private async Task ReadRecordAsync(
+        LiveStream live,
+        IRecordHub hub,
+        Guid id,
+        CancellationToken cancellationToken
+    )
+    {
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            var raw = await live.Inner.ReadAsync(cancellationToken).ConfigureAwait(false);
+            if (raw.Length == 0)
+            {
+                if (live.Inner.PeerReset is not null)
+                {
+                    DropRecord(live);
+                }
+
+                return;
+            }
+
+            var reason = FrameCodec.TryRead(
+                raw.Span,
+                _transport.Transport,
+                SessionLimits.MessagePayload,
+                out var frame,
+                out var consumed
+            );
+            if (reason != FrameReason.None || frame is null || consumed != raw.Length)
+            {
+                await live
+                    .Inner.ResetAsync(StreamResetCode.FrameError, CancellationToken.None)
+                    .ConfigureAwait(false);
+                DropRecord(live);
+                return;
+            }
+
+            if (frame.Type == FrameType.End)
+            {
+                // OT-SES-705: the client sends no more changes. The server direction continues.
+                return;
+            }
+
+            if (frame.Type != FrameType.Message)
+            {
+                await live
+                    .Inner.ResetAsync(StreamResetCode.FrameError, CancellationToken.None)
+                    .ConfigureAwait(false);
+                DropRecord(live);
+                return;
+            }
+
+            var current = Principal;
+            if (current is null)
+            {
+                return;
+            }
+
+            var applied = await hub.ApplyAsync(id, frame.Payload, current, cancellationToken)
+                .ConfigureAwait(false);
+            switch (applied.Kind)
+            {
+                case RecordApplyKind.Snapshot:
+                    OfferSnapshot(live, applied.Payload.ToArray());
+                    break;
+                case RecordApplyKind.InBand:
+                    OfferStrict(live, applied.Payload.ToArray(), ends: false, problem: null);
+                    break;
+                case RecordApplyKind.Gone:
+                    OfferStrict(live, applied.Payload.ToArray(), ends: true, problem: null);
+                    return;
+                case RecordApplyKind.Fault:
+                    OfferStrict(
+                        live,
+                        [],
+                        ends: true,
+                        problem: applied.Problem ?? ProblemCodes.InvalidData
+                    );
+                    return;
+                default:
+                    OfferStrict(live, [], ends: true, problem: ProblemCodes.InvalidData);
+                    return;
+            }
+        }
+    }
+
+    private async Task WriteRecordAsync(LiveStream live, CancellationToken cancellationToken)
+    {
+        var box = live.Mailbox ?? throw new InvalidOperationException("The record has no outbox.");
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            RecordNote note;
+            Task? wait = null;
+            lock (_gate)
+            {
+                if (TryTakeRecordLocked(box, out note))
+                {
+                    // The charge stays until the transport write finishes, is aborted, or the session ends.
+                }
+                else if (box.Closed)
+                {
+                    return;
+                }
+                else
+                {
+                    note = default;
+                    wait = box.Signal.Task;
+                }
+            }
+
+            if (wait is not null)
+            {
+                await wait.WaitAsync(cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            var charge = note.Charge;
+            try
+            {
+                if (live.Inner.PeerReset is not null)
+                {
+                    return;
+                }
+
+                if (note.Problem is not null)
+                {
+                    var bytes = FrameBytes.Encode(
+                        FrameType.Problem,
+                        _transport.Codec,
+                        (codec, output) => ProtocolCodec.WriteProblem(codec, output, note.Problem)
+                    );
+                    await live
+                        .Gated.WriteTerminalAsync(bytes, cancellationToken)
+                        .ConfigureAwait(false);
+                    await live
+                        .Inner.StopSendingAsync(StreamResetCode.Cancel, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                var payload =
+                    note.Payload
+                    ?? throw new InvalidOperationException("A queued record has no payload.");
+                await live
+                    .Gated.WriteChargedAsync(
+                        FrameBytes.Encode(new SessionFrame(FrameType.Message, payload)),
+                        charge,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                if (!note.Ends)
+                {
+                    continue;
+                }
+
+                await live
+                    .Gated.WriteTerminalAsync(
+                        FrameBytes.Encode(SessionFrame.End),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                await live
+                    .Inner.StopSendingAsync(StreamResetCode.Cancel, CancellationToken.None)
+                    .ConfigureAwait(false);
+                return;
+            }
+            finally
+            {
+                if (charge > 0)
+                {
+                    lock (_gate)
+                    {
+                        ReleaseReservedLocked(charge);
+                    }
+                }
+            }
+        }
+    }
+
+    private void OfferSnapshot(LiveStream live, byte[] payload)
+    {
+        if (payload.Length > SessionLimits.MessagePayload)
+        {
+            DropRecord(live);
+            _ = live.Inner.ResetAsync(StreamResetCode.TooLarge, CancellationToken.None).AsTask();
+            return;
+        }
+
+        var overload = false;
+        lock (_gate)
+        {
+            var box = live.Mailbox;
+            if (box is null || box.Closed)
+            {
+                return;
+            }
+
+            var delta = payload.Length - box.PendingCharge;
+            if (delta > 0 && !TryReserveLocked(delta))
+            {
+                box.Closed = true;
+                overload = true;
+            }
+            else
+            {
+                if (delta < 0)
+                {
+                    ReleaseReservedLocked(-delta);
+                }
+
+                box.Pending = payload;
+                box.PendingCharge = payload.Length;
+            }
+
+            Pulse(box);
+        }
+
+        if (overload)
+        {
+            CloseFireAndForget(SessionCloseCode.Overloaded);
+        }
+    }
+
+    private void OfferStrict(LiveStream live, byte[] payload, bool ends, Problem? problem)
+    {
+        if (payload.Length > SessionLimits.MessagePayload)
+        {
+            DropRecord(live);
+            _ = live.Inner.ResetAsync(StreamResetCode.TooLarge, CancellationToken.None).AsTask();
+            return;
+        }
+
+        var overload = false;
+        lock (_gate)
+        {
+            var box = live.Mailbox;
+            if (box is null || box.Closed)
+            {
+                return;
+            }
+
+            if (box.Pending is not null)
+            {
+                // A snapshot already stored was published first. The note goes behind it (OT-SES-701).
+                box.Strict.Enqueue(
+                    new RecordNote { Payload = box.Pending, Charge = box.PendingCharge }
+                );
+                box.Pending = null;
+                box.PendingCharge = 0;
+            }
+
+            if (!TryReserveLocked(payload.Length))
+            {
+                box.Closed = true;
+                overload = true;
+            }
+            else
+            {
+                box.Strict.Enqueue(
+                    new RecordNote
+                    {
+                        Payload = payload,
+                        Charge = payload.Length,
+                        Ends = ends,
+                        Problem = problem,
+                    }
+                );
+            }
+
+            Pulse(box);
+        }
+
+        if (overload)
+        {
+            CloseFireAndForget(SessionCloseCode.Overloaded);
+        }
+    }
+
+    private void DropRecord(LiveStream live)
+    {
+        lock (_gate)
+        {
+            if (!CloseRecordLocked(live))
+            {
+                return;
+            }
+
+            ReleaseMailboxLocked(live.Mailbox!);
+            Pulse(live.Mailbox!);
+        }
+    }
+
+    /// <summary>
+    /// Marks the outbox closed before its charge is released, under <see cref="_gate"/>, so a publish that
+    /// already found the stream cannot charge a writer that has returned (OT-SES-950).
+    /// </summary>
+    private static bool CloseRecordLocked(LiveStream live)
+    {
+        if (live.Mailbox is not { } box)
+        {
+            return false;
+        }
+
+        box.Closed = true;
+        return true;
+    }
+
+    private static bool TryTakeRecordLocked(RecordMailbox box, out RecordNote note)
+    {
+        if (box.Sticky is not null)
+        {
+            note = new RecordNote { Payload = box.Sticky, Charge = box.StickyCharge };
+            box.Sticky = null;
+            box.StickyCharge = 0;
+            return true;
+        }
+
+        if (box.Strict.Count > 0)
+        {
+            note = box.Strict.Dequeue();
+            return true;
+        }
+
+        if (box.Pending is not null)
+        {
+            note = new RecordNote { Payload = box.Pending, Charge = box.PendingCharge };
+            box.Pending = null;
+            box.PendingCharge = 0;
+            return true;
+        }
+
+        note = default;
+        return false;
+    }
+
+    private void ReleaseLiveQueueLocked(LiveStream live)
+    {
+        if (live.Mailbox is not null)
+        {
+            CloseRecordLocked(live);
+            ReleaseMailboxLocked(live.Mailbox);
+        }
+
+        if (live.Channel is not null)
+        {
+            ReleaseChannelLocked(live.Channel);
+        }
+    }
+
+    private void ReleaseMailboxLocked(RecordMailbox box)
+    {
+        if (box.StickyCharge > 0)
+        {
+            ReleaseReservedLocked(box.StickyCharge);
+            box.StickyCharge = 0;
+            box.Sticky = null;
+        }
+
+        if (box.PendingCharge > 0)
+        {
+            ReleaseReservedLocked(box.PendingCharge);
+            box.PendingCharge = 0;
+            box.Pending = null;
+        }
+
+        while (box.Strict.Count > 0)
+        {
+            var note = box.Strict.Dequeue();
+            ReleaseReservedLocked(note.Charge);
+        }
+    }
+
+    private bool TryReserveLocked(int bytes)
+    {
+        if (bytes < 0)
+        {
+            return false;
+        }
+
+        return _buffer.TryHold(bytes);
+    }
+
+    private void ReleaseReservedLocked(int bytes) => _buffer.Release(bytes);
+
+    private static void Pulse(RecordMailbox box)
+    {
+        box.Signal.TrySetResult();
+        box.Signal = NewSignal();
+    }
+
+    private static bool TryRecordId(Open open, out Guid? id)
+    {
+        id = null;
+        if (open.Parameters.Count != 1)
+        {
+            return false;
+        }
+
+        switch (open.Parameters[0].Value)
+        {
+            case SlotValue.NullValue:
+                return true;
+            case SlotValue.UuidValue uuid:
+                id = uuid.Value;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private async Task WriteTerminalAndStopReadingAsync(
+        IDuplexStream stream,
+        Problem problem,
+        CancellationToken cancellationToken
+    )
+    {
+        var bytes = FrameBytes.Encode(
+            FrameType.Problem,
+            _transport.Codec,
+            (codec, output) => ProtocolCodec.WriteProblem(codec, output, problem)
+        );
+        await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+        await stream
+            .StopSendingAsync(StreamResetCode.Cancel, cancellationToken)
+            .ConfigureAwait(false);
+        await stream.FinishAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static TaskCompletionSource NewSignal() =>
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private sealed class RecordMailbox
+    {
+        internal byte[]? Sticky;
+        internal int StickyCharge;
+        internal byte[]? Pending;
+        internal int PendingCharge;
+        internal readonly Queue<RecordNote> Strict = new();
+        internal TaskCompletionSource Signal = NewSignal();
+        internal bool Closed;
+    }
+
+    private struct RecordNote
+    {
+        internal byte[]? Payload;
+        internal int Charge;
+        internal bool Ends;
+        internal Problem? Problem;
+    }
+}

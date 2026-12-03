@@ -146,6 +146,8 @@ internal sealed class WebTransportDuplex : IDuplexSession, IAsyncDisposable
 
     internal int BufferedBytes => _limits.Budget.Held;
 
+    internal ISessionBuffer Budget => _limits.Budget;
+
     internal long AcceptedBytes => _limits.Budget.Accepted;
 
     public SessionTransportKind Transport { get; }
@@ -484,6 +486,20 @@ internal sealed class WebTransportDuplex : IDuplexSession, IAsyncDisposable
             }
 
             await stream.FinishAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        public async ValueTask StopSendingAsync(
+            StreamResetCode code,
+            CancellationToken cancellationToken
+        )
+        {
+            var stream = await InnerAsync(cancellationToken).ConfigureAwait(false);
+            if (stream is null)
+            {
+                return;
+            }
+
+            await stream.StopSendingAsync(code, cancellationToken).ConfigureAwait(false);
         }
 
         public async ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken)
