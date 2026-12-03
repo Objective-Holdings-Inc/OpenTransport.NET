@@ -115,6 +115,8 @@ internal sealed class TypeWalker
 
     internal TypeWalker(Compilation compilation) => _compilation = compilation;
 
+    internal Compilation Compilation => _compilation;
+
     internal List<Diagnostic> Diagnostics => _diagnostics;
 
     internal List<WireObject> Objects => _objectList;

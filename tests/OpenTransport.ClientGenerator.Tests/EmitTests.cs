@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -417,5 +418,219 @@ internal sealed class EmitTests
                 id + " has no entry in docs/diagnostics.md"
             );
         }
+    }
+
+    [Test]
+    public void AMarkedRequestMemberStaysRequiredInitOnlyWithItsInitializer()
+    {
+        var files = Workspace.Generate(Workspace.SpecCatalog("client-defaults"));
+        var draft = files.Single(f => f.Name == "Draft.g.cs").Text;
+        Expect.That(
+            draft.Contains(
+                "[global::OpenTransport.Serialization.ClientDefault]",
+                StringComparison.Ordinal
+            ),
+            "the marker"
+        );
+        Expect.That(
+            draft.Contains(
+                "public required bool Active { get; init; } = false;",
+                StringComparison.Ordinal
+            ),
+            "boolean"
+        );
+        Expect.That(
+            draft.Contains(
+                "public required string Blank { get; init; } = \"\";",
+                StringComparison.Ordinal
+            ),
+            "empty string"
+        );
+        Expect.That(
+            draft.Contains(
+                "public required int? Count { get; init; } = 4;",
+                StringComparison.Ordinal
+            ),
+            "nullable int32"
+        );
+        Expect.That(
+            draft.Contains(
+                "public required Color Hue { get; init; } = Color.Blue;",
+                StringComparison.Ordinal
+            ),
+            "enum identifier, not the integer"
+        );
+        Expect.That(
+            draft.Contains(
+                "public required string Literal { get; init; } = \"say \\\"hi\\\" \\\\ $ {x} café\";",
+                StringComparison.Ordinal
+            ),
+            "escaped string: " + draft
+        );
+        Expect.That(
+            draft.Contains(
+                "public required string? Note { get; init; } = null;",
+                StringComparison.Ordinal
+            ),
+            "nullable string"
+        );
+        Expect.That(
+            draft.Contains(
+                "public required global::System.Int128 Wide { get; init; } = 0;",
+                StringComparison.Ordinal
+            ),
+            "int128"
+        );
+        Expect.That(!draft.Contains("set;", StringComparison.Ordinal), "a setter");
+        var filter = files.Single(f => f.Name == "Filter.g.cs").Text;
+        Expect.That(
+            filter.Contains(
+                "public required bool Include { get; init; } = true;",
+                StringComparison.Ordinal
+            ),
+            "Filter.include"
+        );
+    }
+
+    [Test]
+    public void IntegerClientDefaultsCompileUnderCheckedForEveryKindAndEdge()
+    {
+        var files = Workspace.Generate(IntegerEdgesCatalog());
+        var edges = files.Single(f => f.Name == "Edges.g.cs").Text;
+        Expect.That(
+            edges.Contains(
+                "public required uint U32High { get; init; } = 2147483648U;",
+                StringComparison.Ordinal
+            ),
+            "uint32 2147483648U: " + edges
+        );
+        Expect.That(
+            edges.Contains(
+                "public required uint U32Max { get; init; } = 4294967295U;",
+                StringComparison.Ordinal
+            ),
+            "uint32 max"
+        );
+        Expect.That(
+            edges.Contains(
+                "public required uint? U32HighNull { get; init; } = 2147483648U;",
+                StringComparison.Ordinal
+            ),
+            "nullable uint32 2147483648U"
+        );
+        Expect.That(
+            edges.Contains(
+                "public required long I64Min { get; init; } = -9223372036854775808L;",
+                StringComparison.Ordinal
+            ),
+            "int64 min"
+        );
+        Expect.That(
+            edges.Contains(
+                "public required global::System.Int128 I128Min { get; init; } = new global::System.Int128(9223372036854775808UL, 0UL);",
+                StringComparison.Ordinal
+            ),
+            "int128 min"
+        );
+        var problems = S2Compiler.Problems(files, checkOverflow: true);
+        Expect.That(problems.Count == 0, string.Join("\n", problems.Take(20)));
+    }
+
+    private static byte[] IntegerEdgesCatalog()
+    {
+        var members = new List<(string Name, string Type, string Json)>
+        {
+            ("i8Min", "int8", "-128"),
+            ("i8Near", "int8", "126"),
+            ("i8Max", "int8", "127"),
+            ("i8Neg", "int8", "-1"),
+            ("i16Min", "int16", "-32768"),
+            ("i16Near", "int16", "32766"),
+            ("i16Max", "int16", "32767"),
+            ("i32Min", "int32", "-2147483648"),
+            ("i32Near", "int32", "2147483646"),
+            ("i32Max", "int32", "2147483647"),
+            ("i64Min", "int64", "-9223372036854775808"),
+            ("i64Near", "int64", "9223372036854775806"),
+            ("i64Max", "int64", "9223372036854775807"),
+            ("i128Min", "int128", "-170141183460469231731687303715884105728"),
+            ("i128BelowLong", "int128", "-9223372036854775809"),
+            ("i128AboveLong", "int128", "9223372036854775808"),
+            ("i128Near", "int128", "170141183460469231731687303715884105726"),
+            ("i128Max", "int128", "170141183460469231731687303715884105727"),
+            ("u8Min", "uint8", "0"),
+            ("u8Near", "uint8", "254"),
+            ("u8Max", "uint8", "255"),
+            ("u16Min", "uint16", "0"),
+            ("u16Near", "uint16", "65534"),
+            ("u16Max", "uint16", "65535"),
+            ("u32Min", "uint32", "0"),
+            ("u32IntMax", "uint32", "2147483647"),
+            ("u32High", "uint32", "2147483648"),
+            ("u32Near", "uint32", "4294967294"),
+            ("u32Max", "uint32", "4294967295"),
+            ("u32HighNull", "nullable<uint32>", "2147483648"),
+            ("u32MaxNull", "nullable<uint32>", "4294967295"),
+            ("u32None", "nullable<uint32>", "null"),
+            ("u64Min", "uint64", "0"),
+            ("u64LongMax", "uint64", "9223372036854775807"),
+            ("u64High", "uint64", "9223372036854775808"),
+            ("u64Near", "uint64", "18446744073709551614"),
+            ("u64Max", "uint64", "18446744073709551615"),
+            ("u128Min", "uint128", "0"),
+            ("u128UlongMax", "uint128", "18446744073709551615"),
+            ("u128High", "uint128", "18446744073709551616"),
+            ("u128Near", "uint128", "340282366920938463463374607431768211454"),
+            ("u128Max", "uint128", "340282366920938463463374607431768211455"),
+        };
+        members.Sort((left, right) => string.CompareOrdinal(left.Name, right.Name));
+        var body = new StringBuilder();
+        for (var i = 0; i < members.Count; i++)
+        {
+            var (name, type, json) = members[i];
+            if (i > 0)
+            {
+                body.Append(",\n");
+            }
+
+            body.Append(
+                CultureInfo.InvariantCulture,
+                $"{{ \"name\": \"{name}\", \"type\": \"{type}\", \"position\": {i.ToString(CultureInfo.InvariantCulture)}, \"clientDefault\": {json} }}"
+            );
+        }
+
+        var catalog = $$"""
+            {
+              "format": "1.0",
+              "info": { "title": "Integer edges", "version": "1.0" },
+              "types": [
+                { "name": "Ack", "entry": "object", "members": [] },
+                { "name": "Edges", "entry": "object", "members": [
+            {{body}}
+                ] }
+              ],
+              "services": [
+                {
+                  "id": "api",
+                  "mount": "api/session",
+                  "hubs": [],
+                  "operations": [
+                    {
+                      "name": "Submit",
+                      "pattern": "submit",
+                      "shape": "unary",
+                      "method": "POST",
+                      "transports": ["rest"],
+                      "parameters": [],
+                      "request": "Edges",
+                      "response": "Ack",
+                      "problems": []
+                    }
+                  ]
+                }
+              ]
+            }
+            """;
+        return Encoding.UTF8.GetBytes(catalog);
     }
 }

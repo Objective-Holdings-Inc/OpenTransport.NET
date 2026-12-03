@@ -460,6 +460,180 @@ internal static class CatalogDiagnosticCases
                 "OTS0035|uninhabitable-type: 'A' has no finite value: its required members lead back to itself; make one of them nullable or a list",
             ]
         );
+        yield return (
+            "OTS0036",
+            "client-default-missing",
+            "[DataContract] public sealed record A { [DataMember, ClientDefault] public required int X { get; init; } }",
+            [
+                "OTS0036|client-default-missing: 'A.X' is marked with [ClientDefault] and has no constant default (OT-CAT-110)",
+            ]
+        );
+        yield return (
+            "OTS0036",
+            "client-default-not-constant",
+            "[DataContract] public sealed record A { [DataMember, ClientDefault] public required int X { get; init; } = Environment.ProcessorCount; }",
+            [
+                "OTS0036|client-default-not-constant: 'A.X' clientDefault is not a compile-time constant of the slot (OT-CAT-110)",
+            ]
+        );
+        yield return (
+            "OTS0036",
+            "client-default-not-constant.sources-differ",
+            """
+            [DataContract] public sealed record A
+            {
+                [DataMember, ClientDefault]
+                public required int X { get; init; } = 7;
+                public A(int X = 1) { }
+            }
+            """,
+            [
+                "OTS0036|client-default-not-constant: 'A.X' has more than one constant default (constructor parameter 1, property initializer 7) (OT-CAT-110)",
+            ]
+        );
+        yield return (
+            "OTS0036",
+            "client-default-not-constant.two-constructors",
+            """
+            [DataContract] public sealed record A
+            {
+                [DataMember, ClientDefault]
+                public required int X { get; init; }
+                public A(int X = 1) { }
+                public A(string name, int X = 2) { }
+            }
+            """,
+            [
+                "OTS0036|client-default-not-constant: 'A.X' has more than one constant default (constructor parameter 1, constructor parameter 2) (OT-CAT-110)",
+            ]
+        );
+        yield return (
+            "OTS0036",
+            "client-default-ineligible.flags",
+            """
+            [DataContract] [System.Flags] public enum F { [EnumMember] None = 0, [EnumMember] A = 1 }
+            [DataContract] public sealed record Holder { [DataMember, ClientDefault] public required F X { get; init; } = F.None; }
+            """,
+            [
+                "OTS0036|client-default-ineligible: 'Holder.X' is not a slot a client default can carry: clientDefault is a boolean, an integer, a plain enum integer, a string, or null of one of those, and not a flags member (OT-CAT-110)",
+            ]
+        );
+        yield return (
+            "OTS0036",
+            "client-default-ineligible.list",
+            "[DataContract] public sealed record A { [DataMember, ClientDefault] public required IReadOnlyList<int> X { get; init; } }",
+            [
+                "OTS0036|client-default-ineligible: 'A.X' is not a slot a client default can carry: clientDefault is a boolean, an integer, a plain enum integer, a string, or null of one of those, and not a flags member (OT-CAT-110)",
+            ]
+        );
+        yield return (
+            "OTS0036",
+            "client-default-ineligible.object",
+            """
+            [DataContract] public sealed record Inner { [DataMember] public required int X { get; init; } }
+            [DataContract] public sealed record A { [DataMember, ClientDefault] public required Inner Y { get; init; } }
+            """,
+            [
+                "OTS0036|client-default-ineligible: 'A.Y' is not a slot a client default can carry: clientDefault is a boolean, an integer, a plain enum integer, a string, or null of one of those, and not a flags member (OT-CAT-110)",
+            ]
+        );
+        yield return (
+            "OTS0036",
+            "client-default-ineligible.uuid",
+            "[DataContract] public sealed record A { [DataMember, ClientDefault] public required Guid X { get; init; } }",
+            [
+                "OTS0036|client-default-ineligible: 'A.X' is not a slot a client default can carry: clientDefault is a boolean, an integer, a plain enum integer, a string, or null of one of those, and not a flags member (OT-CAT-110)",
+            ]
+        );
+        yield return (
+            "OTS0036",
+            "client-default-ineligible.datetime",
+            "[DataContract] public sealed record A { [DataMember, ClientDefault] public required DateTimeOffset X { get; init; } }",
+            [
+                "OTS0036|client-default-ineligible: 'A.X' is not a slot a client default can carry: clientDefault is a boolean, an integer, a plain enum integer, a string, or null of one of those, and not a flags member (OT-CAT-110)",
+            ]
+        );
+        yield return (
+            "OTS0036",
+            "client-default-ineligible.decimal",
+            "using System.Numerics;\n[DataContract] public sealed record A { [DataMember, ClientDefault] public required Decimal128 X { get; init; } }",
+            [
+                "OTS0036|client-default-ineligible: 'A.X' is not a slot a client default can carry: clientDefault is a boolean, an integer, a plain enum integer, a string, or null of one of those, and not a flags member (OT-CAT-110)",
+            ]
+        );
+        yield return (
+            "OTS0036",
+            "client-default-ineligible.union",
+            """
+            [DataContract] [KnownType(typeof(C))] public abstract record U { [DataMember, ClientDefault] public required int X { get; init; } = 1; }
+            [DataContract] public sealed record C : U { [DataMember] public required int Y { get; init; } }
+            """,
+            [
+                "OTS0036|client-default-ineligible: 'U.X' is a member of a union or of a union case, and a client default stops at the case constructor, so it is not eligible in v1 (OT-CAT-110)",
+            ]
+        );
+        yield return (
+            "OTS0036",
+            "client-default-ineligible.union-case",
+            """
+            [DataContract] [KnownType(typeof(C))] public abstract record U;
+            [DataContract] public sealed record C : U { [DataMember, ClientDefault] public required int Y { get; init; } = 1; }
+            """,
+            [
+                "OTS0036|client-default-ineligible: 'C.Y' is a member of a union or of a union case, and a client default stops at the case constructor, so it is not eligible in v1 (OT-CAT-110)",
+            ]
+        );
+        yield return (
+            "OTS0036",
+            "client-default-undeclared.enum",
+            """
+            [DataContract] public enum Color { [EnumMember] Red = 0, [EnumMember] Blue = 1 }
+            [DataContract] public sealed record A { [DataMember, ClientDefault] public required Color Hue { get; init; } = (Color)99; }
+            """,
+            [
+                "OTS0036|client-default-undeclared: 'A.Hue' clientDefault 99 is not a declared value of Color (OT-CAT-110)",
+            ]
+        );
+        yield return (
+            "OTS0032",
+            "invalid-text of a string clientDefault that is too long",
+            "[DataContract] public sealed record A { [DataMember, ClientDefault] public required string X { get; init; } = \""
+                + new string('a', 257)
+                + "\"; }",
+            [
+                "OTS0032|invalid-text: the clientDefault of 'A.X' is 257 UTF-16 code units long and the limit is 256 (OT-CAT-011)",
+            ]
+        );
+        yield return (
+            "OTS0032",
+            "invalid-text of a string clientDefault with a line feed",
+            """
+            [DataContract] public sealed record A { [DataMember, ClientDefault] public required string X { get; init; } = "hi\n"; }
+            """,
+            [
+                "OTS0032|invalid-text: the clientDefault of 'A.X' has U+000A at index 2, a line feed in a field of one line (OT-CAT-011)",
+            ]
+        );
+        yield return (
+            "OTS0032",
+            "invalid-text of a string clientDefault with a tab",
+            """
+            [DataContract] public sealed record A { [DataMember, ClientDefault] public required string X { get; init; } = "\t"; }
+            """,
+            [
+                "OTS0032|invalid-text: the clientDefault of 'A.X' has U+0009 at index 0, a control character (OT-CAT-011)",
+            ]
+        );
+        yield return (
+            "OTS0032",
+            "invalid-text of a string clientDefault with a lone surrogate",
+            """
+            [DataContract] public sealed record A { [DataMember, ClientDefault] public required string X { get; init; } = "\uD800"; }
+            """,
+            [
+                "OTS0032|invalid-text: the clientDefault of 'A.X' has a lone surrogate at index 0 (OT-CAT-011)",
+            ]
+        );
     }
 
     /// <summary>A template with <paramref name="count"/> members that each name another template: closing it leads to <c>count + 1</c> closed uses.</summary>

@@ -21,7 +21,8 @@ internal static class S2Compiler
     /// <summary>The faults of the compilation: <c>OTS</c> diagnostics, then every compiler warning and error.</summary>
     internal static IReadOnlyList<string> Problems(
         IEnumerable<GeneratedFile> files,
-        string extraSource = ""
+        string extraSource = "",
+        bool checkOverflow = false
     )
     {
         var options = new CSharpParseOptions(LanguageVersion.Latest, DocumentationMode.Diagnose);
@@ -34,7 +35,8 @@ internal static class S2Compiler
             _references,
             new CSharpCompilationOptions(
                 OutputKind.DynamicallyLinkedLibrary,
-                nullableContextOptions: NullableContextOptions.Enable
+                nullableContextOptions: NullableContextOptions.Enable,
+                checkOverflow: checkOverflow
             )
         );
         GeneratorDriver driver = CSharpGeneratorDriver.Create(

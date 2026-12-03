@@ -54,7 +54,7 @@ internal static class CatalogBuilder
                         [.. definition.TypeParameters.Select(p => p.Name)],
                         definition.IsAbstract,
                         parent,
-                        MembersOf(@object, level)
+                        MembersOf(walker, @object, level)
                     )
                 );
             }
@@ -65,7 +65,7 @@ internal static class CatalogBuilder
         foreach (var union in walker.Unions)
         {
             RefuseGenericContainer(union.Symbol.OriginalDefinition, nested, faults);
-            document.Types.Add(BuildUnion(union, faults));
+            document.Types.Add(BuildUnion(walker, union, faults));
         }
 
         foreach (var enumeration in walker.Enums)
@@ -139,25 +139,47 @@ internal static class CatalogBuilder
         return [.. found.Values];
     }
 
-    private static List<CatalogMember> MembersOf(WireObject @object, int level) =>
+    private static List<CatalogMember> MembersOf(
+        TypeWalker walker,
+        WireObject @object,
+        int level
+    ) =>
         [
             .. @object
                 .Members.Where(m => m.Level == level)
                 .Select(m =>
                 {
                     var property = m.Property.OriginalDefinition;
+                    var state = ClientDefaultState.None;
+                    object? value = null;
+                    string? fault = null;
+                    if (CatalogClientDefault.HasMarker(property))
+                    {
+                        (state, value, fault) = CatalogClientDefault.Lookup(
+                            property,
+                            walker.Compilation
+                        );
+                    }
+
                     return new CatalogMember(
                         m.WireName,
                         TypeExpressions.From(property.Type),
                         m.Order,
                         m.Position,
                         Describe(property),
-                        property
+                        property,
+                        state,
+                        value,
+                        fault
                     );
                 }),
         ];
 
-    private static CatalogUnion BuildUnion(WireUnion union, List<Diagnostic> faults)
+    private static CatalogUnion BuildUnion(
+        TypeWalker walker,
+        WireUnion union,
+        List<Diagnostic> faults
+    )
     {
         var symbol = union.Symbol;
         if (
@@ -204,7 +226,7 @@ internal static class CatalogBuilder
             union.Id,
             symbol,
             Describe(symbol.OriginalDefinition),
-            MembersOf(first, level),
+            MembersOf(walker, first, level),
             [.. union.Cases.Select(c => new CatalogCase(c.Id, c.Contract.Id, c.Tag))]
         );
     }

@@ -281,6 +281,8 @@ internal sealed partial class CatalogShape
                 case "description" or "obsolete":
                     Text(value, 1);
                     break;
+                case "clientDefault":
+                    break;
                 default:
                     Unknown(member, name);
                     break;

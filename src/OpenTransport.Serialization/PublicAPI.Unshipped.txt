@@ -1,4 +1,6 @@
 #nullable enable
+OpenTransport.Serialization.ClientDefaultAttribute
+OpenTransport.Serialization.ClientDefaultAttribute.ClientDefaultAttribute() -> void
 const OpenTransport.Serialization.JsonNumbers.MaxLength = 44 -> int
 OpenTransport.Serialization.Binary128
 OpenTransport.Serialization.Binary128.Binary128() -> void

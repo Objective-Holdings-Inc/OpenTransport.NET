@@ -163,7 +163,7 @@ write one catalog and the test can run it on the spec fixtures.
 ## Rules: a catalog is never invalid
 
 The format refuses things S2 accepts. Each such fault is an `OTS` error at generation time, with the symbol's location, and
-**nothing is emitted** (the S2 rule: a walk that reports an error emits no code). The ids are `OTS0029` to `OTS0035`; the
+**nothing is emitted** (the S2 rule: a walk that reports an error emits no code). The ids are `OTS0029` to `OTS0036`; the
 message starts with the code of `spec/catalog.md` section 12, so one id covers a family:
 
 | Id | Family | Codes of the format |
@@ -171,10 +171,11 @@ message starts with the code of `spec/catalog.md` section 12, so one id covers a
 | OTS0029 | `catalog-info` | the options are missing or malformed |
 | OTS0030 | `catalog-name` | `invalid-type-name`, `reserved-type-name`, `reserved-type-parameter-name`, `name-case-collision`, `parameter-shadows-type`, `reserved-member-name`, `reserved-word`, `member-named-as-its-type`, `member-named-as-type-parameter`, `invalid-name` (an enum member), `duplicate-type-name` (two types with one simple name, an abstract base of another namespace included), and the two names that only the C# contract-type generator refuses (`ClosedUseRoots` and the Windows device names, S2b-Q6) as `reserved-type-name` |
 | OTS0031 | `catalog-enum` | `duplicate-enum-value`, `flags-negative-value`, an enum with no member (`schema`) |
-| OTS0032 | `invalid-text` | OT-CAT-011 on a description |
+| OTS0032 | `invalid-text` | OT-CAT-011 on a description, and on a string `clientDefault` (one line, 256 UTF-16 code units, no TAB) |
 | OTS0033 | `catalog-generic` | `generic-argument-is-collection`, `nullable-type-parameter`, `type-nesting-too-deep`, `non-regular-generic`, `generic-instantiation-limit`, an expression longer than 4,096 characters (`schema`), more than 1,024 closed uses (`schema`), `invalid-map-key` (a key that is not `string` or `System.Guid`; a type parameter is refused as a key even when every closure gives a Guid, because the template is written once), `invalid-type-expression` (a type with no expression), and a type nested in a generic type (`schema`: the closed use `Outer<int>.Inner` would be written as `Inner` and lose `T`) |
 | OTS0034 | `catalog-union` | a generic union or a union with a parent (`schema`), `case-not-object` (a generic case), `union-subtype-not-case`, `case-of-two-unions` |
 | OTS0035 | `uninhabitable-type` | OT-CAT-023 |
+| OTS0036 | `client-default` | OT-CAT-110: `client-default-missing`, `client-default-not-constant`, `client-default-ineligible`, `client-default-undeclared`, `client-default-kind`, `client-default-range`. `[ClientDefault]` (`OpenTransport.Serialization.ClientDefaultAttribute`, no arguments) marks a request member whose initializer is the catalog `clientDefault`. Reachability (OT-CAT-111) is CatalogCheck's. |
 
 `parent-not-abstract` needs no id of its own: S2 already refuses a contract record that is not sealed and not an abstract union
 base (`OTS0015`), and a parent has to be a contract record. `non-regular-generic` is reachable (`Node<T>` naming `Node<int>` is finite
@@ -203,7 +204,7 @@ fails when they differ from the reader of S7 (S2b-Q7).
 4. **Determinism**: two runs, byte-identical; the same contracts under other file names and paths, in another assembly and with
    the declarations in the reverse order, write the same text.
 5. **AOT**: `tests/AotSmoke` sets the options and `OpenTransportCatalog.Json` is read in the published binary; 0 warnings.
-6. **Diagnostics**: every `OTS0029` to `OTS0035` code with its exact message and a positive source that is accepted; every code
+6. **Diagnostics**: every `OTS0029` to `OTS0036` code with its exact message and a positive source that is accepted; every code
    the writer reports is a code of `refusals.json`, and the reference check refuses the format's own case for each of them, so
    the diagnostic is the format's rule and not the writer's taste (a catalog that the writer would have written for a contract
    nested in a generic type is refused by CatalogCheck too).
@@ -216,7 +217,7 @@ fails when they differ from the reader of S7 (S2b-Q7).
 | Piece | Where |
 | --- | --- |
 | `TypeExpr`, the document model, the builder, the rules, the JSON text, the emitter | `src/OpenTransport.Serialization.Generator.Core/Type*.cs`, `Catalog*.cs` |
-| `WireGenerator.Generate(compilation, roots, catalog)`, `CatalogInfo`, `CatalogOutput`, `GenerationResult.Catalog`, `OTS0029` to `OTS0035` | Core (PublicAPI baseline) |
+| `WireGenerator.Generate(compilation, roots, catalog)`, `CatalogInfo`, `CatalogOutput`, `GenerationResult.Catalog`, `OTS0029` to `OTS0036` | Core (PublicAPI baseline) |
 | The options, `CompilerVisibleProperty`, the extract target | `src/OpenTransport.Serialization.Generator/build/OpenTransport.Serialization.Generator.targets` (in the package) |
 | `opentransport-gen extract-catalog` | `src/OpenTransport.ClientGenerator/Emit/CatalogExtractor.cs`, `OTG0010 no-catalog` |
 | The loop as a build | `tests/OpenTransport.CatalogWriter.Contracts` (contracts, catalog file) and `tests/OpenTransport.CatalogWriter.E2E` (contract types from that file, 192 of 192) |

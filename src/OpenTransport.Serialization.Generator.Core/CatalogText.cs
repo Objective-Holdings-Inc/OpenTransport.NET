@@ -42,8 +42,12 @@ internal static class CatalogText
         (0xE0020, 0xE007F),
     ];
 
-    /// <summary>The fault of a free text, or <see langword="null"/> when it conforms; <paramref name="singleLine"/> also refuses a line feed.</summary>
-    internal static string? Fault(string text, int maxLength, bool singleLine)
+    /// <summary>
+    /// The fault of a free text, or <see langword="null"/> when it conforms; <paramref name="singleLine"/> also refuses a
+    /// line feed. <paramref name="allowTab"/> is true for a comment field (OT-CAT-011) and false for a string
+    /// <c>clientDefault</c>, which refuses every control character.
+    /// </summary>
+    internal static string? Fault(string text, int maxLength, bool singleLine, bool allowTab = true)
     {
         if (text.Length > maxLength)
         {
@@ -80,7 +84,7 @@ internal static class CatalogText
                 codePoint = unit;
             }
 
-            if (Refusal(codePoint, singleLine) is { } reason)
+            if (Refusal(codePoint, singleLine, allowTab) is { } reason)
             {
                 return "has U+"
                     + codePoint.ToString("X4", CultureInfo.InvariantCulture)
@@ -97,11 +101,11 @@ internal static class CatalogText
         return null;
     }
 
-    private static string? Refusal(int codePoint, bool singleLine)
+    private static string? Refusal(int codePoint, bool singleLine, bool allowTab)
     {
         if (codePoint == 0x09)
         {
-            return null;
+            return allowTab ? null : "a control character";
         }
 
         if (codePoint == 0x0A)

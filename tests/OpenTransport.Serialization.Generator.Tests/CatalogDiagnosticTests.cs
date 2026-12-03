@@ -12,7 +12,7 @@ using TUnit.Core;
 namespace OpenTransport.Serialization.Generator.Tests;
 
 /// <summary>
-/// The faults the catalog format finds in a contract that S2 accepts (<c>OTS0029</c> to <c>OTS0035</c>): the exact text of every
+/// The faults the catalog format finds in a contract that S2 accepts (<c>OTS0029</c> to <c>OTS0036</c>): the exact text of every
 /// message, that nothing is emitted after one, that each code is a code of the format, and that the same contract written
 /// right is accepted.
 /// </summary>
@@ -212,6 +212,8 @@ internal sealed class CatalogDiagnosticTests
                 [DataMember] public required Node<string> N { get; init; }
                 [DataMember] public required Box<int?> B { get; init; }
                 [DataMember] public required F Flags { get; init; }
+                [DataMember, ClientDefault] public required int Level { get; init; } = 7;
+                [DataMember, ClientDefault] public required string Literal { get; init; } = "say \"hi\" \\ $ {x} café";
             }
             """
         );
@@ -241,6 +243,7 @@ internal sealed class CatalogDiagnosticTests
                 "OTS0033",
                 "OTS0034",
                 "OTS0035",
+                "OTS0036",
             }
         )
         {

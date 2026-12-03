@@ -154,3 +154,4 @@ static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.InvalidText
 static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.CatalogGeneric -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
 static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.CatalogUnion -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
 static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.UninhabitableType -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.ClientDefault -> Microsoft.CodeAnalysis.DiagnosticDescriptor!

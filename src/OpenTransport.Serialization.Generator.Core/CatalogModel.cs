@@ -135,6 +135,22 @@ internal sealed class CatalogEnumMember(
     internal ISymbol Symbol { get; } = symbol;
 }
 
+/// <summary>What the catalog writer found for a <c>[ClientDefault]</c> marker (OT-CAT-110).</summary>
+internal enum ClientDefaultState
+{
+    /// <summary>The member is not marked.</summary>
+    None,
+
+    /// <summary>The marker is present and there is no initializer.</summary>
+    Missing,
+
+    /// <summary>The marker is present and the initializer is not a compile-time constant.</summary>
+    NotConstant,
+
+    /// <summary>The marker is present and the initializer is a compile-time constant (null included).</summary>
+    Constant,
+}
+
 /// <summary>A member of an object or a union.</summary>
 internal sealed class CatalogMember(
     string name,
@@ -142,7 +158,10 @@ internal sealed class CatalogMember(
     int? order,
     int position,
     string? description,
-    IPropertySymbol symbol
+    IPropertySymbol symbol,
+    ClientDefaultState clientDefaultState = ClientDefaultState.None,
+    object? clientDefaultValue = null,
+    string? clientDefaultFault = null
 )
 {
     internal string Name { get; } = name;
@@ -156,4 +175,17 @@ internal sealed class CatalogMember(
     internal string? Description { get; } = description;
 
     internal IPropertySymbol Symbol { get; } = symbol;
+
+    internal ClientDefaultState ClientDefaultState { get; } = clientDefaultState;
+
+    internal object? ClientDefaultValue { get; } = clientDefaultValue;
+
+    /// <summary>
+    /// A <c>client-default-not-constant</c> message when more than one constant source disagrees; otherwise null and
+    /// <see cref="CatalogClientDefault.TryWrite"/> writes the usual message for the state.
+    /// </summary>
+    internal string? ClientDefaultFault { get; } = clientDefaultFault;
+
+    /// <summary>The JSON fragment of <c>clientDefault</c> when the marker is valid; otherwise null and the key is not written.</summary>
+    internal string? ClientDefaultJson { get; set; }
 }

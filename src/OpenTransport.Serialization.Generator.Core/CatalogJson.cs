@@ -183,6 +183,11 @@ internal static class CatalogJson
                 json.Append(", \"description\": ").Append(Quote(member.Description));
             }
 
+            if (member.ClientDefaultJson is not null)
+            {
+                json.Append(", \"clientDefault\": ").Append(member.ClientDefaultJson);
+            }
+
             json.Append(" }").Append(i < members.Count - 1 ? ",\n" : "\n");
         }
 
@@ -190,7 +195,7 @@ internal static class CatalogJson
     }
 
     /// <summary>A JSON string: <c>"</c>, <c>\</c> and the control characters escaped, every other character as it is.</summary>
-    private static string Quote(string text)
+    internal static string Quote(string text)
     {
         var quoted = new StringBuilder(text.Length + 2).Append('"');
         foreach (var c in text)

@@ -177,6 +177,109 @@ internal static class CatalogSamples
         """;
 
     /// <summary>
+    /// The C# mirror of <c>conformance/catalog/client-defaults.catalog.json</c>: every eligible slot, including
+    /// <c>Draft.literal</c>, a positional record default, and the union the fixture keeps so a case cannot carry a default.
+    /// </summary>
+    internal const string CLIENT_DEFAULTS = """
+        using System;
+        using System.Numerics;
+        using System.Runtime.Serialization;
+        using OpenTransport.Serialization;
+
+        namespace Acme.Defaults;
+
+        [DataContract]
+        internal enum Color
+        {
+            [EnumMember]
+            Red = 0,
+
+            [EnumMember]
+            Blue = 1,
+        }
+
+        [DataContract]
+        internal sealed record Draft
+        {
+            [DataMember, ClientDefault]
+            public required bool Active { get; init; } = false;
+
+            [DataMember, ClientDefault]
+            public required string Blank { get; init; } = "";
+
+            [DataMember, ClientDefault]
+            public int? Count { get; init; } = 4;
+
+            [DataMember, ClientDefault]
+            public required Color Hue { get; init; } = Color.Blue;
+
+            [DataMember, ClientDefault]
+            public required string Label { get; init; } = "none";
+
+            [DataMember, ClientDefault]
+            public required int Level { get; init; } = 7;
+
+            [DataMember, ClientDefault]
+            public required string Literal { get; init; } = "say \"hi\" \\ $ {x} café";
+
+            [DataMember, ClientDefault]
+            public string? Note { get; init; } = null;
+
+            [DataMember, ClientDefault]
+            public required Int128 Wide { get; init; } = 0;
+        }
+
+        [DataContract]
+        internal sealed record Filter([property: DataMember, ClientDefault] bool Include = true);
+
+        [DataContract]
+        internal sealed record Query
+        {
+            [DataMember]
+            public required Filter Filter { get; init; }
+        }
+
+        [DataContract]
+        internal sealed record Ack;
+
+        [DataContract]
+        [KnownType(typeof(Picked))]
+        [KnownType(typeof(Side))]
+        internal abstract record Choice
+        {
+            [DataMember]
+            public required bool Flag { get; init; }
+        }
+
+        [DataContract]
+        internal sealed record Picked : Choice;
+
+        [DataContract]
+        internal sealed record Side : Choice
+        {
+            [DataMember]
+            public required bool Extra { get; init; }
+        }
+
+        [DataContract]
+        internal sealed record Survey
+        {
+            [DataMember(Order = 0)]
+            public required Guid Id { get; init; }
+
+            [DataMember]
+            public required string Title { get; init; }
+        }
+
+        [DataContract]
+        internal sealed record SurveyPatch
+        {
+            [DataMember, ClientDefault]
+            public required string Note { get; init; } = "keep";
+        }
+        """;
+
+    /// <summary>
     /// Contracts a person could plausibly write that are not the kitchen sink. Each one either gives a catalog that
     /// <c>tools/CatalogCheck</c> and the strict reader accept, or an <c>OTS</c> error and no catalog; none gives an invalid
     /// catalog or an internal error.

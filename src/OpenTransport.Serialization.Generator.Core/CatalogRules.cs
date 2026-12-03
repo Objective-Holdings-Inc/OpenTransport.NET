@@ -130,6 +130,7 @@ internal sealed partial class CatalogRules
         rules.CheckNames();
         rules.CheckEnums();
         rules.CheckTexts();
+        rules.CheckClientDefaults();
         rules.CheckExpressions();
         rules.CheckRegularGenerics();
         // a fault of the builder (a union the format cannot express) counts too: the closing of generics and the finite values
@@ -531,6 +532,86 @@ internal sealed partial class CatalogRules
                             + " is negative: a flags value is a set of bits"
                     );
                 }
+            }
+        }
+    }
+
+    private void CheckClientDefaults()
+    {
+        var caseNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var union in _unions.Values)
+        {
+            foreach (var c in union.Cases)
+            {
+                caseNames.Add(c.Type);
+            }
+        }
+
+        var enums = _document
+            .Types.OfType<CatalogEnum>()
+            .ToDictionary(e => e.Name, StringComparer.Ordinal);
+        foreach (var type in _document.Types)
+        {
+            var unionOrCase = type is CatalogUnion || caseNames.Contains(type.Name);
+            var parameters = type is CatalogObject o ? o.Parameters : Array.Empty<string>();
+            foreach (var member in OwnMembers(type))
+            {
+                if (member.ClientDefaultState == ClientDefaultState.None)
+                {
+                    continue;
+                }
+
+                var label = type.Name + "." + member.Symbol.Name;
+                if (unionOrCase)
+                {
+                    Fault(
+                        OtsDiagnostics.ClientDefault,
+                        member.Symbol,
+                        "client-default-ineligible",
+                        "'"
+                            + label
+                            + "' is a member of a union or of a union case, and a client default stops at the case constructor, so it is not eligible in v1 (OT-CAT-110)"
+                    );
+                    continue;
+                }
+
+                if (member.ClientDefaultFault is { } fault)
+                {
+                    Fault(
+                        OtsDiagnostics.ClientDefault,
+                        member.Symbol,
+                        "client-default-not-constant",
+                        fault
+                    );
+                    continue;
+                }
+
+                if (
+                    CatalogClientDefault.TryWrite(
+                        member.Type,
+                        parameters,
+                        enums,
+                        member.ClientDefaultState,
+                        member.ClientDefaultValue,
+                        label,
+                        out var json,
+                        out var code,
+                        out var message
+                    )
+                )
+                {
+                    member.ClientDefaultJson = json;
+                    continue;
+                }
+
+                Fault(
+                    code == "invalid-text"
+                        ? OtsDiagnostics.InvalidText
+                        : OtsDiagnostics.ClientDefault,
+                    member.Symbol,
+                    code,
+                    message
+                );
             }
         }
     }

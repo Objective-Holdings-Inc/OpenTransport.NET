@@ -39,7 +39,9 @@ internal sealed class NoConfigurationPointsTests
         foreach (var type in types)
         {
             CheckName(type.Name, type.FullName!, findings);
-            if (type.IsSubclassOf(typeof(Attribute)))
+            // [ClientDefault] is a catalog marker for a constructor constant (OT-CAT-110). Codecs ignore it;
+            // ClientDefaultWireTests pins the bytes identical with and without the marker.
+            if (type.IsSubclassOf(typeof(Attribute)) && type != typeof(ClientDefaultAttribute))
             {
                 findings.Add($"{type.FullName} is an attribute");
             }

@@ -132,4 +132,22 @@ internal sealed class WriterDriftTests
         int[] reader = [TextRules.MAX_DESCRIPTION_LENGTH, TextRules.MAX_TITLE_LENGTH];
         Expect.That(writer.SequenceEqual(reader), "the text limits differ");
     }
+
+    [Test]
+    public void AStringClientDefaultRefusesATabOnBothSides()
+    {
+        var reader = TextRules.Fault("\t", 256, singleLine: true, allowTab: false);
+        var writer = CatalogText.Fault("\t", 256, singleLine: true, allowTab: false);
+        Expect.That(
+            reader == writer
+                && reader is not null
+                && reader.Contains("a control character", StringComparison.Ordinal),
+            "reader '" + reader + "' writer '" + writer + "'"
+        );
+        Expect.That(
+            TextRules.Fault("\t", 256, singleLine: true) is null
+                && CatalogText.Fault("\t", 256, singleLine: true) is null,
+            "a comment field still allows a tab"
+        );
+    }
 }

@@ -122,10 +122,12 @@ internal static class Harness
         string source,
         string? name = null,
         IEnumerable<MetadataReference>? extraReferences = null,
-        IReadOnlyDictionary<string, string>? buildProperties = null
+        IReadOnlyDictionary<string, string>? buildProperties = null,
+        IEnumerable<(string Name, string Text)>? extraSources = null,
+        string sourceFile = "source.cs"
     )
     {
-        var compilation = Compile(source, name, extraReferences);
+        var compilation = Compile(source, name, extraReferences, extraSources, sourceFile);
         GeneratorDriver driver = CSharpGeneratorDriver.Create(
             [new SerializationGenerator().AsSourceGenerator()],
             parseOptions: ParseOptions,
@@ -143,17 +145,33 @@ internal static class Harness
     internal static CSharpCompilation Compile(
         string source,
         string? name = null,
-        IEnumerable<MetadataReference>? extraReferences = null
-    ) =>
-        CSharpCompilation.Create(
+        IEnumerable<MetadataReference>? extraReferences = null,
+        IEnumerable<(string Name, string Text)>? extraSources = null,
+        string sourceFile = "source.cs"
+    )
+    {
+        var trees = new List<SyntaxTree>
+        {
+            CSharpSyntaxTree.ParseText(source, ParseOptions, sourceFile),
+        };
+        if (extraSources is not null)
+        {
+            foreach (var (file, text) in extraSources)
+            {
+                trees.Add(CSharpSyntaxTree.ParseText(text, ParseOptions, file));
+            }
+        }
+
+        return CSharpCompilation.Create(
             name ?? "Contracts" + Guid.NewGuid().ToString("N"),
-            [CSharpSyntaxTree.ParseText(source, ParseOptions)],
+            trees,
             [.. _references, .. extraReferences ?? []],
             new CSharpCompilationOptions(
                 OutputKind.DynamicallyLinkedLibrary,
                 nullableContextOptions: NullableContextOptions.Enable
             )
         );
+    }
 
     private static CSharpParseOptions ParseOptions { get; } = new(LanguageVersion.Latest);
 

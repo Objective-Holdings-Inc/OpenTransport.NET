@@ -13,8 +13,13 @@ internal sealed record MemberDecl(
     int? Order,
     int Position,
     string? Description,
-    string? Obsolete
-);
+    string? Obsolete,
+    JsonValue? ClientDefault
+)
+{
+    /// <summary>True when the catalog writes the <c>clientDefault</c> key, JSON null included (OT-CAT-110).</summary>
+    internal bool HasClientDefault => ClientDefault is not null;
+}
 
 /// <summary>An object entry: its own members, its parent expression and its type parameters.</summary>
 internal sealed record ObjectDecl(
@@ -228,7 +233,8 @@ internal sealed class CatalogModel
                         m.Get("order") is { } order ? (int)order.Integer : null,
                         (int)m.Get("position")!.Integer,
                         m.Get("description")?.Text,
-                        m.Get("obsolete")?.Text
+                        m.Get("obsolete")?.Text,
+                        m.Get("clientDefault")
                     )
             ),
         ];

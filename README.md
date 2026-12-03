@@ -35,7 +35,8 @@ environment variable or the sibling folder).
 With `OpenTransport.Serialization.Generator` referenced, the catalog of every `[DataContract]` type is the constant
 `OpenTransport.Serialization.Generated.OpenTransportCatalog.Json` (serve it or write it; no reflection), and the file is written after
 the compile by `opentransport-gen extract-catalog` (a local tool). A contract the catalog format refuses is an `OTS0029` to
-`OTS0035` error, never an invalid catalog. Services are not in this catalog (`services` is `[]`; the server generator adds them).
+`OTS0036` error, never an invalid catalog. Services are not in this catalog (`services` is `[]`; the server generator adds them).
+A `[ClientDefault]` marker (OT-CAT-110) writes `clientDefault` from the member's constant initializer; it changes no wire form.
 
 ## Build
 

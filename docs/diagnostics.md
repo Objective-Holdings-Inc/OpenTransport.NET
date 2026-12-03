@@ -259,7 +259,7 @@ Fix: do not use a larger version of the generic inside it; give the recursion a 
 [DataContract] public sealed record Box<T>([property: DataMember] T Value, [property: DataMember] Box<Box<T>>? Next);
 ```
 
-## Catalog diagnostics (OTS0029 to OTS0035)
+## Catalog diagnostics (OTS0029 to OTS0036)
 
 These are raised only when a catalog is wanted (the MSBuild property `OpenTransportCatalog` is `true`, or `OpenTransportCatalogOutput` is
 set; see `docs/design/catalog-writer.md`). The catalog format (`spec/catalog.md`) refuses things S2 accepts, and the writer never
@@ -375,6 +375,33 @@ Fix: Make one member on the cycle nullable or a list.
 
 ```csharp
 [DataContract] public sealed record A { [DataMember] public required A Self { get; init; } }
+```
+
+## OTS0036
+
+`client-default`. A `[ClientDefault]` marker the catalog format refuses (OT-CAT-110). The message starts with one of
+`client-default-missing` (no initializer), `client-default-not-constant` (the initializer is not a compile-time constant,
+or more than one constant source disagrees and the message names every source),
+`client-default-ineligible` (flags, a collection, an object, a decimal, a date, a uuid, a union member, a union-case member,
+or another slot that is not a boolean, an integer, a plain enum or a string), `client-default-undeclared` (an enum integer
+that is not a declared member), `client-default-kind` or `client-default-range`. A string default that breaks OT-CAT-011
+(more than 256 UTF-16 code units, a control character including TAB and LF, a lone surrogate) is `OTS0032` `invalid-text`.
+Reachability (OT-CAT-111: `client-default-on-read`, `client-default-not-request`) is CatalogCheck's job: this writer does
+not emit services.
+
+The attribute takes no argument. The constant is the property initializer, a field initializer of the same name, or a
+non-implicit constructor parameter of that name (the primary / positional parameter included). Two sources with the same
+constant are one default; two sources with different constants are `client-default-not-constant`.
+The wire is unchanged: the member stays required and is always written.
+
+Fix: Give the marked member a constant default of an eligible slot on a request-only type, or drop the marker.
+
+```csharp
+[DataContract] public sealed record Draft
+{
+    [DataMember, ClientDefault]
+    public required int Level { get; init; } = 7;
+}
 ```
 
 ## OTG diagnostics (`opentransport-gen`)

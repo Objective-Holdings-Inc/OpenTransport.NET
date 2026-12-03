@@ -6,6 +6,12 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Fixed
 
+- `[ClientDefault]` with more than one constant source (property initializer and a constructor
+  parameter of the same name, or two constructors) is `OTS0036` `client-default-not-constant` when
+  the constants disagree. Equal constants, including across partial files, still write one key.
+- A `uint32` `clientDefault` from 2147483648 through 4294967295 is a `U` suffix, so the generated
+  C# compiles. Integer suffixes follow the slot for every integer kind.
+
 - A quiet WebTransport session is no longer closed by the QUIC idle timeout (OT-SES-021, #44).
   `idleTimeout` defaults to 30 seconds (floor 30 seconds, ceiling one hour) and `keepAliveInterval`
   defaults to 10 seconds (minimum 1 second, maximum 10 seconds). Values outside those bounds are
@@ -20,6 +26,13 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   (OT-SES-260).
 
 ### Added
+
+- `ClientDefaultAttribute` (`OpenTransport.Serialization`, no arguments) marks a request member whose initializer is a
+  client constructor constant (OT-CAT-110). The S2b catalog writer emits `clientDefault` in the member's slot JSON form
+  (boolean, integer, plain enum integer, string, or null of those) and refuses the marker with `OTS0036` (`client-default-missing`,
+  `client-default-not-constant`, `client-default-ineligible`, `client-default-undeclared`, `client-default-kind`,
+  `client-default-range`) or `OTS0032` when a string default breaks OT-CAT-011. Reachability (OT-CAT-111) is CatalogCheck's.
+  The S7 C# client keeps a `required` init-only member with its initializer; the marker changes no wire form.
 
 - `OpenTransport.Session.WebTransport` (slice S7c): `SessionServer` and `SessionClient` over a real
   WebTransport session. The core session project stays free of QUIC. Until a package is published, the

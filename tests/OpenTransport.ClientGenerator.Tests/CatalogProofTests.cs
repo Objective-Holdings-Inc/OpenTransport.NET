@@ -106,6 +106,75 @@ internal sealed class CatalogProofTests
     }
 
     [Test]
+    public void TheClientDefaultsWriterCatalogWithEmptyServicesIsNotRequest()
+    {
+        var catalog = Written(
+            [("defaults.cs", CatalogSamples.CLIENT_DEFAULTS)],
+            "Client defaults",
+            "1.0"
+        );
+        var (exit, output) = CatalogCheckTool.Check(catalog);
+        Expect.That(exit != 0, "CatalogCheck accepted a clientDefault with no request:\n" + output);
+        Expect.That(
+            output.Contains("client-default-not-request", StringComparison.Ordinal),
+            output
+        );
+        var findings = CatalogReader
+            .Read(Encoding.UTF8.GetBytes(catalog), ServicesMode.Ignored)
+            .Findings;
+        Expect.That(
+            findings.Any(f => f.Code == "client-default-not-request"),
+            string.Join("; ", findings.Select(f => f.Code + " " + f.Path))
+        );
+    }
+
+    [Test]
+    public void TheClientDefaultsWriterCatalogWithTheFixtureServicesIsAccepted()
+    {
+        var written = System
+            .Text.Json.Nodes.JsonNode.Parse(
+                Written(
+                    [("defaults.cs", CatalogSamples.CLIENT_DEFAULTS)],
+                    "Client defaults",
+                    "1.0"
+                )
+            )!
+            .AsObject();
+        var fixture = System
+            .Text.Json.Nodes.JsonNode.Parse(
+                Workspace.Text(Workspace.SpecCatalog("client-defaults"))
+            )!
+            .AsObject();
+        written["services"] = fixture["services"]!.DeepClone();
+        var spliced = written.ToJsonString();
+        var (exit, output) = CatalogCheckTool.Check(spliced);
+        Expect.That(exit == 0, "CatalogCheck refuses the spliced catalog:\n" + output);
+        Expect.That(output.Contains("catalog-check: ok", StringComparison.Ordinal), output);
+        var read = CatalogReader.Read(Encoding.UTF8.GetBytes(spliced), ServicesMode.Ignored);
+        Expect.That(
+            read.Model is not null,
+            "the strict reader refuses the spliced catalog: "
+                + string.Join("; ", read.Findings.Select(f => f.Code + " " + f.Path))
+        );
+    }
+
+    [Test]
+    public void TheContractTypesOfTheClientDefaultsCatalogWriteTheTypesBack()
+    {
+        var types = Workspace
+            .Generate(Workspace.SpecCatalog("client-defaults"))
+            .Select(f => (f.Name, f.Text))
+            .ToArray();
+        var written = Written(types, "Client defaults", "1.0");
+        var expected = Workspace.Text(Workspace.SpecCatalog("client-defaults"));
+        var difference = CatalogCompare.Difference(
+            CatalogCompare.Canonical(expected, withoutText: true, withoutServices: true),
+            CatalogCompare.Canonical(written, withoutText: true, withoutServices: true)
+        );
+        Expect.That(difference is null, difference ?? string.Empty);
+    }
+
+    [Test]
     public void TheMirrorOfTheObjectFixtureWritesTheSpecCatalog()
     {
         var expected = Workspace.Text(Workspace.SpecCatalog("objects"));

@@ -288,6 +288,127 @@ internal sealed class CatalogWriterTests
         );
     }
 
+    /// <summary>The catalog of the C# mirror of <c>client-defaults.catalog.json</c>.</summary>
+    internal static string ClientDefaultsCatalog() =>
+        Written(CatalogSamples.CLIENT_DEFAULTS, "Client defaults", "1.0");
+
+    [Test]
+    public void TheMirrorOfTheClientDefaultsFixtureWritesTheSpecTypes()
+    {
+        var expected = File.ReadAllText(
+            Path.Combine(
+                SpecLocator.Find(),
+                "conformance",
+                "catalog",
+                "client-defaults.catalog.json"
+            )
+        );
+        var difference = CatalogCompare.Difference(
+            CatalogCompare.Canonical(expected, withoutText: true, withoutServices: true),
+            CatalogCompare.Canonical(
+                ClientDefaultsCatalog(),
+                withoutText: true,
+                withoutServices: true
+            )
+        );
+        Expect.That(difference is null, difference ?? string.Empty);
+    }
+
+    [Test]
+    public void DraftLiteralIsByteExactInTheCatalogJson()
+    {
+        using var catalog = JsonDocument.Parse(ClientDefaultsCatalog());
+        var draft = catalog
+            .RootElement.GetProperty("types")
+            .EnumerateArray()
+            .Single(t => t.GetProperty("name").GetString() == "Draft");
+        var literal = draft
+            .GetProperty("members")
+            .EnumerateArray()
+            .Single(m => m.GetProperty("name").GetString() == "literal")
+            .GetProperty("clientDefault");
+        Expect.That(
+            literal.GetString() == "say \"hi\" \\ $ {x} café",
+            "the decoded string: " + literal.GetString()
+        );
+        Expect.That(
+            literal.GetRawText() == "\"say \\\"hi\\\" \\\\ $ {x} café\"",
+            "the JSON spelling: " + literal.GetRawText()
+        );
+    }
+
+    [Test]
+    public void TwoRunsWriteOneClientDefaultsCatalog()
+    {
+        Expect.That(ClientDefaultsCatalog() == ClientDefaultsCatalog(), "two runs differ");
+    }
+
+    [Test]
+    public void AnInitializerWithoutTheMarkerEmitsNoClientDefault()
+    {
+        using var catalog = JsonDocument.Parse(
+            Written(
+                Harness.Prelude
+                    + "[DataContract] public sealed record A { [DataMember] public required int X { get; init; } = 7; }",
+                "T",
+                "1.0"
+            )
+        );
+        var member = catalog.RootElement.GetProperty("types")[0].GetProperty("members")[0];
+        Expect.That(
+            !member.TryGetProperty("clientDefault", out _),
+            "an initializer with no marker wrote clientDefault"
+        );
+    }
+
+    [Test]
+    public void EveryEligibleIntegerKindWritesItsSlotJson()
+    {
+        using var catalog = JsonDocument.Parse(
+            Written(
+                Harness.Prelude
+                    + """
+                    using System.Numerics;
+                    [DataContract] public sealed record Width
+                    {
+                        [DataMember, ClientDefault] public required sbyte I8 { get; init; } = -8;
+                        [DataMember, ClientDefault] public required short I16 { get; init; } = -16;
+                        [DataMember, ClientDefault] public required int I32 { get; init; } = -32;
+                        [DataMember, ClientDefault] public required long I64 { get; init; } = -64;
+                        [DataMember, ClientDefault] public required Int128 I128 { get; init; } = 0;
+                        [DataMember, ClientDefault] public required byte U8 { get; init; } = 8;
+                        [DataMember, ClientDefault] public required ushort U16 { get; init; } = 16;
+                        [DataMember, ClientDefault] public required uint U32 { get; init; } = 32;
+                        [DataMember, ClientDefault] public required ulong U64 { get; init; } = 64;
+                        [DataMember, ClientDefault] public required UInt128 U128 { get; init; } = 0;
+                        [DataMember, ClientDefault] public bool? Flag { get; init; } = true;
+                    }
+                    """,
+                "T",
+                "1.0"
+            )
+        );
+        var members = catalog
+            .RootElement.GetProperty("types")
+            .EnumerateArray()
+            .Single(t => t.GetProperty("name").GetString() == "Width")
+            .GetProperty("members")
+            .EnumerateArray()
+            .ToDictionary(
+                m => m.GetProperty("name").GetString()!,
+                m => m.GetProperty("clientDefault").GetRawText()
+            );
+        Expect.That(
+            string.Join(
+                " ",
+                members
+                    .OrderBy(p => p.Key, StringComparer.Ordinal)
+                    .Select(p => p.Key + "=" + p.Value)
+            ) == "flag=true i128=0 i16=-16 i32=-32 i64=-64 i8=-8 u128=0 u16=16 u32=32 u64=64 u8=8",
+            string.Join(" ", members.Select(p => p.Key + "=" + p.Value))
+        );
+    }
+
     [Test]
     public void ACatalogWithoutTypesIsTheMinimalCatalog()
     {

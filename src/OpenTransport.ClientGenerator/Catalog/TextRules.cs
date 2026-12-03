@@ -53,8 +53,11 @@ internal static class TextRules
     /// </summary>
     public static bool Check(JsonValue root, List<Finding> findings) => Walk(root, null, findings);
 
-    /// <summary>The fault of a free text, or null when it conforms; <paramref name="singleLine"/> also refuses a line feed.</summary>
-    public static string? Fault(string text, int maxLength, bool singleLine)
+    /// <summary>
+    /// The fault of a free text, or null when it conforms; <paramref name="singleLine"/> also refuses a line feed.
+    /// <paramref name="allowTab"/> is true for a comment field (OT-CAT-011) and false for a string <c>clientDefault</c>.
+    /// </summary>
+    public static string? Fault(string text, int maxLength, bool singleLine, bool allowTab = true)
     {
         if (text.Length > maxLength)
         {
@@ -72,7 +75,7 @@ internal static class TextRules
                 return $"has a lone surrogate at index {index.ToString(CultureInfo.InvariantCulture)} (OT-CAT-011)";
             }
 
-            if (Refusal(rune.Value, singleLine) is { } reason)
+            if (Refusal(rune.Value, singleLine, allowTab) is { } reason)
             {
                 return $"has U+{rune.Value.ToString("X4", CultureInfo.InvariantCulture)} at index {index.ToString(CultureInfo.InvariantCulture)}, {reason} (OT-CAT-011)";
             }
@@ -84,10 +87,10 @@ internal static class TextRules
     }
 
     /// <summary>Why a code point may not occur in a free text, or null when it may.</summary>
-    public static string? Refusal(int codePoint, bool singleLine) =>
+    public static string? Refusal(int codePoint, bool singleLine, bool allowTab = true) =>
         codePoint switch
         {
-            0x09 => null,
+            0x09 => allowTab ? null : "a control character",
             0x0A => singleLine ? "a line feed in a field of one line" : null,
             < 0x20 or (>= 0x7F and <= 0x9F) => "a control character",
             0x2028 or 0x2029 => "a line or paragraph separator",
@@ -156,15 +159,19 @@ internal static class TextRules
             return false;
         }
 
-        (int Max, bool SingleLine)? limit = key switch
+        (int Max, bool SingleLine, bool AllowTab)? limit = key switch
         {
-            "description" or "obsolete" => (MAX_DESCRIPTION_LENGTH, false),
-            "summary" => (MAX_TITLE_LENGTH, true),
-            "title" when value.Path == "/info/title" => (MAX_TITLE_LENGTH, true),
-            "$schema" when value.Path == "/$schema" => (MAX_TITLE_LENGTH, true),
+            "description" or "obsolete" => (MAX_DESCRIPTION_LENGTH, false, true),
+            "summary" => (MAX_TITLE_LENGTH, true, true),
+            "title" when value.Path == "/info/title" => (MAX_TITLE_LENGTH, true, true),
+            "$schema" when value.Path == "/$schema" => (MAX_TITLE_LENGTH, true, true),
+            "clientDefault" => (MAX_TITLE_LENGTH, true, false),
             _ => null,
         };
-        if (limit is { } rule && Fault(value.Text, rule.Max, rule.SingleLine) is { } fault)
+        if (
+            limit is { } rule
+            && Fault(value.Text, rule.Max, rule.SingleLine, rule.AllowTab) is { } fault
+        )
         {
             findings.Add(new Finding("invalid-text", value.Path, fault));
         }

@@ -230,6 +230,13 @@ public static class OtsDiagnostics
         "uninhabitable-type: {1}"
     );
 
+    /// <summary>A <c>[ClientDefault]</c> the catalog format refuses (OT-CAT-110).</summary>
+    public static readonly DiagnosticDescriptor ClientDefault = Create(
+        "OTS0036",
+        "A client default is refused by the catalog format",
+        "{0}: {1}"
+    );
+
     /// <summary>Every descriptor, in id order.</summary>
     public static IReadOnlyList<DiagnosticDescriptor> All => _all;
 

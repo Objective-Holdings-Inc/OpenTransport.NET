@@ -64,6 +64,7 @@ internal static class CatalogReader
         var rules = new TypeRules(model, findings);
         rules.Run();
         rules.CheckClosedUses(model.ClosedUses, model.ServiceExpressions);
+        ClientDefaultRules.Check(model, document, findings);
         if (findings.Count > 0)
         {
             return new CatalogResult(null, CatalogShape.Sort(findings));

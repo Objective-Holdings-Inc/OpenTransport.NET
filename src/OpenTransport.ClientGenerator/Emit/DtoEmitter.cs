@@ -2,8 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Numerics;
+using System.Text;
 using OpenTransport.ClientGenerator.Catalog;
 using OpenTransport.ClientGenerator.Config;
+using OpenTransport.ClientGenerator.Json;
 
 namespace OpenTransport.ClientGenerator.Emit;
 
@@ -37,10 +40,11 @@ internal static class DtoEmitter
     )
     {
         var access = config.PublicTypes ? "public" : "internal";
+        var enums = model.Enums.ToDictionary(e => e.Name, StringComparer.Ordinal);
         var entries = new List<(string Name, string Text)>();
         foreach (var o in model.Objects)
         {
-            entries.Add((o.Name, ObjectText(o, access, budget)));
+            entries.Add((o.Name, ObjectText(o, access, budget, enums)));
             if (!budget.Charge(entries[^1].Text.Length))
             {
                 return [];
@@ -49,7 +53,7 @@ internal static class DtoEmitter
 
         foreach (var u in model.Unions)
         {
-            entries.Add((u.Name, UnionText(u, access, budget)));
+            entries.Add((u.Name, UnionText(u, access, budget, enums)));
             if (!budget.Charge(entries[^1].Text.Length))
             {
                 return [];
@@ -145,7 +149,12 @@ internal static class DtoEmitter
         return code.ToString();
     }
 
-    private static string ObjectText(ObjectDecl o, string access, SizeBudget budget)
+    private static string ObjectText(
+        ObjectDecl o,
+        string access,
+        SizeBudget budget,
+        IReadOnlyDictionary<string, EnumDecl> enums
+    )
     {
         var code = new CodeBuilder();
         Documentation(code, o.Description, $"The catalog type <c>{o.Name}</c>.", o.Obsolete);
@@ -155,11 +164,25 @@ internal static class DtoEmitter
             ? string.Empty
             : " : " + CSharpTypes.Map(TypeExpressions.TryParse(o.Parent, out _)!);
         var header = $"{access} {modifiers} record {TypeName(o)}{parent}";
-        Record(code, header, o.Members, TypeName(o), !o.Abstract, o.Parent is not null, budget);
+        Record(
+            code,
+            header,
+            o.Members,
+            TypeName(o),
+            !o.Abstract,
+            o.Parent is not null,
+            budget,
+            enums
+        );
         return code.ToString();
     }
 
-    private static string UnionText(UnionDecl u, string access, SizeBudget budget)
+    private static string UnionText(
+        UnionDecl u,
+        string access,
+        SizeBudget budget,
+        IReadOnlyDictionary<string, EnumDecl> enums
+    )
     {
         var code = new CodeBuilder();
         Documentation(code, u.Description, $"The catalog union <c>{u.Name}</c>.", u.Obsolete);
@@ -176,7 +199,8 @@ internal static class DtoEmitter
             u.Name,
             false,
             false,
-            budget
+            budget,
+            enums
         );
         return code.ToString();
     }
@@ -192,7 +216,8 @@ internal static class DtoEmitter
         string typeName,
         bool isSealed,
         bool hasParent,
-        SizeBudget budget
+        SizeBudget budget,
+        IReadOnlyDictionary<string, EnumDecl> enums
     )
     {
         if (members.Count == 0)
@@ -231,11 +256,17 @@ internal static class DtoEmitter
             }
 
             Documentation(code, m.Description, $"The member <c>{m.Name}</c>.", m.Obsolete);
+            if (m.HasClientDefault)
+            {
+                code.Line("[global::OpenTransport.Serialization.ClientDefault]");
+            }
+
             code.Line(
                 m.Order is { } order
                     ? $"[{DATA_MEMBER}(Order = {order.ToString(CultureInfo.InvariantCulture)})]"
                     : $"[{DATA_MEMBER}]"
             );
+            var initializer = Initializer(m, type, enums);
             if (deep)
             {
                 code.Open($"public required {mapped} {Property(m.Name)}");
@@ -245,7 +276,9 @@ internal static class DtoEmitter
             }
             else
             {
-                code.Line($"public required {mapped} {Property(m.Name)} {{ get; init; }}");
+                code.Line(
+                    $"public required {mapped} {Property(m.Name)} {{ get; init; }}{initializer}"
+                );
             }
         }
 
@@ -361,6 +394,139 @@ internal static class DtoEmitter
             "uint32" => "uint",
             _ => "ulong",
         };
+
+    /// <summary>
+    /// The property initializer of a marked member (OT-CAT-110): a C# literal of the constant. The property stays
+    /// <c>required</c> and init-only; an initializer does not satisfy <c>required</c>.
+    /// </summary>
+    private static string Initializer(
+        MemberDecl member,
+        TypeExpr type,
+        IReadOnlyDictionary<string, EnumDecl> enums
+    ) =>
+        member.ClientDefault is null
+            ? string.Empty
+            : " = " + Literal(member.ClientDefault, type, enums) + ";";
+
+    private static string Literal(
+        JsonValue value,
+        TypeExpr type,
+        IReadOnlyDictionary<string, EnumDecl> enums
+    )
+    {
+        if (value.Kind == JsonValueKind.Null)
+        {
+            return "null";
+        }
+
+        var core = CSharpTypes.WithoutNullable(type);
+        if (value.Kind == JsonValueKind.Boolean)
+        {
+            return value.Boolean ? "true" : "false";
+        }
+
+        if (value.Kind == JsonValueKind.String)
+        {
+            return CSharpString(value.Text);
+        }
+
+        if (
+            core is NamedExpr named
+            && named.Args.Count == 0
+            && enums.TryGetValue(named.Name, out var enumeration)
+        )
+        {
+            foreach (var member in enumeration.Members)
+            {
+                if (member.Value == value.Integer)
+                {
+                    return named.Name + "." + Property(member.Name);
+                }
+            }
+        }
+
+        return NumberLiteral(CSharpTypes.Map(core), value.Integer);
+    }
+
+    private static string NumberLiteral(string mapped, BigInteger value)
+    {
+        var text = value.ToString(CultureInfo.InvariantCulture);
+        if (mapped.Contains("UInt128", StringComparison.Ordinal))
+        {
+            return WideLiteral("global::System.UInt128", value);
+        }
+
+        if (mapped.Contains("Int128", StringComparison.Ordinal))
+        {
+            return WideLiteral("global::System.Int128", value);
+        }
+
+        // Suffix follows the slot so the literal converts to the member type (uint 2147483648U, not 2147483648L).
+        return mapped switch
+        {
+            "uint" => value <= int.MaxValue ? text : text + "U",
+            "ulong" when value <= int.MaxValue => text,
+            "ulong" when value <= uint.MaxValue => text + "U",
+            "ulong" => text + "UL",
+            "long" when value >= int.MinValue && value <= int.MaxValue => text,
+            "long" => text + "L",
+            _ => text,
+        };
+    }
+
+    /// <summary>
+    /// C# has no Int128/UInt128 constant type. A built-in integer that converts is emitted so S2b can read it back;
+    /// every other value is <c>new(upper, lower)</c>, which compiles under <c>checked</c> and does not parse text.
+    /// </summary>
+    private static string WideLiteral(string type, BigInteger value)
+    {
+        if (value >= long.MinValue && value <= long.MaxValue)
+        {
+            return NumberLiteral("long", value);
+        }
+
+        if (value >= 0 && value <= ulong.MaxValue)
+        {
+            return NumberLiteral("ulong", value);
+        }
+
+        var bits = value < 0 ? value + (BigInteger.One << 128) : value;
+        var lower = (ulong)(bits & ulong.MaxValue);
+        var upper = (ulong)((bits >> 64) & ulong.MaxValue);
+        return "new "
+            + type
+            + "("
+            + upper.ToString(CultureInfo.InvariantCulture)
+            + "UL, "
+            + lower.ToString(CultureInfo.InvariantCulture)
+            + "UL)";
+    }
+
+    /// <summary>
+    /// A regular C# string literal: <c>"</c> and <c>\</c> escaped, every other character as it is (OT-CAT-011,
+    /// <c>Draft.literal</c>).
+    /// </summary>
+    private static string CSharpString(string text)
+    {
+        var quoted = new StringBuilder(text.Length + 2).Append('"');
+        foreach (var c in text)
+        {
+            switch (c)
+            {
+                case '"':
+                    quoted.Append("\\\"");
+                    break;
+                case '\\':
+                    quoted.Append("\\\\");
+                    break;
+                default:
+                    quoted.Append(c);
+                    break;
+            }
+        }
+
+        return quoted.Append('"').ToString();
+    }
 
     /// <summary>The C# name of a wire name or an enum member: the first letter uppercased and no other letter changed (<c>catalog.md</c> section 10).</summary>
     public static string Property(string name) => char.ToUpperInvariant(name[0]) + name[1..];
