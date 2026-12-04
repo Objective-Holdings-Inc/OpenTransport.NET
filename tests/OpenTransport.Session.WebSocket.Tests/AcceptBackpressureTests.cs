@@ -77,6 +77,73 @@ internal sealed class AcceptBackpressureTests
             .ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// A control stream whose queued bytes pass the 16 KiB control cap closes the session
+    /// <c>overloaded</c> and sends no <c>RESET</c> on stream 0. OT-SES-202: a control-stream fault
+    /// closes the session and the control stream is never reset alone. OT-SES-930: the caps that
+    /// close <c>overloaded</c>. The spec does not yet state the control-queue cap or its close code;
+    /// that is tracked in https://github.com/Objective-Holdings-Inc/OpenTransport/issues/58.
+    /// </summary>
+    [Test]
+    public async Task ControlByteCap_ClosesOverloadedWithoutResetOnStreamZero()
+    {
+        await using var host = await PausedAcceptHost.StartAsync().ConfigureAwait(false);
+        await using var raw = await Rfc6455Client
+            .ConnectUpgradedAsync(host.Port, Path)
+            .ConfigureAwait(false);
+        var server = await host.Session.Bound().ConfigureAwait(false);
+        var before = server.BufferedBytes;
+
+        // A zero-filled HELLO payload: it is never parsed, because the frame is queued unread.
+        var payload = new byte[SessionLimits.ControlPayload * 3 / 4];
+        var frame = FrameBytes.Encode(new SessionFrame(FrameType.Hello, payload));
+        Expect.That(
+            frame.Length <= SessionLimits.ControlPayload + 8
+                && 2 * frame.Length > SessionLimits.ControlPayload,
+            "one control frame fits the cap and two do not"
+        );
+
+        // Nobody reads Control, so the first frame stays queued and the second passes the byte cap.
+        for (var i = 0; i < 2; i++)
+        {
+            await raw.SendBinaryAsync(Frames.SocketMessage(0, frame), CancellationToken.None)
+                .Bound()
+                .ConfigureAwait(false);
+        }
+
+        var (messages, close) = await raw.ReceiveToCloseAsync(CancellationToken.None)
+            .Within("overloaded close frame")
+            .ConfigureAwait(false);
+        Expect.That(
+            close.Code == (int)WebSocketCloseCodes.ToSocket(SessionCloseCode.Overloaded),
+            $"close code {close.Code}"
+        );
+        // Guards a "RESET, then close" regression. A cap branch that only sends RESET never closes,
+        // so it already fails above by timeout.
+        foreach (var message in messages)
+        {
+            Expect.That(
+                !IsFrameOnStreamZero(message, FrameType.Reset),
+                "the byte cap sent RESET on stream 0"
+            );
+        }
+
+        await LoopbackTests
+            .WaitForClose(server, SessionCloseCode.Overloaded, "server")
+            .ConfigureAwait(false);
+
+        // The server releases the stream-0 budget before it closes, so the budget is settled here.
+        // This proves no leak and no double release after the close; it does not prove that the cap
+        // branch itself releases, because the close path releases the queued bytes as well.
+        Expect.That(
+            server.BufferedBytes == before,
+            $"budget {server.BufferedBytes} after close, baseline {before}"
+        );
+    }
+
+    private static bool IsFrameOnStreamZero(byte[] message, FrameType type) =>
+        message.Length > 1 && message[0] == 0 && Frames.Read(message.AsMemory(1)).Type == type;
+
     /// <summary>One Kestrel host whose WebSocket endpoint serves a duplex that nobody accepts streams from.</summary>
     private sealed class PausedAcceptHost : IAsyncDisposable
     {

@@ -1,5 +1,6 @@
 using System;
 using System.Buffers.Binary;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Net;
@@ -161,22 +162,48 @@ internal sealed class Rfc6455Client : IAsyncDisposable
             var (opcode, payload) = await ReadFrameAsync(cancellationToken).ConfigureAwait(false);
             if (opcode == 0x8)
             {
-                if (payload.Length == 0)
-                {
-                    return new WebSocketPeerClose(null, "");
-                }
+                return ParseClose(payload);
+            }
+        }
+    }
 
-                if (payload.Length < 2)
-                {
-                    throw new IOException("The close payload was truncated.");
-                }
+    private static WebSocketPeerClose ParseClose(byte[] payload)
+    {
+        if (payload.Length == 0)
+        {
+            return new WebSocketPeerClose(null, "");
+        }
 
-                var code = BinaryPrimitives.ReadUInt16BigEndian(payload);
-                var reason =
-                    payload.Length == 2
-                        ? ""
-                        : Encoding.UTF8.GetString(payload, 2, payload.Length - 2);
-                return new WebSocketPeerClose(code, reason);
+        if (payload.Length < 2)
+        {
+            throw new IOException("The close payload was truncated.");
+        }
+
+        var code = BinaryPrimitives.ReadUInt16BigEndian(payload);
+        var reason =
+            payload.Length == 2 ? "" : Encoding.UTF8.GetString(payload, 2, payload.Length - 2);
+        return new WebSocketPeerClose(code, reason);
+    }
+
+    /// <summary>
+    /// Reads to the close frame and returns the binary messages that came before it. It ignores
+    /// ping, text and continuation frames, which is enough for a bounded test.
+    /// </summary>
+    internal async Task<(List<byte[]> Messages, WebSocketPeerClose Close)> ReceiveToCloseAsync(
+        CancellationToken cancellationToken
+    )
+    {
+        var messages = new List<byte[]>();
+        while (true)
+        {
+            var (opcode, payload) = await ReadFrameAsync(cancellationToken).ConfigureAwait(false);
+            if (opcode == 0x2)
+            {
+                messages.Add(payload);
+            }
+            else if (opcode == 0x8)
+            {
+                return (messages, ParseClose(payload));
             }
         }
     }
