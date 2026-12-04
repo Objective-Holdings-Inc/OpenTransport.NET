@@ -26,7 +26,13 @@ public sealed class SessionPrincipal
         ArgumentNullException.ThrowIfNull(roles);
         Subject = subject;
         Issuer = issuer;
-        Roles = roles;
+        var copied = new string[roles.Count];
+        for (var i = 0; i < copied.Length; i++)
+        {
+            copied[i] = roles[i];
+        }
+
+        Roles = Array.AsReadOnly(copied);
         IssuedAt = issuedAt;
     }
 

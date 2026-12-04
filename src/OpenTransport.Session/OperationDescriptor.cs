@@ -43,7 +43,13 @@ public sealed class OperationDescriptor
         Key = key;
         Shape = shape;
         Parameters = parameters;
-        Roles = roles;
+        var copied = new string[roles.Count];
+        for (var i = 0; i < copied.Length; i++)
+        {
+            copied[i] = roles[i];
+        }
+
+        Roles = Array.AsReadOnly(copied);
         HubKey = hubKey;
         IsRecordHub = recordHub;
     }

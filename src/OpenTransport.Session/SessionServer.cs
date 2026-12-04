@@ -395,6 +395,57 @@ public sealed partial class SessionServer : IAsyncDisposable
         _runCts.Dispose();
     }
 
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "OT-SES-222 budgets AUTHENTICATE validation at 10 s. Expiry or any throw closes internal-error and the text is not a wire value. A result that arrives later is not applied."
+    )]
+    private async Task<CredentialValidation?> ValidateForHandshakeAsync(
+        string? token,
+        DateTimeOffset now,
+        CancellationToken deadline,
+        CancellationToken sessionToken
+    )
+    {
+        var task = _validator.ValidateAsync(token, now, deadline).AsTask();
+        try
+        {
+            return await task.WaitAsync(deadline).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (sessionToken.IsCancellationRequested)
+        {
+            Observe(task);
+            return null;
+        }
+        catch (Exception)
+        {
+            Observe(task);
+            if (_transport.CloseCode is null)
+            {
+                await CloseAsync(SessionCloseCode.InternalError, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+
+            return null;
+        }
+    }
+
+    private static void Observe(Task task)
+    {
+        if (task.IsCompleted)
+        {
+            _ = task.Exception;
+            return;
+        }
+
+        _ = task.ContinueWith(
+            static completed => _ = completed.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
+    }
+
     private async Task HandshakeAsync(CancellationToken cancellationToken)
     {
         using var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -497,9 +548,18 @@ public sealed partial class SessionServer : IAsyncDisposable
             }
 
             var now = _options.TimeProvider.GetUtcNow();
-            var validation = await _validator
-                .ValidateAsync(authenticate.Token, now, cancellationToken)
+            var validation = await ValidateForHandshakeAsync(
+                    authenticate.Token,
+                    now,
+                    handshakeCts.Token,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
+            if (validation is null)
+            {
+                return;
+            }
+
             if (!validation.Accepted || validation.Principal is null)
             {
                 await RefuseAuthenticateAsync().ConfigureAwait(false);
@@ -649,6 +709,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
     }
 
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "OT-SES-252 steps 2 and 5 name no validation deadline. A throw closes internal-error, does not apply the result, and does not write the exception text. Section 12 has no row for this wait."
+    )]
     private async Task HandleRefreshAsync(SessionFrame frame, CancellationToken cancellationToken)
     {
         bool anonymous;
@@ -717,9 +782,24 @@ public sealed partial class SessionServer : IAsyncDisposable
             return;
         }
 
-        var validation = await _validator
-            .ValidateAsync(refresh.Token, now, cancellationToken)
-            .ConfigureAwait(false);
+        CredentialValidation validation;
+        try
+        {
+            validation = await _validator
+                .ValidateAsync(refresh.Token, now, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception)
+        {
+            await CloseAsync(SessionCloseCode.InternalError, CancellationToken.None)
+                .ConfigureAwait(false);
+            return;
+        }
+
         var nextExpiry = CredentialExpiry.Cap(
             now,
             validation.Expiry,
@@ -753,7 +833,19 @@ public sealed partial class SessionServer : IAsyncDisposable
             return;
         }
 
-        if (!_options.RefreshPolicy.Accept(current, incoming))
+        bool accepted;
+        try
+        {
+            accepted = _options.RefreshPolicy.Accept(current, incoming);
+        }
+        catch (Exception)
+        {
+            await CloseAsync(SessionCloseCode.InternalError, CancellationToken.None)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (!accepted)
         {
             await WriteProblemAsync(ProblemCodes.Forbidden, cancellationToken)
                 .ConfigureAwait(false);
@@ -850,22 +942,30 @@ public sealed partial class SessionServer : IAsyncDisposable
 
             if (!next.HoldsAny(stream.Descriptor.Roles))
             {
-                await RejudgeOneAsync(stream, cancellationToken).ConfigureAwait(false);
+                await RejudgeOneAsync(stream, next, checkRead: false, cancellationToken)
+                    .ConfigureAwait(false);
                 continue;
             }
 
-            if (
-                stream.RecordHub is not null
-                && stream.RecordId is Guid recordId
-                && !stream.RecordHub.MayRead(recordId, next)
-            )
+            if (stream.RecordHub is not null && stream.RecordId is Guid)
             {
-                await RejudgeOneAsync(stream, cancellationToken).ConfigureAwait(false);
+                await RejudgeOneAsync(stream, next, checkRead: true, cancellationToken)
+                    .ConfigureAwait(false);
             }
         }
     }
 
-    private async Task RejudgeOneAsync(LiveStream stream, CancellationToken cancellationToken)
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "OT-SES-259: MayRead shares the one re-judge deadline. A throw or the deadline resets internal-error and the exception text is not a wire value."
+    )]
+    private async Task RejudgeOneAsync(
+        LiveStream stream,
+        SessionPrincipal next,
+        bool checkRead,
+        CancellationToken cancellationToken
+    )
     {
         if (!stream.TryAddUser())
         {
@@ -875,8 +975,6 @@ public sealed partial class SessionServer : IAsyncDisposable
         var holdLock = false;
         try
         {
-            // Cancel before any wait on the write lock, so a write blocked on the call token releases it.
-            stream.StopAndCancel();
             using var bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             using var timer = _options.TimeProvider.CreateTimer(
                 static state =>
@@ -894,6 +992,42 @@ public sealed partial class SessionServer : IAsyncDisposable
                 _options.RejudgeDeadline,
                 Timeout.InfiniteTimeSpan
             );
+            if (checkRead && stream.RecordHub is { } hub && stream.RecordId is Guid recordId)
+            {
+                var read = Task.Run(() => hub.MayRead(recordId, next));
+                bool allowed;
+                try
+                {
+                    allowed = await read.WaitAsync(bound.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    Observe(read);
+                    return;
+                }
+                catch (OperationCanceledException)
+                {
+                    Observe(read);
+                    stream.StopAndCancel();
+                    await stream.ResetAbandonedAsync().ConfigureAwait(false);
+                    return;
+                }
+                catch (Exception)
+                {
+                    Observe(read);
+                    stream.StopAndCancel();
+                    await stream.ResetAbandonedAsync().ConfigureAwait(false);
+                    return;
+                }
+
+                if (allowed)
+                {
+                    return;
+                }
+            }
+
+            // Cancel before any wait on the write lock, so a write blocked on the call token releases it.
+            stream.StopAndCancel();
             OnRejudgeWaiting?.Invoke();
 
             try
@@ -1563,12 +1697,41 @@ public sealed partial class SessionServer : IAsyncDisposable
             }
         }
 
+        /// <summary>
+        /// Claims the one terminal for a hub failure that no re-judge is ending (OT-SES-410).
+        /// A demote or a deadline that already owns the stream returns false (OT-SES-259, OT-SES-501).
+        /// </summary>
+        internal bool TryClaimIdleTerminal()
+        {
+            lock (_sync)
+            {
+                if (Stopping || ServerEnded || _abandoned)
+                {
+                    return false;
+                }
+
+                ServerEnded = true;
+                return true;
+            }
+        }
+
         internal ValueTask ResetAbandonedAsync()
         {
-            MarkAbandoned();
-            // OT-SES-259: the reset ends this stream. A later refresh must not wait
-            // on the abandoned handler (the stall of refresh-demote-deadline-expires).
-            ServerEnded = true;
+            lock (_sync)
+            {
+                _abandoned = true;
+                Stopping = true;
+                // A terminal was already claimed. A second ending is forbidden (OT-SES-330, OT-SES-501).
+                if (ServerEnded)
+                {
+                    return ValueTask.CompletedTask;
+                }
+
+                // OT-SES-259: the reset ends this stream. A later refresh must not wait
+                // on the abandoned handler (the stall of refresh-demote-deadline-expires).
+                ServerEnded = true;
+            }
+
             return Inner.ResetAsync(StreamResetCode.InternalError, CancellationToken.None);
         }
 

@@ -140,7 +140,10 @@ public sealed class SessionClient : IAsyncDisposable
         if (
             authReason != WireReason.None
             || authenticatedValue is null
-            || authenticatedValue.ExpiresInMicroseconds <= 0
+            || !RefreshSchedule.TryLifetime(
+                authenticatedValue.ExpiresInMicroseconds,
+                out var lifetime
+            )
         )
         {
             await CloseAsync(SessionCloseCode.ProtocolViolation, cancellationToken)
@@ -148,7 +151,7 @@ public sealed class SessionClient : IAsyncDisposable
             return;
         }
 
-        ApplyLifetime(authenticatedValue.ExpiresInMicroseconds);
+        ApplyLifetime(lifetime);
         _loop = Task.WhenAll(_loop, Task.Run(() => ControlLoopAsync(_runCts.Token), _runCts.Token));
     }
 
@@ -284,20 +287,29 @@ public sealed class SessionClient : IAsyncDisposable
                 return;
             }
 
-            switch (frame.Type)
+            try
             {
-                case FrameType.Refreshed:
-                    HandleRefreshed(frame);
-                    break;
-                case FrameType.Problem:
-                    HandleRefreshProblem(frame);
-                    break;
-                case FrameType.Drain:
-                    break;
-                default:
-                    await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
-                        .ConfigureAwait(false);
-                    return;
+                switch (frame.Type)
+                {
+                    case FrameType.Refreshed:
+                        HandleRefreshed(frame);
+                        break;
+                    case FrameType.Problem:
+                        HandleRefreshProblem(frame);
+                        break;
+                    case FrameType.Drain:
+                        break;
+                    default:
+                        await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                            .ConfigureAwait(false);
+                        return;
+                }
+            }
+            catch (Exception ex) when (ex is OverflowException or ArgumentOutOfRangeException)
+            {
+                await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                    .ConfigureAwait(false);
+                return;
             }
         }
     }
@@ -322,7 +334,11 @@ public sealed class SessionClient : IAsyncDisposable
             frame.Payload.Span,
             out var refreshed
         );
-        if (reason != WireReason.None || refreshed is null || refreshed.ExpiresInMicroseconds <= 0)
+        if (
+            reason != WireReason.None
+            || refreshed is null
+            || !RefreshSchedule.TryLifetime(refreshed.ExpiresInMicroseconds, out var lifetime)
+        )
         {
             CloseFireAndForget(SessionCloseCode.ProtocolViolation);
             return;
@@ -330,8 +346,7 @@ public sealed class SessionClient : IAsyncDisposable
 
         _refusalCount = 0;
         _forceNext = false;
-        ApplyLifetime(refreshed.ExpiresInMicroseconds);
-        var lifetime = TimeSpan.FromTicks(refreshed.ExpiresInMicroseconds * 10);
+        ApplyLifetime(lifetime);
         AuthenticationRefreshed?.Invoke(lifetime);
         _refreshWait?.TrySetResult(lifetime);
     }
@@ -343,7 +358,7 @@ public sealed class SessionClient : IAsyncDisposable
             frame.Payload.Span,
             out var problem
         );
-        if (reason != WireReason.None || problem is null)
+        if (reason != WireReason.None || problem is null || !problem.HasAllowedStatus)
         {
             CloseFireAndForget(SessionCloseCode.ProtocolViolation);
             return;
@@ -369,12 +384,12 @@ public sealed class SessionClient : IAsyncDisposable
         );
     }
 
-    private void ApplyLifetime(long microseconds)
+    private void ApplyLifetime(TimeSpan lifetime)
     {
-        Lifetime = TimeSpan.FromTicks(microseconds * 10);
+        Lifetime = lifetime;
         if (_options.EnableAutoRefresh)
         {
-            Schedule(RefreshSchedule.Delay(Lifetime.Value, _options.RefreshBeforeExpiration));
+            Schedule(RefreshSchedule.Delay(lifetime, _options.RefreshBeforeExpiration));
         }
     }
 

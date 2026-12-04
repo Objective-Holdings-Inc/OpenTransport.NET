@@ -40,6 +40,12 @@ internal sealed class BoardHub : IRecordHub
     /// <summary>Tests hold <see cref="OpenAsync"/> until the call token cancels or the gate opens.</summary>
     internal TaskCompletionSource? OpenGate { get; set; }
 
+    /// <summary>Tests observe that a refresh re-judge has entered <see cref="MayRead"/>.</summary>
+    internal TaskCompletionSource? MayReadEntered { get; set; }
+
+    /// <summary>Tests hold <see cref="MayRead"/> until this completes. The wait ignores cancellation.</summary>
+    internal TaskCompletionSource? MayReadGate { get; set; }
+
     internal SessionPrincipal? LastPrincipal { get; private set; }
 
     private int _applied;
@@ -161,6 +167,11 @@ internal sealed class BoardHub : IRecordHub
     public bool MayRead(Guid id, SessionPrincipal principal)
     {
         _ = principal;
+        MayReadEntered?.TrySetResult();
+        if (MayReadGate is { } gate)
+        {
+            gate.Task.GetAwaiter().GetResult();
+        }
         if (DenyRead)
         {
             return false;

@@ -87,6 +87,8 @@ internal sealed class ConformanceTests
         "refresh-zero-lifetime",
         "authenticate-expired-in-tolerance",
         "authenticate-zero-lifetime",
+        "refresh-validation-deadline-expires",
+        "refresh-validation-refusal-keeps-session",
     };
 
     private static readonly HashSet<string> HubsInSlice = new(System.StringComparer.Ordinal)

@@ -156,7 +156,8 @@ public interface IRecordHub
 
     /// <summary>
     /// Whether <paramref name="principal"/> may still read the open record. A refresh re-judges a live record
-    /// stream with this check (OT-SES-253). False ends that stream with 403 <c>forbidden</c>.
+    /// stream with this check (OT-SES-253). False ends that stream with 403 <c>forbidden</c>. A slow check is
+    /// abandoned at <c>rejudgeDeadline</c> (OT-SES-259).
     /// </summary>
     /// <param name="id">The open record.</param>
     /// <param name="principal">The principal after the refresh.</param>

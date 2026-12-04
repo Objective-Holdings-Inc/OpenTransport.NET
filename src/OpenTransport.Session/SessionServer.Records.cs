@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -53,6 +54,11 @@ public sealed partial class SessionServer
         }
     }
 
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "OT-SES-410: a hub Open that throws is 500 internal-error with a null detail. OT-SES-259: a re-judge that already owns the stream writes the one ending, and a write that loses that race is observed here. The exception text is not a wire value."
+    )]
     private async Task DriveRecordAsync(
         IDuplexStream stream,
         OperationDescriptor descriptor,
@@ -97,6 +103,40 @@ public sealed partial class SessionServer
         }
         catch (OperationCanceledException)
         {
+            return;
+        }
+        catch (Exception)
+        {
+            // The re-judge already stopped this stream, or a deadline already reset it.
+            // That owner writes the one ending (OT-SES-259, OT-SES-330, OT-SES-501).
+            if (!live.TryClaimIdleTerminal())
+            {
+                return;
+            }
+
+            try
+            {
+                await WriteStreamProblemAsync(
+                        stream,
+                        ProblemCodes.InternalError,
+                        CancellationToken.None
+                    )
+                    .ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                try
+                {
+                    await stream
+                        .ResetAsync(StreamResetCode.InternalError, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    // The claim keeps every other writer off this stream. The session stays up.
+                }
+            }
+
             return;
         }
 
@@ -176,6 +216,11 @@ public sealed partial class SessionServer
         }
     }
 
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "OT-SES-410: a hub Apply that throws is 500 internal-error with a null detail, and the writer is released."
+    )]
     private async Task ReadRecordAsync(
         LiveStream live,
         IRecordHub hub,
@@ -233,8 +278,21 @@ public sealed partial class SessionServer
                 return;
             }
 
-            var applied = await hub.ApplyAsync(id, frame.Payload, current, cancellationToken)
-                .ConfigureAwait(false);
+            RecordApplyResult applied;
+            try
+            {
+                applied = await hub.ApplyAsync(id, frame.Payload, current, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception)
+            {
+                OfferStrict(live, [], ends: true, problem: ProblemCodes.InternalError);
+                return;
+            }
             switch (applied.Kind)
             {
                 case RecordApplyKind.Snapshot:
@@ -261,6 +319,11 @@ public sealed partial class SessionServer
         }
     }
 
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "A terminal write that loses to a reset or a demote is observed here. It does not fault the session, and it does not write a second frame (OT-SES-259, OT-SES-501)."
+    )]
     private async Task WriteRecordAsync(LiveStream live, CancellationToken cancellationToken)
     {
         var box = live.Mailbox ?? throw new InvalidOperationException("The record has no outbox.");
@@ -339,6 +402,27 @@ public sealed partial class SessionServer
                 await live
                     .Inner.StopSendingAsync(StreamResetCode.Cancel, CancellationToken.None)
                     .ConfigureAwait(false);
+                return;
+            }
+            catch (OperationCanceledException)
+            {
+                // The re-judge owns the one 403, or the session is closing.
+                return;
+            }
+            catch (Exception)
+            {
+                if (live.Inner.PeerReset is null && !live.ServerEnded)
+                {
+                    try
+                    {
+                        await live.ResetAbandonedAsync().ConfigureAwait(false);
+                    }
+                    catch (Exception)
+                    {
+                        // The stream is already ending.
+                    }
+                }
+
                 return;
             }
             finally

@@ -1,0 +1,870 @@
+using System;
+using System.Buffers;
+using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
+using System.Threading;
+using System.Threading.Tasks;
+using OpenTransport.Serialization;
+using TUnit.Core;
+
+namespace OpenTransport.Session.Tests;
+
+/// <summary>
+/// Must-fix session hardening: credential faults stay inside the deadline (#30), a record re-judge
+/// cannot hold the control loop (#59), a hub throw is a problem and releases the writer (#58), and a
+/// client refuses a bad lifetime or problem status before the refresh schedule (#35).
+/// </summary>
+internal sealed class SessionHardeningTests
+{
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(2);
+
+    private const string Secret = "opaque-credential-value";
+
+    [Test]
+    public async Task HandshakeValidatorPastTheDeadlineClosesInternalError()
+    {
+        var validator = new ScriptedValidator { Hang = true };
+        await using var harness = SessionHarness.StartReady(validator: validator);
+        try
+        {
+            await harness.WriteHelloAsync().ConfigureAwait(false);
+            await harness.WriteAuthenticateAsync("member").ConfigureAwait(false);
+            await validator.Entered.Task.WaitAsync(Bound).ConfigureAwait(false);
+            harness.Time.Advance(TimeSpan.FromSeconds(SessionLimits.HandshakeTimeoutSeconds));
+            await harness.WaitClosedAsync(SessionCloseCode.InternalError).ConfigureAwait(false);
+            validator.Release.TrySetResult();
+            await validator.Finished.Task.WaitAsync(Bound).ConfigureAwait(false);
+            Expect.That(harness.Server.Principal is null, "a late accept was applied");
+            Expect.That(!harness.Server.IsReady, "the session became ready after the deadline");
+        }
+        finally
+        {
+            validator.Release.TrySetResult();
+        }
+    }
+
+    [Test]
+    public async Task HandshakeValidatorThrowClosesInternalErrorWithoutTheToken()
+    {
+        var validator = new ScriptedValidator { Throw = true };
+        await using var harness = SessionHarness.StartReady(validator: validator);
+        await harness.WriteHelloAsync().ConfigureAwait(false);
+        await harness.WriteAuthenticateAsync(Secret).ConfigureAwait(false);
+        await harness.WaitClosedAsync(SessionCloseCode.InternalError).ConfigureAwait(false);
+        Expect.That(
+            harness.Duplex.Server.CloseCode?.ToReason() == "internal-error",
+            harness.Duplex.Server.CloseCode?.ToReason() ?? "null"
+        );
+        var hello = await harness.ReadControlAsync().WaitAsync(Bound).ConfigureAwait(false);
+        Expect.That(hello is { Type: FrameType.Hello }, $"expected HELLO, got {hello?.Type}");
+        var next = await harness.ReadControlAsync().WaitAsync(Bound).ConfigureAwait(false);
+        Expect.That(next is null, $"a fault wrote {next?.Type}");
+        Expect.That(harness.Server.Principal is null, "the throw was applied");
+    }
+
+    [Test]
+    public async Task RefreshValidatorThrowClosesWithoutReplacingThePrincipal()
+    {
+        var validator = new ScriptedValidator { ThrowOnCall = 2 };
+        await using var harness = SessionHarness.StartReady(validator: validator);
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        var before = harness.Server.Principal;
+        harness.Time.Advance(TimeSpan.FromSeconds(150));
+        await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+        await harness.WaitClosedAsync(SessionCloseCode.InternalError).ConfigureAwait(false);
+        Expect.That(ReferenceEquals(harness.Server.Principal, before), "the refresh was applied");
+        var next = await harness.ReadControlAsync().WaitAsync(Bound).ConfigureAwait(false);
+        Expect.That(next is null, $"a fault wrote {next?.Type}");
+    }
+
+    [Test]
+    public async Task RefreshPolicyThrowClosesWithoutReplacingThePrincipal()
+    {
+        await using var harness = SessionHarness.StartReady(policy: new ThrowingPolicy());
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        var before = harness.Server.Principal;
+        harness.Time.Advance(TimeSpan.FromSeconds(150));
+        await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+        await harness.WaitClosedAsync(SessionCloseCode.InternalError).ConfigureAwait(false);
+        Expect.That(ReferenceEquals(harness.Server.Principal, before), "the refresh was applied");
+        var next = await harness.ReadControlAsync().WaitAsync(Bound).ConfigureAwait(false);
+        Expect.That(next is null, $"a fault wrote {next?.Type}");
+    }
+
+    [Test]
+    public async Task MayReadBlocksOnTheRejudgeDeadlineNotTheControlLoop()
+    {
+        var hub = new BoardHub(SessionCodecKind.MessagePack);
+        hub.Seed(BoardHub.PlanId, "Plan", 0);
+        hub.MayReadGate = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        hub.MayReadEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        await using var harness = SessionHarness.StartReady(recordHubs: [hub]);
+        try
+        {
+            await harness.HandshakeAsync().ConfigureAwait(false);
+            var stream = await harness
+                .OpenOperationAsync(
+                    BoardHub.Key,
+                    new OpenParameter("id", new SlotValue.UuidValue(BoardHub.PlanId))
+                )
+                .ConfigureAwait(false);
+            var opened = await harness
+                .ReadStreamAsync(stream)
+                .WaitAsync(Bound)
+                .ConfigureAwait(false);
+            Expect.That(opened is { Type: FrameType.Message }, $"got {opened?.Type}");
+            harness.Time.Advance(TimeSpan.FromSeconds(150));
+            await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+            var refreshed = await harness.ReadControlAsync().WaitAsync(Bound).ConfigureAwait(false);
+            Expect.That(refreshed is { Type: FrameType.Refreshed }, $"got {refreshed?.Type}");
+            await hub.MayReadEntered.Task.WaitAsync(Bound).ConfigureAwait(false);
+            harness.Time.Advance(
+                TimeSpan.FromMilliseconds((SessionLimits.RejudgeDeadlineSeconds * 1000) - 1)
+            );
+            Expect.That(stream.PeerReset is null, "the stream reset inside the deadline");
+            harness.Time.Advance(TimeSpan.FromMilliseconds(1));
+            var raw = await stream
+                .ReadAsync(CancellationToken.None)
+                .AsTask()
+                .WaitAsync(Bound)
+                .ConfigureAwait(false);
+            Expect.That(raw.Length == 0, "the deadline wrote a frame");
+            Expect.That(
+                stream.PeerReset == StreamResetCode.InternalError,
+                stream.PeerReset?.ToReason() ?? "null"
+            );
+            harness.Time.Advance(TimeSpan.FromSeconds(150));
+            await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+            var again = await harness.ReadControlAsync().WaitAsync(Bound).ConfigureAwait(false);
+            Expect.That(
+                again is { Type: FrameType.Refreshed },
+                $"control loop stuck, got {again?.Type}"
+            );
+        }
+        finally
+        {
+            hub.MayReadGate?.TrySetResult();
+        }
+    }
+
+    [Test]
+    public async Task RecordOpenThrowIsInternalErrorAndReleasesTheSlot()
+    {
+        var hub = new ThrowingHub { ThrowOnOpen = true };
+        await using var harness = SessionHarness.StartReady(recordHubs: [hub]);
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        var stream = await harness
+            .OpenOperationAsync(
+                BoardHub.Key,
+                new OpenParameter("id", new SlotValue.UuidValue(BoardHub.PlanId))
+            )
+            .ConfigureAwait(false);
+        var problem = await ReadProblemAsync(harness, stream).ConfigureAwait(false);
+        Expect.That(problem.Status == 500 && problem.Title == "internal-error", problem.Title);
+        Expect.That(problem.Detail is null, problem.Detail ?? "null");
+        await WaitIdleAsync(harness).ConfigureAwait(false);
+        Expect.That(harness.Server.QueuedBytes == 0, $"queued {harness.Server.QueuedBytes}");
+        Expect.That(harness.Server.CloseCode is null, "the session closed");
+        _ = await harness
+            .OpenOperationAsync(
+                "v1/items/get/{id}",
+                new OpenParameter("id", new SlotValue.UuidValue(SessionHarness.ItemId))
+            )
+            .ConfigureAwait(false);
+        await harness.Handler.Entered.Task.WaitAsync(Bound).ConfigureAwait(false);
+        await WaitIdleAsync(harness).ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task RecordApplyThrowReleasesTheWriterAndTheBudget()
+    {
+        var hub = new ThrowingHub { ThrowOnApply = true };
+        await using var harness = SessionHarness.StartReady(recordHubs: [hub]);
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        var stream = await harness
+            .OpenOperationAsync(
+                BoardHub.Key,
+                new OpenParameter("id", new SlotValue.UuidValue(BoardHub.PlanId))
+            )
+            .ConfigureAwait(false);
+        var opened = await harness.ReadStreamAsync(stream).WaitAsync(Bound).ConfigureAwait(false);
+        Expect.That(opened is { Type: FrameType.Message }, $"got {opened?.Type}");
+        await stream
+            .WriteAsync(
+                FrameBytes.Encode(new SessionFrame(FrameType.Message, new byte[] { 1 })),
+                CancellationToken.None
+            )
+            .AsTask()
+            .WaitAsync(Bound)
+            .ConfigureAwait(false);
+        var problem = await ReadProblemAsync(harness, stream).ConfigureAwait(false);
+        Expect.That(problem.Status == 500 && problem.Title == "internal-error", problem.Title);
+        Expect.That(problem.Detail is null, problem.Detail ?? "null");
+        await WaitIdleAsync(harness).ConfigureAwait(false);
+        Expect.That(harness.Server.QueuedBytes == 0, $"queued {harness.Server.QueuedBytes}");
+        Expect.That(harness.Server.OpenOperations == 0, $"open {harness.Server.OpenOperations}");
+        Expect.That(harness.Server.CloseCode is null, "the session closed");
+    }
+
+    [Test]
+    public async Task RecordOpenThrowDuringRejudgeWritesOneForbidden()
+    {
+        await WithObservedTasks(async () =>
+            {
+                var hub = new GatedOpenHub();
+                await using var harness = SessionHarness.StartReady(recordHubs: [hub]);
+                var waiting = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                harness.Server.OnRejudgeWaiting = () => waiting.TrySetResult();
+                try
+                {
+                    await harness.HandshakeAsync().ConfigureAwait(false);
+                    var stream = await OpenBoardAsync(harness).ConfigureAwait(false);
+                    await hub.Entered.Task.WaitAsync(Bound).ConfigureAwait(false);
+                    harness.Time.Advance(TimeSpan.FromSeconds(150));
+                    await harness.WriteRefreshAsync("member-demoted").ConfigureAwait(false);
+                    var refreshed = await harness
+                        .ReadControlAsync()
+                        .WaitAsync(Bound)
+                        .ConfigureAwait(false);
+                    Expect.That(
+                        refreshed is { Type: FrameType.Refreshed },
+                        $"got {refreshed?.Type}"
+                    );
+                    // REFRESHED is written before StopAndCancel. Throw only after the re-judge owns the stream.
+                    await waiting.Task.WaitAsync(Bound).ConfigureAwait(false);
+                    hub.Release.TrySetResult();
+                    var frames = await ReadFramesAsync(harness, stream).ConfigureAwait(false);
+                    Expect.That(frames.Count == 1, FrameList(frames));
+                    Expect.That(frames[0].Type == FrameType.Problem, FrameList(frames));
+                    var body = harness.ReadProblem(frames[0]);
+                    Expect.That(
+                        body.Status == 403 && body.Title == "forbidden" && body.Detail is null,
+                        $"{body.Status} {body.Title} {body.Detail}"
+                    );
+                    Expect.That(stream.PeerReset is null, stream.PeerReset?.ToReason() ?? "reset");
+                    await StillRefreshesAsync(harness).ConfigureAwait(false);
+                }
+                finally
+                {
+                    hub.Release.TrySetResult();
+                }
+            })
+            .ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task RecordOpenThrowAfterDemoteResetWritesNothing()
+    {
+        await WithObservedTasks(async () =>
+            {
+                var hub = new GatedOpenHub();
+                await using var harness = SessionHarness.StartReady(recordHubs: [hub]);
+                var waiting = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                var finished = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                harness.Server.OnRejudgeWaiting = () => waiting.TrySetResult();
+                harness.Server.OnRejudgeFinished = () => finished.TrySetResult();
+                try
+                {
+                    await harness.HandshakeAsync().ConfigureAwait(false);
+                    var stream = await OpenBoardAsync(harness).ConfigureAwait(false);
+                    await hub.Entered.Task.WaitAsync(Bound).ConfigureAwait(false);
+                    harness.Time.Advance(TimeSpan.FromSeconds(150));
+                    await harness.WriteRefreshAsync("member-demoted").ConfigureAwait(false);
+                    var refreshed = await harness
+                        .ReadControlAsync()
+                        .WaitAsync(Bound)
+                        .ConfigureAwait(false);
+                    Expect.That(
+                        refreshed is { Type: FrameType.Refreshed },
+                        $"got {refreshed?.Type}"
+                    );
+                    await waiting.Task.WaitAsync(Bound).ConfigureAwait(false);
+                    harness.Time.Advance(
+                        TimeSpan.FromSeconds(SessionLimits.RejudgeDeadlineSeconds)
+                    );
+                    await finished.Task.WaitAsync(Bound).ConfigureAwait(false);
+                    Expect.That(
+                        stream.PeerReset == StreamResetCode.InternalError,
+                        stream.PeerReset?.ToReason() ?? "null"
+                    );
+                    hub.Release.TrySetResult();
+                    await WaitIdleAsync(harness).ConfigureAwait(false);
+                    var frames = await ReadFramesAsync(harness, stream).ConfigureAwait(false);
+                    Expect.That(frames.Count == 0, FrameList(frames));
+                    Expect.That(
+                        stream.PeerReset == StreamResetCode.InternalError,
+                        stream.PeerReset?.ToReason() ?? "null"
+                    );
+                    await StillRefreshesAsync(harness).ConfigureAwait(false);
+                }
+                finally
+                {
+                    hub.Release.TrySetResult();
+                }
+            })
+            .ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task RecordOpenThrowAtTheDemoteDeadlineWritesOneEnding()
+    {
+        await WithObservedTasks(async () =>
+            {
+                var hub = new GatedOpenHub();
+                await using var harness = SessionHarness.StartReady(recordHubs: [hub]);
+                var finished = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                harness.Server.OnRejudgeWaiting = () =>
+                {
+                    hub.Release.TrySetResult();
+                    harness.Time.Advance(
+                        TimeSpan.FromSeconds(SessionLimits.RejudgeDeadlineSeconds)
+                    );
+                };
+                harness.Server.OnRejudgeFinished = () => finished.TrySetResult();
+                try
+                {
+                    await harness.HandshakeAsync().ConfigureAwait(false);
+                    var stream = await OpenBoardAsync(harness).ConfigureAwait(false);
+                    await hub.Entered.Task.WaitAsync(Bound).ConfigureAwait(false);
+                    harness.Time.Advance(TimeSpan.FromSeconds(150));
+                    await harness.WriteRefreshAsync("member-demoted").ConfigureAwait(false);
+                    var refreshed = await harness
+                        .ReadControlAsync()
+                        .WaitAsync(Bound)
+                        .ConfigureAwait(false);
+                    Expect.That(
+                        refreshed is { Type: FrameType.Refreshed },
+                        $"got {refreshed?.Type}"
+                    );
+                    await finished.Task.WaitAsync(Bound).ConfigureAwait(false);
+                    await WaitIdleAsync(harness).ConfigureAwait(false);
+                    var frames = await ReadFramesAsync(harness, stream).ConfigureAwait(false);
+                    Expect.That(frames.Count == 0, FrameList(frames));
+                    Expect.That(
+                        stream.PeerReset == StreamResetCode.InternalError,
+                        stream.PeerReset?.ToReason() ?? "null"
+                    );
+                    await StillRefreshesAsync(harness).ConfigureAwait(false);
+                }
+                finally
+                {
+                    hub.Release.TrySetResult();
+                }
+            })
+            .ConfigureAwait(false);
+    }
+
+    [Test]
+    public void RolesAreCopied()
+    {
+        var roles = new List<string> { "member" };
+        var principal = new SessionPrincipal("s1", "https://issuer.example", roles, null);
+        var operation = new OperationDescriptor("v1/items/get/{id}", CallShape.Unary, [], roles);
+        roles.Clear();
+        roles.Add("admin");
+        Expect.That(principal.HoldsAny(["member"]), "the principal followed the caller's list");
+        Expect.That(!principal.HoldsAny(["admin"]), "the principal gained a role");
+        Expect.That(
+            operation.Roles.Count == 1 && operation.Roles[0] == "member",
+            "the descriptor followed the caller"
+        );
+    }
+
+    [Test]
+    public async Task OverflowingExpiresInClosesProtocolViolation()
+    {
+        await using var client = await HandshakeClientAsync(300_000_000).ConfigureAwait(false);
+        await WriteServerFrameAsync(
+                client.Transport,
+                FrameType.Refreshed,
+                (codec, output) =>
+                    ProtocolCodec.WriteRefreshed(codec, output, new Refreshed(long.MaxValue / 10))
+            )
+            .ConfigureAwait(false);
+        await WaitForCloseAsync(client.Client).ConfigureAwait(false);
+        Expect.That(
+            client.Client.CloseCode == SessionCloseCode.ProtocolViolation,
+            client.Client.CloseCode?.ToReason() ?? "null"
+        );
+    }
+
+    [Test]
+    public async Task NonPositiveExpiresInClosesProtocolViolation()
+    {
+        await using var client = await HandshakeClientAsync(300_000_000).ConfigureAwait(false);
+        await WriteServerFrameAsync(
+                client.Transport,
+                FrameType.Refreshed,
+                (codec, output) => ProtocolCodec.WriteRefreshed(codec, output, new Refreshed(0))
+            )
+            .ConfigureAwait(false);
+        await WaitForCloseAsync(client.Client).ConfigureAwait(false);
+        Expect.That(
+            client.Client.CloseCode == SessionCloseCode.ProtocolViolation,
+            client.Client.CloseCode?.ToReason() ?? "null"
+        );
+    }
+
+    [Test]
+    public async Task AuthenticatedOverflowClosesBeforeTheSchedule()
+    {
+        var pair = new MemoryDuplexPair();
+        var time = new ManualTimeProvider(SessionHarness.Start);
+        await using var client = new SessionClient(
+            pair.Client,
+            ClientOptions(time),
+            (_, _) => new ValueTask<string>("member")
+        );
+        var handshake = client.HandshakeAsync(CancellationToken.None).AsTask();
+        await ReadOneAsync(pair.Server.Control).ConfigureAwait(false);
+        await WriteServerFrameAsync(
+                pair.Server,
+                FrameType.Hello,
+                (codec, output) => ProtocolCodec.WriteHello(codec, output, new Hello("2.1"))
+            )
+            .ConfigureAwait(false);
+        await ReadOneAsync(pair.Server.Control).ConfigureAwait(false);
+        await WriteServerFrameAsync(
+                pair.Server,
+                FrameType.Authenticated,
+                (codec, output) =>
+                    ProtocolCodec.WriteAuthenticated(
+                        codec,
+                        output,
+                        new Authenticated(long.MaxValue / 10)
+                    )
+            )
+            .ConfigureAwait(false);
+        await handshake.WaitAsync(Bound).ConfigureAwait(false);
+        Expect.That(
+            client.CloseCode == SessionCloseCode.ProtocolViolation,
+            client.CloseCode?.ToReason() ?? "null"
+        );
+    }
+
+    [Test]
+    public async Task ProblemStatusOutsideTheTableIsProtocolViolation()
+    {
+        await using var client = await HandshakeClientAsync(300_000_000).ConfigureAwait(false);
+        var failed = 0;
+        client.Client.AuthenticationRefreshFailed += _ => failed++;
+        await WriteServerFrameAsync(
+                client.Transport,
+                FrameType.Problem,
+                (codec, output) =>
+                    ProtocolCodec.WriteProblem(
+                        codec,
+                        output,
+                        new Problem(null, [], 418, "teapot", ProblemCodes.TypePrefix + "teapot")
+                    )
+            )
+            .ConfigureAwait(false);
+        await WaitForCloseAsync(client.Client).ConfigureAwait(false);
+        Expect.That(
+            client.Client.CloseCode == SessionCloseCode.ProtocolViolation,
+            client.Client.CloseCode?.ToReason() ?? "null"
+        );
+        Expect.That(failed == 0, $"refresh refusal {failed}");
+    }
+
+    [Test]
+    public async Task LegalRefreshProblemStaysARefusal()
+    {
+        await using var client = await HandshakeClientAsync(300_000_000).ConfigureAwait(false);
+        var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.Client.AuthenticationRefreshFailed += _ => failed.TrySetResult();
+        await WriteServerFrameAsync(
+                client.Transport,
+                FrameType.Problem,
+                (codec, output) =>
+                    ProtocolCodec.WriteProblem(codec, output, ProblemCodes.Unauthenticated)
+            )
+            .ConfigureAwait(false);
+        await failed.Task.WaitAsync(Bound).ConfigureAwait(false);
+        Expect.That(client.Client.CloseCode is null, client.Client.CloseCode?.ToReason() ?? "open");
+    }
+
+    private static async Task<Problem> ReadProblemAsync(
+        SessionHarness harness,
+        IDuplexStream stream
+    )
+    {
+        var frame = await harness.ReadStreamAsync(stream).WaitAsync(Bound).ConfigureAwait(false);
+        Expect.That(frame is { Type: FrameType.Problem }, $"got {frame?.Type}");
+        var problem = harness.ReadProblem(frame!);
+        var text = System.Text.Encoding.UTF8.GetString(frame!.Payload.Span);
+        Expect.That(
+            !text.Contains(Secret, StringComparison.Ordinal),
+            "the problem echoed a secret"
+        );
+        return problem;
+    }
+
+    private static async Task WaitIdleAsync(SessionHarness harness)
+    {
+        using var bound = new CancellationTokenSource(Bound);
+        while (harness.Server.OpenOperations != 0)
+        {
+            await Task.Yield();
+            bound.Token.ThrowIfCancellationRequested();
+        }
+    }
+
+    private static async Task WaitForCloseAsync(SessionClient client)
+    {
+        using var bound = new CancellationTokenSource(Bound);
+        while (client.CloseCode is null)
+        {
+            await Task.Yield();
+            bound.Token.ThrowIfCancellationRequested();
+        }
+    }
+
+    [SuppressMessage(
+        "Reliability",
+        "CA2000:Dispose objects before losing scope",
+        Justification = "HeldClient owns the client and disposes it. The finally disposes it when the handshake fails first."
+    )]
+    private static async Task<HeldClient> HandshakeClientAsync(long microseconds)
+    {
+        var pair = new MemoryDuplexPair();
+        var time = new ManualTimeProvider(SessionHarness.Start);
+        SessionClient? client = new SessionClient(
+            pair.Client,
+            ClientOptions(time),
+            (_, _) => new ValueTask<string>("member")
+        );
+        try
+        {
+            var handshake = client.HandshakeAsync(CancellationToken.None).AsTask();
+            await ReadOneAsync(pair.Server.Control).ConfigureAwait(false);
+            await WriteServerFrameAsync(
+                    pair.Server,
+                    FrameType.Hello,
+                    (codec, output) => ProtocolCodec.WriteHello(codec, output, new Hello("2.1"))
+                )
+                .ConfigureAwait(false);
+            await ReadOneAsync(pair.Server.Control).ConfigureAwait(false);
+            await WriteServerFrameAsync(
+                    pair.Server,
+                    FrameType.Authenticated,
+                    (codec, output) =>
+                        ProtocolCodec.WriteAuthenticated(
+                            codec,
+                            output,
+                            new Authenticated(microseconds)
+                        )
+                )
+                .ConfigureAwait(false);
+            await handshake.WaitAsync(Bound).ConfigureAwait(false);
+            var held = new HeldClient(client, pair.Server);
+            client = null;
+            return held;
+        }
+        finally
+        {
+            if (client is not null)
+            {
+                await client.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static SessionClientOptions ClientOptions(TimeProvider time) =>
+        new()
+        {
+            CatalogVersion = "2.1",
+            TimeProvider = time,
+            EnableAutoRefresh = true,
+        };
+
+    private static Task WriteServerFrameAsync(
+        IDuplexSession server,
+        FrameType type,
+        Func<SessionCodecKind, IBufferWriter<byte>, WireReason> write
+    ) =>
+        server
+            .Control.WriteAsync(
+                FrameBytes.Encode(type, server.Codec, write),
+                CancellationToken.None
+            )
+            .AsTask();
+
+    private static async Task ReadOneAsync(IDuplexStream stream)
+    {
+        var raw = await stream
+            .ReadAsync(CancellationToken.None)
+            .AsTask()
+            .WaitAsync(Bound)
+            .ConfigureAwait(false);
+        Expect.That(raw.Length > 0, "the client wrote nothing");
+    }
+
+    private sealed class HeldClient : IAsyncDisposable
+    {
+        internal HeldClient(SessionClient client, IDuplexSession transport)
+        {
+            Client = client;
+            Transport = transport;
+        }
+
+        internal SessionClient Client { get; }
+
+        internal IDuplexSession Transport { get; }
+
+        public ValueTask DisposeAsync() => Client.DisposeAsync();
+    }
+
+    private sealed class ScriptedValidator : ICredentialValidator
+    {
+        private readonly FixtureValidator _inner = new();
+        private int _calls;
+
+        internal bool Hang { get; init; }
+
+        internal bool Throw { get; init; }
+
+        internal int ThrowOnCall { get; init; }
+
+        internal TaskCompletionSource Entered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal TaskCompletionSource Release { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal TaskCompletionSource Finished { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async ValueTask<CredentialValidation> ValidateAsync(
+            string? token,
+            DateTimeOffset now,
+            CancellationToken cancellationToken
+        )
+        {
+            var call = Interlocked.Increment(ref _calls);
+            Entered.TrySetResult();
+            try
+            {
+                if (Throw || call == ThrowOnCall)
+                {
+                    throw new InvalidOperationException("validator failed for " + token);
+                }
+
+                if (Hang)
+                {
+                    await Release.Task.ConfigureAwait(false);
+                }
+
+                return await _inner
+                    .ValidateAsync(token, now, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                Finished.TrySetResult();
+            }
+        }
+    }
+
+    private sealed class ThrowingPolicy : IRefreshPolicy
+    {
+        public bool Accept(SessionPrincipal previous, SessionPrincipal incoming) =>
+            throw new InvalidOperationException("policy failed for " + incoming.Subject);
+    }
+
+    private sealed class ThrowingHub : IRecordHub
+    {
+        private static readonly byte[] Payload = [1, 2, 3];
+
+        internal bool ThrowOnOpen { get; init; }
+
+        internal bool ThrowOnApply { get; init; }
+
+        public string OperationKey => BoardHub.Key;
+
+        public ValueTask<RecordOpenResult> OpenAsync(
+            Guid? id,
+            SessionPrincipal principal,
+            CancellationToken cancellationToken
+        )
+        {
+            _ = id;
+            _ = principal;
+            _ = cancellationToken;
+            if (ThrowOnOpen)
+            {
+                throw new InvalidOperationException("open failed " + Secret);
+            }
+
+            return new ValueTask<RecordOpenResult>(
+                RecordOpenResult.Opened(BoardHub.PlanId, Payload)
+            );
+        }
+
+        public ValueTask<RecordApplyResult> ApplyAsync(
+            Guid id,
+            ReadOnlyMemory<byte> message,
+            SessionPrincipal principal,
+            CancellationToken cancellationToken
+        )
+        {
+            _ = id;
+            _ = message;
+            _ = principal;
+            _ = cancellationToken;
+            if (ThrowOnApply)
+            {
+                throw new InvalidOperationException("apply failed " + Secret);
+            }
+
+            return new ValueTask<RecordApplyResult>(RecordApplyResult.Snapshot(Payload));
+        }
+
+        public bool MayRead(Guid id, SessionPrincipal principal)
+        {
+            _ = id;
+            _ = principal;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Holds <see cref="OpenAsync"/> until <see cref="Release"/>, then throws a non-cancellation
+    /// exception. The release source runs its continuation inline so a re-judge hook can throw on
+    /// the same stack as the deadline.
+    /// </summary>
+    private sealed class GatedOpenHub : IRecordHub
+    {
+        internal TaskCompletionSource Entered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal TaskCompletionSource Release { get; } = new();
+
+        public string OperationKey => BoardHub.Key;
+
+        public async ValueTask<RecordOpenResult> OpenAsync(
+            Guid? id,
+            SessionPrincipal principal,
+            CancellationToken cancellationToken
+        )
+        {
+            _ = id;
+            _ = principal;
+            _ = cancellationToken;
+            Entered.TrySetResult();
+            await Release.Task.ConfigureAwait(false);
+            throw new InvalidOperationException("open failed " + Secret);
+        }
+
+        public ValueTask<RecordApplyResult> ApplyAsync(
+            Guid id,
+            ReadOnlyMemory<byte> message,
+            SessionPrincipal principal,
+            CancellationToken cancellationToken
+        )
+        {
+            _ = id;
+            _ = message;
+            _ = principal;
+            _ = cancellationToken;
+            return new ValueTask<RecordApplyResult>(RecordApplyResult.Snapshot(new byte[] { 1 }));
+        }
+
+        public bool MayRead(Guid id, SessionPrincipal principal)
+        {
+            _ = id;
+            _ = principal;
+            return false;
+        }
+    }
+
+    private static async Task<IDuplexStream> OpenBoardAsync(SessionHarness harness) =>
+        await harness
+            .OpenOperationAsync(
+                BoardHub.Key,
+                new OpenParameter("id", new SlotValue.UuidValue(BoardHub.PlanId))
+            )
+            .ConfigureAwait(false);
+
+    private static async Task<List<SessionFrame>> ReadFramesAsync(
+        SessionHarness harness,
+        IDuplexStream stream
+    )
+    {
+        var frames = new List<SessionFrame>();
+        while (true)
+        {
+            var frame = await harness
+                .ReadStreamAsync(stream)
+                .WaitAsync(Bound)
+                .ConfigureAwait(false);
+            if (frame is null)
+            {
+                return frames;
+            }
+
+            frames.Add(frame);
+        }
+    }
+
+    private static string FrameList(List<SessionFrame> frames)
+    {
+        if (frames.Count == 0)
+        {
+            return "no frames";
+        }
+
+        return string.Join(',', frames.ConvertAll(static frame => frame.Type.ToString()));
+    }
+
+    private static async Task StillRefreshesAsync(SessionHarness harness)
+    {
+        harness.Time.Advance(TimeSpan.FromSeconds(SessionLimits.RefreshMinIntervalSeconds));
+        await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+        var refreshed = await harness.ReadControlAsync().WaitAsync(Bound).ConfigureAwait(false);
+        Expect.That(refreshed is { Type: FrameType.Refreshed }, $"control loop {refreshed?.Type}");
+        Expect.That(
+            harness.Server.CloseCode is null,
+            harness.Server.CloseCode?.ToReason() ?? "set"
+        );
+    }
+
+    private static async Task WithObservedTasks(Func<Task> body)
+    {
+        AppContext.SetSwitch("System.Threading.Tasks.ThrowUnobservedTaskExceptions", true);
+        var faults = 0;
+        void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs args)
+        {
+            _ = sender;
+            Interlocked.Increment(ref faults);
+            args.SetObserved();
+        }
+
+        TaskScheduler.UnobservedTaskException += OnUnobserved;
+        try
+        {
+            await body().ConfigureAwait(false);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            Expect.That(faults == 0, $"unobserved tasks {faults}");
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= OnUnobserved;
+        }
+    }
+}

@@ -6,6 +6,26 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Fixed
 
+- Credential validation on the handshake uses the 10 s HELLO/AUTHENTICATE budget (OT-SES-222, #30).
+  When that budget expires during validation, or the validator throws, the session closes
+  `internal-error` and a result that arrives later is not applied. A refresh validator or refresh
+  policy that throws does the same and does not replace the principal. The spec names no deadline
+  for refresh validation (OT-SES-252 steps 2 and 5; section 12 has no row).
+- A record re-judge runs `MayRead` on the one `rejudgeDeadline` (OT-SES-259, #59). The control loop
+  does not wait past that deadline. The deadline resets the stream `internal-error` and writes no
+  `PROBLEM`.
+- One failed accept no longer completes the host (#49). The accept loop keeps reading. A full accept
+  queue refuses the new CONNECT with 503 and keeps the listener reading (OT-SES-005, #50).
+- A record hub that throws ends that stream with 500 `internal-error` and a null detail, and releases
+  the writer and the byte budget (OT-SES-410, #58).
+- A record `Open` that throws while a re-judge owns that stream does not write a second terminal.
+  The demote writes one 403 after the handler returns. A deadline resets `internal-error` and writes
+  no `PROBLEM`. A write that loses the race is observed, so the session does not fault without a
+  close code (OT-SES-259, OT-SES-330, OT-SES-501).
+- Role lists are copied when a principal or an operation is built (#35). A non-positive or
+  overflowing `expiresIn`, and a control `PROBLEM` whose status is outside the closed list, close the
+  client `protocol-violation` before the refresh schedule runs (OT-SES-111, OT-SES-258, OT-SES-401).
+
 - `[ClientDefault]` with more than one constant source (property initializer and a constructor
   parameter of the same name, or two constructors) is `OTS0036` `client-default-not-constant` when
   the constants disagree. Equal constants, including across partial files, still write one key.

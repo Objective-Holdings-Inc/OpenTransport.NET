@@ -367,6 +367,7 @@ static OpenTransport.Session.ProblemCodes.ClientAlreadyOpen.get -> OpenTransport
 static OpenTransport.Session.ProblemCodes.ClientTooSlow.get -> OpenTransport.Session.Problem!
 static OpenTransport.Session.ProblemCodes.Create(int status, string! code, string? detail = null, System.Collections.Generic.IReadOnlyList<OpenTransport.Session.ProblemError!>? errors = null) -> OpenTransport.Session.Problem!
 static OpenTransport.Session.ProblemCodes.Forbidden.get -> OpenTransport.Session.Problem!
+static OpenTransport.Session.ProblemCodes.InternalError.get -> OpenTransport.Session.Problem!
 static OpenTransport.Session.ProblemCodes.InvalidData.get -> OpenTransport.Session.Problem!
 static OpenTransport.Session.ProblemCodes.NotAllowed.get -> OpenTransport.Session.Problem!
 static OpenTransport.Session.ProblemCodes.PayloadTooLarge.get -> OpenTransport.Session.Problem!

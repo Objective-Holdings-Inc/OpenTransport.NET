@@ -15,11 +15,42 @@ public static class RefreshSchedule
     public static TimeSpan Delay(TimeSpan lifetime, TimeSpan refreshBeforeExpiration)
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(lifetime, TimeSpan.Zero);
+        if (lifetime.Ticks > long.MaxValue / 4)
+        {
+            throw new ArgumentOutOfRangeException(nameof(lifetime));
+        }
+
         var half = TimeSpan.FromTicks(lifetime.Ticks / 2);
-        var eighty = TimeSpan.FromTicks(lifetime.Ticks * 4 / 5);
+        long eightyTicks;
+        checked
+        {
+            eightyTicks = lifetime.Ticks * 4 / 5;
+        }
+
+        var eighty = TimeSpan.FromTicks(eightyTicks);
         var margin = lifetime - refreshBeforeExpiration;
         var inner = eighty < margin ? eighty : margin;
         return half > inner ? half : inner;
+    }
+
+    /// <summary>
+    /// Converts <paramref name="microseconds"/> into a lifetime the schedule can multiply.
+    /// Zero, a negative count, and a count above <see cref="long.MaxValue"/> / 40 are refused
+    /// (OT-SES-111, OT-SES-258).
+    /// </summary>
+    /// <param name="microseconds">The <c>expiresIn</c> of <c>AUTHENTICATED</c> or <c>REFRESHED</c>.</param>
+    /// <param name="lifetime">The lifetime when this returns <see langword="true"/>.</param>
+    /// <returns><see langword="false"/> when the count must be a <c>protocol-violation</c>.</returns>
+    internal static bool TryLifetime(long microseconds, out TimeSpan lifetime)
+    {
+        if (microseconds <= 0 || microseconds > long.MaxValue / 40)
+        {
+            lifetime = default;
+            return false;
+        }
+
+        lifetime = TimeSpan.FromTicks(microseconds * 10);
+        return true;
     }
 
     /// <summary>The backoff after a refused refresh other than <c>subject-changed</c>: 5, 10, 20, 40, then 60 s.</summary>

@@ -51,7 +51,7 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
         _handler = handler;
         _recordHubs = recordHubs;
         _accepted = Channel.CreateBounded<WebTransportServerSession>(
-            new BoundedChannelOptions(16)
+            new BoundedChannelOptions(AcceptQueueCapacity)
             {
                 FullMode = BoundedChannelFullMode.Wait,
                 SingleReader = true,
@@ -60,6 +60,12 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
         );
         _loop = Task.Run(() => ServeAsync(_run.Token));
     }
+
+    /// <summary>
+    /// Accepted sessions waiting for the caller. A further CONNECT is refused with 503 (OT-SES-005)
+    /// instead of waiting on this queue.
+    /// </summary>
+    internal const int AcceptQueueCapacity = 16;
 
     /// <summary>The listener this host accepts from. Disposing the host does not dispose it.</summary>
     public WebTransportListener Listener => _listener;
@@ -305,6 +311,26 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
             return;
         }
 
+        if (_accepted.Reader.Count >= AcceptQueueCapacity)
+        {
+            try
+            {
+                await request
+                    .RejectAsync(503, cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (WebTransportException)
+            {
+                // The client left before the refusal was written.
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // The host is stopping.
+            }
+
+            return;
+        }
+
         WebTransportSession session;
         try
         {
@@ -317,9 +343,23 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
             // The client left while the session was accepted.
             return;
         }
-        catch (ArgumentException ex)
+        catch (ArgumentException)
         {
-            _accepted.Writer.TryComplete(ex);
+            try
+            {
+                await request
+                    .RejectAsync(400, cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (WebTransportException)
+            {
+                // The client left before the refusal was written.
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // The host is stopping.
+            }
+
             return;
         }
 
@@ -328,28 +368,33 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
         {
             wrapped = StartServer(session, codec);
         }
-        catch (ArgumentException ex)
+        catch (ArgumentException)
         {
-            await session.DisposeAsync().ConfigureAwait(false);
-            _accepted.Writer.TryComplete(ex);
+            // StartServer disposed the duplex, which disposed this session. The listener keeps reading.
             return;
         }
 
-        try
-        {
-            await _accepted.Writer.WriteAsync(wrapped, cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
+        if (cancellationToken.IsCancellationRequested)
         {
             await wrapped.DisposeAsync().ConfigureAwait(false);
-            throw;
+            return;
+        }
+
+        if (!_accepted.Writer.TryWrite(wrapped))
+        {
+            await wrapped.DisposeAsync().ConfigureAwait(false);
         }
     }
 
     [SuppressMessage(
         "Reliability",
         "CA2000:Dispose objects before losing scope",
-        Justification = "WebTransportServerSession.DisposeAsync disposes the server and the duplex."
+        Justification = "WebTransportServerSession.DisposeAsync disposes the server and the duplex. A constructor failure disposes both before the exception leaves."
+    )]
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "A session that fails to start must release the duplex it already started. The exception still leaves this method."
     )]
     private WebTransportServerSession StartServer(
         WebTransportSession session,
@@ -362,24 +407,39 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
             _options.TimeProvider,
             _options.StreamResetDisposeTimeout
         );
-        var server = new SessionServer(
-            duplex,
-            _options,
-            _validator,
-            _catalog,
-            _handler,
-            _recordHubs
-        );
-        server.UseSessionBuffer(duplex.Budget);
-        server.Start();
-        var wrapped = new WebTransportServerSession(server, duplex, Forget);
-        lock (_tracked)
+        SessionServer? server = null;
+        try
         {
-            _tracked.Add(wrapped);
-        }
+            server = new SessionServer(
+                duplex,
+                _options,
+                _validator,
+                _catalog,
+                _handler,
+                _recordHubs
+            );
+            server.UseSessionBuffer(duplex.Budget);
+            server.Start();
+            var wrapped = new WebTransportServerSession(server, duplex, Forget);
+            server = null;
+            lock (_tracked)
+            {
+                _tracked.Add(wrapped);
+            }
 
-        duplex.AttachClosed(() => Forget(wrapped));
-        return wrapped;
+            duplex.AttachClosed(() => Forget(wrapped));
+            return wrapped;
+        }
+        catch
+        {
+            if (server is not null)
+            {
+                server.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            }
+
+            duplex.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            throw;
+        }
     }
 
     private void Forget(WebTransportServerSession session)

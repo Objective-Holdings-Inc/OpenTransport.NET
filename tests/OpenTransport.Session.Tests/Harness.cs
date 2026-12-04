@@ -301,7 +301,8 @@ internal sealed class SessionHarness : IAsyncDisposable
         SessionCodecKind codec = SessionCodecKind.MessagePack,
         Action<SessionPrincipal>? onCredentialRefreshed = null,
         IOperationHandler? handler = null,
-        IReadOnlyList<IRecordHub>? recordHubs = null
+        IReadOnlyList<IRecordHub>? recordHubs = null,
+        ICredentialValidator? validator = null
     )
     {
         var harness = Create(
@@ -311,7 +312,8 @@ internal sealed class SessionHarness : IAsyncDisposable
             codec,
             onCredentialRefreshed,
             handler,
-            recordHubs
+            recordHubs,
+            validator
         );
         harness.Server.Start();
         return harness;
@@ -324,7 +326,8 @@ internal sealed class SessionHarness : IAsyncDisposable
         SessionCodecKind codec = SessionCodecKind.MessagePack,
         Action<SessionPrincipal>? onCredentialRefreshed = null,
         IOperationHandler? handler = null,
-        IReadOnlyList<IRecordHub>? recordHubs = null
+        IReadOnlyList<IRecordHub>? recordHubs = null,
+        ICredentialValidator? validator = null
     )
     {
         var time = new ManualTimeProvider(Start);
@@ -344,7 +347,7 @@ internal sealed class SessionHarness : IAsyncDisposable
             server = new SessionServer(
                 controlGate,
                 options,
-                new FixtureValidator(),
+                validator ?? new FixtureValidator(),
                 new DeskCatalog(),
                 handler ?? script,
                 recordHubs
