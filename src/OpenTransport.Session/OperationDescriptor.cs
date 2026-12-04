@@ -13,13 +13,15 @@ public sealed class OperationDescriptor
     /// <param name="roles">The effective <c>security.roles</c>; empty means no role gate (OT-SES-312).</param>
     /// <param name="hubKey">The hub path of a client channel, a <c>push</c>, or a record <c>Open</c>.</param>
     /// <param name="recordHub"><see langword="true"/> when this descriptor is a record hub's <c>Open</c> (OT-SES-700).</param>
+    /// <param name="problems">The operation's catalog <c>problems</c> statuses (OT-CAT-063, OT-SES-410).</param>
     public OperationDescriptor(
         string key,
         CallShape shape,
         IReadOnlyList<ParameterSlot> parameters,
         IReadOnlyList<string> roles,
         string? hubKey = null,
-        bool recordHub = false
+        bool recordHub = false,
+        IReadOnlyList<int>? problems = null
     )
     {
         ArgumentNullException.ThrowIfNull(key);
@@ -52,6 +54,7 @@ public sealed class OperationDescriptor
         Roles = Array.AsReadOnly(copied);
         HubKey = hubKey;
         IsRecordHub = recordHub;
+        Problems = problems ?? [];
     }
 
     /// <summary>The composed path.</summary>
@@ -71,6 +74,9 @@ public sealed class OperationDescriptor
 
     /// <summary>Whether this is a record hub's <c>Open</c> (OT-SES-700).</summary>
     public bool IsRecordHub { get; }
+
+    /// <summary>The catalog <c>problems</c> statuses this operation may raise (OT-SES-410).</summary>
+    public IReadOnlyList<int> Problems { get; }
 
     /// <summary>Whether this stream lives on across a refresh and must be re-judged (OT-SES-253).</summary>
     public bool IsLongLived =>

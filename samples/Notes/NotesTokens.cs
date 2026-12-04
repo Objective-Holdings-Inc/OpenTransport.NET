@@ -51,7 +51,7 @@ internal sealed class NotesTokens
             return PlaceholderCredentialValidator.Mint(
                 PlaceholderCredentialValidator.Subject,
                 PlaceholderCredentialValidator.Issuer,
-                NotesCatalog.Roles,
+                NotesHost.Roles,
                 issuedAt,
                 expires
             );

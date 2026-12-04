@@ -69,6 +69,12 @@ public sealed class SessionClient : IAsyncDisposable
     /// <summary>The close code when the session has closed.</summary>
     public SessionCloseCode? CloseCode => _transport.CloseCode;
 
+    /// <summary>The session codec named by the chosen protocol token.</summary>
+    public SessionCodecKind Codec => _transport.Codec;
+
+    /// <summary>The session transport.</summary>
+    public SessionTransportKind Transport => _transport.Transport;
+
     /// <summary>
     /// Writes <c>HELLO</c> and <c>AUTHENTICATE</c>, reads the server's <c>HELLO</c> and <c>AUTHENTICATED</c>, and
     /// schedules auto-refresh when it is enabled.

@@ -14,11 +14,20 @@
     <IsPackable>false</IsPackable>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <Description>A notes service and client on the OpenTransport session layer.</Description>
+    <ContractsCatalog>catalog.json</ContractsCatalog>
+    <ContractsNamespace>OpenTransport.Samples.Notes</ContractsNamespace>
+    <ContractsVisibility>internal</ContractsVisibility>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="OpenTransport.Session.WebTransport.Tests" />
     <ProjectReference Include="..\..\src\OpenTransport.Session.WebTransport\OpenTransport.Session.WebTransport.csproj" />
     <ProjectReference Include="..\..\src\OpenTransport.Session\OpenTransport.Session.csproj" />
     <ProjectReference Include="..\..\src\OpenTransport.Serialization\OpenTransport.Serialization.csproj" />
+    <ProjectReference
+      Include="..\..\src\OpenTransport.Serialization.Generator\OpenTransport.Serialization.Generator.csproj"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+    />
   </ItemGroup>
+  <Import Project="../../tests/GenerateContracts.targets" />
 </Project>

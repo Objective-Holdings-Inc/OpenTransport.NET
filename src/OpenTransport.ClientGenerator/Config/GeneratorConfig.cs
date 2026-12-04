@@ -20,8 +20,8 @@ internal enum Layout
 
 /// <summary>
 /// The settings of one run, complete. Nothing in them reaches a wire form (design lock D1): they name the catalog, where to
-/// write, the namespace, the file layout, the visibility of the types, and whether a catalog with services is processed on
-/// its types alone.
+/// write, the namespace, the file layout, the visibility of the types, and whether a catalog with services is generated or
+/// processed on its types alone.
 /// </summary>
 internal sealed record GeneratorConfig(
     string CatalogPath,
@@ -89,7 +89,7 @@ internal sealed record ConfigValues(
                 Namespace!,
                 Layout ?? Config.Layout.FilePerType,
                 PublicTypes ?? true,
-                Services ?? ServicesMode.Refuse
+                Services ?? ServicesMode.Generate
             );
     }
 }

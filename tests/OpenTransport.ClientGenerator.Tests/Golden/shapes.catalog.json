@@ -1,0 +1,140 @@
+{
+  "format": "1.0",
+  "info": { "title": "Shapes", "version": "1.0" },
+  "types": [
+    {
+      "name": "Empty",
+      "entry": "object",
+      "members": [],
+      "description": "No members."
+    },
+    {
+      "name": "Note",
+      "entry": "object",
+      "members": [
+        { "name": "id", "type": "uuid", "position": 0 },
+        { "name": "text", "type": "string", "position": 1 }
+      ]
+    },
+    {
+      "name": "NotePatch",
+      "entry": "object",
+      "members": [
+        { "name": "text", "type": "string", "position": 0 }
+      ]
+    }
+  ],
+  "services": [
+    {
+      "id": "demo",
+      "pattern": "v1",
+      "mount": "demo",
+      "security": { "roles": ["reader"] },
+      "hubs": [
+        {
+          "id": "calls",
+          "pattern": "calls",
+          "operations": [
+            {
+              "name": "Get",
+              "pattern": "get/{id}",
+              "shape": "unary",
+              "method": "GET",
+              "transports": ["rest", "websocket", "webtransport"],
+              "parameters": [{ "name": "id", "type": "uuid" }],
+              "response": "Note",
+              "problems": [401, 404]
+            },
+            {
+              "name": "Put",
+              "pattern": "put",
+              "shape": "unary",
+              "method": "POST",
+              "transports": ["rest", "websocket", "webtransport"],
+              "parameters": [],
+              "request": "Note",
+              "response": "Note",
+              "problems": [400]
+            },
+            {
+              "name": "Watch",
+              "pattern": "watch/{id}",
+              "shape": "server-stream",
+              "method": "POST",
+              "transports": ["rest", "websocket", "webtransport"],
+              "parameters": [{ "name": "id", "type": "uuid" }],
+              "request": "Empty",
+              "response": "Note",
+              "problems": [401]
+            },
+            {
+              "name": "Upload",
+              "pattern": "upload",
+              "shape": "client-stream",
+              "method": "POST",
+              "transports": ["rest", "websocket", "webtransport"],
+              "parameters": [],
+              "request": "Note",
+              "response": "Empty",
+              "problems": [400]
+            },
+            {
+              "name": "Chat",
+              "pattern": "chat/{id}",
+              "shape": "duplex",
+              "method": "GET",
+              "transports": ["websocket", "webtransport"],
+              "parameters": [{ "name": "id", "type": "uuid" }],
+              "request": "Note",
+              "response": "Note",
+              "problems": [401]
+            },
+            {
+              "name": "Notify",
+              "pattern": "notify",
+              "shape": "push",
+              "method": "GET",
+              "transports": ["websocket", "webtransport"],
+              "parameters": [],
+              "request": "Empty",
+              "response": "string",
+              "problems": []
+            },
+            {
+              "name": "At",
+              "pattern": "at/{index}/{day}",
+              "shape": "unary",
+              "method": "GET",
+              "transports": ["rest", "websocket", "webtransport"],
+              "parameters": [
+                { "name": "index", "type": "int32" },
+                { "name": "day", "type": "date" }
+              ],
+              "response": "Empty",
+              "problems": []
+            }
+          ]
+        },
+        {
+          "id": "notes",
+          "pattern": "notes",
+          "record": { "type": "Note", "patch": "NotePatch" },
+          "operations": [
+            {
+              "name": "Open",
+              "pattern": "open/{id}",
+              "shape": "duplex",
+              "method": "GET",
+              "transports": ["websocket", "webtransport"],
+              "parameters": [{ "name": "id", "type": "uuid" }],
+              "request": "NotePatch",
+              "response": "Note",
+              "problems": [401, 403, 404]
+            }
+          ]
+        }
+      ],
+      "operations": []
+    }
+  ]
+}

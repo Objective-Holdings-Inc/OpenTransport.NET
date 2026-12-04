@@ -1,13 +1,13 @@
 # OpenTransport.ClientGenerator (`opentransport-gen`)
 
-Reads an OpenTransport catalog (`spec/catalog.md`, format 1.0) and writes **immutable C# contract types**: sealed records
-with the contract attributes that the serialization generator reads. The strict JSON and MessagePack codecs of those types
-come from the S2 package `OpenTransport.Serialization.Generator`, which a consuming project references next to it.
+Reads an OpenTransport catalog (`spec/catalog.md`, format 1.0) and writes **immutable C# contract types** plus **typed
+session stubs and clients** from `services`. The strict JSON and MessagePack codecs of those types come from the S2
+package `OpenTransport.Serialization.Generator`, which a consuming project references next to it.
 
 One command, one config file, deterministic output. The tool is a build-time tool; the code it writes is Native AOT and trim
-clean (no reflection anywhere: the codecs, the equality and the records are plain typed code).
+clean (no reflection anywhere: the codecs, the equality, the records and the stubs are plain typed code).
 
-Not in this phase: service clients, hub clients and REST helpers (slice S7b). The config reserves the key `client` for them.
+REST helpers stay later. The config still reserves the key `client`.
 
 ## The command
 
@@ -64,11 +64,13 @@ parameters, marked for the serialization generator, so each gets its codec.
 
 ### Services
 
-The shape of the catalog's `services` section is checked, nothing more: `tools/CatalogCheck` validates services, hubs and
-operations, and the client generator (S7b) will generate them. So a catalog with services is **refused**
-(`services-not-validated`) unless the config says `"services": "ignored"` (or `--services ignored`). Then `generate` writes the
-types, says so on stdout, and puts `// services: not validated` on the second line of every file, and `check` prints `types
-accepted; services not validated`.
+The generator validates the catalog's `services` (the same semantic rules as `tools/CatalogCheck`: OT-CAT-060 to 080 and
+091 to 094) and writes typed hub stubs, a dispatcher that implements `IOperationHandler`, record hubs, and session
+clients. `"services": "ignored"` (or `--services ignored`) still generates only the types: stdout says so and every file
+carries `// services: not validated` on the second line. A REST-only operation is checked and is not emitted as a
+session stub. A construct this generator cannot emit faithfully is `OTG0012` and the run writes nothing. A generated
+name that would not compile is `OTG0013`. Path kinds the session slots (integers, boolean, string, uuid, date, time,
+datetime, and enums as their underlying integer) are emitted.
 
 ## Config reference
 
@@ -90,7 +92,7 @@ accepted; services not validated`.
 | `namespace` | yes | the C# namespace of every generated type (no keyword, no `__arglist`, no Windows device name such as `Con` or `Com1`) |
 | `layout` | no | `file-per-type` (default): `<Type>.g.cs`; `per-namespace`: one file `<namespace>.g.cs` |
 | `visibility` | no | `public` (default) or `internal` |
-| `services` | no | `ignored`: generate the types of a catalog that has services (see above); absent: refuse such a catalog |
+| `services` | no | `ignored`: generate only the types of a catalog that has services; absent: validate services and write stubs and clients |
 
 The config is read as strictly as the catalog: a key twice, an unknown key or a value of the wrong kind is refused, with the
 pointer into the config. There is no option that reaches a wire form (design lock D1): no prefix (a union case id is its type
@@ -149,7 +151,7 @@ their items**: lists in order, maps without regard to the order of entries, byte
 
 ## What is not generated
 
-- Clients: service clients, hub clients, REST helpers (S7b).
+- REST helpers.
 - Codecs: they are written by `OpenTransport.Serialization.Generator`, not by this tool.
 - `[Obsolete]`, `#pragma`, a second serialization form, a `ToJson` or `FromJson` of any kind.
 
@@ -159,19 +161,18 @@ their items**: lists in order, maps without regard to the order of entries, byte
   close the template with a nullable argument.
 - A closed use of a template may not take a list, a map or `bytes` as a type argument (`generic-argument-is-collection`):
   a generic record could neither own nor compare it by items (S7-Q4).
-- The semantic rules of services, hubs and operations are not checked in this phase (S7-Q6, above); `tools/CatalogCheck` of the
-  spec repository is the gate for a whole catalog.
+- A list, map, nullable or closed generic body, or a `duration` / `json` kind, is `OTG0012` (`unsupported-construct`) and
+  the run writes nothing. Path parameters named like generated locals, and generated constants that collide, are `OTG0013`.
 - A `byte[]` member exposes its private array through the getter (the slot table pins the C# type of `bytes` to `byte[]`): the `init`
   accessor clones what it is given, but `dto.Bytes[0] = 1` changes the value. A spec decision closes it (`ReadOnlyMemory<byte>` or
   `ImmutableArray<byte>` as the C# slot); see `DESIGN-LOCK.md` D6.
-- Closed uses that only a service names (a request or a response) are not generated: services are S7b.
 - A type named like a Windows device (`Con`, `Nul`, `Com1`) or `ClosedUseRoots` is refused (`reserved-type-name`), stricter than the
   format.
 
 ## Diagnostics
 
 Catalog faults carry the codes of `catalog.md` section 12 and a JSON pointer; the generator's own ids are `OTG0002`, `OTG0003`, `OTG0005`
-and `OTG0007` to `OTG0009` (`docs/diagnostics.md`).
+and `OTG0007` to `OTG0009`, `OTG0012` and `OTG0013` (`docs/diagnostics.md`).
 
 ## Replacing swagger_parser or Refitter DTOs
 

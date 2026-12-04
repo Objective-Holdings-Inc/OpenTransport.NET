@@ -43,6 +43,23 @@ internal sealed partial class TypeRules
         _findings = findings;
     }
 
+    /// <summary>The object entry named <paramref name="name"/>, or null.</summary>
+    public ObjectDecl? FindObject(string name) => _objects.GetValueOrDefault(name);
+
+    /// <summary>The names of the declared types.</summary>
+    public IReadOnlySet<string> DeclaredNames => _declared;
+
+    /// <summary>The case types of the union <paramref name="union"/>; empty when it names no union.</summary>
+    public IEnumerable<string> CaseTypes(string union) =>
+        _unions.TryGetValue(union, out var u) ? u.Cases.Select(c => c.Type) : [];
+
+    /// <summary>True when <paramref name="name"/> names an enum entry.</summary>
+    public bool IsEnum(string name) => _enums.ContainsKey(name);
+
+    /// <summary>The root of the parent chain of <paramref name="o"/>, or null when the chain has a cycle or a parent that does not resolve.</summary>
+    public ObjectDecl? RootOf(ObjectDecl o) =>
+        Chain(o) is { } chain && chain[0].Parent is null ? chain[0] : null;
+
     /// <summary>Runs every type rule.</summary>
     public void Run()
     {

@@ -1,0 +1,1806 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using OpenTransport.ClientGenerator.Catalog;
+using OpenTransport.ClientGenerator.Config;
+
+namespace OpenTransport.ClientGenerator.Emit;
+
+/// <summary>
+/// Writes the session catalog, typed hub stubs, dispatcher, record hubs and clients of a checked catalog.
+/// Order of names is ordinal, so a second run is identical.
+/// </summary>
+internal static partial class ServiceEmitter
+{
+    private const string S = "global::OpenTransport.Session";
+    private const string Ser = "global::OpenTransport.Serialization";
+    private const string Gen = "global::OpenTransport.Serialization.Generated";
+    private const string Sys = "global::System";
+    private const string Tasks = "global::System.Threading.Tasks";
+    private const string Threading = "global::System.Threading";
+    private const string Coll = "global::System.Collections.Generic";
+    private const string Buffers = "global::System.Buffers";
+    private const string CancelAttr =
+        "[global::System.Runtime.CompilerServices.EnumeratorCancellation]";
+    private const string AsyncEnum = "global::System.Threading.Tasks.TaskAsyncEnumerableExtensions";
+
+    /// <summary>The generated session types, named for file-per-type layout.</summary>
+    public static IReadOnlyList<(string Name, string Text)> Entries(
+        CatalogModel model,
+        GeneratorConfig config
+    )
+    {
+        if (model.Services.Count == 0 || config.Services == ServicesMode.Ignored)
+        {
+            return [];
+        }
+
+        var access = config.PublicTypes ? "public" : "internal";
+        var entries = new List<(string Name, string Text)>();
+        foreach (var service in model.Services.OrderBy(s => s.Id, StringComparer.Ordinal))
+        {
+            entries.AddRange(ServiceEntries(service, model, access));
+        }
+
+        entries.Sort((x, y) => string.CompareOrdinal(x.Name, y.Name));
+        return entries;
+    }
+
+    private static IEnumerable<(string Name, string Text)> ServiceEntries(
+        ServiceDecl service,
+        CatalogModel model,
+        string access
+    )
+    {
+        var sessionOps = SessionOperations(service, model).ToList();
+        if (sessionOps.Count == 0)
+        {
+            yield break;
+        }
+
+        var serviceName = ServiceModel.Pascal(service.Id);
+        var catalogName = serviceName + "Catalog";
+        var dispatcherName = serviceName + "Dispatcher";
+        var bindingsName = serviceName + "Bindings";
+        var dispatchable = sessionOps
+            .Where(o => o.Operation.Shape != "push" && !o.IsRecordOpen)
+            .ToList();
+        var hubs = service.Hubs.OrderBy(h => h.Id, StringComparer.Ordinal).ToList();
+
+        yield return (
+            catalogName,
+            CatalogText(service, catalogName, model.Version, access, sessionOps)
+        );
+        yield return (
+            dispatcherName,
+            DispatcherText(service, catalogName, dispatcherName, access, dispatchable)
+        );
+        yield return (
+            bindingsName,
+            BindingsText(service, catalogName, dispatcherName, bindingsName, access, hubs)
+        );
+
+        var serviceLevel = dispatchable.Where(o => o.Hub is null).ToList();
+        if (serviceLevel.Count > 0)
+        {
+            yield return (
+                serviceName + "Service",
+                StubText(serviceName + "Service", access, serviceLevel, isHub: false)
+            );
+            yield return (
+                serviceName + "Client",
+                ClientText(serviceName + "Client", catalogName, access, serviceLevel, hub: null)
+            );
+        }
+
+        foreach (var hub in hubs)
+        {
+            var hubName = ServiceModel.Pascal(hub.Id);
+            var hubOps = dispatchable.Where(o => o.Hub == hub).ToList();
+            if (hubOps.Count > 0)
+            {
+                yield return (
+                    hubName + "Hub",
+                    StubText(hubName + "Hub", access, hubOps, isHub: true)
+                );
+            }
+
+            yield return (
+                hubName + "HubClient",
+                ClientText(hubName + "HubClient", catalogName, access, hubOps, hub)
+            );
+            if (hub.Record is not null)
+            {
+                yield return (
+                    hubName + "RecordHub",
+                    RecordHubText(hubName + "RecordHub", catalogName, access, hub)
+                );
+            }
+        }
+    }
+
+    private sealed record SessionOp(
+        OperationDecl Operation,
+        HubDecl? Hub,
+        bool IsRecordOpen,
+        string Constant,
+        CatalogModel Model
+    );
+
+    private static IEnumerable<SessionOp> SessionOperations(ServiceDecl service, CatalogModel model)
+    {
+        foreach (var op in service.Operations.Where(o => o.OnSession))
+        {
+            yield return new SessionOp(op, null, false, ConstName(null, op.Name), model);
+        }
+
+        foreach (var hub in service.Hubs)
+        {
+            foreach (var op in hub.Operations.Where(o => o.OnSession))
+            {
+                var recordOpen =
+                    hub.Record is not null && op.Name == "Open" && op.Shape == "duplex";
+                yield return new SessionOp(op, hub, recordOpen, ConstName(hub.Id, op.Name), model);
+            }
+        }
+    }
+
+    private static string CatalogText(
+        ServiceDecl service,
+        string catalogName,
+        string version,
+        string access,
+        IReadOnlyList<SessionOp> sessionOps
+    )
+    {
+        var code = new CodeBuilder();
+        code.Line($"/// <summary>The session operations of service <c>{service.Id}</c>.</summary>");
+        code.Open($"{access} sealed class {catalogName} : {S}.IOperationCatalog");
+        code.Line("/// <summary>Catalog <c>info.version</c> written in <c>HELLO</c>.</summary>");
+        code.Line($"public const string Version = {DtoEmitter.CSharpString(version)};");
+        foreach (var op in sessionOps)
+        {
+            code.Line($"/// <summary>The composed path of <c>{op.Operation.Name}</c>.</summary>");
+            code.Line(
+                $"public const string {op.Constant} = {DtoEmitter.CSharpString(op.Operation.ComposedPath)};"
+            );
+        }
+
+        foreach (var hub in service.Hubs.OrderBy(h => h.Id, StringComparer.Ordinal))
+        {
+            var hubConst = HubPathConst(hub.Id);
+            code.Line($"/// <summary>The hub path of <c>{hub.Id}</c>.</summary>");
+            code.Line(
+                $"public const string {hubConst} = {DtoEmitter.CSharpString(hub.ComposedPath)};"
+            );
+            if (HubHasPush(hub))
+            {
+                code.Line(
+                    $"/// <summary>The client channel of <c>{hub.Id}</c> (OT-SES-610).</summary>"
+                );
+                code.Line(
+                    $"public const string {HubClientConst(hub.Id)} = {DtoEmitter.CSharpString(hub.ClientChannelPath)};"
+                );
+            }
+        }
+
+        code.Line($"string {S}.IOperationCatalog.Version => Version;");
+        code.Line("/// <summary>Looks up one operation by its composed path.</summary>");
+        code.Open($"public bool TryGet(string key, out {S}.OperationDescriptor? operation)");
+        code.Line("return Operations.TryGetValue(key, out operation);");
+        code.Close();
+        code.Open(
+            $"private static readonly {Coll}.Dictionary<string, {S}.OperationDescriptor> Operations = new({Sys}.StringComparer.Ordinal)"
+        );
+        var descriptors = new List<string>();
+        foreach (var op in sessionOps)
+        {
+            descriptors.Add(Descriptor(op));
+        }
+
+        foreach (var hub in service.Hubs.OrderBy(h => h.Id, StringComparer.Ordinal))
+        {
+            if (!HubHasPush(hub))
+            {
+                continue;
+            }
+
+            var hubConst = HubPathConst(hub.Id);
+            var clientConst = HubClientConst(hub.Id);
+            var roles = RolesLiteral(hub.Roles);
+            descriptors.Add(
+                $"[{clientConst}] = new({clientConst}, {S}.CallShape.ClientChannel, [], {roles}, {hubConst})"
+            );
+        }
+
+        for (var i = 0; i < descriptors.Count; i++)
+        {
+            code.Line(descriptors[i] + (i == descriptors.Count - 1 ? string.Empty : ","));
+        }
+
+        code.Close();
+        code.Line(";");
+        code.Close();
+        return code.ToString();
+    }
+
+    private static string Descriptor(SessionOp op)
+    {
+        var shape = op.Operation.Shape switch
+        {
+            "unary" => "Unary",
+            "server-stream" => "ServerStream",
+            "client-stream" => "ClientStream",
+            "duplex" => "Duplex",
+            "push" => "Push",
+            _ => throw new ArgumentOutOfRangeException(nameof(op)),
+        };
+        var slots = string.Join(
+            ", ",
+            op.Operation.Parameters.Select(p =>
+            {
+                var info = SlotOf(p.Type, op.IsRecordOpen, op.Model)!.Value;
+                return $"new {S}.ParameterSlot({DtoEmitter.CSharpString(p.Name)}, {S}.SlotKind.{info.Kind})";
+            })
+        );
+        var roles = RolesLiteral(op.Operation.Roles);
+        var hub = op.Hub is null ? string.Empty : ", " + HubPathConst(op.Hub.Id);
+        var record = op.IsRecordOpen ? ", recordHub: true" : string.Empty;
+        var problems =
+            op.Operation.Problems.Count == 0
+                ? "[]"
+                : "["
+                    + string.Join(
+                        ", ",
+                        op.Operation.Problems.Select(p => p.ToString(CultureInfo.InvariantCulture))
+                    )
+                    + "]";
+        return $"[{op.Constant}] = new({op.Constant}, {S}.CallShape.{shape}, [{slots}], {roles}{hub}{record}, problems: {problems})";
+    }
+
+    private static string RolesLiteral(IReadOnlyList<string> roles) =>
+        roles.Count == 0
+            ? "[]"
+            : "[" + string.Join(", ", roles.Select(DtoEmitter.CSharpString)) + "]";
+
+    private static string StubText(
+        string stubName,
+        string access,
+        IReadOnlyList<SessionOp> ops,
+        bool isHub
+    )
+    {
+        var code = new CodeBuilder();
+        code.Line(
+            isHub
+                ? "/// <summary>The typed server stub of this hub. A host subclasses it and passes the instance to the generated dispatcher.</summary>"
+                : "/// <summary>The typed server stub of this service's own operations.</summary>"
+        );
+        code.Open($"{access} abstract class {stubName}");
+        foreach (var op in ops.OrderBy(o => o.Operation.Name, StringComparer.Ordinal))
+        {
+            MethodSignature(code, op);
+        }
+
+        code.Close();
+        return code.ToString();
+    }
+
+    private static void MethodSignature(CodeBuilder code, SessionOp op)
+    {
+        var name = Ident(op.Operation.Name) + "Async";
+        var parameters = PathParameters(op);
+        var request = op.Operation.Request;
+        var response = CSharpType(op.Operation.Response);
+        var call = $"{S}.OperationCall call";
+        var cancel = $"{Threading}.CancellationToken cancellationToken";
+        var problems =
+            op.Operation.Problems.Count == 0
+                ? "none listed"
+                : string.Join(", ", op.Operation.Problems);
+        switch (op.Operation.Shape)
+        {
+            case "unary":
+                if (request is not null)
+                {
+                    parameters.Add($"{CSharpType(request)} request");
+                }
+
+                parameters.Add(call);
+                parameters.Add(cancel);
+                code.Line(
+                    $"/// <summary>Handles <c>{op.Operation.Name}</c>. Catalog problems: {problems}.</summary>"
+                );
+                code.Line(
+                    $"public abstract {Tasks}.Task<{response}> {name}({string.Join(", ", parameters)});"
+                );
+                break;
+            case "server-stream":
+                parameters.Add($"{CSharpType(request!)} request");
+                parameters.Add(call);
+                parameters.Add(cancel);
+                code.Line(
+                    $"/// <summary>Handles <c>{op.Operation.Name}</c>. Catalog problems: {problems}.</summary>"
+                );
+                code.Line(
+                    $"public abstract {Coll}.IAsyncEnumerable<{response}> {name}({string.Join(", ", parameters)});"
+                );
+                break;
+            case "client-stream":
+                parameters.Add($"{Coll}.IAsyncEnumerable<{CSharpType(request!)}> request");
+                parameters.Add(call);
+                parameters.Add(cancel);
+                code.Line(
+                    $"/// <summary>Handles <c>{op.Operation.Name}</c>. Catalog problems: {problems}.</summary>"
+                );
+                code.Line(
+                    $"public abstract {Tasks}.Task<{response}> {name}({string.Join(", ", parameters)});"
+                );
+                break;
+            case "duplex":
+                parameters.Add($"{Coll}.IAsyncEnumerable<{CSharpType(request!)}> request");
+                parameters.Add(call);
+                parameters.Add(cancel);
+                code.Line(
+                    $"/// <summary>Handles <c>{op.Operation.Name}</c>. Catalog problems: {problems}.</summary>"
+                );
+                code.Line(
+                    $"public abstract {Coll}.IAsyncEnumerable<{response}> {name}({string.Join(", ", parameters)});"
+                );
+                break;
+            default:
+                break;
+        }
+    }
+
+    private static List<string> PathParameters(SessionOp op) =>
+        [
+            .. op.Operation.Parameters.Select(p =>
+                $"{CSharpType(op.IsRecordOpen && p.Name == "id" ? "nullable<uuid>" : p.Type)} {Ident(p.Name)}"
+            ),
+        ];
+
+    private static string DispatcherText(
+        ServiceDecl service,
+        string catalogName,
+        string dispatcherName,
+        string access,
+        IReadOnlyList<SessionOp> dispatchable
+    )
+    {
+        var code = new CodeBuilder();
+        var fields = new List<(string Type, string Name, string Param)>();
+        var serviceLevel = dispatchable.Where(o => o.Hub is null).ToList();
+        if (serviceLevel.Count > 0)
+        {
+            var type = ServiceModel.Pascal(service.Id) + "Service";
+            fields.Add((type, "_service", "service"));
+        }
+
+        foreach (var hub in service.Hubs.OrderBy(h => h.Id, StringComparer.Ordinal))
+        {
+            if (dispatchable.All(o => o.Hub != hub))
+            {
+                continue;
+            }
+
+            var type = ServiceModel.Pascal(hub.Id) + "Hub";
+            var param = Ident(char.ToLowerInvariant(type[0]) + type[1..]);
+            fields.Add((type, "_" + param.TrimStart('@'), param));
+        }
+
+        code.Line(
+            "/// <summary>Dispatches accepted calls to the typed stubs. No reflection.</summary>"
+        );
+        code.Open($"{access} sealed class {dispatcherName} : {S}.IOperationHandler");
+        foreach (var field in fields)
+        {
+            code.Line($"private readonly {field.Type} {field.Name};");
+        }
+
+        var ctorParams = string.Join(", ", fields.Select(f => $"{f.Type} {f.Param}"));
+        code.Line("/// <summary>Binds the typed stubs this dispatcher calls.</summary>");
+        code.Open($"public {dispatcherName}({ctorParams})");
+        foreach (var field in fields)
+        {
+            code.Line($"{Sys}.ArgumentNullException.ThrowIfNull({field.Param});");
+            code.Line($"{field.Name} = {field.Param};");
+        }
+
+        code.Close();
+        code.Line(
+            "/// <summary>Dispatches one accepted call to the matching stub method.</summary>"
+        );
+        code.Open(
+            $"public async {Tasks}.ValueTask HandleAsync({S}.OperationCall operation, {Threading}.CancellationToken cancellationToken)"
+        );
+        code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(operation);");
+        foreach (var op in dispatchable.OrderBy(o => o.Constant, StringComparer.Ordinal))
+        {
+            code.Open($"if (operation.Operation.Key == {catalogName}.{op.Constant})");
+            code.Line(
+                $"await Handle{op.Constant}Async(operation, cancellationToken).ConfigureAwait(false);"
+            );
+            code.Line("return;");
+            code.Close();
+        }
+
+        code.Line(
+            $"await operation.WriteProblemAsync({S}.ProblemCodes.UnknownOperation, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        foreach (var op in dispatchable.OrderBy(o => o.Constant, StringComparer.Ordinal))
+        {
+            HandleMethod(code, op, fields);
+        }
+
+        FrameHelpers(code);
+        WireHelpers(code, TypesOf(dispatchable));
+        code.Close();
+        return code.ToString();
+    }
+
+    private static void HandleMethod(
+        CodeBuilder code,
+        SessionOp op,
+        IReadOnlyList<(string Type, string Name, string Param)> fields
+    )
+    {
+        var stub = op.Hub is null
+            ? fields.Single(f => f.Type.EndsWith("Service", StringComparison.Ordinal)).Name
+            : fields.Single(f => f.Type == ServiceModel.Pascal(op.Hub.Id) + "Hub").Name;
+        var method = Ident(op.Operation.Name) + "Async";
+        code.Open(
+            $"private async {Tasks}.ValueTask Handle{op.Constant}Async({S}.OperationCall operation, {Threading}.CancellationToken cancellationToken)"
+        );
+        for (var i = 0; i < op.Operation.Parameters.Count; i++)
+        {
+            var p = op.Operation.Parameters[i];
+            var info = SlotOf(p.Type, op.IsRecordOpen, op.Model)!.Value;
+            code.Line(
+                $"var {Ident(p.Name)}Slot = operation.Open.Parameters[{i.ToString(CultureInfo.InvariantCulture)}].Value;"
+            );
+            ReadSlot(code, Ident(p.Name), info);
+        }
+
+        switch (op.Operation.Shape)
+        {
+            case "unary":
+                UnaryHandle(code, op, stub, method);
+                break;
+            case "server-stream":
+                ServerStreamHandle(code, op, stub, method);
+                break;
+            case "client-stream":
+                ClientStreamHandle(code, op, stub, method);
+                break;
+            case "duplex":
+                DuplexHandle(code, op, stub, method);
+                break;
+            default:
+                break;
+        }
+
+        code.Close();
+    }
+
+    private static void ReadSlot(CodeBuilder code, string name, SlotInfo info)
+    {
+        if (info.Kind == SlotKindName.NullableUuid)
+        {
+            code.Line($"{Sys}.Guid? {name};");
+            code.Open($"if ({name}Slot is {S}.SlotValue.UuidValue {name}Uuid)");
+            code.Line($"{name} = {name}Uuid.Value;");
+            code.Close();
+            code.Open($"else if ({name}Slot is {S}.SlotValue.NullValue)");
+            code.Line($"{name} = null;");
+            code.Close();
+            code.Open("else");
+            code.Line(
+                $"await operation.WriteProblemAsync({S}.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);"
+            );
+            code.Line("return;");
+            code.Close();
+            return;
+        }
+
+        var pattern = $"{S}.SlotValue.{SlotValueType(info.Kind)} {name}Value";
+        code.Open($"if ({name}Slot is not {pattern})");
+        code.Line(
+            $"await operation.WriteProblemAsync({S}.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Line("return;");
+        code.Close();
+        if (info.EnumName is { } enumName)
+        {
+            code.Line($"var {name} = ({enumName}){name}Value.Value;");
+            return;
+        }
+
+        code.Line($"var {name} = {name}Value.Value;");
+    }
+
+    private static void UnaryHandle(CodeBuilder code, SessionOp op, string stub, string method)
+    {
+        var expect = op.Operation.Request is not null;
+        code.Line(
+            $"var requestBytes = await DrainUnaryAsync(operation, {(expect ? "true" : "false")}, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Open("if (requestBytes is null)");
+        code.Line("return;");
+        code.Close();
+        var args = PathArgs(op);
+        if (expect)
+        {
+            code.Line($"{CSharpType(op.Operation.Request!)} request;");
+            code.Open(
+                $"if (Read(operation.Codec, requestBytes, out request) != {Ser}.WireReason.None)"
+            );
+            code.Line(
+                $"await operation.WriteProblemAsync({S}.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);"
+            );
+            code.Line("return;");
+            code.Close();
+            args.Add("request");
+        }
+
+        args.Add("operation");
+        args.Add("cancellationToken");
+        code.Open("try");
+        code.Line(
+            $"var response = await {stub}.{method}({string.Join(", ", args)}).ConfigureAwait(false);"
+        );
+        code.Open("if (operation.ServerEnded)");
+        code.Line("return;");
+        code.Close();
+        WriteResponse(code, "response");
+        code.Close();
+        StubFaults(code);
+    }
+
+    private static void ServerStreamHandle(
+        CodeBuilder code,
+        SessionOp op,
+        string stub,
+        string method
+    )
+    {
+        code.Line(
+            "var requestBytes = await DrainUnaryAsync(operation, true, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Open("if (requestBytes is null)");
+        code.Line("return;");
+        code.Close();
+        code.Line($"{CSharpType(op.Operation.Request!)} request;");
+        code.Open(
+            $"if (Read(operation.Codec, requestBytes, out request) != {Ser}.WireReason.None)"
+        );
+        code.Line(
+            $"await operation.WriteProblemAsync({S}.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Line("return;");
+        code.Close();
+        var args = PathArgs(op);
+        args.Add("request");
+        args.Add("operation");
+        args.Add("cancellationToken");
+        code.Open("try");
+        code.Open(
+            $"await foreach (var item in {AsyncEnum}.ConfigureAwait({stub}.{method}({string.Join(", ", args)}), false))"
+        );
+        WriteItem(code, "item");
+        code.Close();
+        code.Open("if (!operation.ServerEnded)");
+        code.Line("await operation.WriteEndAsync(cancellationToken).ConfigureAwait(false);");
+        code.Close();
+        code.Close();
+        StubFaults(code);
+    }
+
+    private static void ClientStreamHandle(
+        CodeBuilder code,
+        SessionOp op,
+        string stub,
+        string method
+    )
+    {
+        code.Line($"var raw = new {Coll}.List<byte[]>();");
+        code.Open(
+            "if (!await DrainRawAsync(operation, raw, cancellationToken).ConfigureAwait(false))"
+        );
+        code.Line("return;");
+        code.Close();
+        code.Line($"var messages = new {Coll}.List<{CSharpType(op.Operation.Request!)}>();");
+        code.Open("foreach (var bytes in raw)");
+        code.Line($"{CSharpType(op.Operation.Request!)} item;");
+        code.Open($"if (Read(operation.Codec, bytes, out item) != {Ser}.WireReason.None)");
+        code.Line(
+            $"await operation.WriteProblemAsync({S}.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Line("return;");
+        code.Close();
+        code.Line("messages.Add(item);");
+        code.Close();
+        var args = PathArgs(op);
+        args.Add("Enumerate(messages)");
+        args.Add("operation");
+        args.Add("cancellationToken");
+        code.Open("try");
+        code.Line(
+            $"var response = await {stub}.{method}({string.Join(", ", args)}).ConfigureAwait(false);"
+        );
+        code.Open("if (operation.ServerEnded)");
+        code.Line("return;");
+        code.Close();
+        WriteResponse(code, "response");
+        code.Close();
+        StubFaults(code);
+    }
+
+    private static void DuplexHandle(CodeBuilder code, SessionOp op, string stub, string method)
+    {
+        var requestType = CSharpType(op.Operation.Request!);
+        code.Line("var incomingFault = false;");
+        code.Open(
+            $"async {Coll}.IAsyncEnumerable<{requestType}> Incoming({CancelAttr} {Threading}.CancellationToken ct)"
+        );
+        code.Open("while (true)");
+        code.Line("var incoming = await operation.Stream.ReadAsync(ct).ConfigureAwait(false);");
+        code.Open("if (incoming.Length == 0)");
+        code.Open($"if (operation.Stream.PeerReset is not null)");
+        code.Line("yield break;");
+        code.Close();
+        code.Line("incomingFault = true;");
+        code.Line(
+            $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, ct).ConfigureAwait(false);"
+        );
+        code.Line("yield break;");
+        code.Close();
+        code.Line(
+            $"var reason = {S}.FrameCodec.TryRead(incoming.Span, operation.Transport, {S}.SessionLimits.MessagePayload, out var frame, out var consumed);"
+        );
+        code.Open(
+            $"if (reason != {S}.FrameReason.None || frame is null || consumed != incoming.Length)"
+        );
+        code.Line("incomingFault = true;");
+        code.Line(
+            $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, ct).ConfigureAwait(false);"
+        );
+        code.Line("yield break;");
+        code.Close();
+        code.Open($"if (frame.Type == {S}.FrameType.End)");
+        code.Line("yield break;");
+        code.Close();
+        code.Open($"if (frame.Type != {S}.FrameType.Message)");
+        code.Line("incomingFault = true;");
+        code.Line(
+            $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, ct).ConfigureAwait(false);"
+        );
+        code.Line("yield break;");
+        code.Close();
+        code.Line($"{requestType} item;");
+        code.Open(
+            $"if (Read(operation.Codec, frame.Payload.Span, out item) != {Ser}.WireReason.None)"
+        );
+        code.Line("incomingFault = true;");
+        code.Line(
+            $"await operation.WriteProblemAsync({S}.ProblemCodes.InvalidData, ct).ConfigureAwait(false);"
+        );
+        code.Line("yield break;");
+        code.Close();
+        code.Line("yield return item;");
+        code.Close();
+        code.Close();
+        var args = PathArgs(op);
+        args.Add("Incoming(cancellationToken)");
+        args.Add("operation");
+        args.Add("cancellationToken");
+        code.Open("try");
+        code.Open(
+            $"await foreach (var item in {AsyncEnum}.ConfigureAwait({stub}.{method}({string.Join(", ", args)}), false))"
+        );
+        WriteItem(code, "item");
+        code.Close();
+        code.Open("if (!incomingFault && !operation.ServerEnded)");
+        code.Line("await operation.WriteEndAsync(cancellationToken).ConfigureAwait(false);");
+        code.Close();
+        code.Close();
+        StubFaults(code);
+    }
+
+    private static void StubFaults(CodeBuilder code)
+    {
+        code.Open($"catch ({S}.ProblemException ex)");
+        code.Line(
+            "await WriteApplicationProblemAsync(operation, ex.Problem, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        code.Open($"catch ({Sys}.OperationCanceledException)");
+        code.Line("throw;");
+        code.Close();
+        code.Open("catch");
+        code.Line("await WriteUnhandledAsync(operation, cancellationToken).ConfigureAwait(false);");
+        code.Close();
+    }
+
+    private static void WriteResponse(CodeBuilder code, string name)
+    {
+        code.Line($"var payload = new {Buffers}.ArrayBufferWriter<byte>();");
+        code.Open($"if (Write(operation.Codec, payload, {name}) != {Ser}.WireReason.None)");
+        code.Line(
+            $"await operation.WriteProblemAsync({S}.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Line("return;");
+        code.Close();
+        code.Line(
+            "await operation.WriteMessageAsync(payload.WrittenMemory, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Line("await operation.WriteEndAsync(cancellationToken).ConfigureAwait(false);");
+    }
+
+    private static void WriteItem(CodeBuilder code, string name)
+    {
+        code.Line($"var payload = new {Buffers}.ArrayBufferWriter<byte>();");
+        code.Open($"if (Write(operation.Codec, payload, {name}) != {Ser}.WireReason.None)");
+        code.Line(
+            $"await operation.WriteProblemAsync({S}.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Line("return;");
+        code.Close();
+        code.Line(
+            "await operation.WriteMessageAsync(payload.WrittenMemory, cancellationToken).ConfigureAwait(false);"
+        );
+    }
+
+    private static List<string> PathArgs(SessionOp op) =>
+        [.. op.Operation.Parameters.Select(p => Ident(p.Name))];
+
+    private static void FrameHelpers(CodeBuilder code)
+    {
+        code.Open(
+            $"private static async {Tasks}.ValueTask<byte[]?> DrainUnaryAsync({S}.OperationCall operation, bool expectMessage, {Threading}.CancellationToken cancellationToken)"
+        );
+        code.Line("byte[]? payload = null;");
+        code.Open("while (true)");
+        code.Line(
+            "var raw = await operation.Stream.ReadAsync(cancellationToken).ConfigureAwait(false);"
+        );
+        code.Open("if (raw.Length == 0)");
+        code.Open("if (operation.Stream.PeerReset is not null)");
+        code.Line("return null;");
+        code.Close();
+        code.Line(
+            $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Line("return null;");
+        code.Close();
+        code.Line(
+            $"var reason = {S}.FrameCodec.TryRead(raw.Span, operation.Transport, {S}.SessionLimits.MessagePayload, out var frame, out var consumed);"
+        );
+        code.Open(
+            $"if (reason != {S}.FrameReason.None || frame is null || consumed != raw.Length)"
+        );
+        code.Line(
+            $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Line("return null;");
+        code.Close();
+        code.Open($"if (frame.Type == {S}.FrameType.End)");
+        code.Open("if (expectMessage && payload is null)");
+        code.Line(
+            $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Line("return null;");
+        code.Close();
+        code.Line("return payload ?? [];");
+        code.Close();
+        code.Open(
+            $"if (frame.Type != {S}.FrameType.Message || !expectMessage || payload is not null)"
+        );
+        code.Line(
+            $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Line("return null;");
+        code.Close();
+        code.Line("payload = frame.Payload.ToArray();");
+        code.Close();
+        code.Close();
+
+        code.Open(
+            $"private static async {Tasks}.ValueTask<bool> DrainRawAsync({S}.OperationCall operation, {Coll}.List<byte[]> messages, {Threading}.CancellationToken cancellationToken)"
+        );
+        code.Open("while (true)");
+        code.Line(
+            "var raw = await operation.Stream.ReadAsync(cancellationToken).ConfigureAwait(false);"
+        );
+        code.Open("if (raw.Length == 0)");
+        code.Open("if (operation.Stream.PeerReset is not null)");
+        code.Line("return false;");
+        code.Close();
+        code.Line(
+            $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Line("return false;");
+        code.Close();
+        code.Line(
+            $"var reason = {S}.FrameCodec.TryRead(raw.Span, operation.Transport, {S}.SessionLimits.MessagePayload, out var frame, out var consumed);"
+        );
+        code.Open(
+            $"if (reason != {S}.FrameReason.None || frame is null || consumed != raw.Length)"
+        );
+        code.Line(
+            $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Line("return false;");
+        code.Close();
+        code.Open($"if (frame.Type == {S}.FrameType.End)");
+        code.Line("return true;");
+        code.Close();
+        code.Open($"if (frame.Type != {S}.FrameType.Message)");
+        code.Line(
+            $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Line("return false;");
+        code.Close();
+        code.Line("messages.Add(frame.Payload.ToArray());");
+        code.Close();
+        code.Close();
+
+        code.Open(
+            $"private static async {Coll}.IAsyncEnumerable<T> Enumerate<T>({Coll}.IReadOnlyList<T> items)"
+        );
+        code.Line($"await {Tasks}.Task.CompletedTask.ConfigureAwait(false);");
+        code.Open("foreach (var item in items)");
+        code.Line("yield return item;");
+        code.Close();
+        code.Close();
+
+        code.Open(
+            $"private static async {Tasks}.ValueTask WriteApplicationProblemAsync({S}.OperationCall operation, {S}.Problem problem, {Threading}.CancellationToken cancellationToken)"
+        );
+        code.Open("if (operation.ServerEnded)");
+        code.Line("return;");
+        code.Close();
+        code.Open($"foreach (var allowed in operation.Operation.Problems)");
+        code.Open("if (allowed == problem.Status)");
+        code.Line(
+            "await operation.WriteProblemAsync(problem, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Line("return;");
+        code.Close();
+        code.Close();
+        code.Line(
+            $"await operation.WriteProblemAsync({S}.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        code.Open(
+            $"private static async {Tasks}.ValueTask WriteUnhandledAsync({S}.OperationCall operation, {Threading}.CancellationToken cancellationToken)"
+        );
+        code.Open("if (operation.ServerEnded)");
+        code.Line("return;");
+        code.Close();
+        code.Line(
+            $"await operation.WriteProblemAsync({S}.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+    }
+
+    private static IReadOnlyList<string> TypesOf(IEnumerable<SessionOp> ops)
+    {
+        var types = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var op in ops)
+        {
+            if (op.Operation.Request is { } request)
+            {
+                types.Add(request);
+            }
+
+            types.Add(op.Operation.Response);
+        }
+
+        return [.. types.OrderBy(t => t, StringComparer.Ordinal)];
+    }
+
+    private static void WireHelpers(CodeBuilder code, IReadOnlyList<string> types)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var type in types)
+        {
+            var csharp = CSharpType(type);
+            if (!seen.Add(csharp))
+            {
+                continue;
+            }
+
+            WriteReadPair(code, type, csharp);
+        }
+    }
+
+    private static void WriteReadPair(CodeBuilder code, string expression, string csharp)
+    {
+        var parsed = TypeExpressions.TryParse(expression, out _)!;
+        code.Open(
+            $"private static {Ser}.WireReason Write({S}.SessionCodecKind codec, {Buffers}.IBufferWriter<byte> output, {csharp} value)"
+        );
+        WriteBody(code, parsed);
+        code.Close();
+        code.Open(
+            $"private static {Ser}.WireReason Read({S}.SessionCodecKind codec, {Sys}.ReadOnlySpan<byte> input, out {csharp} value)"
+        );
+        ReadBody(code, parsed);
+        code.Close();
+    }
+
+    private static void WriteBody(CodeBuilder code, TypeExpr parsed)
+    {
+        switch (parsed)
+        {
+            case NamedExpr named:
+                code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
+                code.Line($"return {Gen}.{named.Name}Codec.MessagePack.Write(value, output);");
+                code.Close();
+                code.Open($"if (codec == {S}.SessionCodecKind.Json)");
+                code.Line($"return {Gen}.{named.Name}Codec.Json.Write(value, output);");
+                code.Close();
+                code.Line($"return {Ser}.WireReason.WrongType;");
+                break;
+            case KindExpr kind when PrimitiveWire(kind.Kind) is { } wire:
+                PrimitiveWrite(code, wire.Method, wire.ReturnsReason);
+                break;
+            default:
+                code.Line($"return {Ser}.WireReason.WrongType;");
+                break;
+        }
+    }
+
+    private static void PrimitiveWrite(CodeBuilder code, string method, bool returnsReason)
+    {
+        code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
+        if (returnsReason)
+        {
+            code.Line($"return new {Ser}.MessagePackWriter(output).{method}(value);");
+        }
+        else
+        {
+            code.Line($"new {Ser}.MessagePackWriter(output).{method}(value);");
+            code.Line($"return {Ser}.WireReason.None;");
+        }
+
+        code.Close();
+        code.Open($"if (codec == {S}.SessionCodecKind.Json)");
+        if (returnsReason)
+        {
+            code.Line($"return new {Ser}.JsonWriter(output).{method}(value);");
+        }
+        else
+        {
+            code.Line($"new {Ser}.JsonWriter(output).{method}(value);");
+            code.Line($"return {Ser}.WireReason.None;");
+        }
+
+        code.Close();
+        code.Line($"return {Ser}.WireReason.WrongType;");
+    }
+
+    private static void ReadBody(CodeBuilder code, TypeExpr parsed)
+    {
+        switch (parsed)
+        {
+            case NamedExpr named:
+                code.Line("value = default!;");
+                code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
+                NamedRead(code, named.Name);
+                code.Close();
+                code.Open($"if (codec == {S}.SessionCodecKind.Json)");
+                NamedRead(code, named.Name, json: true);
+                code.Close();
+                code.Line($"return {Ser}.WireReason.WrongType;");
+                break;
+            case KindExpr { Kind: "string" }:
+                code.Line("value = string.Empty;");
+                PrimitiveStringRead(code);
+                break;
+            case KindExpr kind when PrimitiveReadMethod(kind.Kind) is { } method:
+                code.Line("value = default!;");
+                PrimitiveRead(code, method);
+                break;
+            default:
+                code.Line("value = default!;");
+                code.Line($"return {Ser}.WireReason.WrongType;");
+                break;
+        }
+    }
+
+    private static void NamedRead(CodeBuilder code, string typeName, bool json = false)
+    {
+        var codec = json ? "Json" : "MessagePack";
+        code.Line($"{typeName}? decoded;");
+        code.Line($"var reason = {Gen}.{typeName}Codec.{codec}.Read(input, out decoded);");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Open("if (decoded is null)");
+        code.Line($"return {Ser}.WireReason.NullNotAllowed;");
+        code.Close();
+        code.Line("value = decoded;");
+        code.Line($"return {Ser}.WireReason.None;");
+    }
+
+    private static void PrimitiveRead(CodeBuilder code, string method)
+    {
+        code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
+        code.Line($"var reader = new {Ser}.MessagePackReader(input);");
+        code.Line($"var reason = reader.{method}(out value);");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Line("return reader.Finish();");
+        code.Close();
+        code.Open($"if (codec == {S}.SessionCodecKind.Json)");
+        code.Line($"var reader = new {Ser}.JsonReader(input);");
+        code.Line($"var reason = reader.{method}(out value);");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Line("return reader.Finish();");
+        code.Close();
+        code.Line($"return {Ser}.WireReason.WrongType;");
+    }
+
+    private static void PrimitiveStringRead(CodeBuilder code)
+    {
+        code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
+        code.Line($"var reader = new {Ser}.MessagePackReader(input);");
+        code.Line("var reason = reader.ReadString(out var wire);");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Open("if (!wire.TryGetUtf8(out var utf8))");
+        code.Line($"return {Ser}.WireReason.WrongType;");
+        code.Close();
+        code.Line($"value = {Sys}.Text.Encoding.UTF8.GetString(utf8);");
+        code.Line("return reader.Finish();");
+        code.Close();
+        code.Open($"if (codec == {S}.SessionCodecKind.Json)");
+        code.Line($"var reader = new {Ser}.JsonReader(input);");
+        code.Line("var reason = reader.ReadString(out var wire);");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Open("if (!wire.TryGetUtf8(out var utf8))");
+        code.Line($"return {Ser}.WireReason.WrongType;");
+        code.Close();
+        code.Line($"value = {Sys}.Text.Encoding.UTF8.GetString(utf8);");
+        code.Line("return reader.Finish();");
+        code.Close();
+        code.Line($"return {Ser}.WireReason.WrongType;");
+    }
+
+    private static string BindingsText(
+        ServiceDecl service,
+        string catalogName,
+        string dispatcherName,
+        string bindingsName,
+        string access,
+        IReadOnlyList<HubDecl> hubs
+    )
+    {
+        var code = new CodeBuilder();
+        var serviceName = ServiceModel.Pascal(service.Id);
+        var parameters = new List<string>();
+        var args = new List<string>();
+        var records = new List<string>();
+        if (service.Operations.Any(o => o.OnSession))
+        {
+            parameters.Add($"{serviceName}Service service");
+            args.Add("service");
+        }
+
+        foreach (var hub in hubs)
+        {
+            var hubName = ServiceModel.Pascal(hub.Id);
+            if (
+                hub.Operations.Any(o =>
+                    o.OnSession
+                    && o.Shape != "push"
+                    && !(hub.Record is not null && o.Name == "Open" && o.Shape == "duplex")
+                )
+            )
+            {
+                var param = Ident(char.ToLowerInvariant(hubName[0]) + hubName[1..] + "Hub");
+                parameters.Add($"{hubName}Hub {param}");
+                args.Add(param);
+            }
+
+            if (hub.Record is not null)
+            {
+                var param = Ident(char.ToLowerInvariant(hubName[0]) + hubName[1..] + "Record");
+                parameters.Add($"{hubName}RecordHub {param}");
+                records.Add(param);
+            }
+        }
+
+        code.Line(
+            "/// <summary>Typed registration of this service: catalog, dispatcher and record hubs, no reflection.</summary>"
+        );
+        code.Open($"{access} static class {bindingsName}");
+        code.Line(
+            "/// <summary>Builds the catalog, the dispatcher and the record hubs a <c>SessionServer</c> takes.</summary>"
+        );
+        code.Open(
+            $"{access} static ({S}.IOperationCatalog Catalog, {S}.IOperationHandler Handler, {Coll}.IReadOnlyList<{S}.IRecordHub> Records) Bind({string.Join(", ", parameters)})"
+        );
+        foreach (var p in parameters)
+        {
+            var name = p[(p.LastIndexOf(' ') + 1)..];
+            code.Line($"{Sys}.ArgumentNullException.ThrowIfNull({name});");
+        }
+
+        var handler =
+            args.Count == 0
+                ? $"new {dispatcherName}()"
+                : $"new {dispatcherName}({string.Join(", ", args)})";
+        var recordList = records.Count == 0 ? "[]" : "[" + string.Join(", ", records) + "]";
+        code.Line($"return (new {catalogName}(), {handler}, {recordList});");
+        code.Close();
+        var pushTypes = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var hub in hubs)
+        {
+            foreach (var op in hub.Operations.Where(o => o.Shape == "push" && o.OnSession))
+            {
+                var constant = ConstName(hub.Id, op.Name);
+                code.Line($"/// <summary>Queues the <c>{op.Name}</c> push (OT-SES-611).</summary>");
+                code.Open(
+                    $"{access} static {Tasks}.ValueTask<{S}.ClientPushResult> {PushMethodName(hub.Id, op.Name)}({S}.SessionServer server, {CSharpType(op.Response)} value, {Threading}.CancellationToken cancellationToken)"
+                );
+                code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(server);");
+                code.Line($"{CSharpType(op.Response)} captured = value;");
+                code.Line(
+                    $"return server.PushAsync({catalogName}.{constant}, (codec, output) => Write(codec, output, captured), cancellationToken);"
+                );
+                code.Close();
+                pushTypes.Add(op.Response);
+            }
+        }
+
+        WireHelpers(code, [.. pushTypes.OrderBy(t => t, StringComparer.Ordinal)]);
+        code.Close();
+        return code.ToString();
+    }
+
+    private static string RecordHubText(
+        string typeName,
+        string catalogName,
+        string access,
+        HubDecl hub
+    )
+    {
+        var record = hub.Record!;
+        var recordType = CSharpType(record.Type);
+        var patchType = CSharpType(record.Patch);
+        var openConst = ConstName(hub.Id, "Open");
+        var code = new CodeBuilder();
+        code.Line(
+            "/// <summary>The typed record hub. The session still owns framing; this type encodes and decodes the catalog types.</summary>"
+        );
+        code.Open($"{access} abstract class {typeName} : {S}.IRecordHub");
+        code.Line("/// <summary>The composed path of the record Open operation.</summary>");
+        code.Line($"public string OperationKey => {catalogName}.{openConst};");
+        code.Line("/// <summary>Creates or opens the record (OT-SES-700).</summary>");
+        code.Line(
+            $"public abstract {Tasks}.ValueTask<{S}.RecordOpenResult> OpenAsync({Sys}.Guid? id, {S}.SessionPrincipal principal, {S}.SessionCodecKind codec, {Threading}.CancellationToken cancellationToken);"
+        );
+        code.Line(
+            "/// <summary>Applies one typed patch and returns the session apply result.</summary>"
+        );
+        code.Line(
+            $"public abstract {Tasks}.ValueTask<{S}.RecordApplyResult> ApplyAsync({Sys}.Guid id, {patchType} patch, {S}.SessionPrincipal principal, {S}.SessionCodecKind codec, {Threading}.CancellationToken cancellationToken);"
+        );
+        code.Line("/// <summary>Whether this principal may subscribe to the record.</summary>");
+        code.Line($"public abstract bool MayRead({Sys}.Guid id, {S}.SessionPrincipal principal);");
+        code.Open(
+            $"async {Tasks}.ValueTask<{S}.RecordApplyResult> {S}.IRecordHub.ApplyAsync({Sys}.Guid id, {Sys}.ReadOnlyMemory<byte> message, {S}.SessionPrincipal principal, {S}.SessionCodecKind codec, {Threading}.CancellationToken cancellationToken)"
+        );
+        code.Line($"{patchType}? patch;");
+        code.Open(
+            $"if (ReadPatch(codec, message.Span, out patch) != {Ser}.WireReason.None || patch is null)"
+        );
+        code.Line($"return {S}.RecordApplyResult.Fault({S}.ProblemCodes.InvalidData);");
+        code.Close();
+        code.Line(
+            "return await ApplyAsync(id, patch, principal, codec, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        code.Line(
+            $"/// <summary>Encodes a <c>{record.Type}</c> snapshot with the session codec.</summary>"
+        );
+        code.Open(
+            $"protected static {Sys}.ReadOnlyMemory<byte> Encode({recordType} record, {S}.SessionCodecKind codec)"
+        );
+        code.Line($"var buffer = new {Buffers}.ArrayBufferWriter<byte>();");
+        code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
+        code.Line($"{Gen}.{record.Type}Codec.MessagePack.Write(record, buffer);");
+        code.Close();
+        code.Open($"else if (codec == {S}.SessionCodecKind.Json)");
+        code.Line($"{Gen}.{record.Type}Codec.Json.Write(record, buffer);");
+        code.Close();
+        code.Open("else");
+        code.Line($"throw new {Sys}.InvalidOperationException(\"unknown-codec\");");
+        code.Close();
+        code.Line("return buffer.WrittenMemory.ToArray();");
+        code.Close();
+        code.Open(
+            $"private static {Ser}.WireReason ReadPatch({S}.SessionCodecKind codec, {Sys}.ReadOnlySpan<byte> input, out {patchType}? value)"
+        );
+        code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
+        code.Line($"return {Gen}.{record.Patch}Codec.MessagePack.Read(input, out value);");
+        code.Close();
+        code.Open($"if (codec == {S}.SessionCodecKind.Json)");
+        code.Line($"return {Gen}.{record.Patch}Codec.Json.Read(input, out value);");
+        code.Close();
+        code.Line("value = default;");
+        code.Line($"return {Ser}.WireReason.WrongType;");
+        code.Close();
+        code.Close();
+        return code.ToString();
+    }
+
+    private static string ClientText(
+        string clientName,
+        string catalogName,
+        string access,
+        IReadOnlyList<SessionOp> ops,
+        HubDecl? hub
+    )
+    {
+        var code = new CodeBuilder();
+        code.Line("/// <summary>The typed session client of this hub or service.</summary>");
+        code.Open($"{access} sealed class {clientName}");
+        code.Line($"private readonly {S}.SessionClient _session;");
+        code.Line("/// <summary>Binds this client to an authenticated session.</summary>");
+        code.Open($"public {clientName}({S}.SessionClient session)");
+        code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(session);");
+        code.Line("_session = session;");
+        code.Close();
+        foreach (var op in ops.OrderBy(o => o.Operation.Name, StringComparer.Ordinal))
+        {
+            if (op.Operation.Shape == "push" || op.IsRecordOpen)
+            {
+                continue;
+            }
+
+            ClientMethod(code, catalogName, op);
+        }
+
+        var types = new HashSet<string>(StringComparer.Ordinal);
+        if (hub is not null)
+        {
+            if (HubHasPush(hub))
+            {
+                ClientChannel(code, catalogName, hub);
+            }
+
+            if (hub.Record is not null)
+            {
+                RecordClient(code, catalogName, access, hub);
+            }
+
+            foreach (var push in hub.Operations.Where(o => o.Shape == "push" && o.OnSession))
+            {
+                types.Add(push.Response);
+            }
+        }
+
+        foreach (var op in ops)
+        {
+            if (op.Operation.Request is { } request)
+            {
+                types.Add(request);
+            }
+
+            types.Add(op.Operation.Response);
+        }
+
+        WireHelpers(code, [.. types.OrderBy(t => t, StringComparer.Ordinal)]);
+        ClientFrameHelpers(code);
+        code.Close();
+        return code.ToString();
+    }
+
+    private static void ClientMethod(CodeBuilder code, string catalogName, SessionOp op)
+    {
+        var name = Ident(op.Operation.Name) + "Async";
+        var parameters = PathParameters(op);
+        switch (op.Operation.Shape)
+        {
+            case "unary":
+                if (op.Operation.Request is not null)
+                {
+                    parameters.Add($"{CSharpType(op.Operation.Request)} request");
+                }
+
+                parameters.Add($"{Threading}.CancellationToken cancellationToken");
+                code.Line($"/// <summary>Calls <c>{op.Operation.Name}</c>.</summary>");
+                code.Open(
+                    $"public async {Tasks}.Task<{CSharpType(op.Operation.Response)}> {name}({string.Join(", ", parameters)})"
+                );
+                OpenCall(code, catalogName, op);
+                if (op.Operation.Request is not null)
+                {
+                    EncodeWrite(code, "request");
+                }
+
+                code.Line("await WriteEndAsync(stream, cancellationToken).ConfigureAwait(false);");
+                ReadOne(code, CSharpType(op.Operation.Response), "response");
+                code.Line(
+                    "var end = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);"
+                );
+                code.Open($"if (end.Type != {S}.FrameType.End)");
+                code.Line($"throw new {Sys}.InvalidOperationException(end.Type.ToString());");
+                code.Close();
+                code.Line("return response;");
+                code.Close();
+                break;
+            case "server-stream":
+                parameters.Add($"{CSharpType(op.Operation.Request!)} request");
+                parameters.Add($"{CancelAttr} {Threading}.CancellationToken cancellationToken");
+                code.Line($"/// <summary>Calls <c>{op.Operation.Name}</c>.</summary>");
+                code.Open(
+                    $"public async {Coll}.IAsyncEnumerable<{CSharpType(op.Operation.Response)}> {name}({string.Join(", ", parameters)})"
+                );
+                OpenCall(code, catalogName, op);
+                EncodeWrite(code, "request");
+                code.Line("await WriteEndAsync(stream, cancellationToken).ConfigureAwait(false);");
+                code.Open("while (true)");
+                code.Line(
+                    "var frame = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);"
+                );
+                code.Open($"if (frame.Type == {S}.FrameType.End)");
+                code.Line("yield break;");
+                code.Close();
+                code.Open($"if (frame.Type != {S}.FrameType.Message)");
+                code.Line($"throw new {Sys}.InvalidOperationException(frame.Type.ToString());");
+                code.Close();
+                code.Line($"{CSharpType(op.Operation.Response)} item;");
+                code.Open(
+                    $"if (Read(_session.Codec, frame.Payload.Span, out item) != {Ser}.WireReason.None)"
+                );
+                code.Line($"throw new {Sys}.InvalidOperationException(\"invalid-data\");");
+                code.Close();
+                code.Line("yield return item;");
+                code.Close();
+                code.Close();
+                break;
+            case "client-stream":
+                parameters.Add(
+                    $"{Coll}.IAsyncEnumerable<{CSharpType(op.Operation.Request!)}> request"
+                );
+                parameters.Add($"{Threading}.CancellationToken cancellationToken");
+                code.Line($"/// <summary>Calls <c>{op.Operation.Name}</c>.</summary>");
+                code.Open(
+                    $"public async {Tasks}.Task<{CSharpType(op.Operation.Response)}> {name}({string.Join(", ", parameters)})"
+                );
+                OpenCall(code, catalogName, op);
+                code.Open(
+                    $"await foreach (var item in {AsyncEnum}.WithCancellation(request, cancellationToken))"
+                );
+                EncodeWrite(code, "item");
+                code.Close();
+                code.Line("await WriteEndAsync(stream, cancellationToken).ConfigureAwait(false);");
+                ReadOne(code, CSharpType(op.Operation.Response), "response");
+                code.Line(
+                    "var end = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);"
+                );
+                code.Open($"if (end.Type != {S}.FrameType.End)");
+                code.Line($"throw new {Sys}.InvalidOperationException(end.Type.ToString());");
+                code.Close();
+                code.Line("return response;");
+                code.Close();
+                break;
+            case "duplex":
+                parameters.Add(
+                    $"{Coll}.IAsyncEnumerable<{CSharpType(op.Operation.Request!)}> request"
+                );
+                parameters.Add($"{CancelAttr} {Threading}.CancellationToken cancellationToken");
+                code.Line($"/// <summary>Calls <c>{op.Operation.Name}</c>.</summary>");
+                code.Open(
+                    $"public async {Coll}.IAsyncEnumerable<{CSharpType(op.Operation.Response)}> {name}({string.Join(", ", parameters)})"
+                );
+                OpenCall(code, catalogName, op);
+                code.Open(
+                    $"async {Tasks}.Task SendAsync({Coll}.IAsyncEnumerable<{CSharpType(op.Operation.Request!)}> outgoing)"
+                );
+                code.Open(
+                    $"await foreach (var outgoingItem in {AsyncEnum}.WithCancellation(outgoing, cancellationToken))"
+                );
+                EncodeWrite(code, "outgoingItem");
+                code.Close();
+                code.Line("await WriteEndAsync(stream, cancellationToken).ConfigureAwait(false);");
+                code.Close();
+                code.Line($"{Tasks}.Task send = SendAsync(request);");
+                code.Open("while (true)");
+                code.Line(
+                    "var frame = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);"
+                );
+                code.Open($"if (frame.Type == {S}.FrameType.End)");
+                code.Line("break;");
+                code.Close();
+                code.Open($"if (frame.Type != {S}.FrameType.Message)");
+                code.Line($"throw new {Sys}.InvalidOperationException(frame.Type.ToString());");
+                code.Close();
+                code.Line($"{CSharpType(op.Operation.Response)} item;");
+                code.Open(
+                    $"if (Read(_session.Codec, frame.Payload.Span, out item) != {Ser}.WireReason.None)"
+                );
+                code.Line($"throw new {Sys}.InvalidOperationException(\"invalid-data\");");
+                code.Close();
+                code.Line("yield return item;");
+                code.Close();
+                code.Line("await send.ConfigureAwait(false);");
+                code.Close();
+                break;
+            default:
+                break;
+        }
+    }
+
+    private static void EncodeWrite(CodeBuilder code, string value)
+    {
+        code.Line($"var payload = new {Buffers}.ArrayBufferWriter<byte>();");
+        code.Open($"if (Write(_session.Codec, payload, {value}) != {Ser}.WireReason.None)");
+        code.Line($"throw new {Sys}.InvalidOperationException(\"invalid-data\");");
+        code.Close();
+        code.Line(
+            "await WriteEncodedAsync(stream, payload.WrittenMemory, cancellationToken).ConfigureAwait(false);"
+        );
+    }
+
+    private static void ReadOne(CodeBuilder code, string type, string name)
+    {
+        code.Line(
+            "var message = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Open($"if (message.Type != {S}.FrameType.Message)");
+        code.Line($"throw new {Sys}.InvalidOperationException(message.Type.ToString());");
+        code.Close();
+        code.Line($"{type} {name};");
+        code.Open(
+            $"if (Read(_session.Codec, message.Payload.Span, out {name}) != {Ser}.WireReason.None)"
+        );
+        code.Line($"throw new {Sys}.InvalidOperationException(\"invalid-data\");");
+        code.Close();
+    }
+
+    private static void OpenCall(CodeBuilder code, string catalogName, SessionOp op)
+    {
+        var slots = new List<string>();
+        foreach (var p in op.Operation.Parameters)
+        {
+            var info = SlotOf(p.Type, op.IsRecordOpen, op.Model)!.Value;
+            var ident = Ident(p.Name);
+            var value = info.Kind switch
+            {
+                SlotKindName.NullableUuid =>
+                    $"{ident} is {{ }} {ident}Opened ? ({S}.SlotValue)new {S}.SlotValue.UuidValue({ident}Opened) : {S}.SlotValue.NullValue.Instance",
+                _ when info.EnumName is not null =>
+                    $"new {S}.SlotValue.{SlotValueType(info.Kind)}(({CSharpType(EnumUnderlying(info))}){ident})",
+                _ => $"new {S}.SlotValue.{SlotValueType(info.Kind)}({ident})",
+            };
+            slots.Add($"new {S}.OpenParameter({DtoEmitter.CSharpString(p.Name)}, {value})");
+        }
+
+        code.Line(
+            $"var stream = await _session.OpenCallAsync(new {S}.Open({catalogName}.{op.Constant}, [{string.Join(", ", slots)}]), cancellationToken).ConfigureAwait(false);"
+        );
+    }
+
+    private static void ClientChannel(CodeBuilder code, string catalogName, HubDecl hub)
+    {
+        var hubConst = HubClientConst(hub.Id);
+        var pushes = hub.Operations.Where(o => o.Shape == "push" && o.OnSession).ToList();
+        var setItems = string.Join(
+            ", ",
+            pushes.Select(p => catalogName + "." + ConstName(hub.Id, p.Name))
+        );
+        code.Line("/// <summary>Opens the hub client channel (OT-SES-610).</summary>");
+        code.Open(
+            $"public {Tasks}.ValueTask<{S}.SessionClientChannel> OpenClientChannelAsync({Threading}.CancellationToken cancellationToken)"
+        );
+        code.Line(
+            $"return _session.OpenClientChannelAsync({catalogName}.{hubConst}, new {Coll}.HashSet<string>({Sys}.StringComparer.Ordinal) {{ {setItems} }}, cancellationToken);"
+        );
+        code.Close();
+        foreach (var push in pushes)
+        {
+            code.Line($"/// <summary>Reads one <c>{push.Name}</c> push.</summary>");
+            code.Open(
+                $"public async {Tasks}.Task<{CSharpType(push.Response)}> Read{Ident(push.Name)}Async({S}.SessionClientChannel channel, {Threading}.CancellationToken cancellationToken)"
+            );
+            code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(channel);");
+            code.Line(
+                "var frame = await channel.ReadAsync(cancellationToken).ConfigureAwait(false);"
+            );
+            code.Open($"if (frame is not {{ Type: {S}.FrameType.Push }})");
+            code.Line(
+                $"throw new {Sys}.InvalidOperationException(frame?.Type.ToString() ?? \"closed\");"
+            );
+            code.Close();
+            code.Line(
+                $"var reason = {S}.ProtocolCodec.ReadPush(_session.Codec, frame.Payload.Span, out var push);"
+            );
+            code.Open(
+                $"if (reason != {Ser}.WireReason.None || push is null || push.Operation != {catalogName}.{ConstName(hub.Id, push.Name)})"
+            );
+            code.Line($"throw new {Sys}.InvalidOperationException(reason.ToString());");
+            code.Close();
+            code.Line($"{CSharpType(push.Response)} value;");
+            code.Open(
+                $"if (Read(_session.Codec, push.ValuePayload.Span, out value) != {Ser}.WireReason.None)"
+            );
+            code.Line($"throw new {Sys}.InvalidOperationException(\"invalid-data\");");
+            code.Close();
+            code.Line("return value;");
+            code.Close();
+        }
+    }
+
+    private static void RecordClient(
+        CodeBuilder code,
+        string catalogName,
+        string access,
+        HubDecl hub
+    )
+    {
+        var record = hub.Record!;
+        var recordType = CSharpType(record.Type);
+        var patchType = CSharpType(record.Patch);
+        var handleName = ServiceModel.Pascal(hub.Id) + "RecordHandle";
+        var openConst = ConstName(hub.Id, "Open");
+        code.Line(
+            "/// <summary>Opens the record stream and reads the snapshot (OT-SES-700).</summary>"
+        );
+        code.Open(
+            $"public async {Tasks}.Task<{handleName}> OpenAsync({Sys}.Guid? id, {Threading}.CancellationToken cancellationToken)"
+        );
+        code.Line(
+            $"var idValue = id is {{ }} opened ? ({S}.SlotValue)new {S}.SlotValue.UuidValue(opened) : {S}.SlotValue.NullValue.Instance;"
+        );
+        code.Line(
+            $"var stream = await _session.OpenCallAsync(new {S}.Open({catalogName}.{openConst}, [new {S}.OpenParameter(\"id\", idValue)]), cancellationToken).ConfigureAwait(false);"
+        );
+        code.Line(
+            "var snapshot = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Open($"if (snapshot.Type != {S}.FrameType.Message)");
+        code.Line($"throw new {Sys}.InvalidOperationException(snapshot.Type.ToString());");
+        code.Close();
+        code.Line($"{recordType}? record;");
+        code.Open(
+            $"if (ReadRecord(_session.Codec, snapshot.Payload.Span, out record) != {Ser}.WireReason.None || record is null)"
+        );
+        code.Line($"throw new {Sys}.InvalidOperationException(\"invalid-data\");");
+        code.Close();
+        code.Line($"return new {handleName}(stream, _session.Codec, _session.Transport, record);");
+        code.Close();
+        code.Open(
+            $"private static {Ser}.WireReason ReadRecord({S}.SessionCodecKind codec, {Sys}.ReadOnlySpan<byte> input, out {recordType}? value)"
+        );
+        code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
+        code.Line($"return {Gen}.{record.Type}Codec.MessagePack.Read(input, out value);");
+        code.Close();
+        code.Open($"if (codec == {S}.SessionCodecKind.Json)");
+        code.Line($"return {Gen}.{record.Type}Codec.Json.Read(input, out value);");
+        code.Close();
+        code.Line("value = default;");
+        code.Line($"return {Ser}.WireReason.WrongType;");
+        code.Close();
+        code.Open(
+            $"private static {Ser}.WireReason WritePatch({S}.SessionCodecKind codec, {Buffers}.IBufferWriter<byte> output, {patchType} value)"
+        );
+        code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
+        code.Line($"return {Gen}.{record.Patch}Codec.MessagePack.Write(value, output);");
+        code.Close();
+        code.Open($"if (codec == {S}.SessionCodecKind.Json)");
+        code.Line($"return {Gen}.{record.Patch}Codec.Json.Write(value, output);");
+        code.Close();
+        code.Line($"return {Ser}.WireReason.WrongType;");
+        code.Close();
+        code.Line(
+            "/// <summary>The open record: snapshot and typed edits. One reader owns the stream (OT-SES-701, OT-SES-705).</summary>"
+        );
+        code.Open($"{access} sealed class {handleName} : {Sys}.IAsyncDisposable");
+        code.Line($"private readonly {S}.IDuplexStream _stream;");
+        code.Line($"private readonly {S}.SessionCodecKind _codec;");
+        code.Line($"private readonly {S}.SessionTransportKind _transport;");
+        code.Line($"private readonly {Sys}.Threading.SemaphoreSlim _write = new(1, 1);");
+        code.Line($"private readonly object _gate = new();");
+        code.Line($"private readonly {Threading}.CancellationTokenSource _readStop = new();");
+        code.Line($"private readonly {Tasks}.Task _reading;");
+        code.Line(
+            $"private {Tasks}.TaskCompletionSource _changed = new({Tasks}.TaskCreationOptions.RunContinuationsAsynchronously);"
+        );
+        code.Open(
+            $"internal {handleName}({S}.IDuplexStream stream, {S}.SessionCodecKind codec, {S}.SessionTransportKind transport, {recordType} snapshot)"
+        );
+        code.Line("_stream = stream;");
+        code.Line("_codec = codec;");
+        code.Line("_transport = transport;");
+        code.Line("Snapshot = snapshot;");
+        code.Line("_reading = ReadLoopAsync();");
+        code.Close();
+        code.Line(
+            "/// <summary>The latest snapshot of the open record. Any writer may replace it.</summary>"
+        );
+        code.Line($"public {recordType} Snapshot {{ get; private set; }}");
+        code.Line(
+            "/// <summary>Writes one typed patch. The next snapshot arrives on the reader (OT-SES-701).</summary>"
+        );
+        code.Open(
+            $"public async {Tasks}.Task ApplyAsync({patchType} patch, {Threading}.CancellationToken cancellationToken)"
+        );
+        code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(patch);");
+        code.Line("await _write.WaitAsync(cancellationToken).ConfigureAwait(false);");
+        code.Open("try");
+        code.Line($"var payload = new {Buffers}.ArrayBufferWriter<byte>();");
+        code.Open($"if (WritePatch(_codec, payload, patch) != {Ser}.WireReason.None)");
+        code.Line($"throw new {Sys}.InvalidOperationException(\"invalid-data\");");
+        code.Close();
+        code.Line($"var frame = new {Buffers}.ArrayBufferWriter<byte>();");
+        code.Line(
+            $"{S}.FrameCodec.Write(frame, new {S}.SessionFrame({S}.FrameType.Message, payload.WrittenMemory));"
+        );
+        code.Line(
+            "await _stream.WriteAsync(frame.WrittenMemory, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        code.Open("finally");
+        code.Line("_write.Release();");
+        code.Close();
+        code.Close();
+        code.Line(
+            "/// <summary>Completes when <see cref=\"Snapshot\"/> is a newer object than <paramref name=\"previous\"/> (OT-SES-701).</summary>"
+        );
+        code.Open(
+            $"public async {Tasks}.Task<{recordType}> WaitSnapshotAsync({recordType} previous, {Threading}.CancellationToken cancellationToken)"
+        );
+        code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(previous);");
+        code.Open("while (true)");
+        code.Line($"{Tasks}.Task seen;");
+        code.Open("lock (_gate)");
+        code.Open($"if (!{Sys}.Object.ReferenceEquals(Snapshot, previous))");
+        code.Line("return Snapshot;");
+        code.Close();
+        code.Line("seen = _changed.Task;");
+        code.Close();
+        code.Line("await seen.WaitAsync(cancellationToken).ConfigureAwait(false);");
+        code.Close();
+        code.Close();
+        code.Open($"private async {Tasks}.Task ReadLoopAsync()");
+        code.Open("try");
+        code.Open("while (!_readStop.IsCancellationRequested)");
+        code.Line("var raw = await _stream.ReadAsync(_readStop.Token).ConfigureAwait(false);");
+        code.Open("if (raw.Length == 0)");
+        code.Line("return;");
+        code.Close();
+        code.Line(
+            $"var reason = {S}.FrameCodec.TryRead(raw.Span, _transport, {S}.SessionLimits.MessagePayload, out var next, out var consumed);"
+        );
+        code.Open(
+            $"if (reason != {S}.FrameReason.None || next is null || consumed != raw.Length || next.Type != {S}.FrameType.Message)"
+        );
+        code.Line("return;");
+        code.Close();
+        code.Line($"{recordType}? record;");
+        code.Open(
+            $"if (ReadRecord(_codec, next.Payload.Span, out record) != {Ser}.WireReason.None || record is null)"
+        );
+        code.Line("return;");
+        code.Close();
+        code.Open("lock (_gate)");
+        code.Line("Snapshot = record;");
+        code.Line(
+            $"var pulse = new {Tasks}.TaskCompletionSource({Tasks}.TaskCreationOptions.RunContinuationsAsynchronously);"
+        );
+        code.Line("var prev = _changed;");
+        code.Line("_changed = pulse;");
+        code.Line("prev.TrySetResult();");
+        code.Close();
+        code.Close();
+        code.Close();
+        code.Open($"catch ({Sys}.OperationCanceledException)");
+        code.Close();
+        code.Close();
+        code.Line(
+            "/// <summary>Resets the stream with <c>cancel</c> and stops the reader (OT-SES-705).</summary>"
+        );
+        code.Open($"public async {Tasks}.ValueTask DisposeAsync()");
+        code.Line(
+            $"await _stream.ResetAsync({S}.StreamResetCode.Cancel, {Threading}.CancellationToken.None).ConfigureAwait(false);"
+        );
+        code.Line("_readStop.Cancel();");
+        code.Open("lock (_gate)");
+        code.Line("_changed.TrySetCanceled();");
+        code.Close();
+        code.Open("try");
+        code.Line("await _reading.ConfigureAwait(false);");
+        code.Close();
+        code.Open("catch");
+        code.Close();
+        code.Line("_write.Dispose();");
+        code.Line("_readStop.Dispose();");
+        code.Close();
+        code.Close();
+    }
+
+    private static void ClientFrameHelpers(CodeBuilder code)
+    {
+        code.Open(
+            $"private static async {Tasks}.ValueTask WriteEncodedAsync({S}.IDuplexStream stream, {Sys}.ReadOnlyMemory<byte> payload, {Threading}.CancellationToken cancellationToken)"
+        );
+        code.Line($"var frame = new {Buffers}.ArrayBufferWriter<byte>();");
+        code.Line(
+            $"{S}.FrameCodec.Write(frame, new {S}.SessionFrame({S}.FrameType.Message, payload));"
+        );
+        code.Line(
+            "await stream.WriteAsync(frame.WrittenMemory, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        code.Open(
+            $"private static async {Tasks}.ValueTask WriteEndAsync({S}.IDuplexStream stream, {Threading}.CancellationToken cancellationToken)"
+        );
+        code.Line($"var frame = new {Buffers}.ArrayBufferWriter<byte>();");
+        code.Line($"{S}.FrameCodec.Write(frame, {S}.SessionFrame.End);");
+        code.Line(
+            "await stream.WriteAsync(frame.WrittenMemory, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        code.Open(
+            $"private async {Tasks}.Task<{S}.SessionFrame> ReadFrameAsync({S}.IDuplexStream stream, {Threading}.CancellationToken cancellationToken)"
+        );
+        code.Line("var raw = await stream.ReadAsync(cancellationToken).ConfigureAwait(false);");
+        code.Line(
+            $"var reason = {S}.FrameCodec.TryRead(raw.Span, _session.Transport, {S}.SessionLimits.MessagePayload, out var frame, out var consumed);"
+        );
+        code.Open(
+            $"if (reason != {S}.FrameReason.None || frame is null || consumed != raw.Length)"
+        );
+        code.Line($"throw new {Sys}.InvalidOperationException(reason.ToString());");
+        code.Close();
+        code.Line("return frame;");
+        code.Close();
+    }
+
+    private static string CSharpType(string expression)
+    {
+        var parsed = TypeExpressions.TryParse(expression, out _)!;
+        return CSharpTypes.Map(parsed);
+    }
+
+    private static string Ident(string name) =>
+        ReservedNames.CSharpKeywords.Contains(name)
+        || ReservedNames.CSharpInternalKeywords.Contains(name)
+            ? "@" + name
+            : name;
+
+    private enum SlotKindName
+    {
+        Uuid,
+        NullableUuid,
+        Boolean,
+        Int8,
+        Int16,
+        Int32,
+        Int64,
+        Int128,
+        UInt8,
+        UInt16,
+        UInt32,
+        UInt64,
+        UInt128,
+        Date,
+        Time,
+        DateTime,
+        String,
+    }
+}

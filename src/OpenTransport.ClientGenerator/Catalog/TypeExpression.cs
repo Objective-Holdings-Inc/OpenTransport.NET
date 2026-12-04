@@ -101,6 +101,29 @@ internal static class TypeExpressions
         "json",
     };
 
+    /// <summary>The kinds of a path parameter that need no declared type (OT-CAT-062).</summary>
+    public static readonly IReadOnlySet<string> PathKinds = new HashSet<string>(
+        StringComparer.Ordinal
+    )
+    {
+        "int8",
+        "int16",
+        "int32",
+        "int64",
+        "int128",
+        "uint8",
+        "uint16",
+        "uint32",
+        "uint64",
+        "uint128",
+        "boolean",
+        "string",
+        "uuid",
+        "date",
+        "time",
+        "datetime",
+    };
+
     /// <summary>CLR-only and legacy kind names, each with the name that replaces it (OT-CAT-050).</summary>
     public static readonly IReadOnlyDictionary<string, string> BannedKinds = new Dictionary<
         string,

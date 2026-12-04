@@ -27,7 +27,7 @@ internal sealed partial class TypeRules
     /// Checks one type expression (OT-CAT-050, 051): its grammar, its names and arities, the abstract types it names,
     /// nullability, and the closure of every generic it uses. Returns the parsed expression, or null.
     /// </summary>
-    private TypeExpr? CheckExpression(
+    internal TypeExpr? CheckExpression(
         string text,
         string path,
         IReadOnlySet<string> parameters,

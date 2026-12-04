@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using OpenTransport.Serialization;
 using OpenTransport.Session;
 using OpenTransport.Session.WebTransport;
 using OpenTransport.WebTransport;
@@ -12,11 +11,6 @@ namespace OpenTransport.Samples.Notes;
 /// <summary>The client an adopter wires onto <see cref="WebTransportSessionConnector"/>.</summary>
 internal static class NotesClient
 {
-    private static readonly HashSet<string> Pushes = new(StringComparer.Ordinal)
-    {
-        NotesCatalog.Changed,
-    };
-
     /// <summary>
     /// Connects. The token is not a header and not a query (OT-SES-013, OT-SES-005).
     /// <paramref name="tokens"/> is the access-token provider, called again for every <c>REFRESH</c>
@@ -68,7 +62,7 @@ internal static class NotesClient
         );
     }
 
-    /// <summary>Calls the unary and returns the note id the server wrote.</summary>
+    /// <summary>Calls the unary and returns the note id the server wrote as text.</summary>
     /// <param name="client">A client that has finished the handshake.</param>
     /// <param name="id">The note id.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
@@ -80,78 +74,46 @@ internal static class NotesClient
     )
     {
         ArgumentNullException.ThrowIfNull(client);
-        var stream = await client
-            .OpenCallAsync(
-                new Open(NotesCatalog.Get, [new OpenParameter("id", new SlotValue.UuidValue(id))]),
-                cancellationToken
-            )
+        var note = await new NotesHubClient(client)
+            .GetAsync(id, cancellationToken)
             .ConfigureAwait(false);
-        var message = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);
-        if (message.Type != FrameType.Message)
-        {
-            throw new InvalidOperationException(message.Type.ToString());
-        }
-
-        var text = NoteText.Decode(message.Payload.Span);
-        var end = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);
-        if (end.Type != FrameType.End)
-        {
-            throw new InvalidOperationException(end.Type.ToString());
-        }
-
-        return text;
+        return note.Text;
     }
 
     /// <summary>Creates a note. The first message is the snapshot (OT-SES-700).</summary>
     /// <param name="client">A client that has finished the handshake.</param>
     /// <param name="cancellationToken">Cancels the open.</param>
-    /// <returns>The record stream, positioned after the snapshot.</returns>
-    public static async Task<(IDuplexStream Stream, string Text)> CreateAsync(
+    /// <returns>The record handle, with the snapshot already read.</returns>
+    public static Task<NotesHubClient.NotesRecordHandle> CreateAsync(
         SessionClient client,
         CancellationToken cancellationToken
     )
     {
         ArgumentNullException.ThrowIfNull(client);
-        var stream = await client
-            .OpenCallAsync(
-                new Open(
-                    NotesCatalog.Open,
-                    [new OpenParameter("id", SlotValue.NullValue.Instance)]
-                ),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-        var snapshot = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);
-        if (snapshot.Type != FrameType.Message)
-        {
-            throw new InvalidOperationException(snapshot.Type.ToString());
-        }
-
-        return (stream, NoteText.Decode(snapshot.Payload.Span));
+        return new NotesHubClient(client).OpenAsync(id: null, cancellationToken);
     }
 
     /// <summary>Writes one edit and reads the next snapshot (OT-SES-701).</summary>
-    /// <param name="stream">The open record stream.</param>
+    /// <param name="handle">The open record.</param>
     /// <param name="text">The new body.</param>
     /// <param name="cancellationToken">Cancels the edit.</param>
     /// <returns>The snapshot text.</returns>
     public static async Task<string> EditAsync(
-        IDuplexStream stream,
+        NotesHubClient.NotesRecordHandle handle,
         string text,
         CancellationToken cancellationToken
     )
     {
-        ArgumentNullException.ThrowIfNull(stream);
+        ArgumentNullException.ThrowIfNull(handle);
         ArgumentNullException.ThrowIfNull(text);
-        var frame = NoteText.Frame(new SessionFrame(FrameType.Message, NoteText.Encode(text)));
-        await stream.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
-        var snapshot = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);
-        if (snapshot.Type != FrameType.Message)
-        {
-            throw new InvalidOperationException(snapshot.Type.ToString());
-        }
-
-        return NoteText.Decode(snapshot.Payload.Span);
+        var previous = handle.Snapshot;
+        await handle
+            .ApplyAsync(new NotePatch { Text = text }, cancellationToken)
+            .ConfigureAwait(false);
+        var next = await handle
+            .WaitSnapshotAsync(previous, cancellationToken)
+            .ConfigureAwait(false);
+        return next.Text;
     }
 
     /// <summary>Opens the client channel and writes <c>END</c> (OT-SES-610).</summary>
@@ -164,56 +126,22 @@ internal static class NotesClient
     )
     {
         ArgumentNullException.ThrowIfNull(client);
-        return client.OpenClientChannelAsync(NotesCatalog.Client, Pushes, cancellationToken);
+        return new NotesHubClient(client).OpenClientChannelAsync(cancellationToken);
     }
 
-    /// <summary>Reads one push of <see cref="NotesCatalog.Changed"/>.</summary>
+    /// <summary>Reads one push of <c>Changed</c>.</summary>
+    /// <param name="client">The session the channel belongs to.</param>
     /// <param name="channel">The open channel.</param>
     /// <param name="cancellationToken">Cancels the read.</param>
     /// <returns>The pushed text.</returns>
-    public static async Task<string> ReadPushAsync(
+    public static Task<string> ReadPushAsync(
+        SessionClient client,
         SessionClientChannel channel,
         CancellationToken cancellationToken
     )
     {
+        ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(channel);
-        var frame = await channel.ReadAsync(cancellationToken).ConfigureAwait(false);
-        if (frame is not { Type: FrameType.Push })
-        {
-            throw new InvalidOperationException(frame?.Type.ToString() ?? "closed");
-        }
-
-        var reason = ProtocolCodec.ReadPush(
-            SessionCodecKind.MessagePack,
-            frame.Payload.Span,
-            out var push
-        );
-        if (reason != WireReason.None || push is null || push.Operation != NotesCatalog.Changed)
-        {
-            throw new InvalidOperationException(reason.ToString());
-        }
-
-        return NoteText.Decode(push.ValuePayload.Span);
-    }
-
-    private static async Task<SessionFrame> ReadFrameAsync(
-        IDuplexStream stream,
-        CancellationToken cancellationToken
-    )
-    {
-        var raw = await stream.ReadAsync(cancellationToken).ConfigureAwait(false);
-        var reason = FrameCodec.TryRead(
-            raw.Span,
-            SessionTransportKind.WebTransport,
-            SessionLimits.MessagePayload,
-            out var frame,
-            out var consumed
-        );
-        if (reason != FrameReason.None || frame is null || consumed != raw.Length)
-        {
-            throw new InvalidOperationException(reason.ToString());
-        }
-
-        return frame;
+        return new NotesHubClient(client).ReadChangedAsync(channel, cancellationToken);
     }
 }

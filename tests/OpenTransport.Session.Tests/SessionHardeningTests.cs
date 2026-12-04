@@ -697,11 +697,13 @@ internal sealed class SessionHardeningTests
         public ValueTask<RecordOpenResult> OpenAsync(
             Guid? id,
             SessionPrincipal principal,
+            SessionCodecKind codec,
             CancellationToken cancellationToken
         )
         {
             _ = id;
             _ = principal;
+            _ = codec;
             _ = cancellationToken;
             if (ThrowOnOpen)
             {
@@ -717,12 +719,14 @@ internal sealed class SessionHardeningTests
             Guid id,
             ReadOnlyMemory<byte> message,
             SessionPrincipal principal,
+            SessionCodecKind codec,
             CancellationToken cancellationToken
         )
         {
             _ = id;
             _ = message;
             _ = principal;
+            _ = codec;
             _ = cancellationToken;
             if (ThrowOnApply)
             {
@@ -757,11 +761,13 @@ internal sealed class SessionHardeningTests
         public async ValueTask<RecordOpenResult> OpenAsync(
             Guid? id,
             SessionPrincipal principal,
+            SessionCodecKind codec,
             CancellationToken cancellationToken
         )
         {
             _ = id;
             _ = principal;
+            _ = codec;
             _ = cancellationToken;
             Entered.TrySetResult();
             await Release.Task.ConfigureAwait(false);
@@ -772,12 +778,14 @@ internal sealed class SessionHardeningTests
             Guid id,
             ReadOnlyMemory<byte> message,
             SessionPrincipal principal,
+            SessionCodecKind codec,
             CancellationToken cancellationToken
         )
         {
             _ = id;
             _ = message;
             _ = principal;
+            _ = codec;
             _ = cancellationToken;
             return new ValueTask<RecordApplyResult>(RecordApplyResult.Snapshot(new byte[] { 1 }));
         }

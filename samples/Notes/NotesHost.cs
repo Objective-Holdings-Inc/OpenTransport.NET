@@ -1,9 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 using System.Threading.Tasks;
-using OpenTransport.Serialization;
 using OpenTransport.Session;
 using OpenTransport.Session.WebTransport;
 using OpenTransport.WebTransport;
@@ -19,6 +19,9 @@ internal static class NotesHost
 {
     /// <summary>The mount, without a leading slash.</summary>
     public const string Mount = "notes";
+
+    /// <summary>The role every operation on this mount requires (OT-SES-312). Matches catalog <c>security.roles</c>.</summary>
+    public static IReadOnlyList<string> Roles { get; } = ["reader"];
 
     /// <summary>The origin the sample client sends. A request with no Origin is not refused for it.</summary>
     public const string Origin = "https://app.example";
@@ -72,15 +75,16 @@ internal static class NotesHost
             ListenEndPoint = new IPEndPoint(IPAddress.Loopback, 0),
             ServerCertificate = certificate,
         };
+        var bound = NotesBindings.Bind(new NotesHandler(), new NotesStore());
         return WebTransportSessionHost.ListenAsync(
             listenerOptions,
             Mount,
             [Origin],
             options,
             new PlaceholderCredentialValidator(),
-            new NotesCatalog(),
-            new NotesHandler(),
-            [new NotesRecordHub()],
+            bound.Catalog,
+            bound.Handler,
+            bound.Records,
             cancellationToken
         );
     }
@@ -98,19 +102,6 @@ internal static class NotesHost
     {
         ArgumentNullException.ThrowIfNull(server);
         ArgumentNullException.ThrowIfNull(text);
-        return server.PushAsync(
-            NotesCatalog.Changed,
-            (codec, output) =>
-            {
-                if (codec != SessionCodecKind.MessagePack)
-                {
-                    return WireReason.WrongType;
-                }
-
-                var writer = new MessagePackWriter(output);
-                return writer.WriteString(text);
-            },
-            cancellationToken
-        );
+        return NotesBindings.Push_Notes_ChangedAsync(server, text, cancellationToken);
     }
 }

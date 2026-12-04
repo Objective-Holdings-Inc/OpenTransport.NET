@@ -71,7 +71,9 @@ internal sealed class CatalogModel
 {
     private CatalogModel(
         string title,
+        string version,
         bool servicesNotValidated,
+        IReadOnlyList<ServiceDecl> services,
         IReadOnlyList<string> closedUses,
         IReadOnlyList<string> serviceExpressions,
         IReadOnlyList<ObjectDecl> objects,
@@ -80,7 +82,9 @@ internal sealed class CatalogModel
     )
     {
         Title = title;
+        Version = version;
         ServicesNotValidated = servicesNotValidated;
+        Services = services;
         ClosedUses = closedUses;
         ServiceExpressions = serviceExpressions;
         Objects = objects;
@@ -91,8 +95,14 @@ internal sealed class CatalogModel
     /// <summary><c>info.title</c>: free text, checked like every other.</summary>
     public string Title { get; }
 
-    /// <summary>True when the catalog has services: this phase checked their shape and nothing more.</summary>
+    /// <summary><c>info.version</c>: the API version the session writes in <c>HELLO</c>.</summary>
+    public string Version { get; }
+
+    /// <summary>True when the catalog has services that were not validated (config <c>services: ignored</c>).</summary>
     public bool ServicesNotValidated { get; }
+
+    /// <summary>The services, empty when they were ignored or the catalog lists none.</summary>
+    public IReadOnlyList<ServiceDecl> Services { get; }
 
     /// <summary>The <c>closedUses</c> of the catalog (OT-CAT-004), in the order written.</summary>
     public IReadOnlyList<string> ClosedUses { get; }
@@ -108,6 +118,22 @@ internal sealed class CatalogModel
 
     /// <summary>The union entries.</summary>
     public IReadOnlyList<UnionDecl> Unions { get; }
+
+    /// <summary>The types of this catalog with services dropped, for <see cref="ServicesMode.Ignored"/>.</summary>
+    internal CatalogModel ForIgnoredServices() =>
+        Services.Count == 0
+            ? this
+            : new CatalogModel(
+                Title,
+                Version,
+                true,
+                [],
+                ClosedUses,
+                ServiceExpressions,
+                Objects,
+                Enums,
+                Unions
+            );
 
     /// <summary>Reads the type entries of a document that passed <see cref="CatalogShape"/>.</summary>
     public static CatalogModel Read(JsonValue catalog)
@@ -191,9 +217,12 @@ internal sealed class CatalogModel
             }
         }
 
+        var info = catalog.Get("info")!;
         return new CatalogModel(
-            catalog.Get("info")!.Get("title")!.Text,
-            catalog.Get("services")!.Items.Count > 0,
+            info.Get("title")!.Text,
+            info.Get("version")!.Text,
+            false,
+            ServiceModel.Read(catalog),
             [.. (catalog.Get("closedUses")?.Items ?? []).Select(u => u.Text)],
             ServiceTypes(catalog),
             objects,

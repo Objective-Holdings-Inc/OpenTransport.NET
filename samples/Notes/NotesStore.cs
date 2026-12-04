@@ -10,23 +10,21 @@ namespace OpenTransport.Samples.Notes;
 /// One record hub. The session frames the snapshot and the later whole-record messages (OT-SES-700,
 /// OT-SES-701). A refresh re-judges the open stream with <see cref="MayRead"/> (OT-SES-253).
 /// </summary>
-internal sealed class NotesRecordHub : IRecordHub
+internal sealed class NotesStore : NotesRecordHub
 {
     private readonly object _gate = new();
     private readonly Dictionary<Guid, string> _notes = [];
 
     /// <inheritdoc />
-    public string OperationKey => NotesCatalog.Open;
-
-    /// <inheritdoc />
-    public ValueTask<RecordOpenResult> OpenAsync(
+    public override ValueTask<RecordOpenResult> OpenAsync(
         Guid? id,
         SessionPrincipal principal,
+        SessionCodecKind codec,
         CancellationToken cancellationToken
     )
     {
         _ = cancellationToken;
-        if (!principal.HoldsAny(NotesCatalog.Roles))
+        if (!principal.HoldsAny(NotesHost.Roles))
         {
             return new ValueTask<RecordOpenResult>(RecordOpenResult.Forbidden());
         }
@@ -38,7 +36,10 @@ internal sealed class NotesRecordHub : IRecordHub
                 var created = Guid.NewGuid();
                 _notes[created] = "draft";
                 return new ValueTask<RecordOpenResult>(
-                    RecordOpenResult.Opened(created, NoteText.Encode("draft"))
+                    RecordOpenResult.Opened(
+                        created,
+                        Encode(new Note { Id = created, Text = "draft" }, codec)
+                    )
                 );
             }
 
@@ -48,36 +49,29 @@ internal sealed class NotesRecordHub : IRecordHub
             }
 
             return new ValueTask<RecordOpenResult>(
-                RecordOpenResult.Opened(id.Value, NoteText.Encode(text))
+                RecordOpenResult.Opened(
+                    id.Value,
+                    Encode(new Note { Id = id.Value, Text = text }, codec)
+                )
             );
         }
     }
 
     /// <inheritdoc />
-    public ValueTask<RecordApplyResult> ApplyAsync(
+    public override ValueTask<RecordApplyResult> ApplyAsync(
         Guid id,
-        ReadOnlyMemory<byte> message,
+        NotePatch patch,
         SessionPrincipal principal,
+        SessionCodecKind codec,
         CancellationToken cancellationToken
     )
     {
+        ArgumentNullException.ThrowIfNull(patch);
         _ = cancellationToken;
-        if (!principal.HoldsAny(NotesCatalog.Roles))
+        if (!principal.HoldsAny(NotesHost.Roles))
         {
             return new ValueTask<RecordApplyResult>(
                 RecordApplyResult.Fault(ProblemCodes.Forbidden)
-            );
-        }
-
-        string text;
-        try
-        {
-            text = NoteText.Decode(message.Span);
-        }
-        catch (InvalidOperationException)
-        {
-            return new ValueTask<RecordApplyResult>(
-                RecordApplyResult.Fault(ProblemCodes.InvalidData)
             );
         }
 
@@ -90,19 +84,21 @@ internal sealed class NotesRecordHub : IRecordHub
                 );
             }
 
-            _notes[id] = text;
+            _notes[id] = patch.Text;
         }
 
-        return new ValueTask<RecordApplyResult>(RecordApplyResult.Snapshot(NoteText.Encode(text)));
+        return new ValueTask<RecordApplyResult>(
+            RecordApplyResult.Snapshot(Encode(new Note { Id = id, Text = patch.Text }, codec))
+        );
     }
 
     /// <inheritdoc />
-    public bool MayRead(Guid id, SessionPrincipal principal)
+    public override bool MayRead(Guid id, SessionPrincipal principal)
     {
         ArgumentNullException.ThrowIfNull(principal);
         lock (_gate)
         {
-            return _notes.ContainsKey(id) && principal.HoldsAny(NotesCatalog.Roles);
+            return _notes.ContainsKey(id) && principal.HoldsAny(NotesHost.Roles);
         }
     }
 }

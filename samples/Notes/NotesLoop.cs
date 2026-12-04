@@ -27,7 +27,7 @@ internal sealed class NotesLoop : IAsyncDisposable
         string openedText,
         string editedText,
         string? pushText,
-        IDuplexStream record,
+        NotesHubClient.NotesRecordHandle record,
         RefreshSeen refreshed
     )
     {
@@ -54,8 +54,8 @@ internal sealed class NotesLoop : IAsyncDisposable
     /// <summary>The pushed text, when <c>armChannel</c> waited for the server to accept the channel.</summary>
     public string? PushText { get; }
 
-    /// <summary>The open record stream.</summary>
-    public IDuplexStream Record { get; }
+    /// <summary>The open record handle.</summary>
+    public NotesHubClient.NotesRecordHandle Record { get; }
 
     /// <summary>The client. Auto-refresh uses its clock (OT-SES-258).</summary>
     public SessionClient Client => _client.Client;
@@ -96,6 +96,7 @@ internal sealed class NotesLoop : IAsyncDisposable
         WebTransportSessionHost? host = null;
         WebTransportClientSession? client = null;
         WebTransportServerSession? server = null;
+        NotesHubClient.NotesRecordHandle? record = null;
         try
         {
             host = await NotesHost
@@ -121,9 +122,12 @@ internal sealed class NotesLoop : IAsyncDisposable
             var unary = await NotesClient
                 .GetAsync(client.Client, id, cancellationToken)
                 .ConfigureAwait(false);
-            var (record, opened) = await NotesClient
+#pragma warning disable CA2000 // The handle is IAsyncDisposable; NotesLoop.DisposeAsync disposes it.
+            record = await NotesClient
                 .CreateAsync(client.Client, cancellationToken)
                 .ConfigureAwait(false);
+#pragma warning restore CA2000
+            var opened = record.Snapshot.Text;
             var edited = await NotesClient
                 .EditAsync(record, "revised", cancellationToken)
                 .ConfigureAwait(false);
@@ -143,7 +147,7 @@ internal sealed class NotesLoop : IAsyncDisposable
                 }
 
                 pushText = await NotesClient
-                    .ReadPushAsync(channel, cancellationToken)
+                    .ReadPushAsync(client.Client, channel, cancellationToken)
                     .ConfigureAwait(false);
             }
             return new NotesLoop(
@@ -160,6 +164,11 @@ internal sealed class NotesLoop : IAsyncDisposable
         }
         catch
         {
+            if (record is not null)
+            {
+                await record.DisposeAsync().ConfigureAwait(false);
+            }
+
             if (client is not null)
             {
                 await client.DisposeAsync().ConfigureAwait(false);
@@ -189,6 +198,7 @@ internal sealed class NotesLoop : IAsyncDisposable
             return;
         }
 
+        await Record.DisposeAsync().ConfigureAwait(false);
         await _client.DisposeAsync().ConfigureAwait(false);
         await _server.DisposeAsync().ConfigureAwait(false);
         var listener = _host.Listener;

@@ -82,9 +82,9 @@ OpenTransport.Session.IOperationCatalog.Version.get -> string!
 OpenTransport.Session.IOperationHandler
 OpenTransport.Session.IOperationHandler.HandleAsync(OpenTransport.Session.OperationCall! operation, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.IRecordHub
-OpenTransport.Session.IRecordHub.ApplyAsync(System.Guid id, System.ReadOnlyMemory<byte> message, OpenTransport.Session.SessionPrincipal! principal, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.RecordApplyResult!>
+OpenTransport.Session.IRecordHub.ApplyAsync(System.Guid id, System.ReadOnlyMemory<byte> message, OpenTransport.Session.SessionPrincipal! principal, OpenTransport.Session.SessionCodecKind codec, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.RecordApplyResult!>
 OpenTransport.Session.IRecordHub.MayRead(System.Guid id, OpenTransport.Session.SessionPrincipal! principal) -> bool
-OpenTransport.Session.IRecordHub.OpenAsync(System.Guid? id, OpenTransport.Session.SessionPrincipal! principal, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.RecordOpenResult!>
+OpenTransport.Session.IRecordHub.OpenAsync(System.Guid? id, OpenTransport.Session.SessionPrincipal! principal, OpenTransport.Session.SessionCodecKind codec, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.RecordOpenResult!>
 OpenTransport.Session.IRecordHub.OperationKey.get -> string!
 OpenTransport.Session.IRefreshPolicy
 OpenTransport.Session.IRefreshPolicy.Accept(OpenTransport.Session.SessionPrincipal! previous, OpenTransport.Session.SessionPrincipal! incoming) -> bool
@@ -107,6 +107,7 @@ OpenTransport.Session.OperationCall.Operation.get -> OpenTransport.Session.Opera
 OpenTransport.Session.OperationCall.Principal.get -> OpenTransport.Session.SessionPrincipal!
 OpenTransport.Session.OperationCall.Stream.get -> OpenTransport.Session.IDuplexStream!
 OpenTransport.Session.OperationCall.Transport.get -> OpenTransport.Session.SessionTransportKind
+OpenTransport.Session.OperationCall.ServerEnded.get -> bool
 OpenTransport.Session.OperationCall.WriteEndAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.OperationCall.WriteMessageAsync(System.ReadOnlyMemory<byte> payload, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.OperationCall.WriteProblemAsync(OpenTransport.Session.Problem! problem, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
@@ -115,8 +116,9 @@ OpenTransport.Session.OperationDescriptor.HubKey.get -> string?
 OpenTransport.Session.OperationDescriptor.IsLongLived.get -> bool
 OpenTransport.Session.OperationDescriptor.IsRecordHub.get -> bool
 OpenTransport.Session.OperationDescriptor.Key.get -> string!
-OpenTransport.Session.OperationDescriptor.OperationDescriptor(string! key, OpenTransport.Session.CallShape shape, System.Collections.Generic.IReadOnlyList<OpenTransport.Session.ParameterSlot!>! parameters, System.Collections.Generic.IReadOnlyList<string!>! roles, string? hubKey = null, bool recordHub = false) -> void
+OpenTransport.Session.OperationDescriptor.OperationDescriptor(string! key, OpenTransport.Session.CallShape shape, System.Collections.Generic.IReadOnlyList<OpenTransport.Session.ParameterSlot!>! parameters, System.Collections.Generic.IReadOnlyList<string!>! roles, string? hubKey = null, bool recordHub = false, System.Collections.Generic.IReadOnlyList<int>? problems = null) -> void
 OpenTransport.Session.OperationDescriptor.Parameters.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.Session.ParameterSlot!>!
+OpenTransport.Session.OperationDescriptor.Problems.get -> System.Collections.Generic.IReadOnlyList<int>!
 OpenTransport.Session.OperationDescriptor.Roles.get -> System.Collections.Generic.IReadOnlyList<string!>!
 OpenTransport.Session.OperationDescriptor.Shape.get -> OpenTransport.Session.CallShape
 OpenTransport.Session.ParameterSlot
@@ -132,6 +134,12 @@ OpenTransport.Session.Problem.Status.get -> int
 OpenTransport.Session.Problem.Title.get -> string!
 OpenTransport.Session.Problem.Type.get -> string!
 OpenTransport.Session.ProblemCodes
+OpenTransport.Session.ProblemException
+OpenTransport.Session.ProblemException.Problem.get -> OpenTransport.Session.Problem!
+OpenTransport.Session.ProblemException.ProblemException() -> void
+OpenTransport.Session.ProblemException.ProblemException(OpenTransport.Session.Problem! problem) -> void
+OpenTransport.Session.ProblemException.ProblemException(string? message) -> void
+OpenTransport.Session.ProblemException.ProblemException(string? message, System.Exception? innerException) -> void
 OpenTransport.Session.ProblemError
 OpenTransport.Session.ProblemError.Message.get -> string!
 OpenTransport.Session.ProblemError.Path.get -> string!
@@ -171,6 +179,7 @@ OpenTransport.Session.SessionClient.AuthenticationRefreshFailed -> System.Action
 OpenTransport.Session.SessionClient.AuthenticationRefreshed -> System.Action<System.TimeSpan>?
 OpenTransport.Session.SessionClient.CloseAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.SessionClient.CloseCode.get -> OpenTransport.Session.SessionCloseCode?
+OpenTransport.Session.SessionClient.Codec.get -> OpenTransport.Session.SessionCodecKind
 OpenTransport.Session.SessionClient.DisposeAsync() -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.SessionClient.HandshakeAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.SessionClient.Lifetime.get -> System.TimeSpan?
@@ -178,6 +187,7 @@ OpenTransport.Session.SessionClient.OpenCallAsync(OpenTransport.Session.Open! op
 OpenTransport.Session.SessionClient.OpenClientChannelAsync(string! operationKey, System.Collections.Generic.IReadOnlySet<string!>! pushOperations, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.SessionClientChannel!>
 OpenTransport.Session.SessionClient.RefreshAuthenticationAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<System.TimeSpan>
 OpenTransport.Session.SessionClient.SessionClient(OpenTransport.Session.IDuplexSession! transport, OpenTransport.Session.SessionClientOptions! options, OpenTransport.Session.AccessTokenProvider! tokens) -> void
+OpenTransport.Session.SessionClient.Transport.get -> OpenTransport.Session.SessionTransportKind
 OpenTransport.Session.SessionClientChannel
 OpenTransport.Session.SessionClientChannel.ReadAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.SessionFrame?>
 OpenTransport.Session.SessionClientChannel.Stream.get -> OpenTransport.Session.IDuplexStream!
@@ -294,22 +304,70 @@ OpenTransport.Session.SessionTransportKind.WebSocket = 1 -> OpenTransport.Sessio
 OpenTransport.Session.SessionTransportKind.WebTransport = 0 -> OpenTransport.Session.SessionTransportKind
 OpenTransport.Session.SessionVarint
 OpenTransport.Session.SlotKind
+OpenTransport.Session.SlotKind.Boolean = 5 -> OpenTransport.Session.SlotKind
 OpenTransport.Session.SlotKind.Date = 3 -> OpenTransport.Session.SlotKind
+OpenTransport.Session.SlotKind.DateTime = 16 -> OpenTransport.Session.SlotKind
+OpenTransport.Session.SlotKind.Int128 = 9 -> OpenTransport.Session.SlotKind
+OpenTransport.Session.SlotKind.Int16 = 7 -> OpenTransport.Session.SlotKind
 OpenTransport.Session.SlotKind.Int32 = 2 -> OpenTransport.Session.SlotKind
+OpenTransport.Session.SlotKind.Int64 = 8 -> OpenTransport.Session.SlotKind
+OpenTransport.Session.SlotKind.Int8 = 6 -> OpenTransport.Session.SlotKind
 OpenTransport.Session.SlotKind.NullableUuid = 1 -> OpenTransport.Session.SlotKind
 OpenTransport.Session.SlotKind.String = 4 -> OpenTransport.Session.SlotKind
+OpenTransport.Session.SlotKind.Time = 15 -> OpenTransport.Session.SlotKind
+OpenTransport.Session.SlotKind.UInt128 = 14 -> OpenTransport.Session.SlotKind
+OpenTransport.Session.SlotKind.UInt16 = 11 -> OpenTransport.Session.SlotKind
+OpenTransport.Session.SlotKind.UInt32 = 12 -> OpenTransport.Session.SlotKind
+OpenTransport.Session.SlotKind.UInt64 = 13 -> OpenTransport.Session.SlotKind
+OpenTransport.Session.SlotKind.UInt8 = 10 -> OpenTransport.Session.SlotKind
 OpenTransport.Session.SlotKind.Uuid = 0 -> OpenTransport.Session.SlotKind
 OpenTransport.Session.SlotValue
+OpenTransport.Session.SlotValue.BooleanValue
+OpenTransport.Session.SlotValue.BooleanValue.BooleanValue(bool value) -> void
+OpenTransport.Session.SlotValue.BooleanValue.Value.get -> bool
+OpenTransport.Session.SlotValue.DateTimeValue
+OpenTransport.Session.SlotValue.DateTimeValue.DateTimeValue(System.DateTimeOffset value) -> void
+OpenTransport.Session.SlotValue.DateTimeValue.Value.get -> System.DateTimeOffset
 OpenTransport.Session.SlotValue.DateValue
 OpenTransport.Session.SlotValue.DateValue.DateValue(System.DateOnly value) -> void
 OpenTransport.Session.SlotValue.DateValue.Value.get -> System.DateOnly
+OpenTransport.Session.SlotValue.Int128Value
+OpenTransport.Session.SlotValue.Int128Value.Int128Value(System.Int128 value) -> void
+OpenTransport.Session.SlotValue.Int128Value.Value.get -> System.Int128
+OpenTransport.Session.SlotValue.Int16Value
+OpenTransport.Session.SlotValue.Int16Value.Int16Value(short value) -> void
+OpenTransport.Session.SlotValue.Int16Value.Value.get -> short
 OpenTransport.Session.SlotValue.Int32Value
 OpenTransport.Session.SlotValue.Int32Value.Int32Value(int value) -> void
 OpenTransport.Session.SlotValue.Int32Value.Value.get -> int
+OpenTransport.Session.SlotValue.Int64Value
+OpenTransport.Session.SlotValue.Int64Value.Int64Value(long value) -> void
+OpenTransport.Session.SlotValue.Int64Value.Value.get -> long
+OpenTransport.Session.SlotValue.Int8Value
+OpenTransport.Session.SlotValue.Int8Value.Int8Value(sbyte value) -> void
+OpenTransport.Session.SlotValue.Int8Value.Value.get -> sbyte
 OpenTransport.Session.SlotValue.NullValue
 OpenTransport.Session.SlotValue.StringValue
 OpenTransport.Session.SlotValue.StringValue.StringValue(string! value) -> void
 OpenTransport.Session.SlotValue.StringValue.Value.get -> string!
+OpenTransport.Session.SlotValue.TimeValue
+OpenTransport.Session.SlotValue.TimeValue.TimeValue(System.TimeOnly value) -> void
+OpenTransport.Session.SlotValue.TimeValue.Value.get -> System.TimeOnly
+OpenTransport.Session.SlotValue.UInt128Value
+OpenTransport.Session.SlotValue.UInt128Value.UInt128Value(System.UInt128 value) -> void
+OpenTransport.Session.SlotValue.UInt128Value.Value.get -> System.UInt128
+OpenTransport.Session.SlotValue.UInt16Value
+OpenTransport.Session.SlotValue.UInt16Value.UInt16Value(ushort value) -> void
+OpenTransport.Session.SlotValue.UInt16Value.Value.get -> ushort
+OpenTransport.Session.SlotValue.UInt32Value
+OpenTransport.Session.SlotValue.UInt32Value.UInt32Value(uint value) -> void
+OpenTransport.Session.SlotValue.UInt32Value.Value.get -> uint
+OpenTransport.Session.SlotValue.UInt64Value
+OpenTransport.Session.SlotValue.UInt64Value.UInt64Value(ulong value) -> void
+OpenTransport.Session.SlotValue.UInt64Value.Value.get -> ulong
+OpenTransport.Session.SlotValue.UInt8Value
+OpenTransport.Session.SlotValue.UInt8Value.UInt8Value(byte value) -> void
+OpenTransport.Session.SlotValue.UInt8Value.Value.get -> byte
 OpenTransport.Session.SlotValue.UuidValue
 OpenTransport.Session.SlotValue.UuidValue.UuidValue(System.Guid value) -> void
 OpenTransport.Session.SlotValue.UuidValue.Value.get -> System.Guid

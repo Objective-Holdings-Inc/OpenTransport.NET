@@ -5,7 +5,8 @@ protocol 1. The wiring is `samples/Notes`: one unary, one record hub, and a clie
 `WebTransportSessionHost.ListenAsync` and `SessionClient` through `WebTransportSessionConnector`.
 The WebSocket fallback is the same session API on `MapOpenTransportWebSocket` and
 `WebSocketSessionConnector` (`docs/design/session-websocket.md`).
-Rule text stays in the spec. This page names the rule and the consequence.
+Stubs and clients are generated from `samples/Notes/catalog.json`. Rule text stays in the spec.
+This page names the rule and the consequence.
 
 The sample compiles against the projects in this repo. An adopter replaces those
 `ProjectReference` items with `PackageReference` items for the same package ids. The feed is

@@ -65,6 +65,15 @@ internal static class DtoEmitter
             entries.Add((e.Name, EnumText(e, access)));
         }
 
+        foreach (var entry in ServiceEmitter.Entries(model, config))
+        {
+            entries.Add(entry);
+            if (!budget.Charge(entry.Text.Length))
+            {
+                return [];
+            }
+        }
+
         entries.Sort((x, y) => string.CompareOrdinal(x.Name, y.Name));
         var servicesNotValidated = model.ServicesNotValidated;
         var files = new List<GeneratedFile>();
@@ -506,7 +515,7 @@ internal static class DtoEmitter
     /// A regular C# string literal: <c>"</c> and <c>\</c> escaped, every other character as it is (OT-CAT-011,
     /// <c>Draft.literal</c>).
     /// </summary>
-    private static string CSharpString(string text)
+    internal static string CSharpString(string text)
     {
         var quoted = new StringBuilder(text.Length + 2).Append('"');
         foreach (var c in text)

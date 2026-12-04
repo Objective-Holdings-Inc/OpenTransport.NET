@@ -108,6 +108,43 @@ internal static class Workspace
             new SizeBudget(long.MaxValue)
         );
 
+    /// <summary>The generated files of a catalog whose services are validated and emitted.</summary>
+    internal static IReadOnlyList<GeneratedFile> GenerateServices(
+        byte[] catalog,
+        string ns = "Acme.Contracts",
+        Layout layout = Layout.FilePerType,
+        bool publicTypes = true
+    )
+    {
+        var result = CatalogReader.Read(catalog);
+        Expect.That(
+            result.Model is not null,
+            "the catalog is refused: "
+                + string.Join("; ", result.Findings.Select(f => f.Code + " " + f.Path))
+        );
+        var emitFindings = ServiceEmitter.Findings(result.Model!);
+        Expect.That(
+            emitFindings.Count == 0,
+            "the generator refused: "
+                + string.Join(
+                    "; ",
+                    emitFindings.Select(f => f.Code + " " + f.Path + " " + f.Message)
+                )
+        );
+        return DtoEmitter.Emit(
+            result.Model!,
+            new GeneratorConfig(
+                "catalog.json",
+                "out",
+                ns,
+                layout,
+                publicTypes,
+                ServicesMode.Generate
+            ),
+            new SizeBudget(long.MaxValue)
+        );
+    }
+
     /// <summary>A new empty folder inside the repository (below <c>artifacts</c>, which git ignores), removed by the caller.</summary>
     internal static string TempFolder(string purpose)
     {

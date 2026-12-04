@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using OpenTransport.ClientGenerator.Emit;
@@ -58,6 +59,64 @@ internal static class S2Compiler
         ];
     }
 
+    /// <summary>Compiles the generated sources and loads the assembly when there are no diagnostics.</summary>
+    internal static (Assembly? Assembly, IReadOnlyList<string> Problems) Load(
+        IEnumerable<GeneratedFile> files,
+        string extraSource = ""
+    )
+    {
+        var options = new CSharpParseOptions(LanguageVersion.Latest, DocumentationMode.Diagnose);
+        var trees = files
+            .Select(f => CSharpSyntaxTree.ParseText(f.Text, options, f.Name))
+            .Append(CSharpSyntaxTree.ParseText(extraSource, options, "extra.cs"));
+        var compilation = CSharpCompilation.Create(
+            "Loaded" + Guid.NewGuid().ToString("N"),
+            trees,
+            _references,
+            new CSharpCompilationOptions(
+                OutputKind.DynamicallyLinkedLibrary,
+                nullableContextOptions: NullableContextOptions.Enable
+            )
+        );
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            [new SerializationGenerator().AsSourceGenerator()],
+            parseOptions: options
+        );
+        driver = driver.RunGeneratorsAndUpdateCompilation(
+            compilation,
+            out var output,
+            out var generated
+        );
+        var problems = new List<string>();
+        problems.AddRange(generated.Select(d => d.ToString()));
+        problems.AddRange(
+            output
+                .GetDiagnostics()
+                .Where(d => d.Severity >= DiagnosticSeverity.Warning)
+                .Select(d => d.ToString())
+        );
+        if (problems.Count > 0)
+        {
+            return (null, problems);
+        }
+
+        using var stream = new MemoryStream();
+        var emit = output.Emit(stream);
+        if (!emit.Success)
+        {
+            return (
+                null,
+                [
+                    .. emit
+                        .Diagnostics.Where(d => d.Severity >= DiagnosticSeverity.Warning)
+                        .Select(d => d.ToString()),
+                ]
+            );
+        }
+
+        return (System.Reflection.Assembly.Load(stream.ToArray()), []);
+    }
+
     private static MetadataReference[] References()
     {
         var platform = (string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!;
@@ -67,6 +126,12 @@ internal static class S2Compiler
                 .Split(Path.PathSeparator)
                 .Where(p => p.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
                 .Select(p => MetadataReference.CreateFromFile(p)),
+            MetadataReference.CreateFromFile(
+                typeof(OpenTransport.Serialization.WireReason).Assembly.Location
+            ),
+            MetadataReference.CreateFromFile(
+                typeof(OpenTransport.Session.SessionClient).Assembly.Location
+            ),
         ];
     }
 

@@ -58,6 +58,23 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   and fail-closed `OpenTransport:BaseAddress` / `OT_BASE_ADDRESS` injection (#72, #77, #74). Each
   client connects only to the URI its host reported. Certificate helpers take caller DNS and IP
   SANs and mint in memory. PackAll's default output stays `<checkout>/.artifacts/packages`.
+- Session `OPEN` slots every OT-CAT-062 kind the session can carry (integers, boolean, time,
+  datetime) plus `ProblemException` and `ProblemCodes.InternalError`. A stub that throws
+  `ProblemException` with a status listed on the operation is that `PROBLEM`; any other throw is
+  500 `internal-error` with a null detail (OT-SES-401 to 410). Record hubs take the session codec
+  on `OpenAsync` / `ApplyAsync`. PR #67's record-hub helper is on main; the dispatcher catch should
+  call the same helper (dedupe).
+- `opentransport-gen` writes typed session stubs and clients from catalog `services` (slice S7b,
+  issue #18). Default generation validates OT-CAT-060 to 080 and 091 to 094 and emits a catalog,
+  dispatcher, `Bind`, hub stubs, hub clients, record hubs and record handles. `"services": "ignored"`
+  still generates only the types. The Notes sample is generated from `samples/Notes/catalog.json`.
+  Goldens cover unary, server-stream, client-stream, duplex, push and record. `refusals.json` (327)
+  is refused with exactly its findings. Unsupported constructs are `OTG0012` and identifier clashes
+  are `OTG0013` (including path parameters `bytes`, `message`, `end`, `outgoing`, `outgoingItem`);
+  both exit 1 and write nothing. A client channel is emitted only when the hub has a
+  push (OT-SES-310). Frame faults reset `frame-error` (OT-SES-320 to 322). The record handle owns
+  one reader and serializes `ApplyAsync` (OT-SES-701, OT-SES-705).
+
 - A notes sample (`samples/Notes`) and `docs/adoption.md`. `Scripts/PackAll.cs` packs the pinned
   libraries, including the OpenTransport.Quic packages, into a local folder. Nothing is published.
 - Record hubs and client channels (slice S7d-2). A record stream's first message is the record and

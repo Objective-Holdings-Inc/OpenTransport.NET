@@ -787,19 +787,17 @@ edit named in the point.
   has), so a caller that writes into `dto.Bytes[0]` changes the value and its hash. The `init` accessor still clones what it is
   given. A `ReadOnlyMemory<byte>` form would close it (S2-Q2 flipped).
 
-### S7-Q6. A catalog with services is refused unless services are ignored (decided, round 1 B6; the spec has 294 cases, 69 of them need the service rules)
+### S7-Q6. A catalog with services is refused unless services are ignored (closed, S7b)
 
-- **Question.** About a third of the findings of `refusals.json` are the semantic rules of services (OT-CAT-060 to 064, 070,
-  080 and the client-name parts of 091 and 092). `generator-requirements.md` says a generator reports the codes of that file.
-- **Decision (the owner, round 1).** This phase does not validate them, so it does not claim to. A catalog with a non-empty
-  `services` section is refused with `services-not-validated` at `/services` (the message says that `CatalogCheck` validates
-  services and S7b generates them). The config key `"services": "ignored"` (option `--services ignored`; it alters no wire
-  form) makes `generate` proceed on the types alone: stdout says so, every generated file carries `// services: not validated`
-  as its second line, and `check` prints `types accepted; services not validated`, never plain `accepted`. The shape of the
-  `services` section is still checked in both modes.
-- **Test.** `RefusalTests` asserts the 63 cases that need the service rules as exactly that finding by default (or their type
-  findings when they have some) and as their type findings with services ignored; the other 129 are exact in both modes;
-  the command line refuses all 192 with exit 1.
+- **Question.** About a third of the findings of `refusals.json` are the semantic rules of services (OT-CAT-060 to 080,
+  091 to 094). `generator-requirements.md` says a generator reports the codes of that file.
+- **Decision (the owner, 2026-12-04).** The client generator consumes a catalog that has services: it validates
+  OT-CAT-060 to 080 and 091 to 094 (the same semantic rules as `tools/CatalogCheck`) and writes typed hub stubs,
+  a dispatcher, record hubs and session clients. `"services": "ignored"` (option `--services ignored`) still generates
+  only the types. The S2b catalog writer stays types-only (`"services": []`).
+- **Test.** `RefusalTests` asserts every case of `refusals.json` (327) is refused with exactly its findings on the
+  default path. Goldens and a Roslyn compile cover each call shape. The Notes sample is generated from
+  `samples/Notes/catalog.json`.
 
 ### S7-Q7. Members are written in position order
 

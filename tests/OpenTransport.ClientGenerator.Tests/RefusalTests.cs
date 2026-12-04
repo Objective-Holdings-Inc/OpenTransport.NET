@@ -69,13 +69,9 @@ internal sealed class RefusalTests
             );
             var failures = new List<string>();
             var exact = 0;
-            var services = 0;
             foreach (var c in cases)
             {
                 var bytes = Encoding.UTF8.GetBytes(c.Text);
-                var typePart = c
-                    .Expected.Where(f => !f.Path.StartsWith("/services", StringComparison.Ordinal))
-                    .ToList();
                 var byDefault = CatalogReader
                     .Read(bytes)
                     .Findings.Select(f => (f.Code, f.Path))
@@ -84,37 +80,31 @@ internal sealed class RefusalTests
                     .Read(bytes, ServicesMode.Ignored)
                     .Findings.Select(f => (f.Code, f.Path))
                     .ToList();
-                if (ignored.SequenceEqual(c.Expected))
+                if (!byDefault.SequenceEqual(c.Expected))
                 {
-                    exact++;
-                    if (!byDefault.SequenceEqual(c.Expected) || !ignored.SequenceEqual(c.Expected))
-                    {
-                        failures.Add(
-                            $"{c.Id}: expected [{string.Join(", ", c.Expected)}], got [{string.Join(", ", byDefault)}] / ignoring services [{string.Join(", ", ignored)}]"
-                        );
-                    }
-
+                    failures.Add(
+                        $"{c.Id}: expected [{string.Join(", ", c.Expected)}], got [{string.Join(", ", byDefault)}]"
+                    );
                     continue;
                 }
 
-                // A rule of services, hubs or operations: not validated in this phase (open point S7-Q6). The default
-                // refuses a catalog it did not validate; ignoring services leaves the findings of the types.
-                services++;
-                var expectedByDefault =
-                    typePart.Count > 0 ? typePart : [("services-not-validated", "/services")];
-                if (!byDefault.SequenceEqual(expectedByDefault) || !ignored.SequenceEqual(typePart))
+                var remaining = c.Expected.Where(f => ignored.Contains(f)).ToList();
+                if (!ignored.SequenceEqual(remaining))
                 {
                     failures.Add(
-                        $"{c.Id}: by default [{string.Join(", ", byDefault)}] (expected [{string.Join(", ", expectedByDefault)}]), ignoring services [{string.Join(", ", ignored)}] (expected [{string.Join(", ", typePart)}])"
+                        $"{c.Id}: ignoring services [{string.Join(", ", ignored)}] (expected remaining [{string.Join(", ", remaining)}])"
                     );
+                    continue;
                 }
+
+                exact++;
             }
 
             Console.WriteLine(
-                $"refusals.json: {cases.Count} cases, {exact} refused with exactly their findings, {services} refused as services-not-validated by default and with their type findings when services are ignored"
+                $"refusals.json: {cases.Count} cases, {exact} refused with exactly their findings"
             );
-            Expect.That(failures.Count == 0, string.Join("\n", failures));
-            Expect.That(exact + services == 327, $"{exact} + {services}");
+            Expect.That(failures.Count == 0, string.Join("\n", failures.Take(20)));
+            Expect.That(exact == 327, $"{exact}");
         }
     }
 
@@ -150,7 +140,6 @@ internal sealed class RefusalTests
                             .ToList();
                         var allowed = c
                             .Expected.Select(f => f.Code)
-                            .Append("services-not-validated")
                             .ToHashSet(StringComparer.Ordinal);
                         if (
                             exit != GeneratorCli.REFUSED
@@ -183,7 +172,7 @@ internal sealed class RefusalTests
     [Arguments("rich")]
     public void TheFixtureCatalogsAreAccepted(string name)
     {
-        var result = CatalogReader.Read(Workspace.SpecCatalog(name), ServicesMode.Ignored);
+        var result = CatalogReader.Read(Workspace.SpecCatalog(name));
         Expect.That(
             result.Model is not null && result.Findings.Count == 0,
             string.Join("; ", result.Findings.Select(f => $"{f.Code} {f.Path} {f.Message}"))

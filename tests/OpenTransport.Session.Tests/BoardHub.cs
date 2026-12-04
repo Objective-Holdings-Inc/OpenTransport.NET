@@ -65,10 +65,12 @@ internal sealed class BoardHub : IRecordHub
     public async ValueTask<RecordOpenResult> OpenAsync(
         Guid? id,
         SessionPrincipal principal,
+        SessionCodecKind codec,
         CancellationToken cancellationToken
     )
     {
         _ = principal;
+        _ = codec;
         OpenEntered?.TrySetResult();
         if (OpenGate is { } gate)
         {
@@ -110,10 +112,12 @@ internal sealed class BoardHub : IRecordHub
         Guid id,
         ReadOnlyMemory<byte> message,
         SessionPrincipal principal,
+        SessionCodecKind codec,
         CancellationToken cancellationToken
     )
     {
         _ = cancellationToken;
+        _ = codec;
         LastPrincipal = principal;
         var applied = Interlocked.Increment(ref _applied);
         if (applied == SignalAfter)

@@ -71,6 +71,12 @@ public sealed class OperationCall
     public ValueTask WriteEndAsync(CancellationToken cancellationToken) =>
         WriteTerminalAsync(FrameBytes.Encode(SessionFrame.End), cancellationToken);
 
+    /// <summary>
+    /// True after this call has written a terminal frame (<c>END</c> or <c>PROBLEM</c>). A stub that already
+    /// ended the direction must not be followed by another write.
+    /// </summary>
+    public bool ServerEnded { get; private set; }
+
     /// <summary>Writes a terminal <c>PROBLEM</c> and finishes this direction.</summary>
     /// <param name="problem">The problem.</param>
     /// <param name="cancellationToken">Cancels the write.</param>
@@ -89,6 +95,7 @@ public sealed class OperationCall
         CancellationToken cancellationToken
     )
     {
+        ServerEnded = true;
         if (Stream is ITerminalStream terminal)
         {
             await terminal.WriteTerminalAsync(frame, cancellationToken).ConfigureAwait(false);

@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Numerics;
 using OpenTransport.Serialization;
 
 namespace OpenTransport.Session;
@@ -578,6 +579,40 @@ public static partial class ProtocolCodec
                 return WireReason.None;
             case SlotValue.StringValue text:
                 return writer.WriteString(text.Value);
+            case SlotValue.BooleanValue flag:
+                writer.WriteBoolean(flag.Value);
+                return WireReason.None;
+            case SlotValue.Int8Value int8:
+                writer.WriteInt8(int8.Value);
+                return WireReason.None;
+            case SlotValue.Int16Value int16:
+                writer.WriteInt16(int16.Value);
+                return WireReason.None;
+            case SlotValue.Int64Value int64:
+                writer.WriteInt64(int64.Value);
+                return WireReason.None;
+            case SlotValue.Int128Value int128:
+                writer.WriteInt128(int128.Value);
+                return WireReason.None;
+            case SlotValue.UInt8Value uint8:
+                writer.WriteUInt8(uint8.Value);
+                return WireReason.None;
+            case SlotValue.UInt16Value uint16:
+                writer.WriteUInt16(uint16.Value);
+                return WireReason.None;
+            case SlotValue.UInt32Value uint32:
+                writer.WriteUInt32(uint32.Value);
+                return WireReason.None;
+            case SlotValue.UInt64Value uint64:
+                writer.WriteUInt64(uint64.Value);
+                return WireReason.None;
+            case SlotValue.UInt128Value uint128:
+                writer.WriteUInt128(uint128.Value);
+                return WireReason.None;
+            case SlotValue.TimeValue time:
+                return writer.WriteTime(time.Value);
+            case SlotValue.DateTimeValue dateTime:
+                return writer.WriteDateTime(dateTime.Value);
             default:
                 return WireReason.WrongType;
         }
@@ -601,6 +636,40 @@ public static partial class ProtocolCodec
                 return WireReason.None;
             case SlotValue.StringValue text:
                 return writer.WriteString(text.Value);
+            case SlotValue.BooleanValue flag:
+                writer.WriteBoolean(flag.Value);
+                return WireReason.None;
+            case SlotValue.Int8Value int8:
+                writer.WriteInt8(int8.Value);
+                return WireReason.None;
+            case SlotValue.Int16Value int16:
+                writer.WriteInt16(int16.Value);
+                return WireReason.None;
+            case SlotValue.Int64Value int64:
+                writer.WriteInt64(int64.Value);
+                return WireReason.None;
+            case SlotValue.Int128Value int128:
+                writer.WriteInt128(int128.Value);
+                return WireReason.None;
+            case SlotValue.UInt8Value uint8:
+                writer.WriteUInt8(uint8.Value);
+                return WireReason.None;
+            case SlotValue.UInt16Value uint16:
+                writer.WriteUInt16(uint16.Value);
+                return WireReason.None;
+            case SlotValue.UInt32Value uint32:
+                writer.WriteUInt32(uint32.Value);
+                return WireReason.None;
+            case SlotValue.UInt64Value uint64:
+                writer.WriteUInt64(uint64.Value);
+                return WireReason.None;
+            case SlotValue.UInt128Value uint128:
+                writer.WriteUInt128(uint128.Value);
+                return WireReason.None;
+            case SlotValue.TimeValue time:
+                return writer.WriteTime(time.Value);
+            case SlotValue.DateTimeValue dateTime:
+                return writer.WriteDateTime(dateTime.Value);
             default:
                 return WireReason.WrongType;
         }
@@ -682,6 +751,138 @@ public static partial class ProtocolCodec
                 value = new SlotValue.StringValue(text!);
                 return WireReason.None;
             }
+            case SlotKind.Boolean:
+            {
+                var reason = reader.ReadBoolean(out var flag);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                value = new SlotValue.BooleanValue(flag);
+                return WireReason.None;
+            }
+            case SlotKind.Int8:
+            {
+                var reason = reader.ReadInt8(out var number);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                value = new SlotValue.Int8Value(number);
+                return WireReason.None;
+            }
+            case SlotKind.Int16:
+            {
+                var reason = reader.ReadInt16(out var number);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                value = new SlotValue.Int16Value(number);
+                return WireReason.None;
+            }
+            case SlotKind.Int64:
+            {
+                var reason = reader.ReadInt64(out var number);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                value = new SlotValue.Int64Value(number);
+                return WireReason.None;
+            }
+            case SlotKind.Int128:
+            {
+                var reason = reader.ReadInt128(out var number);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                value = new SlotValue.Int128Value(number);
+                return WireReason.None;
+            }
+            case SlotKind.UInt8:
+            {
+                var reason = reader.ReadUInt8(out var number);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                value = new SlotValue.UInt8Value(number);
+                return WireReason.None;
+            }
+            case SlotKind.UInt16:
+            {
+                var reason = reader.ReadUInt16(out var number);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                value = new SlotValue.UInt16Value(number);
+                return WireReason.None;
+            }
+            case SlotKind.UInt32:
+            {
+                var reason = reader.ReadUInt32(out var number);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                value = new SlotValue.UInt32Value(number);
+                return WireReason.None;
+            }
+            case SlotKind.UInt64:
+            {
+                var reason = reader.ReadUInt64(out var number);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                value = new SlotValue.UInt64Value(number);
+                return WireReason.None;
+            }
+            case SlotKind.UInt128:
+            {
+                var reason = reader.ReadUInt128(out var number);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                value = new SlotValue.UInt128Value(number);
+                return WireReason.None;
+            }
+            case SlotKind.Time:
+            {
+                var reason = reader.ReadTime(out var time);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                value = new SlotValue.TimeValue(time);
+                return WireReason.None;
+            }
+            case SlotKind.DateTime:
+            {
+                var reason = reader.ReadDateTime(out var dateTime);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                value = new SlotValue.DateTimeValue(dateTime);
+                return WireReason.None;
+            }
             default:
                 return WireReason.WrongType;
         }
@@ -757,6 +958,138 @@ public static partial class ProtocolCodec
                 }
 
                 value = new SlotValue.StringValue(text!);
+                return WireReason.None;
+            }
+            case SlotKind.Boolean:
+            {
+                var reason = reader.ReadBoolean(out var flag);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                value = new SlotValue.BooleanValue(flag);
+                return WireReason.None;
+            }
+            case SlotKind.Int8:
+            {
+                var reason = reader.ReadInt8(out var number);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                value = new SlotValue.Int8Value(number);
+                return WireReason.None;
+            }
+            case SlotKind.Int16:
+            {
+                var reason = reader.ReadInt16(out var number);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                value = new SlotValue.Int16Value(number);
+                return WireReason.None;
+            }
+            case SlotKind.Int64:
+            {
+                var reason = reader.ReadInt64(out var number);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                value = new SlotValue.Int64Value(number);
+                return WireReason.None;
+            }
+            case SlotKind.Int128:
+            {
+                var reason = reader.ReadInt128(out var number);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                value = new SlotValue.Int128Value(number);
+                return WireReason.None;
+            }
+            case SlotKind.UInt8:
+            {
+                var reason = reader.ReadUInt8(out var number);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                value = new SlotValue.UInt8Value(number);
+                return WireReason.None;
+            }
+            case SlotKind.UInt16:
+            {
+                var reason = reader.ReadUInt16(out var number);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                value = new SlotValue.UInt16Value(number);
+                return WireReason.None;
+            }
+            case SlotKind.UInt32:
+            {
+                var reason = reader.ReadUInt32(out var number);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                value = new SlotValue.UInt32Value(number);
+                return WireReason.None;
+            }
+            case SlotKind.UInt64:
+            {
+                var reason = reader.ReadUInt64(out var number);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                value = new SlotValue.UInt64Value(number);
+                return WireReason.None;
+            }
+            case SlotKind.UInt128:
+            {
+                var reason = reader.ReadUInt128(out var number);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                value = new SlotValue.UInt128Value(number);
+                return WireReason.None;
+            }
+            case SlotKind.Time:
+            {
+                var reason = reader.ReadTime(out var time);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                value = new SlotValue.TimeValue(time);
+                return WireReason.None;
+            }
+            case SlotKind.DateTime:
+            {
+                var reason = reader.ReadDateTime(out var dateTime);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                value = new SlotValue.DateTimeValue(dateTime);
                 return WireReason.None;
             }
             default:

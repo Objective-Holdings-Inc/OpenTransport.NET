@@ -54,16 +54,16 @@ internal sealed class IsolationTests
         Expect.That(unaryA == id.ToString("D"), unaryA);
         Expect.That(unaryB == id.ToString("D"), unaryB);
 
-        var (_, openedA) = await NotesClient
+        var recordA = await NotesClient
             .CreateAsync(pairA.Client.Client, CancellationToken.None)
             .Bound()
             .ConfigureAwait(false);
-        var (recordB, openedB) = await NotesClient
+        var recordB = await NotesClient
             .CreateAsync(pairB.Client.Client, CancellationToken.None)
             .Bound()
             .ConfigureAwait(false);
-        Expect.That(openedA == "draft", openedA);
-        Expect.That(openedB == "draft", openedB);
+        Expect.That(recordA.Snapshot.Text == "draft", recordA.Snapshot.Text);
+        Expect.That(recordB.Snapshot.Text == "draft", recordB.Snapshot.Text);
 
         await pairA.DisposeAsync().Bound().ConfigureAwait(false);
 

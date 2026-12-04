@@ -8,8 +8,8 @@ using TUnit.Core;
 namespace OpenTransport.ClientGenerator.Tests;
 
 /// <summary>
-/// The generator does not claim to have validated what it did not (review round 1, B6): a catalog with services is refused
-/// with <c>services-not-validated</c> unless the config says <c>"services": "ignored"</c>, and then every output says so.
+/// Default generation validates services and writes stubs and clients. <c>"services": "ignored"</c> still generates only
+/// the types and stamps every file.
 /// </summary>
 internal sealed class ServicesTests
 {
@@ -43,7 +43,7 @@ internal sealed class ServicesTests
     }
 
     [Test]
-    public void ACatalogWithServicesIsRefusedByDefaultAndNothingIsWritten()
+    public void ACatalogWithServicesIsAcceptedByDefaultAndWritesTheTypes()
     {
         var folder = Project(
             "services-default",
@@ -51,29 +51,28 @@ internal sealed class ServicesTests
         );
         try
         {
-            foreach (var mode in new[] { "generate", "check" })
-            {
-                var result = Run(folder, mode, "--config", "g.json");
-                Expect.That(
-                    result.Exit == GeneratorCli.REFUSED,
-                    mode + ": exit " + result.Exit + result.Output + result.Error
-                );
-                Expect.That(
-                    result.Error.Contains(
-                        "svc.catalog.json#/services: error services-not-validated:",
-                        StringComparison.Ordinal
-                    )
-                        && result.Error.Contains("CatalogCheck", StringComparison.Ordinal)
-                        && result.Error.Contains("S7b", StringComparison.Ordinal),
-                    result.Error
-                );
-                Expect.That(
-                    !result.Output.Contains("accepted", StringComparison.Ordinal),
-                    "claimed acceptance: " + result.Output
-                );
-            }
-
-            Expect.That(!Directory.Exists(Path.Combine(folder, "o")), "files were written");
+            var generate = Run(folder, "generate", "--config", "g.json");
+            Expect.That(generate.Exit == GeneratorCli.OK, generate.Error);
+            Expect.That(
+                generate.Output.Contains("is accepted", StringComparison.Ordinal)
+                    || Directory.Exists(Path.Combine(folder, "o")),
+                generate.Output + generate.Error
+            );
+            var files = Directory.GetFiles(Path.Combine(folder, "o"), "*.g.cs");
+            Expect.That(files.Length > 0, "files");
+            Expect.That(
+                files.All(f =>
+                    !File.ReadAllText(f)
+                        .Contains("services: not validated", StringComparison.Ordinal)
+                ),
+                "a stamp on a validated catalog"
+            );
+            var check = Run(folder, "check", "--config", "g.json");
+            Expect.That(
+                check.Exit == GeneratorCli.OK
+                    && check.Output.Contains("is accepted", StringComparison.Ordinal),
+                check.Output + check.Error
+            );
         }
         finally
         {

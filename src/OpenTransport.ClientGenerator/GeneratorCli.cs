@@ -46,10 +46,10 @@ internal static class GeneratorCli
     ];
 
     private const string HELP = """
-        opentransport-gen: C# contract types from an OpenTransport catalog
+        opentransport-gen: C# contract types, session stubs and clients from an OpenTransport catalog
 
         usage:
-          opentransport-gen generate [options]   write the contract types
+          opentransport-gen generate [options]   write the contract types, stubs and clients
           opentransport-gen check [options]      read and check the catalog and the output folder, write nothing
           opentransport-gen extract-catalog --assembly <dll> --output <file>
                                                  write the catalog that the serialization generator put into a built assembly
@@ -63,7 +63,7 @@ internal static class GeneratorCli
           --namespace <name>    namespace of the generated types
           --layout <name>       file-per-type (default) or per-namespace
           --visibility <name>   public (default) or internal
-          --services ignored    generate the types of a catalog that has services (they are not validated)
+          --services ignored    generate the types of a catalog that has services (stubs and clients are not)
           --verbose             write the stack of an internal error to opentransport-gen.log
 
         check exits 1 when the output folder is stale, so it can gate a build.
@@ -393,6 +393,16 @@ internal static class GeneratorCli
         {
             Report(error, catalogName, result.Findings);
             return REFUSED;
+        }
+
+        if (config.Services != ServicesMode.Ignored)
+        {
+            var emitFindings = ServiceEmitter.Findings(result.Model);
+            if (emitFindings.Count > 0)
+            {
+                Report(error, catalogName, emitFindings);
+                return REFUSED;
+            }
         }
 
         var budget = new SizeBudget(OutputFolder.MAX_OUTPUT_CHARACTERS);

@@ -65,7 +65,7 @@ internal sealed class CatalogProofTests
         Expect.That(exit == 0, name + ": CatalogCheck refuses the catalog:\n" + output);
         Expect.That(output.Contains("catalog-check: ok", StringComparison.Ordinal), output);
         SpecAssert.IsValid(catalog);
-        var read = CatalogReader.Read(Encoding.UTF8.GetBytes(catalog), ServicesMode.Refuse);
+        var read = CatalogReader.Read(Encoding.UTF8.GetBytes(catalog));
         Expect.That(
             read.Model is not null,
             name

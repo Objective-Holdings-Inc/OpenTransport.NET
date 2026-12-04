@@ -100,6 +100,7 @@ internal sealed class HostAcceptTests
         public ValueTask<RecordOpenResult> OpenAsync(
             Guid? id,
             SessionPrincipal principal,
+            SessionCodecKind codec,
             CancellationToken cancellationToken
         ) => throw new InvalidOperationException("This hub is not opened.");
 
@@ -107,6 +108,7 @@ internal sealed class HostAcceptTests
             Guid id,
             ReadOnlyMemory<byte> message,
             SessionPrincipal principal,
+            SessionCodecKind codec,
             CancellationToken cancellationToken
         ) => throw new InvalidOperationException("This hub is not applied.");
 

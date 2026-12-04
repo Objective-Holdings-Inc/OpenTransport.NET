@@ -130,11 +130,13 @@ public interface IRecordHub
     /// </summary>
     /// <param name="id">The <c>RecordOpen.id</c>, null to create.</param>
     /// <param name="principal">The principal at <c>OPEN</c>.</param>
+    /// <param name="codec">The session codec (OT-SES-322).</param>
     /// <param name="cancellationToken">Cancels the open.</param>
     /// <returns>The outcome.</returns>
     ValueTask<RecordOpenResult> OpenAsync(
         Guid? id,
         SessionPrincipal principal,
+        SessionCodecKind codec,
         CancellationToken cancellationToken
     );
 
@@ -145,12 +147,14 @@ public interface IRecordHub
     /// <param name="id">The open record.</param>
     /// <param name="message">The encoded request.</param>
     /// <param name="principal">The principal now, which may be a refreshed one.</param>
+    /// <param name="codec">The session codec (OT-SES-322).</param>
     /// <param name="cancellationToken">Cancels the apply.</param>
     /// <returns>The outcome.</returns>
     ValueTask<RecordApplyResult> ApplyAsync(
         Guid id,
         ReadOnlyMemory<byte> message,
         SessionPrincipal principal,
+        SessionCodecKind codec,
         CancellationToken cancellationToken
     );
 

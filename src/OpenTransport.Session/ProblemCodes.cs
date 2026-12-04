@@ -35,7 +35,7 @@ public static class ProblemCodes
     /// <summary>403 <c>forbidden</c>.</summary>
     public static Problem Forbidden { get; } = Create(403, "forbidden");
 
-    /// <summary>500 <c>internal-error</c>, <c>detail</c> null (OT-SES-410).</summary>
+    /// <summary>500 <c>internal-error</c>, <c>detail</c> null (OT-SES-410, OT-SES-402).</summary>
     public static Problem InternalError { get; } = Create(500, "internal-error");
 
     /// <summary>409 <c>stale-credential</c>.</summary>

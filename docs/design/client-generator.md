@@ -1,8 +1,8 @@
 # The C# contract-type generator (slice S7, phase 1)
 
 Status: design note, written before the code (slice S7, branch `wp/s7-csharp-types`). Open questions are `S7-Qn` in
-`open-points.md`, each with a recommended default that is built in. Client, hub and REST surface is slice S7b and is out of
-scope here; the config and the structure leave room for it.
+`open-points.md`, each with a recommended default that is built in. Slice S7b (typed stubs and clients from `services`)
+has landed; REST helpers stay later.
 
 ## What it does
 
@@ -54,8 +54,8 @@ the output folder is never touched.
 ### Options, services, the output folder (review round 1)
 
 Every config key has a command-line option (`--catalog`, `--output`, `--namespace`, `--layout`, `--visibility`, `--services
-ignored`), so a build passes paths as arguments and never writes JSON. A catalog with services is refused
-(`services-not-validated`) unless services are ignored (S7-Q6). The output folder has a manifest
+ignored`), so a build passes paths as arguments and never writes JSON. Default generation validates services and writes
+stubs and clients (S7-Q6 closed). `"services": "ignored"` still generates only the types. The output folder has a manifest
 (`.opentransport-generated.json`); a run removes only files its manifest lists that still carry the marker, refuses a folder of
 another namespace and refuses links; `check` fails on stale output. An exception a person can cause is a finding; a defect ends
 the process with `OTG0005 internal-error` (type and message, stack only in a `--verbose` log). Free text goes through one writer
@@ -67,8 +67,8 @@ terminal output renders them as `\uXXXX`.
 The reader implements every rule of the format that concerns types and the shape of services: free text (OT-CAT-011,
 `Catalog/TextRules.cs`: the generator is never looser than the format), nesting counted on the text (OT-CAT-053, also when closing a
 template makes a member too deep), no collection as a type argument (054), no `nullable` of a bare type parameter (055),
-`closedUses` (004), the reserved names of 091 to 094. `refusals.json` (294 cases) is the test: 225 are refused with exactly their
-findings, and 69 are refused as `services-not-validated` by default and with their type findings when services are ignored.
+`closedUses` (004), the reserved names of 091 to 094. `refusals.json` (327 cases) is the test: every case is refused with
+exactly its findings on the default path.
 `closedUses` are given to the serialization generator as roots (`ClosedUseRoots.g.cs`, S7-Q13), because it finds closed uses from
 members only. The output folder is hardened against what a merged manifest or a hostile folder can do: an entry that is not a plain
 file name refuses the run, nothing is opened that is not a regular file, and the emitter stops at the size budget instead of
@@ -117,12 +117,9 @@ faulty element, reported sorted by pointer, then code, exactly as `tools/Catalog
 catalog.json#/types/3/members/0/position: error invalid-position: 'Leaf.title' has the position 4, its rank under OT-WIRE-523 is 5
 ```
 
-`conformance/catalog/refusals.json` (192 cases) is the test: every case whose findings lie in the part this phase checks is
-refused with exactly its findings (code and pointer), none more. What this phase does **not** check is the semantic rules of
-services, hubs and operations (OT-CAT-060 to 064, 070, 080, the client-name part of 091 and 092): a catalog's `services`
-section is read for **shape** only (the schema), and the semantic rules arrive with the client generator that needs them (S7b)
-(S7-Q6). `tools/CatalogCheck` stays the gate for a whole catalog. The test lists the cases it skips for that reason and their
-count, so the partition is visible.
+`conformance/catalog/refusals.json` (327 cases) is the test: every case is refused with exactly its findings (code and
+pointer) on the default path. Semantic rules of services, hubs and operations (OT-CAT-060 to 080, 091 to 094) are checked
+and stubs and clients are written (S7-Q6 closed). `tools/CatalogCheck` stays the gate for a whole catalog.
 
 ## Output: what is written for each entry
 

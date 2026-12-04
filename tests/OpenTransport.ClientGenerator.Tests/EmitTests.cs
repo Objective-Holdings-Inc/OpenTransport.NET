@@ -410,6 +410,8 @@ internal sealed class EmitTests
                 OutputFolder.STALE_CODE,
                 OutputFolder.UNSAFE_CODE,
                 "services-not-validated",
+                ServiceEmitter.UNSUPPORTED_CODE,
+                ServiceEmitter.IDENTIFIER_CODE,
             }
         )
         {

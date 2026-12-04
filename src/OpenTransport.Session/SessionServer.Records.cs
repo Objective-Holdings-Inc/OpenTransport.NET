@@ -98,7 +98,7 @@ public sealed partial class SessionServer
         RecordOpenResult opened;
         try
         {
-            opened = await hub.OpenAsync(requested, principal, callStop.Token)
+            opened = await hub.OpenAsync(requested, principal, _transport.Codec, callStop.Token)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -281,7 +281,13 @@ public sealed partial class SessionServer
             RecordApplyResult applied;
             try
             {
-                applied = await hub.ApplyAsync(id, frame.Payload, current, cancellationToken)
+                applied = await hub.ApplyAsync(
+                        id,
+                        frame.Payload,
+                        current,
+                        _transport.Codec,
+                        cancellationToken
+                    )
                     .ConfigureAwait(false);
             }
             catch (OperationCanceledException)
