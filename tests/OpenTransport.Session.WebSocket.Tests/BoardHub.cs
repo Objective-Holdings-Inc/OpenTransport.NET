@@ -40,10 +40,12 @@ internal sealed class BoardHub : IRecordHub
     public ValueTask<RecordOpenResult> OpenAsync(
         Guid? id,
         SessionPrincipal principal,
+        SessionCodecKind codec,
         CancellationToken cancellationToken
     )
     {
         _ = principal;
+        _ = codec;
         _ = cancellationToken;
         if (id is null)
         {
@@ -72,9 +74,11 @@ internal sealed class BoardHub : IRecordHub
         Guid id,
         ReadOnlyMemory<byte> message,
         SessionPrincipal principal,
+        SessionCodecKind codec,
         CancellationToken cancellationToken
     )
     {
+        _ = codec;
         _ = cancellationToken;
         LastPrincipal = principal;
         var applied = Interlocked.Increment(ref _applied);

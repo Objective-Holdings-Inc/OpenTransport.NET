@@ -1,4 +1,5 @@
 using System;
+using System.Net.WebSockets;
 using System.Threading;
 using System.Threading.Tasks;
 using OpenTransport.Session;
@@ -13,6 +14,12 @@ internal sealed class BudgetTests
     private const int QueuedMessageBytes = 64 * 1024;
 
     private const int QueuedMessages = 4;
+
+    private const int QueuedAtCapStreams = 3;
+
+    private const int ScratchBytes = 1024 * 1024;
+
+    private const int Margin = 64 * 1024;
 
     [Test]
     public async Task OtSes950_ResetReleasesQueuedBudget()
@@ -119,6 +126,135 @@ internal sealed class BudgetTests
         await LoopbackTests
             .WaitForClose(connected.Server.Transport, SessionCloseCode.Overloaded, "server")
             .ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task OtSes950_ScratchAndQueuedFramesShareOneCap()
+    {
+        var hold = new HoldHandler();
+        await using var loop = await Loopback.StartAsync(hold).ConfigureAwait(false);
+        await using var connected = await loop.OpenAsync().ConfigureAwait(false);
+        var before = connected.Server.BufferedBytes;
+        var payload = new byte[SessionLimits.MessagePayload];
+        for (var i = 0; i < QueuedAtCapStreams; i++)
+        {
+            var stream = await connected
+                .Client.Client.OpenCallAsync(
+                    new Open(
+                        "v1/items/chat/{id}",
+                        [new OpenParameter("id", new SlotValue.UuidValue(Frames.ItemId))]
+                    ),
+                    CancellationToken.None
+                )
+                .Bound()
+                .ConfigureAwait(false);
+            await stream
+                .WriteAsync(
+                    FrameBytes.Encode(new SessionFrame(FrameType.Message, payload)),
+                    CancellationToken.None
+                )
+                .Bound()
+                .ConfigureAwait(false);
+        }
+
+        var queued = before + (QueuedAtCapStreams * SessionLimits.MessagePayload);
+        await WaitUntil(() => connected.Server.BufferedBytes >= queued, "queued budget")
+            .ConfigureAwait(false);
+        var fits = new byte[
+            SessionLimits.SessionBufferedBytes
+                - (QueuedAtCapStreams * SessionLimits.MessagePayload)
+                - Margin
+        ];
+        await connected
+            .Client.Socket.SendAsync(
+                fits,
+                WebSocketMessageType.Binary,
+                endOfMessage: false,
+                CancellationToken.None
+            )
+            .Bound()
+            .ConfigureAwait(false);
+        await WaitUntil(
+                () => connected.Server.BufferedBytes >= queued + fits.Length,
+                "scratch beside the queued frames"
+            )
+            .ConfigureAwait(false);
+        Expect.That(connected.Server.Server.CloseCode is null, "closed under the cap");
+        await connected
+            .Client.Socket.SendAsync(
+                new byte[2 * Margin],
+                WebSocketMessageType.Binary,
+                endOfMessage: false,
+                CancellationToken.None
+            )
+            .Bound()
+            .ConfigureAwait(false);
+        await LoopbackTests
+            .WaitForClose(connected.Server.Transport, SessionCloseCode.Overloaded, "server")
+            .ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task OtSes950_ScratchIsReleasedWhenTheStartedFrameDeadlineFires()
+    {
+        await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
+        await using var connected = await loop.OpenAsync().ConfigureAwait(false);
+        var before = connected.Server.BufferedBytes;
+        await connected
+            .Client.Socket.SendAsync(
+                new byte[ScratchBytes],
+                WebSocketMessageType.Binary,
+                endOfMessage: false,
+                CancellationToken.None
+            )
+            .Bound()
+            .ConfigureAwait(false);
+        await WaitUntil(
+                () => connected.Server.BufferedBytes >= before + ScratchBytes,
+                "scratch budget"
+            )
+            .ConfigureAwait(false);
+        loop.Time.Advance(TimeSpan.FromSeconds(SessionLimits.StartedFrameSeconds));
+        await LoopbackTests
+            .WaitForClose(connected.Server.Transport, SessionCloseCode.ProtocolViolation, "server")
+            .ConfigureAwait(false);
+        await WaitUntil(() => connected.Server.BufferedBytes <= before, "budget after deadline")
+            .ConfigureAwait(false);
+        Expect.That(
+            connected.Server.BufferedBytes <= before,
+            $"budget {connected.Server.BufferedBytes} baseline {before}"
+        );
+    }
+
+    [Test]
+    public async Task OtSes950_ScratchIsReleasedWhenTheMessageIsDispatched()
+    {
+        await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
+        var pending = loop.AcceptServerAsync();
+        await using var raw = await Rfc6455Client.ConnectReadyAsync(loop).ConfigureAwait(false);
+        var server = await pending.Bound().ConfigureAwait(false);
+        await using var serverSession = server;
+        var before = server.BufferedBytes;
+        var message = Frames.SocketMessage(1, Frames.Get());
+        const int First = 2;
+        await raw.SendPartialBinaryAsync(message.AsMemory(0, First), CancellationToken.None)
+            .Within("first fragment")
+            .ConfigureAwait(false);
+        await WaitUntil(() => server.BufferedBytes >= before + First, "scratch budget")
+            .ConfigureAwait(false);
+        await raw.SendFinalContinuationAsync(message.AsMemory(First), CancellationToken.None)
+            .Within("final fragment")
+            .ConfigureAwait(false);
+        _ = await raw.ReceiveBinaryAsync(CancellationToken.None)
+            .Within("response to the dispatched message")
+            .ConfigureAwait(false);
+        await WaitUntil(() => server.BufferedBytes <= before, "budget after dispatch")
+            .ConfigureAwait(false);
+        Expect.That(
+            server.BufferedBytes <= before,
+            $"budget {server.BufferedBytes} baseline {before}"
+        );
+        Expect.That(server.Transport.CloseCode is null, "server closed");
     }
 
     internal static async Task WaitUntil(Func<bool> done, string what)

@@ -93,6 +93,11 @@ internal sealed class Rfc6455Client : IAsyncDisposable
         CancellationToken cancellationToken
     ) => SendFrameAsync(opcode: 0x2, payload, fin: false, cancellationToken);
 
+    internal Task SendFinalContinuationAsync(
+        ReadOnlyMemory<byte> payload,
+        CancellationToken cancellationToken
+    ) => SendFrameAsync(opcode: 0x0, payload, fin: true, cancellationToken);
+
     internal Task SendCloseAsync(ushort? code, string reason, CancellationToken cancellationToken)
     {
         if (code is null)
