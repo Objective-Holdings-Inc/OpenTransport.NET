@@ -5,6 +5,10 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <RootNamespace>OpenTransport.ClientGenerator.Tests</RootNamespace>
     <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
+    <OpenTransportSpecRoot Condition="'$(OPENTRANSPORT_SPEC)' != ''"
+      >$(OPENTRANSPORT_SPEC)</OpenTransportSpecRoot>
+    <OpenTransportSpecRoot Condition="'$(OpenTransportSpecRoot)' == ''"
+      >$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)..\..\..\OpenTransport'))</OpenTransportSpecRoot>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="TUnit" Version="1.90.0" />
@@ -12,6 +16,9 @@
     <ProjectReference Include="../../src/OpenTransport.ClientGenerator/OpenTransport.ClientGenerator.csproj" />
     <ProjectReference Include="../../src/OpenTransport.Serialization/OpenTransport.Serialization.csproj" />
     <ProjectReference Include="../../src/OpenTransport.Serialization.Generator/OpenTransport.Serialization.Generator.csproj" />
+    <ProjectReference
+      Include="$(OpenTransportSpecRoot)\src\OpenTransport.Validation.Testing\OpenTransport.Validation.Testing.csproj"
+    />
     <Compile Include="../OpenTransport.Serialization.Tests/SpecLocator.cs" Link="SpecLocator.cs" />
     <Compile Include="../OpenTransport.Serialization.Tests/Expect.cs" Link="Expect.cs" />
     <Compile

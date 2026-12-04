@@ -6,6 +6,7 @@ using Microsoft.CodeAnalysis;
 using OpenTransport.ClientGenerator.Catalog;
 using OpenTransport.Serialization.Generator.Tests;
 using OpenTransport.Serialization.Tests;
+using OpenTransport.Validation.Testing;
 using TUnit.Core;
 
 namespace OpenTransport.ClientGenerator.Tests;
@@ -63,6 +64,7 @@ internal sealed class CatalogProofTests
         var (exit, output) = CatalogCheckTool.Check(catalog);
         Expect.That(exit == 0, name + ": CatalogCheck refuses the catalog:\n" + output);
         Expect.That(output.Contains("catalog-check: ok", StringComparison.Ordinal), output);
+        SpecAssert.IsValid(catalog);
         var read = CatalogReader.Read(Encoding.UTF8.GetBytes(catalog), ServicesMode.Refuse);
         Expect.That(
             read.Model is not null,
@@ -133,11 +135,7 @@ internal sealed class CatalogProofTests
     {
         var written = System
             .Text.Json.Nodes.JsonNode.Parse(
-                Written(
-                    [("defaults.cs", CatalogSamples.CLIENT_DEFAULTS)],
-                    "Client defaults",
-                    "1.0"
-                )
+                Written([("defaults.cs", CatalogSamples.CLIENT_DEFAULTS)], "Client defaults", "1.0")
             )!
             .AsObject();
         var fixture = System

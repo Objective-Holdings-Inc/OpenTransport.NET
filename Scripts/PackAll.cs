@@ -1,8 +1,8 @@
 #!/usr/bin/env dotnet
 #pragma warning disable CA1303 // Operator log of a one-file tool, not a localized library.
-// Packs the pinned OpenTransport.NET and OpenTransport.Quic libraries into a local folder.
-// It does not publish and it does not push to a feed.
-//   dotnet Scripts/PackAll.cs [--output <dir>] [--quic <checkout>] [--no-smoke]
+// Packs the pinned OpenTransport.NET, OpenTransport.Quic and OpenTransport spec libraries
+// into a local folder. It does not publish and it does not push to a feed.
+//   dotnet Scripts/PackAll.cs [--output <dir>] [--quic <checkout>] [--spec <checkout>] [--no-smoke]
 // The version is 0.0.0-local.<12 hex chars of this repo's HEAD>.
 // The Quic checkout must be clean and its HEAD must be build/quic-pin.txt.
 // Exit codes: 0 packed (and the smoke passed, unless --no-smoke), 1 a check failed, 2 usage.
@@ -16,6 +16,7 @@ using System.Text;
 var smoke = true;
 string? outputOverride = null;
 string? quicOverride = null;
+string? specOverride = null;
 for (var i = 0; i < args.Length; i++)
 {
     if (args[i] == "--no-smoke")
@@ -30,10 +31,14 @@ for (var i = 0; i < args.Length; i++)
     {
         quicOverride = args[++i];
     }
+    else if (args[i] == "--spec" && i + 1 < args.Length)
+    {
+        specOverride = args[++i];
+    }
     else
     {
         Console.Error.WriteLine(
-            "usage: dotnet Scripts/PackAll.cs [--output <dir>] [--quic <checkout>] [--no-smoke]"
+            "usage: dotnet Scripts/PackAll.cs [--output <dir>] [--quic <checkout>] [--spec <checkout>] [--no-smoke]"
         );
         return 2;
     }
@@ -74,6 +79,37 @@ if (quic is null || !File.Exists(Path.Combine(quic, "OpenTransport.Quic.slnx")))
     Console.Error.WriteLine(
         "The OpenTransport.Quic checkout was not found. Pass --quic or set OPENTRANSPORT_QUIC."
     );
+    return 1;
+}
+
+var spec = specOverride ?? Environment.GetEnvironmentVariable("OPENTRANSPORT_SPEC");
+if (string.IsNullOrWhiteSpace(spec))
+{
+    spec = FindSpec(root);
+}
+
+if (spec is null || !File.Exists(Path.Combine(spec, "vectors", "manifest.json")))
+{
+    Console.Error.WriteLine(
+        "The OpenTransport spec checkout was not found. Pass --spec or set OPENTRANSPORT_SPEC."
+    );
+    return 1;
+}
+
+spec = Path.GetFullPath(spec);
+var specSha = Git(spec, "rev-parse", "HEAD");
+if (specSha.Length != 40)
+{
+    Console.Error.WriteLine(
+        "git rev-parse HEAD in the spec checkout did not return a full commit."
+    );
+    return 1;
+}
+
+var specDirty = Git(spec, "status", "--porcelain");
+if (specDirty.Length != 0)
+{
+    Console.Error.WriteLine("The OpenTransport spec checkout has uncommitted changes.");
     return 1;
 }
 
@@ -118,6 +154,13 @@ if (!File.Exists(winX64) || !File.Exists(winArm64))
 
 string[] projects =
 [
+    Path.Combine(spec, "src", "OpenTransport.Validation", "OpenTransport.Validation.csproj"),
+    Path.Combine(
+        spec,
+        "src",
+        "OpenTransport.Validation.Testing",
+        "OpenTransport.Validation.Testing.csproj"
+    ),
     Path.Combine(quic, "src", "OpenTransport.Quic.Native", "OpenTransport.Quic.Native.csproj"),
     Path.Combine(quic, "src", "OpenTransport.Quic", "OpenTransport.Quic.csproj"),
     Path.Combine(quic, "src", "OpenTransport.WebTransport", "OpenTransport.WebTransport.csproj"),
@@ -178,6 +221,7 @@ foreach (var project in projects)
 var evidence = new StringBuilder();
 evidence.Append("version=").AppendLine(version);
 evidence.Append("opentransport_net=").AppendLine(netSha);
+evidence.Append("opentransport_spec=").AppendLine(specSha);
 evidence.Append("opentransport_quic=").AppendLine(quicSha);
 evidence.Append("quic_pin=").AppendLine(pin);
 if (
@@ -214,6 +258,13 @@ if (
         "OpenTransport.Quic",
         version,
         "OpenTransport.Quic.Native",
+        evidence
+    )
+    || !RequireDependency(
+        output,
+        "OpenTransport.Validation.Testing",
+        version,
+        "OpenTransport.Validation",
         evidence
     )
     || !RequireNativeAssets(output, version, evidence)
@@ -427,6 +478,20 @@ static string? FindRoot(string start)
         )
         {
             return dir;
+        }
+    }
+
+    return null;
+}
+
+static string? FindSpec(string root)
+{
+    for (var dir = root; dir is not null; dir = Path.GetDirectoryName(dir))
+    {
+        var candidate = Path.Combine(dir, "OpenTransport");
+        if (File.Exists(Path.Combine(candidate, "vectors", "manifest.json")))
+        {
+            return candidate;
         }
     }
 

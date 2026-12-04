@@ -170,11 +170,15 @@ The spec's appendix A is the parity table. It adds no rule. A practical cut:
 ```
 
 The same string is applied to every package in the set, so the dependency versions match. The
-script refuses a dirty tree and refuses an OpenTransport.Quic checkout whose `HEAD` is not
-`build/quic-pin.txt`. It writes `.artifacts/packages` (gitignored) and does not push.
+script refuses a dirty tree, refuses an OpenTransport.Quic checkout whose `HEAD` is not
+`build/quic-pin.txt`, and refuses a dirty OpenTransport spec checkout. It writes
+`.artifacts/packages` (gitignored) and does not push. Pass `--spec` or set `OPENTRANSPORT_SPEC`
+when the spec checkout is not the sibling `OpenTransport` folder.
 
 | Package | Role |
 | --- | --- |
+| `OpenTransport.Validation` | catalog, OpenAPI 3.2 and merged-document validator (spec repo) |
+| `OpenTransport.Validation.Testing` | `SpecAssert` and the `OpenTransportValidateSpec` MSBuild target (spec repo) |
 | `OpenTransport.Serialization` | strict MessagePack and JSON readers and writers |
 | `OpenTransport.Serialization.Generator` | analyzer package: incremental codecs and the catalog writer |
 | `OpenTransport.ClientGenerator` | `opentransport-gen` tool |
