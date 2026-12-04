@@ -23,7 +23,10 @@ internal static class NotesClient
     /// (OT-SES-258). <see cref="SessionClientOptions.RefreshBeforeExpiration"/> is the margin, default
     /// five minutes. The schedule is <see cref="RefreshSchedule.Delay"/>.
     /// </summary>
-    /// <param name="uri">The absolute https URL of the mount.</param>
+    /// <param name="uri">
+    /// The absolute https URL of the mount. Required. There is no default host or port; a missing
+    /// value must fail closed (<see cref="NotesAddress.Require"/>).
+    /// </param>
     /// <param name="certificateHash">SHA-256 of the server certificate's raw bytes.</param>
     /// <param name="time">The session clock. Transport deadlines stay on <see cref="TimeProvider.System"/>.</param>
     /// <param name="tokens">The token source.</param>

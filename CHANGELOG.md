@@ -27,6 +27,10 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Added
 
+- Two in-process loopback WebTransport hosts and clients on port 0, SAN-aware loopback certificates,
+  and fail-closed `OpenTransport:BaseAddress` / `OT_BASE_ADDRESS` injection (#72, #77, #74). Each
+  client connects only to the URI its host reported. Certificate helpers take caller DNS and IP
+  SANs and mint in memory. PackAll's default output stays `<checkout>/.artifacts/packages`.
 - A notes sample (`samples/Notes`) and `docs/adoption.md`. `Scripts/PackAll.cs` packs the pinned
   libraries, including the OpenTransport.Quic packages, into a local folder. Nothing is published.
 - Record hubs and client channels (slice S7d-2). A record stream's first message is the record and

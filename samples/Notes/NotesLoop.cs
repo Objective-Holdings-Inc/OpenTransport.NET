@@ -108,15 +108,11 @@ internal sealed class NotesLoop : IAsyncDisposable
                 .ConfigureAwait(false);
             var accept = AcceptOneAsync(host, cancellationToken);
             var hash = SHA256.HashData(certificate.RawData);
-            var port = host.Listener.LocalEndPoint.Port;
+            var address = NotesAddress.Require(
+                NotesAddress.FromListener(host.Listener.LocalEndPoint, NotesHost.Mount)
+            );
             client = await NotesClient
-                .ConnectAsync(
-                    new Uri($"https://127.0.0.1:{port}/{NotesHost.Mount}"),
-                    hash,
-                    time,
-                    tokens.Provide,
-                    cancellationToken
-                )
+                .ConnectAsync(address, hash, time, tokens.Provide, cancellationToken)
                 .ConfigureAwait(false);
             await client.Client.HandshakeAsync(cancellationToken).ConfigureAwait(false);
             server = await accept.ConfigureAwait(false);

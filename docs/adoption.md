@@ -90,6 +90,37 @@ loopback test waits on the session's channel-ready task, then asserts the push.
 - Session flow-control capsules (OpenTransport.Quic Q2-Q20). Drafts 15 and 17 are opt-in. The
   capsules are skipped by length. This endpoint does not hold sends back to limits a peer announced.
 
+### Base address
+
+Listeners bind port 0 and report the bound URI. C# clients take that URI. There is no default host
+or port. The injection names, coordinated with OpenProxy:
+
+| Source | Name | Shape |
+| --- | --- | --- |
+| Host report | bound URI after listen | `https://<host>:<port>/<mount>` |
+| Config | `OpenTransport:BaseAddress` | URI string |
+| Environment | `OT_BASE_ADDRESS` | URI string; overrides config when set |
+| Session | connect URI passed into `WebTransportSessionConnector.ConnectAsync` | `Uri`; the only address the library uses |
+
+`OT_BASE_ADDRESS` overrides `OpenTransport:BaseAddress`. A missing value fails closed. Discovery
+names (`<session>.local`) are OpenProxy's; this repository consumes the injected URI only.
+
+The Notes sample's client takes a `Uri`. `NotesLoop` connects with the URI the host reported after
+binding `IPEndPoint(Loopback, 0)`. `NotesAddress.Require` is the fail-closed resolver.
+
+Two worktrees on one machine each bind port 0, so their ports differ. `Scripts/PackAll.cs` writes
+`.artifacts/packages` under that checkout. The in-process proof is
+`IsolationTests.TwoLoopbackHostsAndClientsRunWithoutConflict`. A two-checkout form, when you have
+two worktrees of this repo:
+
+```bash
+git worktree add ../OpenTransport.NET.b HEAD
+dotnet Scripts/PackAll.cs
+```
+
+Run that pack in each worktree. Default output is `.artifacts/packages` in that checkout. The
+in-process test always runs; CI may skip the two-checkout form on a single-checkout runner.
+
 ### Credential validator
 
 The library never parses a token ([OT-SES-224](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
