@@ -265,6 +265,8 @@ OpenTransport.Session.SessionOptions.StreamResetDisposeTimeout.init -> void
 OpenTransport.Session.SessionOptions.TimeProvider.get -> System.TimeProvider!
 OpenTransport.Session.SessionOptions.TimeProvider.init -> void
 OpenTransport.Session.SessionOptions.Validate() -> void
+OpenTransport.Session.SessionOptions.WebSocketPingInterval.get -> System.TimeSpan
+OpenTransport.Session.SessionOptions.WebSocketPingInterval.init -> void
 OpenTransport.Session.SessionPrincipal
 OpenTransport.Session.SessionPrincipal.HoldsAny(System.Collections.Generic.IReadOnlyList<string!>! roles) -> bool
 OpenTransport.Session.SessionPrincipal.IssuedAt.get -> System.DateTimeOffset?
@@ -350,6 +352,10 @@ const OpenTransport.Session.SessionLimits.RejudgeDeadlineSeconds = 5 -> int
 const OpenTransport.Session.SessionLimits.SessionBufferedBytes = 16777216 -> int
 const OpenTransport.Session.SessionLimits.StartedFrameSeconds = 30 -> int
 const OpenTransport.Session.SessionLimits.TokenUtf8Bytes = 8192 -> int
+const OpenTransport.Session.SessionLimits.WebSocketPingIntervalMaximumSeconds = 15 -> int
+const OpenTransport.Session.SessionLimits.WebSocketPingIntervalMinimumSeconds = 1 -> int
+const OpenTransport.Session.SessionLimits.WebSocketPingIntervalSeconds = 15 -> int
+const OpenTransport.Session.SessionLimits.WebSocketSilenceSeconds = 30 -> int
 const OpenTransport.Session.SessionOptions.DefaultStreamResetDisposeSeconds = 5 -> int
 const OpenTransport.Session.SessionVarint.MaxValue = 4611686018427387903 -> ulong
 static OpenTransport.Session.CatalogVersion.IsWellFormed(string! version) -> bool

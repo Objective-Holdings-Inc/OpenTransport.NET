@@ -1,0 +1,143 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using OpenTransport.Serialization;
+using OpenTransport.Session;
+
+namespace OpenTransport.Session.WebSocket.Tests;
+
+/// <summary>Answers <c>v1/items/get/{id}</c> and <c>v1/items/remove/{id}</c> with one item and <c>END</c>.</summary>
+internal sealed class ItemHandler : IOperationHandler
+{
+    public async ValueTask HandleAsync(OperationCall operation, CancellationToken cancellationToken)
+    {
+        if (operation.Operation.Key == "v1/items/remove/{id}")
+        {
+            await operation
+                .WriteMessageAsync(ReadOnlyMemory<byte>.Empty, cancellationToken)
+                .ConfigureAwait(false);
+            await operation.WriteEndAsync(cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        var payload = new System.Buffers.ArrayBufferWriter<byte>();
+        var reason = ProtocolCodec.WriteItem(operation.Codec, payload, Frames.ItemId, "desk");
+        Expect.That(reason == WireReason.None, reason.ToString());
+        await operation
+            .WriteMessageAsync(payload.WrittenMemory, cancellationToken)
+            .ConfigureAwait(false);
+        await operation.WriteEndAsync(cancellationToken).ConfigureAwait(false);
+    }
+}
+
+/// <summary>Holds the call until cancelled. Used for RESET (OT-SES-920).</summary>
+internal sealed class HoldHandler : IOperationHandler
+{
+    private readonly TaskCompletionSource _started = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+    private readonly TaskCompletionSource _cancelled = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+    private int _holds;
+
+    internal Task Started => _started.Task;
+
+    internal Task Cancelled => _cancelled.Task;
+
+    internal int Holds => Volatile.Read(ref _holds);
+
+    public async ValueTask HandleAsync(OperationCall operation, CancellationToken cancellationToken)
+    {
+        if (operation.Operation.Key != "v1/items/chat/{id}")
+        {
+            await new ItemHandler().HandleAsync(operation, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        Interlocked.Increment(ref _holds);
+        _started.TrySetResult();
+        try
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            _cancelled.TrySetResult();
+            throw;
+        }
+    }
+}
+
+/// <summary>
+/// Writes many modest <c>MESSAGE</c> frames on a long-lived stream. A peer that never reads fills the
+/// inbound queue; the receive loop must still run (OT-SES-930, OT-SES-253).
+/// </summary>
+internal sealed class FloodHandler : IOperationHandler
+{
+    private readonly TaskCompletionSource _started = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+    private readonly int _payloadBytes;
+    private readonly int _messages;
+
+    internal FloodHandler(int payloadBytes = 64 * 1024, int messages = 8)
+    {
+        _payloadBytes = payloadBytes;
+        _messages = messages;
+    }
+
+    internal Task Started => _started.Task;
+
+    public async ValueTask HandleAsync(OperationCall operation, CancellationToken cancellationToken)
+    {
+        _started.TrySetResult();
+        var payload = new byte[_payloadBytes];
+        try
+        {
+            // Stay under the inbound queue of 16 so unread frames do not RESET the stream
+            // before the control-loop refresh (OT-SES-253, OT-SES-930).
+            for (var i = 0; i < _messages; i++)
+            {
+                await operation.WriteMessageAsync(payload, cancellationToken).ConfigureAwait(false);
+            }
+
+            await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // The re-judge cancelled the call, or the peer reset the stream.
+        }
+    }
+}
+
+/// <summary>
+/// Floods <c>v1/boards/open/{id}</c> so a never-reading peer holds the send lock, and holds
+/// <c>v1/items/chat/{id}</c> so inbound frames stay queued (OT-SES-930, OT-SES-950).
+/// </summary>
+internal sealed class StallHandler : IOperationHandler
+{
+    private readonly FloodHandler _flood = new(SessionLimits.MessagePayload, messages: 1);
+    private readonly HoldHandler _hold = new();
+
+    internal Task FloodStarted => _flood.Started;
+
+    internal Task HoldStarted => _hold.Started;
+
+    internal int Holds => _hold.Holds;
+
+    public ValueTask HandleAsync(OperationCall operation, CancellationToken cancellationToken)
+    {
+        if (operation.Operation.Key == "v1/boards/open/{id}")
+        {
+            return _flood.HandleAsync(operation, cancellationToken);
+        }
+
+        if (operation.Operation.Key == "v1/items/chat/{id}")
+        {
+            return _hold.HandleAsync(operation, cancellationToken);
+        }
+
+        return new ItemHandler().HandleAsync(operation, cancellationToken);
+    }
+}

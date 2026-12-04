@@ -1,0 +1,20 @@
+#nullable enable
+OpenTransport.Session.WebSocket.WebSocketClientSession
+OpenTransport.Session.WebSocket.WebSocketClientSession.Client.get -> OpenTransport.Session.SessionClient!
+OpenTransport.Session.WebSocket.WebSocketClientSession.DisposeAsync() -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.WebSocket.WebSocketClientSession.Socket.get -> System.Net.WebSockets.WebSocket!
+OpenTransport.Session.WebSocket.WebSocketClientSession.Transport.get -> OpenTransport.Session.IDuplexSession!
+OpenTransport.Session.WebSocket.WebSocketServerSession
+OpenTransport.Session.WebSocket.WebSocketServerSession.DisposeAsync() -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.WebSocket.WebSocketServerSession.Server.get -> OpenTransport.Session.SessionServer!
+OpenTransport.Session.WebSocket.WebSocketServerSession.Socket.get -> System.Net.WebSockets.WebSocket!
+OpenTransport.Session.WebSocket.WebSocketServerSession.Transport.get -> OpenTransport.Session.IDuplexSession!
+OpenTransport.Session.WebSocket.WebSocketSessionConnector
+OpenTransport.Session.WebSocket.WebSocketSessionEndpointRouteBuilderExtensions
+OpenTransport.Session.WebSocket.WebSocketSessionHost
+OpenTransport.Session.WebSocket.WebSocketSessionHost.AcceptAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<OpenTransport.Session.WebSocket.WebSocketServerSession!>!
+OpenTransport.Session.WebSocket.WebSocketSessionHost.DisposeAsync() -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.WebSocket.WebSocketSessionHost.TakingSessions.get -> bool
+OpenTransport.Session.WebSocket.WebSocketSessionHost.TakingSessions.set -> void
+static OpenTransport.Session.WebSocket.WebSocketSessionConnector.ConnectAsync(System.Uri! uri, OpenTransport.Session.SessionClientOptions! sessionOptions, OpenTransport.Session.AccessTokenProvider! tokens, System.Collections.Generic.IReadOnlyList<string!>! offeredProtocols, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.WebSocket.WebSocketClientSession!>
+static OpenTransport.Session.WebSocket.WebSocketSessionEndpointRouteBuilderExtensions.MapOpenTransportWebSocket(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints, string! mount, System.Collections.Generic.IReadOnlyList<string!>! allowedOrigins, OpenTransport.Session.SessionOptions! options, OpenTransport.Session.ICredentialValidator! validator, OpenTransport.Session.IOperationCatalog! catalog, OpenTransport.Session.IOperationHandler? handler = null, System.Collections.Generic.IReadOnlyList<OpenTransport.Session.IRecordHub!>? recordHubs = null) -> OpenTransport.Session.WebSocket.WebSocketSessionHost!

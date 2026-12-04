@@ -181,6 +181,12 @@ string[] projects =
     Path.Combine(
         root,
         "src",
+        "OpenTransport.Session.WebSocket",
+        "OpenTransport.Session.WebSocket.csproj"
+    ),
+    Path.Combine(
+        root,
+        "src",
         "OpenTransport.ClientGenerator",
         "OpenTransport.ClientGenerator.csproj"
     ),

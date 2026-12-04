@@ -47,6 +47,13 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Added
 
+- `OpenTransport.Session.WebSocket` (slice S7e): `SessionServer` and `SessionClient` over a
+  WebSocket. The core session project stays free of ASP.NET Core. The host maps `/{mount}-ws`
+  through `MapOpenTransportWebSocket`; the client is `WebSocketSessionConnector`. Streams are
+  multiplexed per spec/session.md section 11 (`WebsocketMessage`, OT-SES-900).
+  `webSocketPingInterval` defaults to 15 s (minimum 1 s, maximum 15 s, OT-SES-940) and is
+  refused outside that range before serve. A close with no status is `going-away` (OT-SES-242,
+  OT-SES-941). Design: `docs/design/session-websocket.md`.
 - Two in-process loopback WebTransport hosts and clients on port 0, SAN-aware loopback certificates,
   and fail-closed `OpenTransport:BaseAddress` / `OT_BASE_ADDRESS` injection (#72, #77, #74). Each
   client connects only to the URI its host reported. Certificate helpers take caller DNS and IP
@@ -58,7 +65,8 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   stream and leaves an in-flight unary on the principal that started it (OT-SES-253). A client
   channel is `<hub>/client`, capped at 1,024 calls or 4 MiB of `PUSH` payload, whichever is
   reached first (OT-SES-610 to 613). Closing the session cancels every open call (OT-SES-240,
-  OT-SES-241). Anonymous sessions and WebSocket fallback stay later.
+  OT-SES-241). Anonymous sessions stay later. WebSocket fallback is
+  `OpenTransport.Session.WebSocket`.
 - `ClientDefaultAttribute` (`OpenTransport.Serialization`, no arguments) marks a request member whose initializer is a
   client constructor constant (OT-CAT-110). The S2b catalog writer emits `clientDefault` in the member's slot JSON form
   (boolean, integer, plain enum integer, string, or null of those) and refuses the marker with `OTS0036` (`client-default-missing`,

@@ -5,7 +5,8 @@ namespace OpenTransport.Session;
 
 /// <summary>
 /// A CONNECT or WebSocket upgrade as the session layer sees it (OT-SES-001, 005, 010, 012, 013). This type is the
-/// check. The WebTransport transport is <c>OpenTransport.Session.WebTransport</c>.
+/// check. The WebTransport transport is <c>OpenTransport.Session.WebTransport</c>. The WebSocket
+/// transport is <c>OpenTransport.Session.WebSocket</c>.
 /// </summary>
 public sealed class SessionConnectRequest
 {

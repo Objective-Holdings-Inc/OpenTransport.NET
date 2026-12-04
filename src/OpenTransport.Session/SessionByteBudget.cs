@@ -1,6 +1,6 @@
 using System;
 
-namespace OpenTransport.Session.WebTransport;
+namespace OpenTransport.Session;
 
 /// <summary>
 /// One count of bytes this session has buffered, received and still queued to send (section 12, OT-SES-950).

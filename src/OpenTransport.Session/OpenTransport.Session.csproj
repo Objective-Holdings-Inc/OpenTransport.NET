@@ -20,6 +20,8 @@
     <InternalsVisibleTo Include="OpenTransport.Session.Tests" />
     <InternalsVisibleTo Include="OpenTransport.Session.WebTransport" />
     <InternalsVisibleTo Include="OpenTransport.Session.WebTransport.Tests" />
+    <InternalsVisibleTo Include="OpenTransport.Session.WebSocket" />
+    <InternalsVisibleTo Include="OpenTransport.Session.WebSocket.Tests" />
     <None Include="..\..\README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 </Project>

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Channels;
@@ -176,7 +177,7 @@ public sealed class MemoryDuplexPair
             DatagramReceived?.Invoke(payload);
     }
 
-    private sealed class MemoryStream : IDuplexStream
+    private sealed class MemoryStream : IDuplexStream, IResetObservable
     {
         private readonly Channel<ReadOnlyMemory<byte>> _inbound = Channel.CreateBounded<
             ReadOnlyMemory<byte>
@@ -190,6 +191,13 @@ public sealed class MemoryDuplexPair
         );
         private MemoryStream? _peer;
         private StreamResetCode? _peerReset;
+
+        [SuppressMessage(
+            "Design",
+            "CA1003:Use generic EventHandler",
+            Justification = "IResetObservable takes the reset code, not EventArgs."
+        )]
+        public event Action<StreamResetCode>? ResetObserved;
 
         internal void Pair(MemoryStream peer) => _peer = peer;
 
@@ -239,7 +247,7 @@ public sealed class MemoryDuplexPair
             _ = cancellationToken;
             if (_peer is not null)
             {
-                _peer._peerReset = code;
+                _peer.NoteReset(code);
                 _peer._inbound.Writer.TryComplete();
             }
 
@@ -254,11 +262,17 @@ public sealed class MemoryDuplexPair
             // Their inbound stays open so frames already sent remain readable (OT-SES-332).
             if (_peer is not null)
             {
-                _peer._peerReset = code;
+                _peer.NoteReset(code);
             }
 
             _inbound.Writer.TryComplete();
             return ValueTask.CompletedTask;
+        }
+
+        private void NoteReset(StreamResetCode code)
+        {
+            _peerReset = code;
+            ResetObserved?.Invoke(code);
         }
     }
 }

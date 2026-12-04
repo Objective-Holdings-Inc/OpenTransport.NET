@@ -1559,6 +1559,16 @@ public sealed partial class SessionServer : IAsyncDisposable
     private LiveStream CreateLive(OperationDescriptor descriptor, IDuplexStream inner)
     {
         var live = new LiveStream(descriptor, inner);
+        if (inner is IResetObservable resets)
+        {
+            live.ObserveReset(resets);
+        }
+
+        if (inner.PeerReset is not null)
+        {
+            live.StopAndCancel();
+        }
+
         lock (_gate)
         {
             live.ArmWriteGate(BlockNextOperationWrite, OperationWriteEntered);
@@ -1576,6 +1586,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         private bool _disposeRequested;
         private bool _disposed;
         private bool _abandoned;
+        private IResetObservable? _resets;
+        private Action<StreamResetCode>? _onReset;
 
         private TaskCompletionSource? _blockWrite;
         private TaskCompletionSource? _writeEntered;
@@ -1679,7 +1691,27 @@ public sealed partial class SessionServer : IAsyncDisposable
                 Stopping = true;
             }
 
-            CallCts.Cancel();
+            try
+            {
+                CallCts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // The live stream already disposed.
+            }
+        }
+
+        internal void ObserveReset(IResetObservable source)
+        {
+            _onReset = OnPeerReset;
+            _resets = source;
+            source.ResetObserved += _onReset;
+        }
+
+        private void OnPeerReset(StreamResetCode code)
+        {
+            _ = code;
+            StopAndCancel();
         }
 
         internal async Task<bool> WaitForWriteAsync(CancellationToken cancellationToken)
@@ -1798,6 +1830,11 @@ public sealed partial class SessionServer : IAsyncDisposable
 
         private void DisposeCore()
         {
+            if (_resets is not null && _onReset is not null)
+            {
+                _resets.ResetObserved -= _onReset;
+            }
+
             CallCts.Dispose();
             WriteLock.Dispose();
         }

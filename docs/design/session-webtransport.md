@@ -53,7 +53,8 @@ library treats zero as its own default and `InfiniteTimeSpan` as never, and this
 not pass either through. The QUIC stack sends the PING. There is no session ping frame, and
 that traffic is not a `REFRESH` and not activity for any session deadline. A connection that
 ends with no session close code is reported as `going-away` (OT-SES-242). The binding does
-not invent a close code for it. WebSocket keep-alive (OT-SES-940) is a later slice.
+not invent a close code for it. WebSocket keep-alive (OT-SES-940) is
+`docs/design/session-websocket.md`.
 
 The control stream is the first bidirectional stream the client opens. On the server the first
 read waits for that stream, so a handshake deadline armed before the read still covers a client
@@ -105,9 +106,11 @@ project-reference consumers, and that copy rides the existing reference chain.
 `ListenAsync` and `Start` take the record hubs for that mount. The session drives a record `Open`
 when one is registered, and a client channel on the hub's `client` operation. The binding adds no second queue:
 a record outbox keeps one pending snapshot, and a client channel keeps at most 1,024 calls or
-4 MiB of `PUSH` payload. Anonymous sessions and WebSocket fallback stay later.
+4 MiB of `PUSH` payload. Anonymous sessions stay later. WebSocket fallback is
+`docs/design/session-websocket.md`.
 
 ## Out of this slice
 
-WebSocket fallback, anonymous sessions, and publishing a package to a feed. A local folder from
-`Scripts/PackAll.cs` is not a publish (`docs/adoption.md`).
+Anonymous sessions, and publishing a package to a feed. A local folder from
+`Scripts/PackAll.cs` is not a publish (`docs/adoption.md`). WebSocket fallback is
+`src/OpenTransport.Session.WebSocket`.

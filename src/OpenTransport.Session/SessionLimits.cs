@@ -45,6 +45,24 @@ public static class SessionLimits
     /// <summary>Maximum <c>keepAliveInterval</c>, in seconds (OT-SES-021).</summary>
     public const int KeepAliveIntervalMaximumSeconds = 10;
 
+    /// <summary>
+    /// Default WebSocket ping interval, in seconds (OT-SES-940). Also the maximum: the server must not
+    /// send these pings less often.
+    /// </summary>
+    public const int WebSocketPingIntervalSeconds = 15;
+
+    /// <summary>Minimum <c>webSocketPingInterval</c>, in seconds. Below this is refused before serving (OT-SES-940).</summary>
+    public const int WebSocketPingIntervalMinimumSeconds = 1;
+
+    /// <summary>Maximum <c>webSocketPingInterval</c>, in seconds (OT-SES-940).</summary>
+    public const int WebSocketPingIntervalMaximumSeconds = 15;
+
+    /// <summary>
+    /// Seconds since anything was received on the WebSocket, ping and pong included, after which the side
+    /// closes with no status code (OT-SES-940).
+    /// </summary>
+    public const int WebSocketSilenceSeconds = 30;
+
     /// <summary>Default credential lifetime from the moment the server accepted the token, in hours.</summary>
     public const int MaximumCredentialLifetimeHours = 1;
 

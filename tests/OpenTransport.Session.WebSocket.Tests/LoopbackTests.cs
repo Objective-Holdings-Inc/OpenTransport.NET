@@ -1,0 +1,403 @@
+using System;
+using System.Collections.Generic;
+using System.Net.WebSockets;
+using System.Threading;
+using System.Threading.Tasks;
+using OpenTransport.Session;
+using TUnit.Core;
+
+namespace OpenTransport.Session.WebSocket.Tests;
+
+[NotInParallel("session-websocket")]
+internal sealed class LoopbackTests
+{
+    [Test]
+    public async Task OtSes010_ConnectHelloAuthenticateAndOperation()
+    {
+        await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
+        await using var connected = await loop.OpenAsync().ConfigureAwait(false);
+        Expect.That(connected.Client.Client.Lifetime == TimeSpan.FromSeconds(300), "lifetime");
+        await RoundTripAsync(connected.Client).Bound().ConfigureAwait(false);
+        Expect.That(connected.Client.Client.CloseCode is null, "client closed");
+        Expect.That(connected.Server.Server.CloseCode is null, "server closed");
+    }
+
+    [Test]
+    public async Task OtSes900_901_TwoOperationsTakeStreamIdsInOpenOrder()
+    {
+        await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
+        await using var connected = await loop.OpenAsync().ConfigureAwait(false);
+        var first = await connected
+            .Client.Client.OpenCallAsync(
+                new Open(
+                    "v1/items/get/{id}",
+                    [new OpenParameter("id", new SlotValue.UuidValue(Frames.ItemId))]
+                ),
+                CancellationToken.None
+            )
+            .Bound()
+            .ConfigureAwait(false);
+        var second = await connected
+            .Client.Client.OpenCallAsync(
+                new Open(
+                    "v1/items/remove/{id}",
+                    [new OpenParameter("id", new SlotValue.UuidValue(Frames.ItemId))]
+                ),
+                CancellationToken.None
+            )
+            .Bound()
+            .ConfigureAwait(false);
+        await first.WriteAsync(Frames.End(), CancellationToken.None).Bound().ConfigureAwait(false);
+        await second.WriteAsync(Frames.End(), CancellationToken.None).Bound().ConfigureAwait(false);
+        Expect.That(
+            Frames
+                .Read(await first.ReadAsync(CancellationToken.None).Bound().ConfigureAwait(false))
+                .Type == FrameType.Message,
+            "first"
+        );
+        Expect.That(
+            Frames
+                .Read(await first.ReadAsync(CancellationToken.None).Bound().ConfigureAwait(false))
+                .Type == FrameType.End,
+            "first end"
+        );
+        Expect.That(
+            Frames
+                .Read(await second.ReadAsync(CancellationToken.None).Bound().ConfigureAwait(false))
+                .Type == FrameType.Message,
+            "second"
+        );
+        Expect.That(
+            Frames
+                .Read(await second.ReadAsync(CancellationToken.None).Bound().ConfigureAwait(false))
+                .Type == FrameType.End,
+            "second end"
+        );
+        Expect.That(connected.Client.Client.CloseCode is null, "client closed");
+        Expect.That(connected.Server.Server.CloseCode is null, "server closed");
+    }
+
+    [Test]
+    public async Task OtSes225_RefreshKeepsTheSessionPastTheOriginalExpiry()
+    {
+        await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
+        await using var connected = await loop.OpenAsync().ConfigureAwait(false);
+        loop.Time.Advance(TimeSpan.FromSeconds(200));
+        loop.Tokens.Next = "member-renewed";
+        var lifetime = await connected
+            .Client.Client.RefreshAuthenticationAsync(CancellationToken.None)
+            .Bound()
+            .ConfigureAwait(false);
+        Expect.That(lifetime == TimeSpan.FromSeconds(300), $"{lifetime}");
+        loop.Time.Advance(TimeSpan.FromSeconds(110));
+        Expect.That(connected.Client.Client.CloseCode is null, "client closed");
+        Expect.That(connected.Server.Server.CloseCode is null, "server closed");
+        await RoundTripAsync(connected.Client).Bound().ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task OtSes225_ExpiredCredentialClosesAndThePeerSeesAuthExpired()
+    {
+        await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
+        await using var connected = await loop.OpenAsync().ConfigureAwait(false);
+        loop.Time.Advance(TimeSpan.FromSeconds(306));
+        await WaitForClose(connected.Client.Transport, SessionCloseCode.AuthExpired, "client")
+            .Bound()
+            .ConfigureAwait(false);
+        Expect.That(
+            connected.Server.Server.CloseCode == SessionCloseCode.AuthExpired,
+            $"server {connected.Server.Server.CloseCode}"
+        );
+    }
+
+    [Test]
+    public async Task OtSes240_ClientCloseDoneIsVisibleToTheServer()
+    {
+        await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
+        await using var connected = await loop.OpenAsync().ConfigureAwait(false);
+        await connected
+            .Client.Transport.CloseAsync(SessionCloseCode.Done, CancellationToken.None)
+            .Bound()
+            .ConfigureAwait(false);
+        await WaitForClose(connected.Server.Transport, SessionCloseCode.Done, "server")
+            .Bound()
+            .ConfigureAwait(false);
+        Expect.That(connected.Client.Client.CloseCode == SessionCloseCode.Done, "client code");
+    }
+
+    [Test]
+    public async Task OtSes240_DisposeCompletesWhenThePeerNeverReads()
+    {
+        var flood = new FloodHandler();
+        await using var loop = await Loopback.StartAsync(flood).ConfigureAwait(false);
+        var connected = await loop.OpenAsync().ConfigureAwait(false);
+        try
+        {
+            var stream = await connected
+                .Client.Transport.OpenStreamAsync(CancellationToken.None)
+                .Bound()
+                .ConfigureAwait(false);
+            await stream
+                .WriteAsync(Frames.Board(), CancellationToken.None)
+                .Bound()
+                .ConfigureAwait(false);
+            await flood.Started.Bound().ConfigureAwait(false);
+        }
+        finally
+        {
+            await connected.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    [Test]
+    public async Task OtSes253_PeerThatStopsReadingDoesNotStallTheControlLoop()
+    {
+        var flood = new FloodHandler();
+        await using var loop = await Loopback.StartAsync(flood).ConfigureAwait(false);
+        await using var connected = await loop.OpenAsync().ConfigureAwait(false);
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        connected.Server.Server.OnRejudgeWaiting = () => waiting.TrySetResult();
+        connected.Server.Server.OnRejudgeFinished = () => finished.TrySetResult();
+        var stream = await connected
+            .Client.Transport.OpenStreamAsync(CancellationToken.None)
+            .Bound()
+            .ConfigureAwait(false);
+        await stream
+            .WriteAsync(Frames.Board(), CancellationToken.None)
+            .Bound()
+            .ConfigureAwait(false);
+        await flood.Started.Bound().ConfigureAwait(false);
+        loop.Time.Advance(TimeSpan.FromSeconds(10));
+        loop.Tokens.Next = "member-demoted";
+        var lifetime = await connected
+            .Client.Client.RefreshAuthenticationAsync(CancellationToken.None)
+            .Bound()
+            .ConfigureAwait(false);
+        Expect.That(lifetime == TimeSpan.FromSeconds(300), $"{lifetime}");
+        await waiting.Task.Bound().ConfigureAwait(false);
+        if (!finished.Task.IsCompleted)
+        {
+            loop.Time.Advance(TimeSpan.FromSeconds(5));
+        }
+
+        await finished.Task.Bound().ConfigureAwait(false);
+        Expect.That(connected.Client.Client.CloseCode is null, "client closed");
+        Expect.That(connected.Server.Server.CloseCode is null, "server closed");
+        Expect.That(
+            connected.Server.BufferedBytes < SessionLimits.SessionBufferedBytes,
+            $"budget {connected.Server.BufferedBytes}"
+        );
+    }
+
+    [Test]
+    public async Task OtSes020_DatagramClosesProtocolViolation()
+    {
+        await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
+        await using var connected = await loop.OpenAsync().ConfigureAwait(false);
+        await connected
+            .Client.Transport.SendDatagramAsync(new byte[] { 1 }, CancellationToken.None)
+            .Bound()
+            .ConfigureAwait(false);
+        await WaitForClose(connected.Client.Transport, SessionCloseCode.ProtocolViolation, "client")
+            .Bound()
+            .ConfigureAwait(false);
+        await WaitForClose(connected.Server.Transport, SessionCloseCode.ProtocolViolation, "server")
+            .Bound()
+            .ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task OtSes005_QueryTargetIs400()
+    {
+        await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
+        Expect.That(
+            await loop.StatusOfAsync("/desk-ws?x=1").Bound().ConfigureAwait(false) == 400,
+            "status"
+        );
+    }
+
+    [Test]
+    public async Task OtSes013_AuthorizationHeaderIs400()
+    {
+        await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
+        var status = await loop.StatusOfAsync(
+                "/desk-ws",
+                true,
+                new KeyValuePair<string, string>("authorization", "Bearer secret")
+            )
+            .Bound()
+            .ConfigureAwait(false);
+        Expect.That(status == 400, $"status {status}");
+    }
+
+    [Test]
+    public async Task OtSes001_PathCaseIs404()
+    {
+        await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
+        var status = await loop.StatusOfAsync("/Desk-ws").Bound().ConfigureAwait(false);
+        Expect.That(status == 404, $"status {status}");
+    }
+
+    [Test]
+    public async Task OtSes012_OriginNotAllowedIs403()
+    {
+        await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
+        var status = await loop.StatusOfAsync(
+                "/desk-ws",
+                true,
+                new KeyValuePair<string, string>("Origin", "https://evil.example")
+            )
+            .Bound()
+            .ConfigureAwait(false);
+        Expect.That(status == 403, $"status {status}");
+    }
+
+    [Test]
+    public async Task OtSes005_NoProtocolIs400()
+    {
+        await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
+        var status = await loop.StatusOfAsync("/desk-ws", offerProtocol: false)
+            .Bound()
+            .ConfigureAwait(false);
+        Expect.That(status == 400, $"status {status}");
+    }
+
+    [Test]
+    public async Task OtSes005_NotTakingSessionsIs503()
+    {
+        await using var loop = await Loopback
+            .StartAsync(takingSessions: false)
+            .ConfigureAwait(false);
+        var status = await loop.StatusOfAsync(
+                "/desk-ws",
+                true,
+                new KeyValuePair<string, string>("Origin", "https://app.example")
+            )
+            .Bound()
+            .ConfigureAwait(false);
+        Expect.That(status == 503, $"status {status}");
+    }
+
+    [Test]
+    public async Task OtSes005_ConnectorRefusesAQuery() =>
+        await ExpectConnectorRefuses(new Uri("ws://127.0.0.1/desk-ws?x=1"), "OT-SES-005")
+            .Bound()
+            .ConfigureAwait(false);
+
+    [Test]
+    public async Task OtSes005_ConnectorRefusesUserInfo() =>
+        await ExpectConnectorRefuses(new Uri("ws://user:secret@127.0.0.1/desk-ws"), "user info")
+            .Bound()
+            .ConfigureAwait(false);
+
+    [Test]
+    public async Task HostDropsSessionsWhenTheyEnd()
+    {
+        await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
+        await using var sessions = loop.AcceptAll().GetAsyncEnumerator();
+        for (var i = 0; i < 8; i++)
+        {
+            var connect = loop.ConnectClientAsync();
+            Expect.That(
+                await NextSessionAsync(sessions).Bound().ConfigureAwait(false),
+                "the host stopped"
+            );
+            var server = sessions.Current;
+            var client = await connect.Bound().ConfigureAwait(false);
+            try
+            {
+                using var handshake = new CancellationTokenSource(TestBounds.Limit);
+                await client.Client.HandshakeAsync(handshake.Token).Bound().ConfigureAwait(false);
+            }
+            finally
+            {
+                await client.DisposeAsync().Bound().ConfigureAwait(false);
+                await server.DisposeAsync().Bound().ConfigureAwait(false);
+            }
+        }
+
+        Expect.That(loop.TrackedSessions == 0, $"tracked {loop.TrackedSessions}");
+    }
+
+    private static async Task<bool> NextSessionAsync(
+        IAsyncEnumerator<WebSocketServerSession> sessions
+    ) => await sessions.MoveNextAsync().AsTask().Bound().ConfigureAwait(false);
+
+    internal static async Task RoundTripAsync(WebSocketClientSession client)
+    {
+        var stream = await client
+            .Transport.OpenStreamAsync(CancellationToken.None)
+            .Bound()
+            .ConfigureAwait(false);
+        await stream.WriteAsync(Frames.Get(), CancellationToken.None).Bound().ConfigureAwait(false);
+        await stream.WriteAsync(Frames.End(), CancellationToken.None).Bound().ConfigureAwait(false);
+        var message = Frames.Read(
+            await stream.ReadAsync(CancellationToken.None).Bound().ConfigureAwait(false)
+        );
+        Expect.That(message.Type == FrameType.Message, $"got {message.Type}");
+        var end = Frames.Read(
+            await stream.ReadAsync(CancellationToken.None).Bound().ConfigureAwait(false)
+        );
+        Expect.That(end.Type == FrameType.End, $"got {end.Type}");
+    }
+
+    internal static async Task WaitForClose(
+        IDuplexSession transport,
+        SessionCloseCode code,
+        string who,
+        TimeSpan? limit = null
+    )
+    {
+        var bound = limit ?? TestBounds.Limit;
+        try
+        {
+            await transport.WhenClosed.WaitAsync(bound).ConfigureAwait(false);
+        }
+        catch (TimeoutException ex)
+        {
+            throw new TimeoutException(
+                $"{who} close did not finish within {bound.TotalSeconds:0} s (code {transport.CloseCode?.ToReason() ?? "null"}).",
+                ex
+            );
+        }
+
+        Expect.That(
+            transport.CloseCode == code,
+            $"{who} close {transport.CloseCode?.ToReason() ?? "null"}"
+        );
+    }
+
+    private static async Task ExpectConnectorRefuses(Uri uri, string text)
+    {
+        WebSocketClientSession? client = null;
+        try
+        {
+            client = await WebSocketSessionConnector
+                .ConnectAsync(
+                    uri,
+                    new SessionClientOptions { CatalogVersion = "2.1", EnableAutoRefresh = false },
+                    static (_, _) => new ValueTask<string>("member"),
+                    [ProtocolTokens.MessagePack]
+                )
+                .Bound()
+                .ConfigureAwait(false);
+            Expect.That(false, "the connector connected");
+        }
+        catch (InvalidOperationException ex)
+        {
+            Expect.That(ex.Message.Contains(text, StringComparison.Ordinal), ex.Message);
+        }
+        catch (WebSocketException)
+        {
+            Expect.That(false, "the connector opened a socket");
+        }
+        finally
+        {
+            if (client is not null)
+            {
+                await client.DisposeAsync().Bound().ConfigureAwait(false);
+            }
+        }
+    }
+}

@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>OpenTransport.Session.WebSocket</RootNamespace>
+    <PackageId>OpenTransport.Session.WebSocket</PackageId>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <Description>
+      OpenTransport session protocol 1 over a WebSocket. The core session project does not reference this.
+      This project may reference ASP.NET Core for the upgrade endpoint; the core session project stays free of it.
+    </Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference
+      Include="Microsoft.CodeAnalysis.PublicApiAnalyzers"
+      Version="5.6.0"
+      PrivateAssets="all"
+    />
+    <AdditionalFiles Include="PublicAPI.Shipped.txt" />
+    <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
+    <ProjectReference Include="../OpenTransport.Session/OpenTransport.Session.csproj" />
+    <InternalsVisibleTo Include="OpenTransport.Session.WebSocket.Tests" />
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+</Project>

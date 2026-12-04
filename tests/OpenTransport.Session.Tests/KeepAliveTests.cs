@@ -106,6 +106,53 @@ internal sealed class KeepAliveTests
     }
 
     [Test]
+    public void OtSes940_DefaultWebSocketPingIntervalIsFifteenSeconds()
+    {
+        var server = new SessionOptions();
+        server.Validate();
+        Expect.That(
+            server.WebSocketPingInterval
+                == TimeSpan.FromSeconds(SessionLimits.WebSocketPingIntervalSeconds),
+            $"{server.WebSocketPingInterval}"
+        );
+    }
+
+    [Test]
+    public void OtSes940_WebSocketPingIntervalOutsideRangeIsRefusedBeforeServe()
+    {
+        Refuse(new SessionOptions { WebSocketPingInterval = TimeSpan.FromMilliseconds(15_001) });
+        Refuse(new SessionOptions { WebSocketPingInterval = TimeSpan.Zero });
+        Refuse(new SessionOptions { WebSocketPingInterval = TimeSpan.FromMilliseconds(999) });
+        Refuse(new SessionOptions { WebSocketPingInterval = TimeSpan.FromSeconds(-1) });
+        var pair = new MemoryDuplexPair(SessionTransportKind.WebSocket);
+        Expect.Throws<ArgumentOutOfRangeException>(() =>
+            _ = new SessionServer(
+                pair.Server,
+                new SessionOptions { WebSocketPingInterval = TimeSpan.FromMilliseconds(15_001) },
+                new FixtureValidator(),
+                new DeskCatalog()
+            )
+        );
+    }
+
+    [Test]
+    public void OtSes940_EndsOfTheWebSocketPingIntervalRangeAreAccepted()
+    {
+        new SessionOptions
+        {
+            WebSocketPingInterval = TimeSpan.FromSeconds(
+                SessionLimits.WebSocketPingIntervalMinimumSeconds
+            ),
+        }.Validate();
+        new SessionOptions
+        {
+            WebSocketPingInterval = TimeSpan.FromSeconds(
+                SessionLimits.WebSocketPingIntervalMaximumSeconds
+            ),
+        }.Validate();
+    }
+
+    [Test]
     public async Task OtSes021_QuietIntervalIsNotASessionFrameOrARefresh()
     {
         await using var harness = SessionHarness.StartReady();

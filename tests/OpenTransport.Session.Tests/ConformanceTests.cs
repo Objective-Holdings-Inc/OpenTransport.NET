@@ -78,11 +78,11 @@ internal sealed class ConformanceTests
         "refresh-during-record-stream",
         "refresh-demotes-ends-stream",
         "refresh-demote-unary-finishes",
+        "refresh-websocket-fallback",
     };
 
     private static readonly HashSet<string> RefreshLaterSlice = new(System.StringComparer.Ordinal)
     {
-        "refresh-websocket-fallback",
         "refresh-expired-in-tolerance",
         "refresh-zero-lifetime",
         "authenticate-expired-in-tolerance",
@@ -127,6 +127,25 @@ internal sealed class ConformanceTests
         "stop-watching",
     };
 
+    private static readonly HashSet<string> WebSocketInSlice = new(System.StringComparer.Ordinal)
+    {
+        "ws-stream-ids",
+        "ws-id-gap",
+        "ws-new-id-without-open",
+        "ws-frame-for-closed-stream",
+        "ws-text-message",
+        "ws-non-shortest-stream-id",
+        "ws-two-frames-in-one-message",
+        "ws-reset-answered",
+        "ws-reset-stragglers",
+        "ws-close-code",
+        "ws-unknown-reset-code",
+    };
+
+    private static readonly HashSet<string> WebSocketLaterSlice = new(
+        System.StringComparer.Ordinal
+    );
+
     [Test]
     public void OtSes_SessionJsonInSliceIdsAreKnown()
     {
@@ -149,6 +168,12 @@ internal sealed class ConformanceTests
     public void OtSes_RecordHubJsonInSliceIdsAreKnown()
     {
         AssertFile("record-hub.json", RecordInSlice, RecordLaterSlice);
+    }
+
+    [Test]
+    public void OtSes_WebsocketJsonInSliceIdsAreKnown()
+    {
+        AssertFile("websocket.json", WebSocketInSlice, WebSocketLaterSlice);
     }
 
     private static void AssertFile(string file, HashSet<string> inSlice, HashSet<string> laterSlice)

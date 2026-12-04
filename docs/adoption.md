@@ -3,6 +3,8 @@
 This is the short list of decisions for a server and a C# client on OpenTransport session
 protocol 1. The wiring is `samples/Notes`: one unary, one record hub, and a client channel, on
 `WebTransportSessionHost.ListenAsync` and `SessionClient` through `WebTransportSessionConnector`.
+The WebSocket fallback is the same session API on `MapOpenTransportWebSocket` and
+`WebSocketSessionConnector` (`docs/design/session-websocket.md`).
 Rule text stays in the spec. This page names the rule and the consequence.
 
 The sample compiles against the projects in this repo. An adopter replaces those
@@ -45,6 +47,11 @@ minimum 1 s, maximum 10 s. A value outside those bounds throws before the listen
 client connects. The QUIC stack sends the PING. The session clock is not the transport clock: a
 test can advance `TimeProvider` without moving QUIC's idle timer.
 
+WebSocket keep-alive is OT-SES-940. `webSocketPingInterval` defaults to 15 s, minimum 1 s,
+maximum 15 s. A value outside those bounds throws before the route is mapped. The ping is an
+RFC 6455 control frame. 30 s of silence, ping and pong included, closes with no status code
+and is reported as `going-away`.
+
 ### Byte budget and per-type limits
 
 The per-session buffer is 16 MiB ([OT-SES-950](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md),
@@ -85,7 +92,9 @@ loopback test waits on the session's channel-ready task, then asserts the push.
 - A Dart binding. The Dart repository is separate. This sample is C#.
 - Anonymous sessions ([OT-SES-226](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
   Catalog format 1.0 marks no anonymous operation. The sample sets `AllowAnonymous` false.
-- WebSocket fallback. The binding is WebTransport only.
+- WebSocket fallback is `OpenTransport.Session.WebSocket`: `MapOpenTransportWebSocket` on
+  `/{mount}-ws` and `WebSocketSessionConnector`. Credentials stay in `AUTHENTICATE`. See
+  `docs/design/session-websocket.md`.
 - Typed hub generators. The adopter writes `IOperationCatalog`, `IOperationHandler`, and `IRecordHub`.
 - Session flow-control capsules (OpenTransport.Quic Q2-Q20). Drafts 15 and 17 are opt-in. The
   capsules are skipped by length. This endpoint does not hold sends back to limits a peer announced.

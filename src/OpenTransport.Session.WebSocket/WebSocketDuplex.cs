@@ -1,0 +1,1227 @@
+using System;
+using System.Buffers;
+using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
+using System.IO;
+using System.Net.WebSockets;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using System.Threading.Channels;
+using System.Threading.Tasks;
+using OpenTransport.Session;
+using NetWebSocket = System.Net.WebSockets.WebSocket;
+
+namespace OpenTransport.Session.WebSocket;
+
+/// <summary>A WebSocket connection as an <see cref="IDuplexSession"/> (spec/session.md section 11).</summary>
+internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
+{
+    private const int ReceiveStart = 16 * 1024;
+    internal static readonly TimeSpan CloseSendTimeout = TimeSpan.FromSeconds(2);
+    private readonly WebSocketWire _wire;
+    private readonly NetWebSocket _socket;
+    private readonly bool _server;
+    private readonly SemaphoreSlim _write = new(1, 1);
+    private readonly CancellationTokenSource _run = new();
+    private readonly object _gate = new();
+    private readonly TaskCompletionSource _whenClosed = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+    private readonly Channel<IDuplexStream> _operations;
+    private readonly Dictionary<ulong, WebSocketMuxStream> _streams = [];
+    private readonly WebSocketMuxStream _control;
+    private readonly BindingLimits _limits;
+    private readonly ITimer _silence;
+    private readonly Task _receive;
+    private ulong _nextOutgoing = 1;
+    private ulong _nextIncoming = 1;
+    private SessionCloseCode? _closeCode;
+    private Action? _onClosed;
+    private bool _closeSignaled;
+    private int _disposed;
+
+    private WebSocketDuplex(
+        WebSocketWire wire,
+        SessionCodecKind codec,
+        bool server,
+        TimeProvider clock,
+        TimeSpan resetDisposeTimeout,
+        bool armFrameDeadlines,
+        TimeProvider silenceClock
+    )
+    {
+        _wire = wire;
+        _socket = wire.Socket;
+        _server = server;
+        Codec = codec;
+        Transport = SessionTransportKind.WebSocket;
+        _limits = new BindingLimits(
+            clock,
+            resetDisposeTimeout,
+            armFrameDeadlines,
+            (code, token) => CloseAsync(code, token)
+        );
+        _operations = Channel.CreateBounded<IDuplexStream>(
+            new BoundedChannelOptions(SessionLimits.OperationStreams + 2)
+            {
+                FullMode = BoundedChannelFullMode.Wait,
+                SingleReader = true,
+                SingleWriter = true,
+            }
+        );
+        _control = new WebSocketMuxStream(this, 0);
+        lock (_gate)
+        {
+            _streams[0] = _control;
+        }
+
+        _wire.ControlActivity += ResetSilence;
+        _wire.ApplicationMessage += ResetSilence;
+        _silence = silenceClock.CreateTimer(
+            _ => _ = OnSilenceAsync(),
+            state: null,
+            TimeSpan.FromSeconds(SessionLimits.WebSocketSilenceSeconds),
+            Timeout.InfiniteTimeSpan
+        );
+        _receive = Task.Run(() => ReceiveLoopAsync(_run.Token));
+    }
+
+    internal static WebSocketDuplex ForServer(
+        WebSocketWire wire,
+        SessionCodecKind codec,
+        TimeProvider deadlines,
+        TimeSpan resetDisposeTimeout,
+        TimeProvider silenceClock
+    ) =>
+        new(
+            wire,
+            codec,
+            server: true,
+            deadlines,
+            resetDisposeTimeout,
+            armFrameDeadlines: true,
+            silenceClock
+        );
+
+    internal static WebSocketDuplex ForClient(
+        WebSocketWire wire,
+        SessionCodecKind codec,
+        TimeProvider clock,
+        TimeProvider silenceClock
+    ) =>
+        new(
+            wire,
+            codec,
+            server: false,
+            clock,
+            TimeSpan.FromSeconds(SessionOptions.DefaultStreamResetDisposeSeconds),
+            armFrameDeadlines: true,
+            silenceClock
+        );
+
+    internal NetWebSocket Socket => _socket;
+
+    internal ISessionBuffer Budget => _limits.Budget;
+
+    internal int BufferedBytes => _limits.Budget.Held;
+
+    internal long AcceptedBytes => _limits.Budget.Accepted;
+
+    internal void AttachClosed(Action onClosed)
+    {
+        bool run;
+        lock (_gate)
+        {
+            run = _closeSignaled;
+            if (!run)
+            {
+                _onClosed = onClosed;
+            }
+        }
+
+        if (run)
+        {
+            onClosed();
+        }
+    }
+
+    public SessionTransportKind Transport { get; }
+
+    public SessionCodecKind Codec { get; }
+
+    public IDuplexStream Control => _control;
+
+    public SessionCloseCode? CloseCode
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _closeCode;
+            }
+        }
+    }
+
+    public Task WhenClosed => _whenClosed.Task;
+
+#pragma warning disable CS0067 // Datagrams are not a WebSocket session message (OT-SES-020).
+    public event Action<ReadOnlyMemory<byte>>? DatagramReceived;
+#pragma warning restore CS0067
+
+    public ValueTask<IDuplexStream> OpenStreamAsync(CancellationToken cancellationToken)
+    {
+        _ = cancellationToken;
+        if (_server)
+        {
+            throw new InvalidOperationException("A server does not open a stream (OT-SES-020).");
+        }
+
+        return new ValueTask<IDuplexStream>(new WebSocketMuxStream(this, id: null));
+    }
+
+    public async IAsyncEnumerable<IDuplexStream> AcceptStreamsAsync(
+        [EnumeratorCancellation] CancellationToken cancellationToken
+    )
+    {
+        while (await _operations.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            while (_operations.Reader.TryRead(out var stream))
+            {
+                yield return stream;
+            }
+        }
+    }
+
+    public ValueTask SendDatagramAsync(
+        ReadOnlyMemory<byte> payload,
+        CancellationToken cancellationToken
+    )
+    {
+        _ = payload;
+        return CloseAsync(SessionCloseCode.ProtocolViolation, cancellationToken);
+    }
+
+    public void ObservePeerClose(SessionCloseCode code)
+    {
+        lock (_gate)
+        {
+            _closeCode ??= code;
+        }
+
+        CompleteClosed();
+    }
+
+    public async ValueTask CloseAsync(SessionCloseCode code, CancellationToken cancellationToken)
+    {
+        var send = false;
+        lock (_gate)
+        {
+            if (_closeCode is null)
+            {
+                _closeCode = code;
+                send = true;
+            }
+        }
+
+        if (!send)
+        {
+            return;
+        }
+
+        await SendCloseAsync(WebSocketCloseCodes.ToSocket(code), code.ToReason(), cancellationToken)
+            .ConfigureAwait(false);
+        CompleteClosed();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        if (CloseCode is null)
+        {
+            await CloseAsync(SessionCloseCode.GoingAway, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+
+        EndStreams();
+        _operations.Writer.TryComplete();
+        try
+        {
+            await _run.CancelAsync().ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            // Cancelling ReceiveAsync aborted a socket whose HttpContext is already gone.
+        }
+        catch (AggregateException)
+        {
+            // Same abort, wrapped by CancelAsync.
+        }
+
+        await Join(_receive).ConfigureAwait(false);
+        _wire.ControlActivity -= ResetSilence;
+        _wire.ApplicationMessage -= ResetSilence;
+        await _silence.DisposeAsync().ConfigureAwait(false);
+        ReleaseSocket();
+        await _wire.DisposeAsync().ConfigureAwait(false);
+        _write.Dispose();
+        _run.Dispose();
+    }
+
+    internal async ValueTask SendFrameAsync(
+        WebSocketMuxStream stream,
+        ReadOnlyMemory<byte> frame,
+        int charged,
+        bool bound,
+        CancellationToken cancellationToken
+    )
+    {
+        if (charged < 0 || charged > frame.Length)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(charged),
+                "A precharged write cannot exceed the frame."
+            );
+        }
+
+        var extra = frame.Length - charged;
+        var held = extra > 0 && _limits.Budget.TryHold(extra);
+        if (extra > 0 && !held)
+        {
+            await _limits.Close(SessionCloseCode.Overloaded).ConfigureAwait(false);
+            throw new OperationCanceledException();
+        }
+
+        CancellationTokenSource? timeout = null;
+        CancellationTokenSource? linked = null;
+        var writeToken = cancellationToken;
+        try
+        {
+            if (bound)
+            {
+                _wire.CancelInflight();
+                timeout = new CancellationTokenSource(CloseSendTimeout);
+                linked = CancellationTokenSource.CreateLinkedTokenSource(
+                    cancellationToken,
+                    timeout.Token
+                );
+                writeToken = linked.Token;
+            }
+
+            await _write.WaitAsync(writeToken).ConfigureAwait(false);
+            try
+            {
+                ulong streamId;
+                if (stream.Id is null)
+                {
+                    streamId = _nextOutgoing++;
+                    stream.Assign(streamId);
+                    lock (_gate)
+                    {
+                        _streams[streamId] = stream;
+                    }
+                }
+                else
+                {
+                    streamId = stream.Id.Value;
+                }
+
+                var message = Encode(streamId, frame.Span);
+                await _socket
+                    .SendAsync(message, WebSocketMessageType.Binary, endOfMessage: true, writeToken)
+                    .ConfigureAwait(false);
+            }
+            catch (WebSocketException ex)
+            {
+                throw new OperationCanceledException(
+                    "The WebSocket write ended with the peer.",
+                    ex
+                );
+            }
+            catch (ObjectDisposedException ex)
+            {
+                throw new OperationCanceledException("The WebSocket is closed.", ex);
+            }
+            finally
+            {
+                _write.Release();
+            }
+        }
+        finally
+        {
+            linked?.Dispose();
+            timeout?.Dispose();
+            if (held)
+            {
+                _limits.Budget.Release(extra);
+            }
+        }
+    }
+
+    internal async ValueTask ResetStreamAsync(
+        WebSocketMuxStream stream,
+        StreamResetCode code,
+        bool bound,
+        CancellationToken cancellationToken
+    )
+    {
+        if (stream.Id is null)
+        {
+            stream.Abandon();
+            return;
+        }
+
+        var frame = FrameBytes.Encode(SessionFrame.Reset(code));
+        stream.MarkResetSent();
+        try
+        {
+            await SendFrameAsync(stream, frame, charged: 0, bound, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (bound)
+        {
+            _wire.Abort();
+            await CloseAsync(SessionCloseCode.Overloaded, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+    }
+
+    private async Task ReceiveLoopAsync(CancellationToken cancellationToken)
+    {
+        var buffer = ArrayPool<byte>.Shared.Rent(ReceiveStart);
+        var count = 0;
+        var scratchHeld = 0;
+        CancellationTokenSource? frameDeadline = null;
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                if (buffer.Length - count == 0)
+                {
+                    if (count > SessionLimits.FrameCeiling + 8)
+                    {
+                        await CloseAsync(SessionCloseCode.Overloaded, CancellationToken.None)
+                            .ConfigureAwait(false);
+                        return;
+                    }
+
+                    var grown = ArrayPool<byte>.Shared.Rent(
+                        Math.Min(
+                            Math.Max(buffer.Length * 2, count + ReceiveStart),
+                            SessionLimits.FrameCeiling + 16
+                        )
+                    );
+                    Buffer.BlockCopy(buffer, 0, grown, 0, count);
+                    ArrayPool<byte>.Shared.Return(buffer);
+                    buffer = grown;
+                }
+
+                ValueWebSocketReceiveResult result;
+                try
+                {
+                    result = await ReceiveOnceAsync(
+                            buffer.AsMemory(count, buffer.Length - count),
+                            frameDeadline,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (OperationCanceledException)
+                    when (frameDeadline is { IsCancellationRequested: true }
+                        && !cancellationToken.IsCancellationRequested
+                    )
+                {
+                    await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    return;
+                }
+                catch (OperationCanceledException)
+                {
+                    await CloseSilentAsync().ConfigureAwait(false);
+                    return;
+                }
+                catch (WebSocketException)
+                {
+                    ObservePeerClose(MapSocketClose());
+                    return;
+                }
+                catch (ObjectDisposedException)
+                {
+                    ObservePeerClose(SessionCloseCode.GoingAway);
+                    return;
+                }
+                catch (IOException)
+                {
+                    ObservePeerClose(SessionCloseCode.GoingAway);
+                    return;
+                }
+
+                if (result.MessageType == WebSocketMessageType.Close)
+                {
+                    ObservePeerClose(MapSocketClose());
+                    await AcknowledgeCloseAsync().ConfigureAwait(false);
+                    return;
+                }
+
+                if (result.MessageType == WebSocketMessageType.Text)
+                {
+                    await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                var next = count + result.Count;
+                if (next > SessionLimits.FrameCeiling + 8)
+                {
+                    await CloseAsync(SessionCloseCode.Overloaded, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                if (result.Count > 0 && !_limits.Budget.TryHold(result.Count))
+                {
+                    await CloseAsync(SessionCloseCode.Overloaded, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                scratchHeld += result.Count;
+                if (count == 0 && !result.EndOfMessage)
+                {
+                    frameDeadline ??= ArmStartedFrameDeadline();
+                }
+
+                count = next;
+                if (!result.EndOfMessage)
+                {
+                    continue;
+                }
+
+                Disarm(ref frameDeadline);
+                if (scratchHeld > 0)
+                {
+                    _limits.Budget.Release(scratchHeld);
+                    scratchHeld = 0;
+                }
+
+                var message = buffer.AsMemory(0, count);
+                count = 0;
+                if (!await HandleMessageAsync(message).ConfigureAwait(false))
+                {
+                    return;
+                }
+            }
+        }
+        finally
+        {
+            Disarm(ref frameDeadline);
+            if (scratchHeld > 0)
+            {
+                _limits.Budget.Release(scratchHeld);
+            }
+
+            ArrayPool<byte>.Shared.Return(buffer);
+            EndStreams();
+            _operations.Writer.TryComplete();
+        }
+    }
+
+    private async ValueTask<ValueWebSocketReceiveResult> ReceiveOnceAsync(
+        Memory<byte> buffer,
+        CancellationTokenSource? frameDeadline,
+        CancellationToken cancellationToken
+    )
+    {
+        if (frameDeadline is null)
+        {
+            return await _socket.ReceiveAsync(buffer, cancellationToken).ConfigureAwait(false);
+        }
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            frameDeadline.Token
+        );
+        return await _socket.ReceiveAsync(buffer, linked.Token).ConfigureAwait(false);
+    }
+
+    private CancellationTokenSource ArmStartedFrameDeadline()
+    {
+        var clock = _limits.Deadlines ?? _limits.Clock;
+        return new CancellationTokenSource(
+            TimeSpan.FromSeconds(SessionLimits.StartedFrameSeconds),
+            clock
+        );
+    }
+
+    private static void Disarm(ref CancellationTokenSource? frameDeadline)
+    {
+        frameDeadline?.Dispose();
+        frameDeadline = null;
+    }
+
+    private void ResetSilence() =>
+        _silence.Change(
+            TimeSpan.FromSeconds(SessionLimits.WebSocketSilenceSeconds),
+            Timeout.InfiniteTimeSpan
+        );
+
+    private Task OnSilenceAsync() => CloseSilentAsync().AsTask();
+
+    private async ValueTask<bool> HandleMessageAsync(ReadOnlyMemory<byte> message)
+    {
+        var reason = WebsocketMessage.TryRead(
+            message.Span,
+            SessionLimits.MessagePayload,
+            out var streamId,
+            out var frame
+        );
+        if (reason != FrameReason.None || frame is null)
+        {
+            await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                .ConfigureAwait(false);
+            return false;
+        }
+
+        var encoded = FrameBytes.Encode(frame);
+        if (streamId == 0)
+        {
+            if (frame.Type == FrameType.Reset)
+            {
+                await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                    .ConfigureAwait(false);
+                return false;
+            }
+
+            return await _control
+                .EnqueueAsync(encoded, isReset: false, resetCode: null)
+                .ConfigureAwait(false);
+        }
+
+        WebSocketMuxStream? existing;
+        lock (_gate)
+        {
+            _streams.TryGetValue(streamId, out existing);
+        }
+
+        if (existing is not null)
+        {
+            var reset = frame.Type == FrameType.Reset;
+            var resetCode = reset
+                ? StreamResetCodeExtensions.FromByte(frame.ResetCode ?? 0)
+                : (StreamResetCode?)null;
+            if (existing.AwaitingResetAnswer)
+            {
+                // OT-SES-920: discard this id until the RESET answer or the peer's terminal.
+                if (reset)
+                {
+                    existing.TakeResetAnswer(resetCode!.Value);
+                    return true;
+                }
+
+                return await existing
+                    .EnqueueAsync(encoded, isReset: false, resetCode: null)
+                    .ConfigureAwait(false);
+            }
+
+            if (existing.IsOver && !reset)
+            {
+                await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                    .ConfigureAwait(false);
+                return false;
+            }
+
+            if (reset)
+            {
+                await AnswerResetAsync(existing).ConfigureAwait(false);
+            }
+
+            return await existing.EnqueueAsync(encoded, reset, resetCode).ConfigureAwait(false);
+        }
+
+        if (!_server)
+        {
+            await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                .ConfigureAwait(false);
+            return false;
+        }
+
+        if (streamId != _nextIncoming || frame.Type != FrameType.Open)
+        {
+            await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                .ConfigureAwait(false);
+            return false;
+        }
+
+        _nextIncoming++;
+        var opened = new WebSocketMuxStream(this, streamId);
+        lock (_gate)
+        {
+            _streams[streamId] = opened;
+        }
+
+        if (
+            !await opened
+                .EnqueueAsync(encoded, isReset: false, resetCode: null)
+                .ConfigureAwait(false)
+        )
+        {
+            return false;
+        }
+
+        try
+        {
+            await _operations.Writer.WriteAsync(opened, _run.Token).ConfigureAwait(false);
+        }
+        catch (ChannelClosedException)
+        {
+            return false;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private async ValueTask AnswerResetAsync(WebSocketMuxStream stream)
+    {
+        if (stream.LocalSendEnded || stream.ResetSent)
+        {
+            return;
+        }
+
+        await ResetStreamAsync(stream, StreamResetCode.Cancel, bound: true, CancellationToken.None)
+            .ConfigureAwait(false);
+    }
+
+    private async ValueTask CloseSilentAsync()
+    {
+        var send = false;
+        lock (_gate)
+        {
+            if (_closeCode is null)
+            {
+                _closeCode = SessionCloseCode.GoingAway;
+                send = true;
+            }
+        }
+
+        if (!send)
+        {
+            CompleteClosed();
+            return;
+        }
+
+        await SendCloseAsync(WebSocketCloseStatus.Empty, string.Empty, CancellationToken.None)
+            .ConfigureAwait(false);
+        CompleteClosed();
+    }
+
+    private async ValueTask SendCloseAsync(
+        WebSocketCloseStatus status,
+        string reason,
+        CancellationToken cancellationToken
+    )
+    {
+        WebSocketState state;
+        try
+        {
+            state = _socket.State;
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+
+        if (
+            state
+            is not (WebSocketState.Open or WebSocketState.CloseReceived or WebSocketState.CloseSent)
+        )
+        {
+            return;
+        }
+
+        _wire.CancelInflight();
+        using var bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        bound.CancelAfter(CloseSendTimeout);
+        try
+        {
+            await _write.WaitAsync(bound.Token).ConfigureAwait(false);
+            try
+            {
+                if (status == WebSocketCloseStatus.Empty)
+                {
+                    await _wire.WriteEmptyCloseAsync(bound.Token).ConfigureAwait(false);
+                    return;
+                }
+
+                // CloseOutputAsync only: the receive loop owns ReceiveAsync. A nested CloseAsync
+                // would wait for the close handshake on the same socket (OT-SES-941).
+                await _socket.CloseOutputAsync(status, reason, bound.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _write.Release();
+            }
+        }
+        catch (WebSocketException)
+        {
+            // The peer already ended the socket. The local code stands.
+        }
+        catch (ObjectDisposedException)
+        {
+            // The socket is already released.
+        }
+        catch (OperationCanceledException)
+        {
+            _wire.Abort();
+        }
+    }
+
+    private async ValueTask AcknowledgeCloseAsync()
+    {
+        if (_socket.State != WebSocketState.CloseReceived)
+        {
+            return;
+        }
+
+        try
+        {
+            await _write.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+            try
+            {
+                await _socket
+                    .CloseOutputAsync(
+                        _socket.CloseStatus ?? WebSocketCloseStatus.Empty,
+                        _socket.CloseStatusDescription ?? string.Empty,
+                        CancellationToken.None
+                    )
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                _write.Release();
+            }
+        }
+        catch (WebSocketException)
+        {
+            // The close handshake already finished.
+        }
+        catch (ObjectDisposedException)
+        {
+            // The socket is already released.
+        }
+    }
+
+    private void CompleteClosed()
+    {
+        Action? onClosed;
+        lock (_gate)
+        {
+            onClosed = _onClosed;
+            _onClosed = null;
+            _closeSignaled = true;
+        }
+
+        onClosed?.Invoke();
+        _whenClosed.TrySetResult();
+        EndStreams();
+        _operations.Writer.TryComplete();
+    }
+
+    private void EndStreams()
+    {
+        WebSocketMuxStream[] streams;
+        lock (_gate)
+        {
+            streams = [.. _streams.Values];
+        }
+
+        foreach (var stream in streams)
+        {
+            stream.Abandon();
+        }
+    }
+
+    private static byte[] Encode(ulong streamId, ReadOnlySpan<byte> frame)
+    {
+        var size = SessionVarint.Size(streamId) + frame.Length;
+        var message = new byte[size];
+        var writer = new ArrayBufferWriter<byte>(size);
+        SessionVarint.Write(writer, streamId);
+        writer.Write(frame);
+        writer.WrittenSpan.CopyTo(message);
+        return message;
+    }
+
+    private SessionCloseCode MapSocketClose()
+    {
+        try
+        {
+            return WebSocketCloseCodes.Map(
+                _socket.CloseStatus,
+                _socket.CloseStatusDescription,
+                _wire.ClosePayloadLength
+            );
+        }
+        catch (ObjectDisposedException)
+        {
+            return SessionCloseCode.GoingAway;
+        }
+    }
+
+    private void ReleaseSocket()
+    {
+        try
+        {
+            if (
+                _socket.State
+                is WebSocketState.Open
+                    or WebSocketState.CloseReceived
+                    or WebSocketState.CloseSent
+            )
+            {
+                _socket.Abort();
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+            // Kestrel already released the HttpContext.
+        }
+        catch (WebSocketException)
+        {
+            // The socket already aborted.
+        }
+
+        try
+        {
+            _socket.Dispose();
+        }
+        catch (ObjectDisposedException)
+        {
+            // ManagedWebSocket.Dispose reads IFeatureCollection after the context is gone.
+        }
+        catch (WebSocketException)
+        {
+            // The socket already aborted.
+        }
+    }
+
+    private static async Task Join(Task task)
+    {
+        try
+        {
+            await task.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // The loop ended because the duplex is disposing.
+        }
+        catch (ObjectDisposedException)
+        {
+            // The receive loop lost the socket with the HttpContext.
+        }
+        catch (WebSocketException)
+        {
+            // The receive loop ended with the socket.
+        }
+    }
+
+    internal sealed class WebSocketMuxStream : IDuplexStream, IPrechargedWrite, IResetObservable
+    {
+        private readonly WebSocketDuplex _duplex;
+        private readonly Channel<ReadOnlyMemory<byte>> _inbound;
+        private readonly object _queue = new();
+        private int _queuedBytes;
+        private bool _abandoned;
+        private bool _budgetReleased;
+
+        [SuppressMessage(
+            "Design",
+            "CA1003:Use generic EventHandler",
+            Justification = "IResetObservable takes the reset code, not EventArgs."
+        )]
+        public event Action<StreamResetCode>? ResetObserved;
+
+        internal WebSocketMuxStream(WebSocketDuplex duplex, ulong? id)
+        {
+            _duplex = duplex;
+            Id = id;
+            _inbound = Channel.CreateBounded<ReadOnlyMemory<byte>>(
+                new BoundedChannelOptions(16)
+                {
+                    FullMode = BoundedChannelFullMode.Wait,
+                    SingleReader = true,
+                    SingleWriter = true,
+                }
+            );
+        }
+
+        internal ulong? Id { get; private set; }
+
+        internal void Assign(ulong id) => Id = id;
+
+        internal bool LocalSendEnded { get; private set; }
+
+        internal bool ResetSent { get; private set; }
+
+        internal bool AwaitingResetAnswer => ResetSent && PeerReset is null;
+
+        internal bool IsOver { get; private set; }
+
+        internal bool PeerEnded { get; private set; }
+
+        public StreamResetCode? PeerReset { get; private set; }
+
+        public async ValueTask WriteAsync(
+            ReadOnlyMemory<byte> frame,
+            CancellationToken cancellationToken
+        ) => await WriteChargedAsync(frame, charged: 0, cancellationToken).ConfigureAwait(false);
+
+        public async ValueTask WriteChargedAsync(
+            ReadOnlyMemory<byte> frame,
+            int charged,
+            CancellationToken cancellationToken
+        )
+        {
+            if (LocalSendEnded || ResetSent || _abandoned)
+            {
+                throw new OperationCanceledException("The stream write ended.");
+            }
+
+            await _duplex
+                .SendFrameAsync(this, frame, charged, bound: false, cancellationToken)
+                .ConfigureAwait(false);
+            if (IsTerminal(frame.Span))
+            {
+                LocalSendEnded = true;
+                if (PeerEnded)
+                {
+                    IsOver = true;
+                }
+            }
+        }
+
+        public async ValueTask<ReadOnlyMemory<byte>> ReadAsync(CancellationToken cancellationToken)
+        {
+            try
+            {
+                var frame = await _inbound
+                    .Reader.ReadAsync(cancellationToken)
+                    .ConfigureAwait(false);
+                lock (_queue)
+                {
+                    if (!_budgetReleased)
+                    {
+                        _queuedBytes -= frame.Length;
+                        if (_queuedBytes < 0)
+                        {
+                            _queuedBytes = 0;
+                        }
+
+                        _duplex._limits.Budget.Release(frame.Length);
+                    }
+                }
+
+                return frame;
+            }
+            catch (ChannelClosedException)
+            {
+                return ReadOnlyMemory<byte>.Empty;
+            }
+        }
+
+        public ValueTask FinishAsync(CancellationToken cancellationToken)
+        {
+            _ = cancellationToken;
+            LocalSendEnded = true;
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask StopSendingAsync(
+            StreamResetCode code,
+            CancellationToken cancellationToken
+        ) => _duplex.ResetStreamAsync(this, code, bound: false, cancellationToken);
+
+        public ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken)
+        {
+            if (ResetSent || _abandoned)
+            {
+                return ValueTask.CompletedTask;
+            }
+
+            return _duplex.ResetStreamAsync(this, code, bound: false, cancellationToken);
+        }
+
+        internal async ValueTask<bool> EnqueueAsync(
+            ReadOnlyMemory<byte> frame,
+            bool isReset,
+            StreamResetCode? resetCode
+        )
+        {
+            if (isReset)
+            {
+                PeerReset = resetCode;
+                PeerEnded = true;
+                IsOver = true;
+                _inbound.Writer.TryComplete();
+                ReleaseQueuedBudget();
+                if (resetCode is { } code)
+                {
+                    ResetObserved?.Invoke(code);
+                }
+
+                return true;
+            }
+
+            if (AwaitingResetAnswer)
+            {
+                if (IsTerminal(frame.Span))
+                {
+                    TakeResetAnswer(StreamResetCode.Cancel);
+                }
+
+                return true;
+            }
+
+            var cap = Id == 0 ? SessionLimits.ControlPayload : SessionLimits.MessagePayload;
+            lock (_queue)
+            {
+                // One legal max-size payload may exceed the cap by its frame header (OT-SES-950).
+                if (_queuedBytes > 0 && _queuedBytes + frame.Length > cap)
+                {
+                    cap = -1;
+                }
+                else
+                {
+                    _queuedBytes += frame.Length;
+                }
+            }
+
+            if (cap < 0)
+            {
+                if (Id == 0)
+                {
+                    ReleaseQueuedBudget();
+                    await _duplex._limits.Close(SessionCloseCode.Overloaded).ConfigureAwait(false);
+                    return false;
+                }
+
+                ReleaseQueuedBudget();
+                await _duplex
+                    .ResetStreamAsync(
+                        this,
+                        StreamResetCode.Overloaded,
+                        bound: true,
+                        CancellationToken.None
+                    )
+                    .ConfigureAwait(false);
+                return true;
+            }
+
+            if (!_duplex._limits.Budget.TryHold(frame.Length))
+            {
+                lock (_queue)
+                {
+                    _queuedBytes -= frame.Length;
+                }
+
+                await _duplex._limits.Close(SessionCloseCode.Overloaded).ConfigureAwait(false);
+                return false;
+            }
+
+            if (!_inbound.Writer.TryWrite(frame))
+            {
+                _duplex._limits.Budget.Release(frame.Length);
+                lock (_queue)
+                {
+                    _queuedBytes -= frame.Length;
+                }
+
+                if (Id == 0)
+                {
+                    await _duplex._limits.Close(SessionCloseCode.Overloaded).ConfigureAwait(false);
+                    return false;
+                }
+
+                await _duplex
+                    .ResetStreamAsync(
+                        this,
+                        StreamResetCode.Overloaded,
+                        bound: true,
+                        CancellationToken.None
+                    )
+                    .ConfigureAwait(false);
+                return true;
+            }
+
+            if (IsTerminal(frame.Span))
+            {
+                PeerEnded = true;
+                _inbound.Writer.TryComplete();
+                if (LocalSendEnded)
+                {
+                    IsOver = true;
+                }
+            }
+
+            return true;
+        }
+
+        internal void MarkResetSent()
+        {
+            ResetSent = true;
+            LocalSendEnded = true;
+            IsOver = true;
+        }
+
+        internal void TakeResetAnswer(StreamResetCode code)
+        {
+            var observed = PeerReset ??= code;
+            IsOver = true;
+            _inbound.Writer.TryComplete();
+            ReleaseQueuedBudget();
+            ResetObserved?.Invoke(observed);
+        }
+
+        internal void Abandon()
+        {
+            _abandoned = true;
+            IsOver = true;
+            _inbound.Writer.TryComplete();
+            ReleaseQueuedBudget();
+        }
+
+        private void ReleaseQueuedBudget()
+        {
+            int n;
+            lock (_queue)
+            {
+                if (_budgetReleased)
+                {
+                    return;
+                }
+
+                _budgetReleased = true;
+                n = _queuedBytes;
+                _queuedBytes = 0;
+            }
+
+            if (n > 0)
+            {
+                _duplex._limits.Budget.Release(n);
+            }
+        }
+
+        private static bool IsTerminal(ReadOnlySpan<byte> frame) =>
+            frame.Length > 0 && frame[0] is 0x12 or 0x13;
+    }
+}

@@ -1,0 +1,572 @@
+using System;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
+using System.IO;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
+using OpenTransport.Session;
+using NetWebSocket = System.Net.WebSockets.WebSocket;
+
+namespace OpenTransport.Session.WebSocket;
+
+/// <summary>
+/// An upgraded WebSocket whose underlying stream we own, so a silence close can be a frame with
+/// no status (OT-SES-940) and an in-flight send can be cancelled for an <c>overloaded</c> close.
+/// </summary>
+internal sealed class WebSocketWire : IAsyncDisposable
+{
+    private const string Magic = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    private readonly ConnectionStream _stream;
+    private int _disposed;
+
+    private WebSocketWire(ConnectionStream stream, NetWebSocket socket, string? subProtocol)
+    {
+        _stream = stream;
+        Socket = socket;
+        SubProtocol = subProtocol;
+    }
+
+    internal NetWebSocket Socket { get; }
+
+    internal string? SubProtocol { get; }
+
+    internal int? ClosePayloadLength => _stream.ClosePayloadLength;
+
+    internal event Action? ControlActivity
+    {
+        add => _stream.ControlActivity += value;
+        remove => _stream.ControlActivity -= value;
+    }
+
+    internal event Action? ApplicationMessage
+    {
+        add => _stream.ApplicationMessage += value;
+        remove => _stream.ApplicationMessage -= value;
+    }
+
+    internal static async Task<WebSocketWire> AcceptAsync(
+        HttpContext context,
+        string protocol,
+        TimeSpan pingInterval
+    )
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(protocol);
+        var upgrade =
+            context.Features.Get<IHttpUpgradeFeature>()
+            ?? throw new InvalidOperationException("The server does not support an HTTP upgrade.");
+        var key = context.Request.Headers.SecWebSocketKey.ToString();
+        if (key.Length == 0)
+        {
+            throw new InvalidOperationException("The upgrade is missing Sec-WebSocket-Key.");
+        }
+
+        context.Response.StatusCode = StatusCodes.Status101SwitchingProtocols;
+        context.Response.Headers.Connection = "Upgrade";
+        context.Response.Headers.Upgrade = "websocket";
+        context.Response.Headers.SecWebSocketAccept = AcceptKey(key);
+        context.Response.Headers.SecWebSocketProtocol = protocol;
+        var raw = await upgrade.UpgradeAsync().ConfigureAwait(false);
+        return Create(raw, isServer: true, protocol, pingInterval, owner: null);
+    }
+
+    internal static async Task<WebSocketWire> ConnectAsync(
+        Uri uri,
+        IReadOnlyList<string> offeredProtocols,
+        TimeSpan pingInterval,
+        CancellationToken cancellationToken
+    )
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        ArgumentNullException.ThrowIfNull(offeredProtocols);
+        var wss = string.Equals(uri.Scheme, "wss", StringComparison.OrdinalIgnoreCase);
+        var port = uri.IsDefaultPort ? (wss ? 443 : 80) : uri.Port;
+        var tcp = new TcpClient();
+        Stream? raw = null;
+        try
+        {
+            await tcp.ConnectAsync(uri.Host, port, cancellationToken).ConfigureAwait(false);
+            raw = tcp.GetStream();
+            if (wss)
+            {
+                var ssl = new SslStream(raw, leaveInnerStreamOpen: false);
+                raw = ssl;
+                await ssl.AuthenticateAsClientAsync(
+                        new SslClientAuthenticationOptions { TargetHost = uri.Host },
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+
+            var protocol = await HandshakeAsync(raw, uri, port, offeredProtocols, cancellationToken)
+                .ConfigureAwait(false);
+            var ownedStream = raw;
+            var ownedTcp = tcp;
+            raw = null;
+            tcp = null;
+            return Create(ownedStream, isServer: false, protocol, pingInterval, ownedTcp);
+        }
+        catch
+        {
+            tcp?.Dispose();
+            throw;
+        }
+    }
+
+    internal void CancelInflight() => _stream.CancelInflight();
+
+    internal void Abort() => _stream.Abort();
+
+    internal ValueTask WriteEmptyCloseAsync(CancellationToken cancellationToken) =>
+        _stream.WriteEmptyCloseAsync(cancellationToken);
+
+    public ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return ValueTask.CompletedTask;
+        }
+
+        try
+        {
+            Socket.Dispose();
+        }
+        catch (ObjectDisposedException)
+        {
+            // The socket already released the stream.
+        }
+        catch (WebSocketException)
+        {
+            // The socket already aborted.
+        }
+
+        return ValueTask.CompletedTask;
+    }
+
+    private static WebSocketWire Create(
+        Stream raw,
+        bool isServer,
+        string? protocol,
+        TimeSpan pingInterval,
+        TcpClient? owner
+    )
+    {
+        var stream = new ConnectionStream(raw, isServer, owner);
+        try
+        {
+            var socket = NetWebSocket.CreateFromStream(
+                stream,
+                new WebSocketCreationOptions
+                {
+                    IsServer = isServer,
+                    SubProtocol = protocol,
+                    KeepAliveInterval = pingInterval,
+                    KeepAliveTimeout = Timeout.InfiniteTimeSpan,
+                }
+            );
+            return new WebSocketWire(stream, socket, protocol);
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+    }
+
+    private static async Task<string?> HandshakeAsync(
+        Stream stream,
+        Uri uri,
+        int port,
+        IReadOnlyList<string> offeredProtocols,
+        CancellationToken cancellationToken
+    )
+    {
+        var key = Convert.ToBase64String(RandomNumberGenerator.GetBytes(16));
+        var text = new StringBuilder();
+        text.Append("GET ").Append(uri.PathAndQuery).Append(" HTTP/1.1\r\n");
+        text.Append("Host: ").Append(uri.IdnHost);
+        var defaultPort = string.Equals(uri.Scheme, "wss", StringComparison.OrdinalIgnoreCase)
+            ? 443
+            : 80;
+        if (port != defaultPort)
+        {
+            text.Append(':').Append(port);
+        }
+
+        text.Append("\r\n");
+        text.Append("Upgrade: websocket\r\n");
+        text.Append("Connection: Upgrade\r\n");
+        text.Append("Sec-WebSocket-Key: ").Append(key).Append("\r\n");
+        text.Append("Sec-WebSocket-Version: 13\r\n");
+        if (offeredProtocols.Count > 0)
+        {
+            text.Append("Sec-WebSocket-Protocol: ");
+            text.Append(string.Join(", ", offeredProtocols));
+            text.Append("\r\n");
+        }
+
+        text.Append("\r\n");
+        await stream
+            .WriteAsync(Encoding.ASCII.GetBytes(text.ToString()), cancellationToken)
+            .ConfigureAwait(false);
+        var buffer = new byte[2048];
+        var total = 0;
+        while (true)
+        {
+            var read = await stream
+                .ReadAsync(buffer.AsMemory(total), cancellationToken)
+                .ConfigureAwait(false);
+            if (read == 0)
+            {
+                throw new InvalidOperationException("The upgrade ended before a response.");
+            }
+
+            total += read;
+            var header = Encoding.ASCII.GetString(buffer, 0, total);
+            var split = header.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+            if (split < 0)
+            {
+                if (total == buffer.Length)
+                {
+                    throw new InvalidOperationException(
+                        "The upgrade response exceeded the buffer."
+                    );
+                }
+
+                continue;
+            }
+
+            if (!header.StartsWith("HTTP/1.1 101", StringComparison.Ordinal))
+            {
+                var line = header.Split("\r\n")[0];
+                throw new InvalidOperationException($"The upgrade was not 101: {line}");
+            }
+
+            string? protocol = null;
+            foreach (var line in header[..split].Split("\r\n"))
+            {
+                if (line.StartsWith("Sec-WebSocket-Protocol:", StringComparison.OrdinalIgnoreCase))
+                {
+                    protocol = line["Sec-WebSocket-Protocol:".Length..].Trim();
+                }
+            }
+
+            return protocol;
+        }
+    }
+
+    private static string AcceptKey(string key)
+    {
+#pragma warning disable CA5350
+        var hash = SHA1.HashData(Encoding.ASCII.GetBytes(key + Magic));
+#pragma warning restore CA5350
+        return Convert.ToBase64String(hash);
+    }
+
+    private sealed class ConnectionStream : Stream
+    {
+        private readonly Stream _inner;
+        private readonly bool _isServer;
+        private readonly TcpClient? _owner;
+        private readonly SemaphoreSlim _send = new(1, 1);
+        private readonly byte[] _header = new byte[14];
+        private CancellationTokenSource _inflight = new();
+        private int _headerHave;
+        private int _payloadHave;
+        private int _payloadLength;
+        private int _opcode;
+        private bool _fin;
+        private bool _aborted;
+
+        internal ConnectionStream(Stream inner, bool isServer, TcpClient? owner)
+        {
+            _inner = inner;
+            _isServer = isServer;
+            _owner = owner;
+        }
+
+        internal int? ClosePayloadLength { get; private set; }
+
+        internal event Action? ControlActivity;
+
+        internal event Action? ApplicationMessage;
+
+        public override bool CanRead => _inner.CanRead;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => _inner.CanWrite;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        internal void CancelInflight()
+        {
+            var next = new CancellationTokenSource();
+            var previous = Interlocked.Exchange(ref _inflight, next);
+            try
+            {
+                previous.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // The stream is already released.
+            }
+        }
+
+        internal void Abort()
+        {
+            _aborted = true;
+            CancelInflight();
+            try
+            {
+                _inner.Dispose();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Already released.
+            }
+            catch (IOException)
+            {
+                // The TCP connection already ended.
+            }
+        }
+
+        internal async ValueTask WriteEmptyCloseAsync(CancellationToken cancellationToken)
+        {
+            byte[] frame;
+            if (_isServer)
+            {
+                frame = [0x88, 0x00];
+            }
+            else
+            {
+                var mask = RandomNumberGenerator.GetBytes(4);
+                frame = [0x88, 0x80, mask[0], mask[1], mask[2], mask[3]];
+            }
+
+            CancelInflight();
+            using var bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            bound.CancelAfter(WebSocketDuplex.CloseSendTimeout);
+            await _send.WaitAsync(bound.Token).ConfigureAwait(false);
+            try
+            {
+                await _inner.WriteAsync(frame, bound.Token).ConfigureAwait(false);
+                await _inner.FlushAsync(bound.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _send.Release();
+            }
+        }
+
+        public override void Flush() => _inner.Flush();
+
+        public override Task FlushAsync(CancellationToken cancellationToken) =>
+            _inner.FlushAsync(cancellationToken);
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var n = _inner.Read(buffer, offset, count);
+            if (n > 0)
+            {
+                Observe(buffer.AsSpan(offset, n));
+            }
+
+            return n;
+        }
+
+        public override async ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken = default
+        )
+        {
+            var n = await _inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+            if (n > 0)
+            {
+                Observe(buffer.Span[..n]);
+            }
+
+            return n;
+        }
+
+        public override void Write(byte[] buffer, int offset, int count) =>
+            WriteAsync(buffer.AsMemory(offset, count), CancellationToken.None)
+                .AsTask()
+                .GetAwaiter()
+                .GetResult();
+
+        public override async ValueTask WriteAsync(
+            ReadOnlyMemory<byte> buffer,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (_aborted)
+            {
+                throw new IOException("The WebSocket send was aborted.");
+            }
+
+            await _send.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+                    cancellationToken,
+                    _inflight.Token
+                );
+                await _inner.WriteAsync(buffer, linked.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _send.Release();
+            }
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) =>
+            throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _inner.Dispose();
+                _owner?.Dispose();
+                _send.Dispose();
+                _inflight.Dispose();
+            }
+
+            base.Dispose(disposing);
+        }
+
+        [SuppressMessage(
+            "Design",
+            "CA1031:Do not catch general exception types",
+            Justification = "Observe must not fail the read that delivered the bytes."
+        )]
+        private void Observe(ReadOnlySpan<byte> data)
+        {
+            try
+            {
+                ObserveCore(data);
+            }
+            catch (Exception)
+            {
+                // A hostile length does not take down the receive loop; the session layer still refuses it.
+            }
+        }
+
+        private void ObserveCore(ReadOnlySpan<byte> data)
+        {
+            while (!data.IsEmpty)
+            {
+                if (_headerHave < 2)
+                {
+                    var take = Math.Min(2 - _headerHave, data.Length);
+                    data[..take].CopyTo(_header.AsSpan(_headerHave));
+                    _headerHave += take;
+                    data = data[take..];
+                    if (_headerHave < 2)
+                    {
+                        return;
+                    }
+                }
+
+                var len7 = _header[1] & 0x7f;
+                var masked = (_header[1] & 0x80) != 0;
+                var headerSize =
+                    2
+                    + (
+                        len7 == 126 ? 2
+                        : len7 == 127 ? 8
+                        : 0
+                    )
+                    + (masked ? 4 : 0);
+                if (_headerHave < headerSize)
+                {
+                    var take = Math.Min(headerSize - _headerHave, data.Length);
+                    data[..take].CopyTo(_header.AsSpan(_headerHave));
+                    _headerHave += take;
+                    data = data[take..];
+                    if (_headerHave < headerSize)
+                    {
+                        return;
+                    }
+                }
+
+                if (_payloadLength == 0 && _payloadHave == 0 && _headerHave == headerSize)
+                {
+                    _fin = (_header[0] & 0x80) != 0;
+                    _opcode = _header[0] & 0x0f;
+                    _payloadLength = len7 switch
+                    {
+                        126 => BinaryPrimitives.ReadUInt16BigEndian(_header.AsSpan(2)),
+                        127 => CheckedLength(
+                            BinaryPrimitives.ReadUInt64BigEndian(_header.AsSpan(2))
+                        ),
+                        _ => len7,
+                    };
+                }
+
+                var need = _payloadLength - _payloadHave;
+                var takePayload = Math.Min(need, data.Length);
+                _payloadHave += takePayload;
+                data = data[takePayload..];
+                if (_payloadHave < _payloadLength)
+                {
+                    return;
+                }
+
+                CompleteFrame();
+            }
+        }
+
+        private void CompleteFrame()
+        {
+            if (_opcode is 0x9 or 0xA)
+            {
+                ControlActivity?.Invoke();
+            }
+            else if (_opcode == 0x8)
+            {
+                ClosePayloadLength = _payloadLength;
+            }
+            else if (_opcode is 0x1 or 0x2 or 0x0)
+            {
+                if (_fin)
+                {
+                    ApplicationMessage?.Invoke();
+                }
+            }
+
+            _headerHave = 0;
+            _payloadHave = 0;
+            _payloadLength = 0;
+            _opcode = 0;
+            _fin = false;
+        }
+
+        private static int CheckedLength(ulong wide)
+        {
+            if (wide > int.MaxValue)
+            {
+                throw new IOException("The WebSocket frame is larger than this observer reads.");
+            }
+
+            return (int)wide;
+        }
+    }
+}

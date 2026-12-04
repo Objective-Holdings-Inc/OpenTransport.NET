@@ -41,6 +41,14 @@ public sealed class SessionOptions
         TimeSpan.FromSeconds(SessionLimits.KeepAliveIntervalSeconds);
 
     /// <summary>
+    /// The WebSocket ping interval of OT-SES-940, default fifteen seconds. The minimum is one second and fifteen
+    /// seconds is also the maximum. A value outside that range throws; the library does not cap it silently. Zero is
+    /// not a value of this option. The ping is an RFC 6455 control frame, not a session frame.
+    /// </summary>
+    public TimeSpan WebSocketPingInterval { get; init; } =
+        TimeSpan.FromSeconds(SessionLimits.WebSocketPingIntervalSeconds);
+
+    /// <summary>
     /// Seconds a stream reset may wait for the local abort to finish disposing the transport stream.
     /// The specification does not set this. The abort itself is immediate (OT-SES-500); this only bounds
     /// the dispose that follows it. Default <see cref="DefaultStreamResetDisposeSeconds"/>.
@@ -86,8 +94,9 @@ public sealed class SessionOptions
     /// <summary>Throws when a value is outside the specification's ceiling.</summary>
     /// <exception cref="ArgumentOutOfRangeException">
     /// The grace is negative or above 30 s, the idle timeout is below 30 s or above one hour, the keep-alive
-    /// interval is below 1 s or above 10 s, the re-judge deadline is not greater than zero and at most 30 s,
-    /// a lifetime is not positive, or the stream-reset dispose bound is not positive.
+    /// interval is below 1 s or above 10 s, the WebSocket ping interval is below 1 s or above 15 s, the re-judge
+    /// deadline is not greater than zero and at most 30 s, a lifetime is not positive, or the stream-reset dispose
+    /// bound is not positive.
     /// </exception>
     public void Validate()
     {
@@ -132,6 +141,20 @@ public sealed class SessionOptions
                 nameof(KeepAliveInterval),
                 KeepAliveInterval,
                 "keepAliveInterval is at least 1 second and at most 10 seconds (OT-SES-021)."
+            );
+        }
+
+        if (
+            WebSocketPingInterval
+                < TimeSpan.FromSeconds(SessionLimits.WebSocketPingIntervalMinimumSeconds)
+            || WebSocketPingInterval
+                > TimeSpan.FromSeconds(SessionLimits.WebSocketPingIntervalMaximumSeconds)
+        )
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(WebSocketPingInterval),
+                WebSocketPingInterval,
+                "webSocketPingInterval is at least 1 second and at most 15 seconds (OT-SES-940)."
             );
         }
 
