@@ -89,3 +89,11 @@ and list what you started, stopped and left running in your report.
 `production` is only ever fast-forwarded to a commit that already carries a beta tag. Publish steps
 run only when the registry secret exists. GitHub Actions are disabled on this repository by the
 owner until he switches them on; every gate runs locally.
+
+## Agent skills (process config — not coding MUSTS)
+
+Matt Pocock–style process skills live under `docs/agents/` (`README.md` index). Specs and tickets
+are GitHub issues (`issue-tracker.md`). After grilling, `/to-spec` publishes the issue and
+`/to-tickets` creates tickets; title work `#N`. PR review: skills `ot-review-quality` and
+`ot-review-security` (internal; never watch GitHub Actions; never assign `@copilot`, never
+comment `@copilot`). Not a substitute for the coding MUSTS above.
