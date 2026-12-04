@@ -36,11 +36,42 @@ internal sealed class Rfc6455Client : IAsyncDisposable
     )]
     internal static async Task<Rfc6455Client> ConnectReadyAsync(Loopback loop)
     {
+        var client = await ConnectUpgradedAsync(loop.Port, "/desk-ws").ConfigureAwait(false);
+        try
+        {
+            using var bound = new CancellationTokenSource(TestBounds.Limit);
+            await client
+                .SendBinaryAsync(Frames.SocketMessage(0, Frames.Hello("2.1")), bound.Token)
+                .ConfigureAwait(false);
+            _ = await client.ReceiveBinaryAsync(bound.Token).ConfigureAwait(false);
+            await client
+                .SendBinaryAsync(
+                    Frames.SocketMessage(0, Frames.Authenticate("member")),
+                    bound.Token
+                )
+                .ConfigureAwait(false);
+            _ = await client.ReceiveBinaryAsync(bound.Token).ConfigureAwait(false);
+            return client;
+        }
+        catch
+        {
+            await client.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    [SuppressMessage(
+        "Reliability",
+        "CA2000:Dispose objects before losing scope",
+        Justification = "The caller disposes the client, which owns the TcpClient."
+    )]
+    internal static async Task<Rfc6455Client> ConnectUpgradedAsync(int port, string path)
+    {
         var tcp = new TcpClient();
         using var bound = new CancellationTokenSource(TestBounds.Limit);
         try
         {
-            await tcp.ConnectAsync(IPAddress.Loopback, loop.Port, bound.Token)
+            await tcp.ConnectAsync(IPAddress.Loopback, port, bound.Token)
                 .AsTask()
                 .Within("rfc6455 connect")
                 .ConfigureAwait(false);
@@ -54,18 +85,7 @@ internal sealed class Rfc6455Client : IAsyncDisposable
         var client = new Rfc6455Client(tcp, tcp.GetStream());
         try
         {
-            await client.UpgradeAsync(bound.Token).ConfigureAwait(false);
-            await client
-                .SendBinaryAsync(Frames.SocketMessage(0, Frames.Hello("2.1")), bound.Token)
-                .ConfigureAwait(false);
-            _ = await client.ReceiveBinaryAsync(bound.Token).ConfigureAwait(false);
-            await client
-                .SendBinaryAsync(
-                    Frames.SocketMessage(0, Frames.Authenticate("member")),
-                    bound.Token
-                )
-                .ConfigureAwait(false);
-            _ = await client.ReceiveBinaryAsync(bound.Token).ConfigureAwait(false);
+            await client.UpgradeAsync(path, bound.Token).ConfigureAwait(false);
             return client;
         }
         catch
@@ -173,12 +193,12 @@ internal sealed class Rfc6455Client : IAsyncDisposable
         _write.Dispose();
     }
 
-    private async Task UpgradeAsync(CancellationToken cancellationToken)
+    private async Task UpgradeAsync(string path, CancellationToken cancellationToken)
     {
         var key = Convert.ToBase64String(RandomNumberGenerator.GetBytes(16));
         var text = new StringBuilder();
         var port = ((IPEndPoint)_tcp.Client.RemoteEndPoint!).Port;
-        text.Append("GET /desk-ws HTTP/1.1\r\n");
+        text.Append("GET ").Append(path).Append(" HTTP/1.1\r\n");
         text.Append("Host: 127.0.0.1:").Append(port).Append("\r\n");
         text.Append("Upgrade: websocket\r\n");
         text.Append("Connection: Upgrade\r\n");

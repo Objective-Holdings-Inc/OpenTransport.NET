@@ -6,6 +6,9 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Fixed
 
+- A full WebSocket accept channel no longer stalls the receive loop (OT-SES-930, #99). The loop does
+  not wait for the application to accept a stream: an `OPEN` that finds the channel full closes the
+  session `overloaded`, so a control frame is never stuck behind a waiting accept write.
 - Credential validation on the handshake uses the 10 s HELLO/AUTHENTICATE budget (OT-SES-222, #30).
   When that budget expires during validation, or the validator throws, the session closes
   `internal-error` and a result that arrives later is not applied. A refresh validator or refresh

@@ -675,16 +675,12 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
             return false;
         }
 
-        try
+        // The receive loop must not wait for the application to accept (OT-SES-930). A full channel,
+        // like any other buffer that exceeds its cap, closes the session. After a dispose the close
+        // is already set and this call does nothing.
+        if (!_operations.Writer.TryWrite(opened))
         {
-            await _operations.Writer.WriteAsync(opened, _run.Token).ConfigureAwait(false);
-        }
-        catch (ChannelClosedException)
-        {
-            return false;
-        }
-        catch (OperationCanceledException)
-        {
+            await _limits.Close(SessionCloseCode.Overloaded).ConfigureAwait(false);
             return false;
         }
 
