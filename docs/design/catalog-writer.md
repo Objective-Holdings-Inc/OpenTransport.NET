@@ -12,7 +12,8 @@ that closes the loop:
 ```text
 C# contract types --S2b--> catalog.json --S7--> C# contract types --S2--> codecs
                               |
-                              +--> any other language's generator (the Dart generator, the OpenAPI writer)
+                              +--> OpenTransport.OpenApi (OpenAPI 3.2 at build time, docs/design/openapi.md)
+                              +--> any other language's generator
 ```
 
 A server project publishes its catalog the way the old product writer did, and every generator in any language reads it.

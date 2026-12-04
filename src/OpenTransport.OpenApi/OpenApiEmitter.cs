@@ -1,0 +1,96 @@
+using System;
+using System.Text;
+using System.Text.Json.Nodes;
+
+namespace OpenTransport.OpenApi;
+
+/// <summary>
+/// Writes an OpenAPI 3.2 document from a catalog of format 1.0. The bytes are deterministic: ordinal
+/// keys, indent 2, <c>\n</c>, UTF-8 without a BOM.
+/// </summary>
+public static class OpenApiEmitter
+{
+    /// <summary>The OpenAPI version this emitter writes.</summary>
+    public const string OpenApiVersion = "3.2.0";
+
+    /// <summary>The JSON Schema dialect of OAS 3.2 Schema Objects.</summary>
+    public const string JsonSchemaDialect = "https://spec.openapis.org/oas/3.2/dialect/2025-09-17";
+
+    /// <summary>Emits the document from catalog JSON text.</summary>
+    public static byte[] Emit(string catalogJson) => Emit(catalogJson, options: null);
+
+    /// <summary>Emits the document from catalog JSON text and emit options.</summary>
+    public static byte[] Emit(string catalogJson, OpenApiEmitOptions? options)
+    {
+        ArgumentNullException.ThrowIfNull(catalogJson);
+        return Emit(Encoding.UTF8.GetBytes(catalogJson), options);
+    }
+
+    /// <summary>Emits the document from catalog UTF-8 bytes.</summary>
+    public static byte[] Emit(ReadOnlySpan<byte> catalogUtf8) => Emit(catalogUtf8, options: null);
+
+    /// <summary>Emits the document from catalog UTF-8 bytes and emit options.</summary>
+    public static byte[] Emit(ReadOnlySpan<byte> catalogUtf8, OpenApiEmitOptions? options)
+    {
+        var catalog = Catalog.Parse(Encoding.UTF8.GetString(catalogUtf8));
+        options ??= new OpenApiEmitOptions();
+        var schemas = new SchemaBuilder(catalog);
+        var components = schemas.Components();
+        var paths = new PathBuilder(catalog, schemas);
+        var document = Nodes.Obj(
+            ("openapi", JsonValue.Create(OpenApiVersion)),
+            ("jsonSchemaDialect", JsonValue.Create(JsonSchemaDialect)),
+            (
+                "info",
+                Nodes.Obj(
+                    ("title", JsonValue.Create(catalog.Title)),
+                    ("version", JsonValue.Create(catalog.Version))
+                )
+            ),
+            ("servers", Servers(options)),
+            ("tags", TagsOrNull(paths.Tags())),
+            ("paths", paths.Paths()),
+            ("components", ComponentsWithSecurity(components)),
+            (
+                "x-opentransport",
+                Nodes.Obj(
+                    ("format", JsonValue.Create("1.0")),
+                    ("document", JsonValue.Create("OpenTransport"))
+                )
+            )
+        );
+        return JsonUtf8.Write(document);
+    }
+
+    private static JsonArray? Servers(OpenApiEmitOptions options)
+    {
+        if (options.Servers.Count == 0)
+        {
+            return null;
+        }
+
+        var servers = new JsonArray();
+        foreach (var url in options.Servers)
+        {
+            Nodes.Push(servers, Nodes.Obj(("url", JsonValue.Create(url))));
+        }
+
+        return servers;
+    }
+
+    private static JsonArray? TagsOrNull(JsonArray tags) => tags.Count == 0 ? null : tags;
+
+    private static JsonObject ComponentsWithSecurity(JsonObject components)
+    {
+        components["securitySchemes"] = Nodes.Obj(
+            (
+                "bearer",
+                Nodes.Obj(
+                    ("type", JsonValue.Create("http")),
+                    ("scheme", JsonValue.Create("bearer"))
+                )
+            )
+        );
+        return components;
+    }
+}

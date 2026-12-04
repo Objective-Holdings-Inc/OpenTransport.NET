@@ -1,0 +1,651 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json.Nodes;
+
+namespace OpenTransport.OpenApi;
+
+internal sealed class SchemaBuilder
+{
+    private static readonly int[] ProblemStatuses =
+    [
+        400,
+        401,
+        403,
+        404,
+        405,
+        409,
+        413,
+        422,
+        429,
+        500,
+        503,
+    ];
+
+    private readonly Catalog _catalog;
+    private readonly Dictionary<string, JsonObject> _schemas = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _closed = new(StringComparer.Ordinal);
+    private IReadOnlySet<string> _openParameters = new HashSet<string>(StringComparer.Ordinal);
+
+    public SchemaBuilder(Catalog catalog) => _catalog = catalog;
+
+    public JsonObject Components()
+    {
+        foreach (var type in _catalog.Types.OrderBy(t => t.Name, StringComparer.Ordinal))
+        {
+            EmitDeclared(type);
+        }
+
+        foreach (var use in _catalog.ClosedUses)
+        {
+            Reach(use);
+        }
+
+        foreach (var type in _catalog.Types)
+        {
+            foreach (var member in type.Members)
+            {
+                Reach(member.Type);
+            }
+        }
+
+        foreach (var service in _catalog.Services)
+        {
+            foreach (var op in service.Operations)
+            {
+                ReachOperation(op);
+            }
+
+            foreach (var hub in service.Hubs)
+            {
+                foreach (var op in hub.Operations)
+                {
+                    ReachOperation(op);
+                }
+            }
+        }
+
+        InstallProtocol("ProblemError", ProblemError(), MatchesProblemError);
+        InstallProtocol("Problem", Problem(), MatchesProblem);
+        var schemas = new JsonObject();
+        foreach (var key in _schemas.Keys.OrderBy(k => k, StringComparer.Ordinal))
+        {
+            schemas[key] = _schemas[key];
+        }
+
+        return Nodes.Obj(("schemas", schemas));
+    }
+
+    public JsonNode SchemaOf(TypeExpr expression) => Inline(expression);
+
+    private void ReachOperation(CatalogOperation op)
+    {
+        foreach (var p in op.Parameters)
+        {
+            Reach(p.Type);
+        }
+
+        if (op.Request is not null)
+        {
+            Reach(op.Request);
+        }
+
+        Reach(op.Response);
+    }
+
+    private void Reach(TypeExpr expression)
+    {
+        switch (expression)
+        {
+            case NamedExpr named when named.Args.Count > 0:
+                var id = SchemaNamer.Of(named);
+                if (_closed.Add(id))
+                {
+                    foreach (var arg in named.Args)
+                    {
+                        Reach(arg);
+                    }
+
+                    EmitClosed(named);
+                }
+
+                break;
+            case ListExpr list:
+                Reach(list.Item);
+                break;
+            case MapExpr map:
+                Reach(map.Value);
+                break;
+            case NullableExpr nullable:
+                Reach(nullable.Inner);
+                break;
+            case NamedExpr { Args.Count: 0 }:
+                break;
+        }
+    }
+
+    private void EmitDeclared(CatalogType type)
+    {
+        _schemas[type.Name] = type.Entry switch
+        {
+            "enum" => EnumSchema(type),
+            "union" => UnionSchema(type),
+            _ => ObjectSchema(
+                type,
+                new Dictionary<string, TypeExpr>(StringComparer.Ordinal),
+                type.Parameters
+            ),
+        };
+    }
+
+    private void EmitClosed(NamedExpr named)
+    {
+        if (!_catalog.ByName.TryGetValue(named.Name, out var type))
+        {
+            return;
+        }
+
+        var map = new Dictionary<string, TypeExpr>(StringComparer.Ordinal);
+        for (var i = 0; i < type.Parameters.Count && i < named.Args.Count; i++)
+        {
+            map[type.Parameters[i]] = named.Args[i];
+        }
+
+        var schema = ObjectSchema(type, map, []);
+        schema["x-opentransport-generic"] = Nodes.Obj(
+            ("template", JsonValue.Create(type.Name)),
+            ("args", ArgsArray(named.Args))
+        );
+        _schemas[SchemaNamer.Of(named)] = schema;
+    }
+
+    private JsonArray ArgsArray(IReadOnlyList<TypeExpr> args)
+    {
+        var array = new JsonArray();
+        foreach (var arg in args)
+        {
+            Nodes.Push(array, Inline(arg));
+        }
+
+        return array;
+    }
+
+    private JsonObject ObjectSchema(
+        CatalogType type,
+        Dictionary<string, TypeExpr> map,
+        IReadOnlyList<string> openParameters
+    )
+    {
+        var properties = new JsonObject();
+        var required = new JsonArray();
+        var order = new JsonArray();
+        var previousOpen = _openParameters;
+        _openParameters = new HashSet<string>(openParameters, StringComparer.Ordinal);
+        var ancestors = Ancestors(type, map);
+        var union = ancestors.Select(a => a.Type).FirstOrDefault(t => t.Entry == "union");
+        if (union is not null && union.Cases.Any(c => c.Type == type.Name))
+        {
+            var id =
+                union.Cases.FirstOrDefault(c => c.Type == type.Name)?.Id
+                ?? char.ToLowerInvariant(type.Name[0]) + type.Name[1..];
+            properties["$type"] = Nodes.Obj(
+                ("type", JsonValue.Create("string")),
+                ("const", JsonValue.Create(id))
+            );
+            Nodes.Push(required, JsonValue.Create("$type"));
+            Nodes.Push(order, JsonValue.Create("$type"));
+        }
+
+        foreach (var (ancestor, ancestorMap) in ancestors)
+        {
+            AddMembers(ancestor, ancestorMap, properties, required, order);
+        }
+
+        AddMembers(type, map, properties, required, order);
+
+        var result = Nodes.Obj(
+            ("type", JsonValue.Create("object")),
+            ("properties", properties),
+            ("required", required),
+            ("additionalProperties", JsonValue.Create(false)),
+            ("x-opentransport-member-order", order)
+        );
+        if (type.Description is not null)
+        {
+            result["description"] = type.Description;
+        }
+
+        if (type.Obsolete)
+        {
+            result["deprecated"] = true;
+        }
+
+        if (type.Parameters.Count > 0 && map.Count == 0)
+        {
+            var defs = new JsonObject();
+            var parameters = new JsonArray();
+            foreach (var parameter in type.Parameters)
+            {
+                defs[parameter] = Nodes.Obj(("$dynamicAnchor", JsonValue.Create(parameter)));
+                Nodes.Push(parameters, Nodes.Obj(("name", JsonValue.Create(parameter))));
+            }
+
+            result["$defs"] = defs;
+            result["x-opentransport-generic-template"] = Nodes.Obj(("parameters", parameters));
+        }
+
+        _openParameters = previousOpen;
+        return result;
+    }
+
+    private List<(CatalogType Type, Dictionary<string, TypeExpr> Map)> Ancestors(
+        CatalogType type,
+        Dictionary<string, TypeExpr> map
+    )
+    {
+        var chain = new List<(CatalogType Type, Dictionary<string, TypeExpr> Map)>();
+        var seen = new HashSet<string>(StringComparer.Ordinal) { type.Name };
+        var current = type;
+        var currentMap = map;
+        while (current.Parent is not null)
+        {
+            if (current.Parent is not NamedExpr named)
+            {
+                throw new OpenApiException(
+                    "invalid-catalog",
+                    "unresolved parent '" + current.Parent.Text + "' of '" + current.Name + "'"
+                );
+            }
+
+            if (!_catalog.ByName.TryGetValue(named.Name, out var parent))
+            {
+                throw new OpenApiException(
+                    "invalid-catalog",
+                    "unresolved parent '" + named.Text + "' of '" + current.Name + "'"
+                );
+            }
+
+            if (parent.Entry is not "object" and not "union")
+            {
+                throw new OpenApiException(
+                    "invalid-catalog",
+                    "parent '"
+                        + named.Text
+                        + "' of '"
+                        + current.Name
+                        + "' is not an object or a union"
+                );
+            }
+
+            if (named.Args.Count != parent.Parameters.Count)
+            {
+                throw new OpenApiException(
+                    "invalid-catalog",
+                    "parent '" + named.Text + "' of '" + current.Name + "' has the wrong arity"
+                );
+            }
+
+            if (!seen.Add(parent.Name))
+            {
+                throw new OpenApiException(
+                    "invalid-catalog",
+                    "parent cycle at '" + parent.Name + "'"
+                );
+            }
+
+            var args = named.Args.Select(a => TypeExpressions.Substitute(a, currentMap)).ToArray();
+            if (args.Length > 0)
+            {
+                Reach(new NamedExpr(named.Name, args));
+            }
+
+            var parentMap = Bind(parent, args);
+            chain.Insert(0, (parent, parentMap));
+            current = parent;
+            currentMap = parentMap;
+        }
+
+        return chain;
+    }
+
+    private static Dictionary<string, TypeExpr> Bind(CatalogType type, TypeExpr[] args)
+    {
+        var map = new Dictionary<string, TypeExpr>(StringComparer.Ordinal);
+        for (var i = 0; i < type.Parameters.Count && i < args.Length; i++)
+        {
+            map[type.Parameters[i]] = args[i];
+        }
+
+        return map;
+    }
+
+    private void AddMembers(
+        CatalogType type,
+        Dictionary<string, TypeExpr> map,
+        JsonObject properties,
+        JsonArray required,
+        JsonArray order
+    )
+    {
+        foreach (var member in type.Members)
+        {
+            var substituted = TypeExpressions.Substitute(member.Type, map);
+            Reach(substituted);
+            var schema = Inline(substituted);
+            if (member.Description is not null)
+            {
+                schema["description"] = member.Description;
+            }
+
+            if (member.Deprecated)
+            {
+                schema["deprecated"] = true;
+            }
+
+            properties[member.Name] = schema;
+            Nodes.Push(required, JsonValue.Create(member.Name));
+            Nodes.Push(order, JsonValue.Create(member.Name));
+        }
+    }
+
+    private static JsonObject EnumSchema(CatalogType type)
+    {
+        var values = new JsonArray();
+        var names = new JsonArray();
+        var flags = new JsonObject();
+        foreach (var member in type.EnumMembers)
+        {
+            Nodes.Push(values, member.Value.DeepClone());
+            Nodes.Push(names, JsonValue.Create(member.Name));
+            flags[member.Name] = member.Value.DeepClone();
+        }
+
+        var schema = SlotSchemas.IsLeaf(type.Underlying ?? "int32")
+            ? (JsonObject)SlotSchemas.Leaf(type.Underlying ?? "int32")
+            : Nodes.Obj(("type", JsonValue.Create("integer")));
+        if (type.Flags)
+        {
+            schema["x-opentransport-flags"] = flags;
+            schema["x-opentransport-kind"] = "flags";
+        }
+        else
+        {
+            schema["enum"] = values;
+            schema["x-enum-varnames"] = names;
+            schema["x-opentransport-kind"] = "enum";
+        }
+
+        if (type.Description is not null)
+        {
+            schema["description"] = type.Description;
+        }
+
+        if (type.Obsolete)
+        {
+            schema["deprecated"] = true;
+        }
+
+        return schema;
+    }
+
+    private static JsonObject UnionSchema(CatalogType type)
+    {
+        var oneOf = new JsonArray();
+        var mapping = new JsonObject();
+        string? first = null;
+        foreach (var kase in type.Cases.OrderBy(c => c.Tag))
+        {
+            first ??= kase.Id;
+            var reference = "#/components/schemas/" + kase.Type;
+            Nodes.Push(oneOf, Nodes.Obj(("$ref", JsonValue.Create(reference))));
+            mapping[kase.Id] = reference;
+        }
+
+        var schema = Nodes.Obj(
+            ("oneOf", oneOf),
+            (
+                "discriminator",
+                Nodes.Obj(
+                    ("propertyName", JsonValue.Create("$type")),
+                    ("mapping", mapping),
+                    ("defaultMapping", JsonValue.Create(first ?? ""))
+                )
+            ),
+            ("x-opentransport-kind", JsonValue.Create("union"))
+        );
+        if (type.Description is not null)
+        {
+            schema["description"] = type.Description;
+        }
+
+        return schema;
+    }
+
+    private JsonObject Inline(TypeExpr expression)
+    {
+        switch (expression)
+        {
+            case KindExpr kind:
+                return (JsonObject)SlotSchemas.Leaf(kind.Kind);
+            case ListExpr list:
+                return Nodes.Obj(
+                    ("type", JsonValue.Create("array")),
+                    ("items", Inline(list.Item)),
+                    ("x-opentransport-kind", JsonValue.Create("list"))
+                );
+            case MapExpr mapExpr:
+                var mapped = Nodes.Obj(
+                    ("type", JsonValue.Create("object")),
+                    ("additionalProperties", Inline(mapExpr.Value)),
+                    ("x-opentransport-kind", JsonValue.Create("map"))
+                );
+                if (mapExpr.UuidKeys)
+                {
+                    mapped["propertyNames"] = SlotSchemas.UuidPropertyNames();
+                }
+
+                return mapped;
+            case NullableExpr nullable:
+                return Nodes.Obj(
+                    (
+                        "anyOf",
+                        Nodes.Arr(
+                            Inline(nullable.Inner),
+                            Nodes.Obj(("type", JsonValue.Create("null")))
+                        )
+                    )
+                );
+            case NamedExpr named when named.Args.Count == 0 && _openParameters.Contains(named.Name):
+                return Nodes.Obj(("$dynamicRef", JsonValue.Create("#" + named.Name)));
+            case NamedExpr named
+                when named.Args.Count > 0
+                    && named.Args.All(a =>
+                        a is NamedExpr n && n.Args.Count == 0 && _openParameters.Contains(n.Name)
+                    ):
+                return Nodes.Obj(("$ref", JsonValue.Create("#/components/schemas/" + named.Name)));
+            case NamedExpr named:
+                return Nodes.Obj(
+                    ("$ref", JsonValue.Create("#/components/schemas/" + SchemaNamer.Of(named)))
+                );
+            default:
+                throw new OpenApiException("invalid-catalog", "unknown type " + expression.Text);
+        }
+    }
+
+    private void InstallProtocol(string name, JsonObject protocol, Func<CatalogType, bool> same)
+    {
+        if (_catalog.ByName.TryGetValue(name, out var declared) && !same(declared))
+        {
+            throw new OpenApiException(
+                "invalid-catalog",
+                "catalog type '" + name + "' is not the protocol " + name + " object"
+            );
+        }
+
+        _schemas[name] = protocol;
+    }
+
+    private static bool MatchesProblem(CatalogType type) =>
+        MatchesProtocol(
+            type,
+            ("detail", "nullable<string>", 0),
+            ("errors", "list<ProblemError>", 1),
+            ("status", "int32", 2),
+            ("title", "string", 3),
+            ("type", "string", 4)
+        );
+
+    private static bool MatchesProblemError(CatalogType type) =>
+        MatchesProtocol(type, ("message", "string", 0), ("path", "string", 1));
+
+    private static bool MatchesProtocol(
+        CatalogType type,
+        params (string Name, string Type, int Position)[] members
+    )
+    {
+        if (type.Entry != "object" || type.Parent is not null || type.Parameters.Count != 0)
+        {
+            return false;
+        }
+
+        if (type.Members.Count != members.Length)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < members.Length; i++)
+        {
+            var member = type.Members[i];
+            var expected = members[i];
+            if (
+                member.Name != expected.Name
+                || member.Type.Text != expected.Type
+                || member.Position != expected.Position
+            )
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    internal static JsonObject ProblemError() =>
+        Nodes.Obj(
+            ("type", JsonValue.Create("object")),
+            (
+                "properties",
+                Nodes.Obj(
+                    ("message", SlotSchemas.Leaf("string")),
+                    ("path", SlotSchemas.Leaf("string"))
+                )
+            ),
+            ("required", Nodes.Arr(JsonValue.Create("message"), JsonValue.Create("path"))),
+            ("additionalProperties", JsonValue.Create(false)),
+            (
+                "x-opentransport-member-order",
+                Nodes.Arr(JsonValue.Create("message"), JsonValue.Create("path"))
+            )
+        );
+
+    internal static JsonObject Problem()
+    {
+        var status = (JsonObject)SlotSchemas.Leaf("int32");
+        var values = new JsonArray();
+        foreach (var code in ProblemStatuses)
+        {
+            Nodes.Push(values, JsonValue.Create(code));
+        }
+
+        status["enum"] = values;
+        var detail = Nodes.Obj(
+            (
+                "anyOf",
+                Nodes.Arr(SlotSchemas.Leaf("string"), Nodes.Obj(("type", JsonValue.Create("null"))))
+            )
+        );
+        var errors = Nodes.Obj(
+            ("type", JsonValue.Create("array")),
+            ("items", Nodes.Obj(("$ref", JsonValue.Create("#/components/schemas/ProblemError")))),
+            ("x-opentransport-kind", JsonValue.Create("list"))
+        );
+        return Nodes.Obj(
+            ("type", JsonValue.Create("object")),
+            (
+                "properties",
+                Nodes.Obj(
+                    ("detail", detail),
+                    ("errors", errors),
+                    ("status", status),
+                    ("title", SlotSchemas.Leaf("string")),
+                    ("type", SlotSchemas.Leaf("string"))
+                )
+            ),
+            (
+                "required",
+                Nodes.Arr(
+                    JsonValue.Create("detail"),
+                    JsonValue.Create("errors"),
+                    JsonValue.Create("status"),
+                    JsonValue.Create("title"),
+                    JsonValue.Create("type")
+                )
+            ),
+            ("additionalProperties", JsonValue.Create(false)),
+            (
+                "x-opentransport-member-order",
+                Nodes.Arr(
+                    JsonValue.Create("detail"),
+                    JsonValue.Create("errors"),
+                    JsonValue.Create("status"),
+                    JsonValue.Create("title"),
+                    JsonValue.Create("type")
+                )
+            ),
+            ("x-opentransport-kind", JsonValue.Create("problem"))
+        );
+    }
+}
+
+internal static class Nodes
+{
+    public static JsonObject Obj(params (string Key, JsonNode? Value)[] pairs)
+    {
+        var obj = new JsonObject();
+        foreach (var (key, value) in pairs)
+        {
+            if (value is not null)
+            {
+                obj[key] = value;
+            }
+        }
+
+        return obj;
+    }
+
+    public static JsonArray Arr(params JsonNode?[] items)
+    {
+        var array = new JsonArray();
+        foreach (var item in items)
+        {
+            Push(array, item);
+        }
+
+        return array;
+    }
+
+    public static void Push(JsonArray array, JsonNode? item) => array.Add(item);
+
+    public static JsonObject Sorted(JsonObject source)
+    {
+        var keys = source.Select(p => p.Key).OrderBy(k => k, StringComparer.Ordinal).ToArray();
+        var ordered = new JsonObject();
+        foreach (var key in keys)
+        {
+            source.Remove(key, out var node);
+            ordered[key] = node;
+        }
+
+        return ordered;
+    }
+}

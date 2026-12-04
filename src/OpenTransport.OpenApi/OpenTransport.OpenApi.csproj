@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>OpenTransport.OpenApi</RootNamespace>
+    <PackageId>OpenTransport.OpenApi</PackageId>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <Description>Turns an OpenTransport catalog (format 1.0) into an OpenAPI 3.2 document. Deterministic bytes, Native AOT and trim clean, no reflection. Used at build time so a service never generates OpenAPI while it runs.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference
+      Include="Microsoft.CodeAnalysis.PublicApiAnalyzers"
+      Version="5.6.0"
+      PrivateAssets="all"
+    />
+    <AdditionalFiles Include="PublicAPI.Shipped.txt" />
+    <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
+    <InternalsVisibleTo Include="OpenTransport.OpenApi.Tests" />
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+</Project>

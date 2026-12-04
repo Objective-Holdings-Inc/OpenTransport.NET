@@ -178,6 +178,7 @@ string[] projects =
         "OpenTransport.Session.WebTransport",
         "OpenTransport.Session.WebTransport.csproj"
     ),
+    Path.Combine(root, "src", "OpenTransport.OpenApi", "OpenTransport.OpenApi.csproj"),
     Path.Combine(
         root,
         "src",

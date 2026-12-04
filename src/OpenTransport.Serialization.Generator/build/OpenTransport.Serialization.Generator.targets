@@ -1,4 +1,5 @@
 <Project>
+  <Import Project="OpenTransport.DocumentOutput.targets" />
   <!--
     The catalog options of the serialization generator (docs/design/catalog-writer.md).
 
@@ -35,6 +36,10 @@
     <OpenTransportCatalogWrites
       Condition="'$(OpenTransportCatalogOutput)' != '' And '$(DesignTimeBuild)' != 'true' And '$(SkipCompilerExecution)' != 'true' And '$(BuildingProject)' != 'false' And ('$(OpenTransportCatalogTargetFramework)' == '' Or '$(OpenTransportCatalogTargetFramework)' == '$(TargetFramework)')"
       >true</OpenTransportCatalogWrites>
+    <OpenTransportOpenApiWrites>false</OpenTransportOpenApiWrites>
+    <OpenTransportOpenApiWrites
+      Condition="'$(OpenTransportOpenApiOutput)' != '' And '$(DesignTimeBuild)' != 'true' And '$(SkipCompilerExecution)' != 'true' And '$(BuildingProject)' != 'false' And ('$(OpenTransportCatalogTargetFramework)' == '' Or '$(OpenTransportCatalogTargetFramework)' == '$(TargetFramework)')"
+      >true</OpenTransportOpenApiWrites>
   </PropertyGroup>
   <ItemGroup>
     <CompilerVisibleProperty Include="OpenTransportCatalog" />

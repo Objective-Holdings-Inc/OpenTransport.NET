@@ -16,6 +16,7 @@ dotnet tool install OpenTransport.ClientGenerator        # once published; until
 opentransport-gen generate [options]                     # write the contract types
 opentransport-gen check [options]                        # check the catalog and the output folder, write nothing
 opentransport-gen extract-catalog --assembly <dll> --output <file>   # the catalog the serialization generator put into a built assembly
+opentransport-gen emit-openapi --catalog <file> --output <file>      # OpenAPI 3.2 from a catalog
 opentransport-gen --help | --version
 ```
 
@@ -172,7 +173,7 @@ their items**: lists in order, maps without regard to the order of entries, byte
 ## Diagnostics
 
 Catalog faults carry the codes of `catalog.md` section 12 and a JSON pointer; the generator's own ids are `OTG0002`, `OTG0003`, `OTG0005`
-and `OTG0007` to `OTG0009`, `OTG0012` and `OTG0013` (`docs/diagnostics.md`).
+and `OTG0007` to `OTG0009`, `OTG0012` to `OTG0014` (`docs/diagnostics.md`).
 
 ## Replacing swagger_parser or Refitter DTOs
 

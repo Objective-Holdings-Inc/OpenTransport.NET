@@ -1,0 +1,23 @@
+#nullable enable
+const OpenTransport.OpenApi.OpenApiEmitter.JsonSchemaDialect = "https://spec.openapis.org/oas/3.2/dialect/2025-09-17" -> string!
+const OpenTransport.OpenApi.OpenApiEmitter.OpenApiVersion = "3.2.0" -> string!
+OpenTransport.OpenApi.DocumentPath
+OpenTransport.OpenApi.OpenApiEmitOptions
+OpenTransport.OpenApi.OpenApiEmitOptions.OpenApiEmitOptions() -> void
+OpenTransport.OpenApi.OpenApiEmitOptions.Servers.get -> System.Collections.Generic.IReadOnlyList<string!>!
+OpenTransport.OpenApi.OpenApiEmitOptions.Servers.init -> void
+OpenTransport.OpenApi.OpenApiEmitter
+OpenTransport.OpenApi.OpenApiException
+OpenTransport.OpenApi.OpenApiException.Code.get -> string!
+OpenTransport.OpenApi.OpenApiException.OpenApiException() -> void
+OpenTransport.OpenApi.OpenApiException.OpenApiException(string! message) -> void
+OpenTransport.OpenApi.OpenApiException.OpenApiException(string! message, System.Exception? innerException) -> void
+OpenTransport.OpenApi.OpenApiException.OpenApiException(string! code, string! message) -> void
+static OpenTransport.OpenApi.DocumentPath.Refusal(string! projectDirectory, string! output) -> string?
+static OpenTransport.OpenApi.DocumentPath.Resolve(string! projectDirectory, string! output) -> string!
+static OpenTransport.OpenApi.DocumentPath.UnsafeFile(string! fullPath) -> string?
+static OpenTransport.OpenApi.DocumentPath.Write(string! path, System.ReadOnlySpan<byte> bytes) -> bool
+static OpenTransport.OpenApi.OpenApiEmitter.Emit(string! catalogJson) -> byte[]!
+static OpenTransport.OpenApi.OpenApiEmitter.Emit(string! catalogJson, OpenTransport.OpenApi.OpenApiEmitOptions? options) -> byte[]!
+static OpenTransport.OpenApi.OpenApiEmitter.Emit(System.ReadOnlySpan<byte> catalogUtf8) -> byte[]!
+static OpenTransport.OpenApi.OpenApiEmitter.Emit(System.ReadOnlySpan<byte> catalogUtf8, OpenTransport.OpenApi.OpenApiEmitOptions? options) -> byte[]!

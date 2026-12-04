@@ -576,6 +576,9 @@ OpenTransport.AotSmoke.GeneratedDtoProbe.Run(Check);
 // the catalog the generator wrote for every contract type of this assembly, as a constant of the published binary.
 OpenTransport.AotSmoke.CatalogProbe.Run(Check);
 
+// the OpenAPI 3.2 emitter, published with the rest of the smoke binary.
+OpenTransport.AotSmoke.OpenApiProbe.Run(Check);
+
 // the session frame codec of OpenTransport.Session, published with the rest of the smoke binary.
 OpenTransport.AotSmoke.SessionProbe.Run(Check);
 

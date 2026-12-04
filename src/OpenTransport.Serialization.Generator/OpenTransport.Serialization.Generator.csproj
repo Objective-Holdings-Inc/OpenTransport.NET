@@ -52,6 +52,7 @@
       Pack="true"
       PackagePath="build"
     />
+    <None Include="build/OpenTransport.DocumentOutput.targets" Pack="true" PackagePath="build" />
     <None
       Include="$(OutputPath)$(AssemblyName).dll"
       Pack="true"

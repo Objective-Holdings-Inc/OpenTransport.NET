@@ -495,6 +495,14 @@ name with a catalog type is `generated-name-collision` (OT-CAT-091).
 
 Fix: Rename the operation, hub, or parameter.
 
+### OTG0014
+
+`unsupported-format` or `invalid-catalog`. `opentransport-gen emit-openapi` refused the catalog: it is not format 1.0, or it is not JSON the OpenAPI emitter can read. Nothing is written. Exit code 1.
+
+Fix: Emit from a catalog the serialization generator wrote (format 1.0).
+
+OTG0009 also covers a catalog or OpenAPI output path that resolves outside the project directory (`escapes the project directory`) when `OpenTransportCatalogOutput` or `OpenTransportOpenApiOutput` is set, or when `emit-openapi --project` is given.
+
 ### services-not-validated (catalog code, no OTG id)
 
 This code is no longer emitted on the default path: the client generator validates services, hubs and operations

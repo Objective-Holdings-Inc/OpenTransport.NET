@@ -9,6 +9,10 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 - A full WebSocket accept channel no longer stalls the receive loop (OT-SES-930, #99). The loop does
   not wait for the application to accept a stream: an `OPEN` that finds the channel full closes the
   session `overloaded`, so a control frame is never stuck behind a waiting accept write.
+- OpenAPI object schemas include ancestor members (a union's members are the first
+  level of every case; a parent may be a closed generic). `Problem` and `ProblemError`
+  are the protocol objects (`session.md` section 3.3). A frames media type carries the
+  item schema only in `x-opentransport-frames.item`.
 - Credential validation on the handshake uses the 10 s HELLO/AUTHENTICATE budget (OT-SES-222, #30).
   When that budget expires during validation, or the validator throws, the session closes
   `internal-error` and a result that arrives later is not applied. A refresh validator or refresh
@@ -77,7 +81,9 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   both exit 1 and write nothing. A client channel is emitted only when the hub has a
   push (OT-SES-310). Frame faults reset `frame-error` (OT-SES-320 to 322). The record handle owns
   one reader and serializes `ApplyAsync` (OT-SES-701, OT-SES-705).
-
+- `OpenTransport.OpenApi`: an OpenAPI 3.2 document from a catalog of format 1.0, written at
+  build time (`OpenTransportOpenApiOutput`, `opentransport-gen emit-openapi`). Mapping:
+  `docs/design/openapi.md`. Native AOT and trim clean; `System.Text.Json.Nodes` only.
 - A notes sample (`samples/Notes`) and `docs/adoption.md`. `Scripts/PackAll.cs` packs the pinned
   libraries, including the OpenTransport.Quic packages, into a local folder. Nothing is published.
 - Record hubs and client channels (slice S7d-2). A record stream's first message is the record and

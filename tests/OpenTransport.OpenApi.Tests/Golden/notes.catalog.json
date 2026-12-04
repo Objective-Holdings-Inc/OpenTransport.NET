@@ -1,0 +1,92 @@
+{
+  "format": "1.0",
+  "info": { "title": "Notes", "version": "1.0" },
+  "types": [
+    {
+      "name": "Keywords",
+      "entry": "object",
+      "description": "Wire names that are C# keywords stay the wire names.",
+      "members": [
+        { "name": "event", "type": "int32", "position": 0 },
+        { "name": "internal", "type": "int32", "position": 1 },
+        { "name": "object", "type": "string", "position": 2 },
+        { "name": "params", "type": "list<int32>", "position": 3 },
+        { "name": "string", "type": "nullable<string>", "position": 4 }
+      ]
+    },
+    {
+      "name": "Level",
+      "entry": "enum",
+      "underlying": "int8",
+      "description": "How loud a note is.",
+      "members": [
+        { "name": "high", "value": 5 },
+        { "name": "low", "value": -1, "obsolete": "Use normal." },
+        { "name": "normal", "value": 0, "description": "The usual one." }
+      ]
+    },
+    {
+      "name": "Note",
+      "entry": "object",
+      "description": "A note.\nIt has <b>a title</b> & more.",
+      "members": [
+        { "name": "attachments", "type": "map<uuid,bytes>", "position": 1 },
+        { "name": "body", "type": "nullable<string>", "position": 2 },
+        { "name": "id", "type": "uuid", "order": 0, "position": 0, "description": "The identity." },
+        { "name": "level", "type": "nullable<Level>", "position": 3 },
+        { "name": "tags", "type": "list<string>", "position": 4, "obsolete": "Use labels." },
+        { "name": "title", "type": "string", "position": 5 }
+      ]
+    },
+    {
+      "name": "Page",
+      "entry": "object",
+      "parameters": ["T"],
+      "members": [
+        { "name": "items", "type": "list<T>", "position": 0 },
+        { "name": "next", "type": "nullable<string>", "position": 1 },
+        { "name": "total", "type": "int32", "position": 2 }
+      ]
+    },
+    {
+      "name": "Permission",
+      "entry": "enum",
+      "underlying": "uint8",
+      "flags": true,
+      "members": [
+        { "name": "none", "value": 0 },
+        { "name": "read", "value": 1 },
+        { "name": "write", "value": 2 }
+      ]
+    },
+    {
+      "name": "Circle",
+      "entry": "object",
+      "parent": "Shape",
+      "members": [{ "name": "radius", "type": "int32", "position": 0 }]
+    },
+    {
+      "name": "Shape",
+      "entry": "union",
+      "cases": [
+        { "id": "circle", "type": "Circle", "tag": 0 },
+        { "id": "square", "type": "Square", "tag": 1 }
+      ]
+    },
+    {
+      "name": "Square",
+      "entry": "object",
+      "parent": "Shape",
+      "members": [{ "name": "side", "type": "int32", "position": 0 }]
+    },
+    {
+      "name": "Shelf",
+      "entry": "object",
+      "members": [
+        { "name": "notes", "type": "Page<Note>", "position": 0 },
+        { "name": "shapes", "type": "list<Shape>", "position": 1 }
+      ]
+    }
+  ],
+  "services": []
+}

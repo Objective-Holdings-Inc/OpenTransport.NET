@@ -1,0 +1,201 @@
+{
+  "format": "1.0",
+  "info": { "title": "Shapes", "version": "1.0" },
+  "types": [
+    {
+      "name": "Empty",
+      "entry": "object",
+      "members": []
+    },
+    {
+      "name": "Note",
+      "entry": "object",
+      "members": [
+        { "name": "id", "type": "uuid", "position": 0 },
+        { "name": "text", "type": "string", "position": 1 }
+      ]
+    },
+    {
+      "name": "NotePatch",
+      "entry": "object",
+      "members": [
+        { "name": "text", "type": "string", "position": 0 }
+      ]
+    },
+    {
+      "name": "Page",
+      "entry": "object",
+      "parameters": ["T"],
+      "members": [
+        { "name": "items", "type": "list<T>", "position": 0 },
+        { "name": "next", "type": "nullable<string>", "position": 1 }
+      ]
+    },
+    {
+      "name": "ContactFields",
+      "entry": "object",
+      "members": [
+        { "name": "name", "type": "string", "position": 0 }
+      ]
+    },
+    {
+      "name": "ContactDto",
+      "entry": "object",
+      "members": [
+        { "name": "id", "type": "uuid", "position": 0 }
+      ]
+    },
+    {
+      "name": "QueryResultDto",
+      "entry": "object",
+      "parameters": ["T", "TFields"],
+      "members": [
+        { "name": "item", "type": "T", "position": 0 },
+        { "name": "fields", "type": "TFields", "position": 1 }
+      ]
+    },
+    {
+      "name": "Holder",
+      "entry": "object",
+      "members": [
+        { "name": "page", "type": "Page<Note>", "position": 0 },
+        { "name": "query", "type": "QueryResultDto<ContactDto,ContactFields>", "position": 1 },
+        { "name": "maybe", "type": "nullable<string>", "position": 2 }
+      ]
+    },
+    {
+      "name": "Level",
+      "entry": "enum",
+      "underlying": "int8",
+      "members": [
+        { "name": "low", "value": -1 },
+        { "name": "normal", "value": 0 }
+      ]
+    },
+    {
+      "name": "Permission",
+      "entry": "enum",
+      "underlying": "uint8",
+      "flags": true,
+      "members": [
+        { "name": "none", "value": 0 },
+        { "name": "read", "value": 1 },
+        { "name": "write", "value": 2 }
+      ]
+    },
+    {
+      "name": "Circle",
+      "entry": "object",
+      "parent": "Shape",
+      "members": [{ "name": "radius", "type": "int32", "position": 0 }]
+    },
+    {
+      "name": "Shape",
+      "entry": "union",
+      "cases": [
+        { "id": "circle", "type": "Circle", "tag": 0 },
+        { "id": "square", "type": "Square", "tag": 1 }
+      ]
+    },
+    {
+      "name": "Square",
+      "entry": "object",
+      "parent": "Shape",
+      "members": [{ "name": "side", "type": "int32", "position": 0 }]
+    }
+  ],
+  "services": [
+    {
+      "id": "notes",
+      "pattern": "v1",
+      "mount": "notes",
+      "security": { "roles": ["reader"] },
+      "hubs": [
+        {
+          "id": "notes",
+          "pattern": "notes",
+          "record": { "type": "Note", "patch": "NotePatch" },
+          "operations": [
+            {
+              "name": "Get",
+              "pattern": "get/{id}",
+              "shape": "unary",
+              "method": "GET",
+              "transports": ["rest", "websocket", "webtransport"],
+              "parameters": [{ "name": "id", "type": "uuid" }],
+              "response": "Note",
+              "problems": [401, 404]
+            },
+            {
+              "name": "Patch",
+              "pattern": "patch/{id}",
+              "shape": "unary",
+              "method": "PATCH",
+              "transports": ["rest", "websocket", "webtransport"],
+              "parameters": [{ "name": "id", "type": "uuid" }],
+              "request": "NotePatch",
+              "response": "Note",
+              "problems": [401, 404]
+            },
+            {
+              "name": "Watch",
+              "pattern": "watch/{id}",
+              "shape": "server-stream",
+              "method": "POST",
+              "transports": ["rest", "websocket", "webtransport"],
+              "parameters": [{ "name": "id", "type": "uuid" }],
+              "request": "Empty",
+              "response": "Note",
+              "problems": [401, 404]
+            },
+            {
+              "name": "Ingest",
+              "pattern": "ingest",
+              "shape": "client-stream",
+              "method": "POST",
+              "transports": ["rest", "websocket", "webtransport"],
+              "parameters": [],
+              "request": "NotePatch",
+              "response": "Empty",
+              "problems": [401]
+            },
+            {
+              "name": "Open",
+              "pattern": "open/{id}",
+              "shape": "duplex",
+              "method": "GET",
+              "transports": ["websocket", "webtransport"],
+              "parameters": [{ "name": "id", "type": "uuid" }],
+              "request": "NotePatch",
+              "response": "Note",
+              "problems": [401, 403, 404]
+            },
+            {
+              "name": "Changed",
+              "pattern": "changed",
+              "shape": "push",
+              "method": "GET",
+              "transports": ["websocket", "webtransport"],
+              "parameters": [],
+              "request": "Empty",
+              "response": "string",
+              "problems": []
+            }
+          ]
+        }
+      ],
+      "operations": [
+        {
+          "name": "Ping",
+          "pattern": "ping",
+          "shape": "unary",
+          "method": "GET",
+          "transports": ["rest"],
+          "parameters": [],
+          "response": "Empty",
+          "problems": []
+        }
+      ]
+    }
+  ]
+}

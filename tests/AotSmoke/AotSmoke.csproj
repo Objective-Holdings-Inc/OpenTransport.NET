@@ -18,6 +18,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/OpenTransport.Serialization/OpenTransport.Serialization.csproj" />
     <ProjectReference Include="../../src/OpenTransport.Session/OpenTransport.Session.csproj" />
+    <ProjectReference Include="../../src/OpenTransport.OpenApi/OpenTransport.OpenApi.csproj" />
     <ProjectReference
       Include="../../src/OpenTransport.Serialization.Generator/OpenTransport.Serialization.Generator.csproj"
       OutputItemType="Analyzer"

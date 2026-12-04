@@ -6,6 +6,7 @@ using System.Reflection;
 using OpenTransport.ClientGenerator.Catalog;
 using OpenTransport.ClientGenerator.Config;
 using OpenTransport.ClientGenerator.Emit;
+using OpenTransport.OpenApi;
 
 namespace OpenTransport.ClientGenerator;
 
@@ -53,6 +54,8 @@ internal static class GeneratorCli
           opentransport-gen check [options]      read and check the catalog and the output folder, write nothing
           opentransport-gen extract-catalog --assembly <dll> --output <file>
                                                  write the catalog that the serialization generator put into a built assembly
+          opentransport-gen emit-openapi --catalog <file> | --assembly <dll> --output <file>
+                                                 write an OpenAPI 3.2 document from a catalog (or from the catalog in a built assembly)
           opentransport-gen @<file>              the arguments of one command, one per line (a build passes paths this way)
           opentransport-gen --help | --version
 
@@ -203,6 +206,11 @@ internal static class GeneratorCli
             return ExtractCatalog(args, workingDirectory, output, error);
         }
 
+        if (args[0] == "emit-openapi")
+        {
+            return EmitOpenApi(args, workingDirectory, output, error);
+        }
+
         if (args[0] is not ("generate" or "check"))
         {
             return Fail(
@@ -290,6 +298,143 @@ internal static class GeneratorCli
         }
 
         var written = CatalogExtractor.Write(target, catalog);
+        output.WriteLine(
+            $"opentransport-gen: {Show(target, workingDirectory)} {(written ? "written" : "unchanged")}"
+        );
+        return OK;
+    }
+
+    /// <summary>
+    /// <c>emit-openapi</c>: an OpenAPI 3.2 document from a catalog file or from the catalog constant of a
+    /// built assembly. Nothing of the assembly is loaded or run.
+    /// </summary>
+    private static int EmitOpenApi(
+        string[] args,
+        string workingDirectory,
+        TextWriter output,
+        TextWriter error
+    )
+    {
+        string? catalogPath = null;
+        string? assembly = null;
+        string? target = null;
+        string? project = null;
+        string? servers = null;
+        for (var i = 1; i < args.Length; i += 2)
+        {
+            if (
+                i + 1 >= args.Length
+                || args[i]
+                    is not ("--catalog" or "--assembly" or "--output" or "--project" or "--servers")
+            )
+            {
+                return Fail(
+                    error,
+                    ConfigReader.CODE,
+                    $"unexpected argument '{args[i]}'; emit-openapi takes --catalog <file> or --assembly <dll>, --output <file>, optional --project <dir> and --servers <urls>",
+                    USAGE
+                );
+            }
+
+            var value = Path.GetFullPath(Path.Combine(workingDirectory, args[i + 1]));
+            switch (args[i])
+            {
+                case "--catalog":
+                    catalogPath = value;
+                    break;
+                case "--assembly":
+                    assembly = value;
+                    break;
+                case "--output":
+                    target = value;
+                    break;
+                case "--project":
+                    project = value;
+                    break;
+                default:
+                    servers = args[i + 1];
+                    break;
+            }
+        }
+
+        if (
+            target is null
+            || (catalogPath is null && assembly is null)
+            || (catalogPath is not null && assembly is not null)
+        )
+        {
+            return Fail(
+                error,
+                ConfigReader.CODE,
+                "emit-openapi needs --output <file> and exactly one of --catalog <file> or --assembly <dll>",
+                USAGE
+            );
+        }
+
+        if (project is not null)
+        {
+            var confined = DocumentPath.Refusal(project, target);
+            if (confined is not null)
+            {
+                return Fail(
+                    error,
+                    OutputFolder.UNSAFE_CODE,
+                    $"unsafe-output: {Show(target, workingDirectory)} {confined}; nothing is written",
+                    REFUSED
+                );
+            }
+        }
+        else if (DocumentPath.UnsafeFile(target) is { } unsafeTarget)
+        {
+            return Fail(
+                error,
+                OutputFolder.UNSAFE_CODE,
+                $"unsafe-output: {Show(target, workingDirectory)} {unsafeTarget}; nothing is written",
+                REFUSED
+            );
+        }
+
+        string catalog;
+        if (catalogPath is not null)
+        {
+            catalog = File.ReadAllText(catalogPath);
+        }
+        else
+        {
+            var extracted = CatalogExtractor.Read(assembly!);
+            if (extracted is null)
+            {
+                return Fail(
+                    error,
+                    CatalogExtractor.CODE,
+                    $"no-catalog: {Show(assembly!, workingDirectory)} holds no OpenTransportCatalog.Json; set OpenTransportCatalog to true (and the title and version) in the project that references OpenTransport.Serialization.Generator",
+                    REFUSED
+                );
+            }
+
+            catalog = extracted;
+        }
+
+        byte[] bytes;
+        try
+        {
+            var options = new OpenApiEmitOptions
+            {
+                Servers = string.IsNullOrEmpty(servers)
+                    ? []
+                    : servers.Split(
+                        ';',
+                        StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries
+                    ),
+            };
+            bytes = OpenApiEmitter.Emit(catalog, options);
+        }
+        catch (OpenApiException e)
+        {
+            return Fail(error, "OTG0014", $"{e.Code}: {e.Message}", REFUSED);
+        }
+
+        var written = DocumentPath.Write(target, bytes);
         output.WriteLine(
             $"opentransport-gen: {Show(target, workingDirectory)} {(written ? "written" : "unchanged")}"
         );

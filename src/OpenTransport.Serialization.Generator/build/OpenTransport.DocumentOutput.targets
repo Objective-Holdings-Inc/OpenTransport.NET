@@ -1,0 +1,100 @@
+<Project>
+  <!--
+    Shared confinement and the OpenAPI emit that follows the catalog extract.
+
+    A document output (OpenTransportCatalogOutput or OpenTransportOpenApiOutput) is a path relative
+    to the project, or an absolute path inside the project. A path that resolves outside the project
+    directory is OTG0009. The same rule is applied in OpenTransport.OpenApi.DocumentPath.
+
+    OpenTransportOpenApiOutput     optional: the OpenAPI 3.2 file written after the catalog
+    OpenTransportOpenApiServers    optional: semicolon-separated server URLs
+  -->
+  <PropertyGroup>
+    <OpenTransportCatalogOutput
+      Condition="'$(OpenTransportOpenApiOutput)' != '' And '$(OpenTransportCatalogOutput)' == ''"
+      >$(IntermediateOutputPath)opentransport.catalog.json</OpenTransportCatalogOutput>
+  </PropertyGroup>
+
+  <Target
+    Name="OpenTransportConfineCatalogOutput"
+    BeforeTargets="OpenTransportExtractCatalog"
+    Condition="'$(OpenTransportCatalogWrites)' == 'true'"
+  >
+    <PropertyGroup>
+      <_OpenTransportProjectRoot>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)'))</_OpenTransportProjectRoot>
+      <_OpenTransportCatalogResolved>$([System.IO.Path]::GetFullPath($([System.IO.Path]::Combine('$(_OpenTransportProjectRoot)', '$(OpenTransportCatalogOutput)'))))</_OpenTransportCatalogResolved>
+    </PropertyGroup>
+    <Error
+      Code="OTG0009"
+      Condition="'$(_OpenTransportCatalogResolved)' != '$(_OpenTransportProjectRoot)' And !$([System.String]::Copy('$(_OpenTransportCatalogResolved)').StartsWith('$(_OpenTransportProjectRoot)$([System.IO.Path]::DirectorySeparatorChar)'))"
+      Text="unsafe-output: $(OpenTransportCatalogOutput) escapes the project directory; nothing is written"
+    />
+  </Target>
+
+  <Target
+    Name="OpenTransportConfineOpenApiOutput"
+    BeforeTargets="OpenTransportEmitOpenApi"
+    Condition="'$(OpenTransportOpenApiWrites)' == 'true'"
+  >
+    <PropertyGroup>
+      <_OpenTransportProjectRoot>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)'))</_OpenTransportProjectRoot>
+      <_OpenTransportOpenApiResolved>$([System.IO.Path]::GetFullPath($([System.IO.Path]::Combine('$(_OpenTransportProjectRoot)', '$(OpenTransportOpenApiOutput)'))))</_OpenTransportOpenApiResolved>
+    </PropertyGroup>
+    <Error
+      Code="OTG0009"
+      Condition="'$(_OpenTransportOpenApiResolved)' != '$(_OpenTransportProjectRoot)' And !$([System.String]::Copy('$(_OpenTransportOpenApiResolved)').StartsWith('$(_OpenTransportProjectRoot)$([System.IO.Path]::DirectorySeparatorChar)'))"
+      Text="unsafe-output: $(OpenTransportOpenApiOutput) escapes the project directory; nothing is written"
+    />
+  </Target>
+
+  <Target
+    Name="OpenTransportOpenApiFileWrites"
+    BeforeTargets="_CleanGetCurrentAndPriorFileWrites"
+    Condition="'$(OpenTransportOpenApiWrites)' == 'true'"
+  >
+    <ItemGroup>
+      <FileWrites Include="$(IntermediateOutputPath)opentransport-openapi.stamp" />
+      <FileWrites Include="$(IntermediateOutputPath)opentransport-openapi.rsp" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="OpenTransportOpenApiStale" Condition="'$(OpenTransportOpenApiWrites)' == 'true'">
+    <Delete
+      Files="$(IntermediateOutputPath)opentransport-openapi.stamp"
+      Condition="!Exists('$(OpenTransportOpenApiOutput)')"
+    />
+  </Target>
+
+  <Target
+    Name="OpenTransportEmitOpenApi"
+    AfterTargets="OpenTransportExtractCatalog"
+    DependsOnTargets="OpenTransportOpenApiStale"
+    Condition="'$(OpenTransportOpenApiWrites)' == 'true'"
+    Inputs="$(OpenTransportCatalogOutput);@(IntermediateAssembly)"
+    Outputs="$(IntermediateOutputPath)opentransport-openapi.stamp"
+  >
+    <ItemGroup>
+      <_OpenTransportOpenApiArgument Include="emit-openapi" />
+      <_OpenTransportOpenApiArgument Include="--catalog" />
+      <_OpenTransportOpenApiArgument Include="$([MSBuild]::Escape('$(OpenTransportCatalogOutput)'))" />
+      <_OpenTransportOpenApiArgument Include="--output" />
+      <_OpenTransportOpenApiArgument Include="$([MSBuild]::Escape('$(OpenTransportOpenApiOutput)'))" />
+      <_OpenTransportOpenApiArgument Include="--project" />
+      <_OpenTransportOpenApiArgument Include="$([MSBuild]::Escape('$(MSBuildProjectDirectory)'))" />
+    </ItemGroup>
+    <ItemGroup Condition="'$(OpenTransportOpenApiServers)' != ''">
+      <_OpenTransportOpenApiArgument Include="--servers" />
+      <_OpenTransportOpenApiArgument Include="$([MSBuild]::Escape('$(OpenTransportOpenApiServers)'))" />
+    </ItemGroup>
+    <WriteLinesToFile
+      File="$(IntermediateOutputPath)opentransport-openapi.rsp"
+      Lines="@(_OpenTransportOpenApiArgument)"
+      Overwrite="true"
+    />
+    <Exec
+      Command="$(OpenTransportGenCommand) &quot;@$(IntermediateOutputPath)opentransport-openapi.rsp&quot;"
+      WorkingDirectory="$(MSBuildProjectDirectory)"
+    />
+    <Touch Files="$(IntermediateOutputPath)opentransport-openapi.stamp" AlwaysCreate="true" />
+  </Target>
+</Project>
