@@ -7,19 +7,34 @@ using OpenTransport.Session;
 namespace OpenTransport.Samples.Notes;
 
 /// <summary>
-/// A plain in-process run on <see cref="TimeProvider.System"/>. It does not wait for the auto-refresh
-/// timer. A 300 s token with the default five-minute margin is scheduled at 150 s (OT-SES-258); this
-/// process sends one <c>REFRESH</c> itself and exits. The test
-/// <c>NotesSampleTests</c> advances a <see cref="TimeProvider"/> so the timer fires without that wait.
+/// A plain in-process run on <see cref="TimeProvider.System"/>, or <c>--serve</c> which listens until
+/// stdin closes. The in-process run does not wait for the auto-refresh timer. A 300 s token with the
+/// default five-minute margin is scheduled at 150 s (OT-SES-258); this process sends one
+/// <c>REFRESH</c> itself and exits. The test <c>NotesSampleTests</c> advances a
+/// <see cref="TimeProvider"/> so the timer fires without that wait.
 /// </summary>
 internal static class Program
 {
     /// <summary>Runs the loop once.</summary>
-    /// <param name="args">Unused.</param>
-    /// <returns>0 when the flow and the explicit refresh completed.</returns>
+    /// <param name="args"><c>--serve</c> listens until stdin closes. Anything else is refused.</param>
+    /// <returns>0 when the flow completed, or 2 when <paramref name="args"/> is not understood.</returns>
     public static async Task<int> Main(string[] args)
     {
-        _ = args;
+        if (args is ["--serve"])
+        {
+            return await NotesServe.RunAsync().ConfigureAwait(false);
+        }
+
+        if (args.Length != 0)
+        {
+            await Console
+                .Error.WriteLineAsync(
+                    string.Create(CultureInfo.InvariantCulture, $"usage: notes [--serve]")
+                )
+                .ConfigureAwait(false);
+            return 2;
+        }
+
         var certificate = NotesCertificate.Create();
         try
         {

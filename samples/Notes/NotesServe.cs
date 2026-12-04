@@ -1,0 +1,149 @@
+using System;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Threading;
+using System.Threading.Tasks;
+using OpenTransport.Session;
+using OpenTransport.Session.WebTransport;
+
+namespace OpenTransport.Samples.Notes;
+
+/// <summary>
+/// Listens on loopback until stdin closes. Prints the URL, the certificate SHA-256, <c>ready</c>,
+/// then <c>push=</c> and <c>closed</c> for the one session it accepts.
+/// </summary>
+internal static class NotesServe
+{
+    /// <summary>Runs the host. Returns 0 when stdin closes.</summary>
+    /// <returns>0.</returns>
+    public static async Task<int> RunAsync()
+    {
+        var certificate = NotesCertificate.Create();
+        WebTransportSessionHost? host = null;
+        WebTransportServerSession? session = null;
+        try
+        {
+            host = await NotesHost
+                .ListenAsync(
+                    certificate,
+                    TimeProvider.System,
+                    static _ => { },
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
+            var port = host.Listener.LocalEndPoint.Port;
+            var hash = Convert.ToHexStringLower(SHA256.HashData(certificate.RawData));
+            Console.WriteLine(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"url=https://127.0.0.1:{port}/{NotesHost.Mount}"
+                )
+            );
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"sha256={hash}"));
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"ready"));
+            await Console.Out.FlushAsync().ConfigureAwait(false);
+
+            var stdinClosed = ReadStdinAsync();
+            using var acceptStop = new CancellationTokenSource();
+            var stopAccept = StopAcceptOnStdinAsync(stdinClosed, acceptStop);
+            try
+            {
+                session = await AcceptOneAsync(host, acceptStop.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (acceptStop.IsCancellationRequested)
+            {
+                await stopAccept.ConfigureAwait(false);
+                return 0;
+            }
+
+            // Before any further await, so the handshake cannot open the channel first.
+            var channelReady = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            session.Server.ChannelReady = channelReady;
+
+            var closed = session.Transport.WhenClosed;
+            var winner = await Task.WhenAny(channelReady.Task, closed, stdinClosed)
+                .ConfigureAwait(false);
+            if (ReferenceEquals(winner, channelReady.Task))
+            {
+                var pushed = await NotesHost
+                    .PushChangedAsync(session.Server, "ping", CancellationToken.None)
+                    .ConfigureAwait(false);
+                Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"push={pushed}"));
+                await Console.Out.FlushAsync().ConfigureAwait(false);
+            }
+
+            if (!closed.IsCompleted)
+            {
+                await Task.WhenAny(closed, stdinClosed).ConfigureAwait(false);
+            }
+
+            var reason = session.Transport.CloseCode?.ToReason() ?? "none";
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"closed {reason}"));
+            await Console.Out.FlushAsync().ConfigureAwait(false);
+            await stdinClosed.ConfigureAwait(false);
+            await stopAccept.ConfigureAwait(false);
+            return 0;
+        }
+        finally
+        {
+            if (session is not null)
+            {
+                await session.DisposeAsync().ConfigureAwait(false);
+            }
+
+            if (host is not null)
+            {
+                var listener = host.Listener;
+                await host.DisposeAsync().ConfigureAwait(false);
+                await listener.DisposeAsync().ConfigureAwait(false);
+            }
+
+            certificate.Dispose();
+        }
+    }
+
+    private static async Task<WebTransportServerSession> AcceptOneAsync(
+        WebTransportSessionHost host,
+        CancellationToken cancellationToken
+    )
+    {
+        await foreach (var accepted in host.AcceptAsync(cancellationToken).ConfigureAwait(false))
+        {
+            return accepted;
+        }
+
+        throw new InvalidOperationException("The host stopped before a session was accepted.");
+    }
+
+    private static async Task StopAcceptOnStdinAsync(
+        Task stdinClosed,
+        CancellationTokenSource acceptStop
+    )
+    {
+        try
+        {
+            await stdinClosed.ConfigureAwait(false);
+        }
+        finally
+        {
+            await acceptStop.CancelAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static async Task ReadStdinAsync()
+    {
+        using var stdin = Console.OpenStandardInput();
+        var buffer = new byte[256];
+        while (true)
+        {
+            var read = await stdin.ReadAsync(buffer.AsMemory()).ConfigureAwait(false);
+            if (read == 0)
+            {
+                return;
+            }
+        }
+    }
+}
