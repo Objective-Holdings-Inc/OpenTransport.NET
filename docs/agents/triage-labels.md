@@ -14,7 +14,7 @@ actual label strings used in this repo's issue tracker.
 When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the corresponding
 label string from this table.
 
-Existing labels such as `from-fulcrum` and `priority:blocker` / `priority:high` /
-`priority:normal` stay as they are. Do not invent a third vocabulary.
+Existing labels such as the `from-*` labels (reports from a consuming application) and
+`priority:blocker` / `priority:high` / `priority:normal` stay as they are. Do not invent a third vocabulary.
 
 Edit the right-hand column to match whatever vocabulary you actually use.
