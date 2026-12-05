@@ -24,6 +24,29 @@ WebSocket route and authorization".
 A refusal is the HTTP status `SessionConnect` named (400, 403, 404, 503) and no upgrade.
 `TakingSessions = false` is 503.
 
+## Session cap
+
+`MapOpenTransportWebSocket` takes `maxSessions`, the session cap of OT-SES-005: how many upgraded
+sessions the host keeps alive at once. It has no default, and a value below 1 throws before the route is
+mapped. After the CONNECT checks pass and before the upgrade, the host takes a place with one
+compare-and-swap on a counter, so two upgrades cannot both see the last free place. An upgrade over the
+cap is answered 503 with no body; no WebSocket, `SessionServer` or accept-channel entry is built for it.
+
+A place lasts as long as the upgrade request, and only the request's `finally` frees it, so it is freed
+exactly once on every path. The request lasts as long as the session: it ends when the session is
+disposed, or when the upgrade fails before a session exists. A session the application took from
+`AcceptAsync` holds its place, closed or not, until the application disposes it. A session whose
+transport closes before the application took it (a client that never sends `HELLO` and is closed
+`handshake-timeout`, a dropped connection) stops waiting for room in the accept channel, is disposed by
+the host and is never yielded. So the sessions alive, closed or not, never outnumber the cap.
+
+Kestrel counts the same thing: one upgraded connection per request, until the request ends. Set
+`KestrelServerOptions.Limits.MaxConcurrentUpgradedConnections` (default: no limit) to at least
+`maxSessions`. If Kestrel's limit is lower, an upgrade the host has a place for throws inside the HTTP
+upgrade (`IHttpUpgradeFeature.UpgradeAsync`) after the place was taken: the client gets 500, not the 503
+of OT-SES-005, and the place is freed when that request ends
+(`SessionCapTests.OtSes005_AKestrelUpgradeLimitBelowTheCapFailsTheUpgradeAndFreesThePlace`).
+
 ## Multiplex
 
 One WebSocket carries every session stream (spec/session.md section 11). A message is a

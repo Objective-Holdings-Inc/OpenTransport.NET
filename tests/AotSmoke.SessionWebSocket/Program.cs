@@ -17,7 +17,8 @@ try
         [],
         new OpenTransport.Session.SessionOptions(),
         null!,
-        null!
+        null!,
+        maxSessions: 1
     );
     return 1;
 }

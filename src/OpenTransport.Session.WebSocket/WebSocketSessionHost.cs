@@ -25,9 +25,12 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
     private readonly IOperationCatalog _catalog;
     private readonly IOperationHandler? _handler;
     private readonly IReadOnlyList<IRecordHub>? _recordHubs;
+    private readonly int _maxSessions;
     private readonly Channel<WebSocketServerSession> _accepted;
     private readonly List<WebSocketServerSession> _tracked = [];
     private volatile bool _takingSessions = true;
+    private int _sessions;
+    private int _live;
     private int _disposed;
     private TimeProvider _silenceClock = TimeProvider.System;
 
@@ -38,7 +41,8 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         ICredentialValidator validator,
         IOperationCatalog catalog,
         IOperationHandler? handler,
-        IReadOnlyList<IRecordHub>? recordHubs
+        IReadOnlyList<IRecordHub>? recordHubs,
+        int maxSessions
     )
     {
         _mount = mount;
@@ -48,6 +52,7 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         _catalog = catalog;
         _handler = handler;
         _recordHubs = recordHubs;
+        _maxSessions = maxSessions;
         _accepted = Channel.CreateBounded<WebSocketServerSession>(
             new BoundedChannelOptions(16)
             {
@@ -77,6 +82,15 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         }
     }
 
+    /// <summary>Places under the session cap held now: one per upgrade request that has not ended.</summary>
+    internal int ActiveSessions => Volatile.Read(ref _sessions);
+
+    /// <summary>Sessions built and not yet disposed.</summary>
+    internal int LiveSessions => Volatile.Read(ref _live);
+
+    /// <summary>Runs after a request that held a place under the cap ended and freed it. Tests wait on it.</summary>
+    internal Action? AfterRequestEnded { get; set; }
+
     internal TimeSpan PingInterval => _options.WebSocketPingInterval;
 
     /// <summary>Clock for the 30 s silence close and the keep-alive ping (OT-SES-940). Tests replace it; production uses the system clock.</summary>
@@ -90,7 +104,11 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         }
     }
 
-    /// <summary>Sessions the CONNECT checks accepted. The caller disposes each one.</summary>
+    /// <summary>
+    /// Sessions the CONNECT checks accepted. The caller disposes each one; until then it holds its place
+    /// under the session cap, closed or not. A session whose transport closes before it is yielded here is
+    /// disposed by the host and never yielded.
+    /// </summary>
     /// <param name="cancellationToken">Cancels the wait.</param>
     /// <returns>The sessions.</returns>
     public async IAsyncEnumerable<WebSocketServerSession> AcceptAsync(
@@ -101,7 +119,10 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         {
             while (_accepted.Reader.TryRead(out var session))
             {
-                yield return session;
+                if (session.TryClaim())
+                {
+                    yield return session;
+                }
             }
         }
     }
@@ -135,7 +156,8 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         ICredentialValidator validator,
         IOperationCatalog catalog,
         IOperationHandler? handler,
-        IReadOnlyList<IRecordHub>? recordHubs
+        IReadOnlyList<IRecordHub>? recordHubs,
+        int maxSessions
     )
     {
         ArgumentNullException.ThrowIfNull(mount);
@@ -143,6 +165,7 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(validator);
         ArgumentNullException.ThrowIfNull(catalog);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxSessions, 1);
         options.Validate();
         var origins = new string[allowedOrigins.Count];
         for (var i = 0; i < allowedOrigins.Count; i++)
@@ -157,15 +180,11 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
             validator,
             catalog,
             handler,
-            recordHubs
+            recordHubs,
+            maxSessions
         );
     }
 
-    [SuppressMessage(
-        "Reliability",
-        "CA2000:Dispose objects before losing scope",
-        Justification = "StartServer transfers the wire to WebSocketServerSession."
-    )]
     internal async Task HandleAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -190,8 +209,35 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
             return;
         }
 
+        // The session cap (OT-SES-005): the place is taken before the upgrade, so a refused
+        // upgrade builds nothing, and it is held for the life of this request, which is the life of
+        // the session and of Kestrel's upgraded connection. Only this finally frees it.
+        if (!TryReserveSlot())
+        {
+            context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+            return;
+        }
+
+        try
+        {
+            await ServeAsync(context, response.Protocol, codec).ConfigureAwait(false);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _sessions);
+            AfterRequestEnded?.Invoke();
+        }
+    }
+
+    [SuppressMessage(
+        "Reliability",
+        "CA2000:Dispose objects before losing scope",
+        Justification = "StartServer transfers the wire to WebSocketServerSession."
+    )]
+    private async Task ServeAsync(HttpContext context, string protocol, SessionCodecKind codec)
+    {
         WebSocketWire? wire = await WebSocketWire
-            .AcceptAsync(context, response.Protocol)
+            .AcceptAsync(context, protocol)
             .ConfigureAwait(false);
 
         WebSocketServerSession wrapped;
@@ -210,26 +256,60 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
             throw;
         }
 
-        try
+        // A session whose transport closes while it waits for room in the accept channel stops waiting.
+        var closed = wrapped.Transport.WhenClosed;
+        using (var stop = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted))
         {
-            await _accepted
-                .Writer.WriteAsync(wrapped, context.RequestAborted)
-                .ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            await wrapped.DisposeAsync().ConfigureAwait(false);
-            return;
-        }
-        catch (ChannelClosedException)
-        {
-            await wrapped.DisposeAsync().ConfigureAwait(false);
-            return;
+            var write = _accepted.Writer.WriteAsync(wrapped, stop.Token).AsTask();
+            if (await Task.WhenAny(write, closed).ConfigureAwait(false) != write)
+            {
+                await stop.CancelAsync().ConfigureAwait(false);
+            }
+
+            try
+            {
+                await write.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                await wrapped.DisposeAsync().ConfigureAwait(false);
+                return;
+            }
+            catch (ChannelClosedException)
+            {
+                await wrapped.DisposeAsync().ConfigureAwait(false);
+                return;
+            }
         }
 
-        // The HttpContext owns the WebSocket. Returning here disposes it; wait until the
-        // caller (or this host) disposes the session so the close handshake can finish.
+        // The HttpContext owns the WebSocket. Returning here disposes it; wait until the session is
+        // disposed so the close handshake can finish. A session that closes before the caller took it
+        // from AcceptAsync is the host's: it is disposed here and never yielded.
+        await Task.WhenAny(wrapped.WhenDisposed, closed).ConfigureAwait(false);
+        if (!wrapped.WhenDisposed.IsCompleted && wrapped.TryClaim())
+        {
+            await wrapped.DisposeAsync().ConfigureAwait(false);
+        }
+
         await wrapped.WhenDisposed.ConfigureAwait(false);
+    }
+
+    /// <summary>Takes a place under the cap, or false when every place is held. No check-then-add race.</summary>
+    private bool TryReserveSlot()
+    {
+        var held = Volatile.Read(ref _sessions);
+        while (held < _maxSessions)
+        {
+            var seen = Interlocked.CompareExchange(ref _sessions, held + 1, held);
+            if (seen == held)
+            {
+                return true;
+            }
+
+            held = seen;
+        }
+
+        return false;
     }
 
     [SuppressMessage(
@@ -257,7 +337,16 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         );
         server.UseSessionBuffer(duplex.Budget);
         server.Start();
-        var wrapped = new WebSocketServerSession(server, duplex, Forget);
+        var wrapped = new WebSocketServerSession(
+            server,
+            duplex,
+            ended =>
+            {
+                Interlocked.Decrement(ref _live);
+                Forget(ended);
+            }
+        );
+        Interlocked.Increment(ref _live);
         lock (_tracked)
         {
             _tracked.Add(wrapped);
@@ -289,6 +378,11 @@ public static class WebSocketSessionEndpointRouteBuilderExtensions
     /// <param name="options">The session options. Validated before the route is mapped.</param>
     /// <param name="validator">The credential validator.</param>
     /// <param name="catalog">The operations of this service.</param>
+    /// <param name="maxSessions">
+    /// The session cap: upgraded sessions alive at once, closed or not, until disposed. An upgrade over it is refused
+    /// with 503 before a session is built (OT-SES-005). At least 1. Set Kestrel's
+    /// <c>MaxConcurrentUpgradedConnections</c> to at least this value: below it, Kestrel fails the upgrade with 500.
+    /// </param>
     /// <param name="handler">The application handler. Omit when the caller only handshakes.</param>
     /// <param name="recordHubs">Record operations this host drives. Omit when none are registered.</param>
     /// <returns>The host. Dispose it to drop sessions the caller has not disposed.</returns>
@@ -299,6 +393,7 @@ public static class WebSocketSessionEndpointRouteBuilderExtensions
         SessionOptions options,
         ICredentialValidator validator,
         IOperationCatalog catalog,
+        int maxSessions,
         IOperationHandler? handler = null,
         IReadOnlyList<IRecordHub>? recordHubs = null
     )
@@ -311,7 +406,8 @@ public static class WebSocketSessionEndpointRouteBuilderExtensions
             validator,
             catalog,
             handler,
-            recordHubs
+            recordHubs,
+            maxSessions
         );
         endpoints.Map("/" + mount + "-ws", host.HandleAsync);
         return host;
@@ -327,8 +423,12 @@ public sealed class WebSocketServerSession : IAsyncDisposable
         TaskCreationOptions.RunContinuationsAsynchronously
     );
     private int _disposed;
+    private int _claimed;
 
     internal Task WhenDisposed => _disposedWait.Task;
+
+    /// <summary>True once, for whichever takes the session first: <c>AcceptAsync</c> or the host.</summary>
+    internal bool TryClaim() => Interlocked.Exchange(ref _claimed, 1) == 0;
 
     internal WebSocketServerSession(
         SessionServer server,

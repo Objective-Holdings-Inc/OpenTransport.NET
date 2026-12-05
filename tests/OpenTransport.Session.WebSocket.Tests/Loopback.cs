@@ -59,6 +59,22 @@ internal sealed class Loopback : IAsyncDisposable
 
     internal int TrackedSessions => _host.TrackedSessions;
 
+    internal int ActiveSessions => _host.ActiveSessions;
+
+    internal int LiveSessions => _host.LiveSessions;
+
+    /// <summary>Completes when the next request that held a place under the cap ends. Call it before the cause.</summary>
+    internal Task NextRequestEnd()
+    {
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _host.AfterRequestEnded = () =>
+        {
+            _host.AfterRequestEnded = null;
+            ended.TrySetResult();
+        };
+        return ended.Task;
+    }
+
     internal IAsyncEnumerable<WebSocketServerSession> AcceptAll() => _host.AcceptAsync();
 
     internal static async Task<Loopback> StartAsync(
@@ -69,7 +85,8 @@ internal sealed class Loopback : IAsyncDisposable
         TransportGate? gate = null,
         Action<SessionPrincipal>? onCredentialRefreshed = null,
         Action<WebApplicationBuilder>? configure = null,
-        Func<WebApplication, IEndpointRouteBuilder>? routeOn = null
+        Func<WebApplication, IEndpointRouteBuilder>? routeOn = null,
+        int maxSessions = 64
     )
     {
         var time = new ManualTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
@@ -119,6 +136,7 @@ internal sealed class Loopback : IAsyncDisposable
             },
             new FixtureValidator(),
             new DeskCatalog(),
+            maxSessions,
             handler ?? new ItemHandler(),
             recordHubs
         );

@@ -6,6 +6,16 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Fixed
 
+- The WebSocket host caps its upgraded sessions before a session is built (#92) (OT-SES-005). Nothing
+  capped them: the accept channel holds 16, but the session was built and started before the write to it.
+  `MapOpenTransportWebSocket` now takes a required `maxSessions` (at least 1, no default). After the CONNECT
+  checks and before the upgrade the host takes a place with a compare-and-swap; an upgrade over the cap is
+  answered 503 with no body and builds no session. The place lasts as long as the upgrade request and only
+  its `finally` frees it. A session that closes before the application took it from `AcceptAsync` stops
+  waiting for room in the accept channel and is disposed by the host, so closed sessions nobody accepted
+  cannot pile up past the cap; one the application took holds its place until disposed. The docs tell the
+  host to set Kestrel's `MaxConcurrentUpgradedConnections` to at least the cap; below it, Kestrel fails the
+  upgrade with 500 instead of 503.
 - The generated duplex client cancels and awaits its send when the read throws (#95). The send of the request
   sequence ran beside the read loop and was awaited only after the server's `END`, so a throw from the read (a
   problem of the server, a reset stream) or an early dispose of the response enumerator left it running and the

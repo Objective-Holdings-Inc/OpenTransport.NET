@@ -61,12 +61,22 @@ internal sealed class Rfc6455Client : IAsyncDisposable
         }
     }
 
+    internal static async Task<Rfc6455Client> ConnectUpgradedAsync(int port, string path)
+    {
+        var (client, status) = await TryConnectUpgradedAsync(port, path).ConfigureAwait(false);
+        return client ?? throw new IOException($"The upgrade was not 101: {status}");
+    }
+
+    /// <summary>The upgraded client on 101; on any other status, no client and that status.</summary>
     [SuppressMessage(
         "Reliability",
         "CA2000:Dispose objects before losing scope",
         Justification = "The caller disposes the client, which owns the TcpClient."
     )]
-    internal static async Task<Rfc6455Client> ConnectUpgradedAsync(int port, string path)
+    internal static async Task<(Rfc6455Client? Client, int Status)> TryConnectUpgradedAsync(
+        int port,
+        string path
+    )
     {
         var tcp = new TcpClient();
         using var bound = new CancellationTokenSource(TestBounds.Limit);
@@ -86,8 +96,14 @@ internal sealed class Rfc6455Client : IAsyncDisposable
         var client = new Rfc6455Client(tcp, tcp.GetStream());
         try
         {
-            await client.UpgradeAsync(path, bound.Token).ConfigureAwait(false);
-            return client;
+            var status = await client.UpgradeAsync(path, bound.Token).ConfigureAwait(false);
+            if (status == 101)
+            {
+                return (client, status);
+            }
+
+            await client.DisposeAsync().ConfigureAwait(false);
+            return (null, status);
         }
         catch
         {
@@ -243,7 +259,7 @@ internal sealed class Rfc6455Client : IAsyncDisposable
         _write.Dispose();
     }
 
-    private async Task UpgradeAsync(string path, CancellationToken cancellationToken)
+    private async Task<int> UpgradeAsync(string path, CancellationToken cancellationToken)
     {
         var key = Convert.ToBase64String(RandomNumberGenerator.GetBytes(16));
         var text = new StringBuilder();
@@ -274,13 +290,18 @@ internal sealed class Rfc6455Client : IAsyncDisposable
             var header = Encoding.ASCII.GetString(buffer, 0, total);
             if (header.Contains("\r\n\r\n", StringComparison.Ordinal))
             {
-                if (!header.StartsWith("HTTP/1.1 101", StringComparison.Ordinal))
+                var line = header.Split("\r\n")[0];
+                var parts = line.Split(' ');
+                if (
+                    parts.Length < 2
+                    || !parts[0].StartsWith("HTTP/1.1", StringComparison.Ordinal)
+                    || !int.TryParse(parts[1], out var status)
+                )
                 {
-                    var line = header.Split("\r\n")[0];
-                    throw new IOException($"The upgrade was not 101: {line}");
+                    throw new IOException($"The upgrade status was not HTTP: {line}");
                 }
 
-                return;
+                return status;
             }
 
             if (total == buffer.Length)

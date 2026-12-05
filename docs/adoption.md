@@ -204,8 +204,24 @@ app.UseWebSockets();
 // The group carries AllowAnonymous; every endpoint mapped on it inherits it.
 var sessions = app.MapGroup(string.Empty)
     .AllowAnonymous()
-    .MapOpenTransportWebSocket("notes", ["https://app.example"], options, validator, catalog, handler);
+    .MapOpenTransportWebSocket(
+        "notes",
+        ["https://app.example"],
+        options,
+        validator,
+        catalog,
+        maxSessions: 1000,
+        handler
+    );
 ```
+
+`maxSessions` is the session cap
+([OT-SES-005](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)): an
+upgrade over it is answered 503 and builds no session. It has no default; size it for the host. A session
+holds its place until it is disposed, closed or not, so dispose every session `AcceptAsync` yields. Set
+Kestrel's `Limits.MaxConcurrentUpgradedConnections` to at least the same value: with a lower Kestrel
+limit, an upgrade over Kestrel's limit gets 500 instead of 503 (see `docs/design/session-websocket.md`,
+"Session cap").
 
 `MapGroup(string.Empty)` adds no path prefix, so the route stays `/notes-ws`. The snippet is the
 wiring of `AuthorizationPolicyTests` in `tests/OpenTransport.Session.WebSocket.Tests`: without the
