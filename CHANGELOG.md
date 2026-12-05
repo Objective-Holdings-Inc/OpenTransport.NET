@@ -6,6 +6,15 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Fixed
 
+- The handshake credential validator runs off the control loop (#124). `ValidateAsync` is called through
+  `Task.Run`, like the refresh validation (OT-SES-261), so a validator that blocks its calling thread
+  before it returns a task is bounded by the 10 s handshake budget and closes the session
+  `internal-error` (code name only, no `PROBLEM`, no principal, a late result dropped). A validator
+  that throws before it returns a task now closes `internal-error` too; it used to fault the session
+  task. A synchronous `OperationCanceledException` the deadline did not cause is now `internal-error`
+  where it used to close `handshake-timeout` from an outer catch; that follows the spec clause tracked
+  in OpenTransport#62. A blocking validator still occupies one thread-pool thread until it returns
+  (`docs/adoption.md`).
 - A WebSocket stream releases its queued-byte budget exactly once (OT-SES-950, #111). A session close
   that landed between a frame's count and its hold, or between its hold and its write, released bytes
   that were never held or released the same frame twice; `SessionByteBudget.Release` subtracts before it

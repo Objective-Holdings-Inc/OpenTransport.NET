@@ -553,9 +553,13 @@ public sealed partial class SessionServer : IAsyncDisposable
             }
 
             var now = _options.TimeProvider.GetUtcNow();
-            var validating = _validator
-                .ValidateAsync(authenticate.Token, now, handshakeCts.Token)
-                .AsTask();
+            // Like the refresh validation (OT-SES-261), the validator runs on the thread pool: one that blocks
+            // its caller or throws before it returns a task still leaves the control loop at the handshake budget.
+            var validating = Task.Run(
+                () =>
+                    _validator.ValidateAsync(authenticate.Token, now, handshakeCts.Token).AsTask(),
+                CancellationToken.None
+            );
             if (
                 !await CompletesWithinDeadlineAsync(
                         validating,

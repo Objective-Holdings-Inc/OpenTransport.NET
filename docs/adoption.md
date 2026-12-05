@@ -157,12 +157,13 @@ must not echo it (OT-SES-221).
 `PlaceholderCredentialValidator` accepts one test spelling (`ot-test1|...|signed`). It does not
 check a signature. Replace it.
 
-Validation is outside every library deadline today
-([OpenTransport.NET #30](https://github.com/Objective-Holdings-Inc/OpenTransport.NET/issues/30)).
-The handshake reads `HELLO` and `AUTHENTICATE` on the 10 s handshake timer, then calls
-`ValidateAsync` with the run token (`SessionServer.cs` around the handshake `ValidateAsync`, not
-the handshake timer). A refresh calls `ValidateAsync` with the session token as well. A validator
-that ignores cancellation can stick the session. The library does not add a deadline for that call.
+The library runs `ValidateAsync` on the thread pool, off the control loop, and bounds it by the 10 s
+handshake budget (the validation of a `REFRESH` by `refreshValidationDeadline`, below). If the budget
+passes, or `ValidateAsync` throws (before or after it returns a task), the session closes
+`internal-error` with the code name only and a late result is dropped. The library ends the wait
+even when the validator ignores its cancellation token or blocks its calling thread, but it cannot
+stop that work: a blocking validator still occupies one thread-pool thread until it returns, so
+`ValidateAsync` should observe the token and must not block.
 
 ### Logging
 
