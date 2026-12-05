@@ -836,7 +836,7 @@ internal sealed class LoopbackTests
         }
     }
 
-    private static async Task WaitForSlotsAsync(SessionServer server, int count)
+    internal static async Task WaitForSlotsAsync(SessionServer server, int count)
     {
         using var bound = new CancellationTokenSource(TestBounds.Limit);
         while (server.OpenOperations != count)

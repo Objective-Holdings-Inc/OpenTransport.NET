@@ -502,6 +502,13 @@ public sealed class WebTransportServerSession : IAsyncDisposable
         set => _transport.FrameDeadlineArmed = value;
     }
 
+    /// <summary>Tests hold the reset watches of later streams until this completes. Production leaves it null.</summary>
+    internal Task? ResetWatchHeld
+    {
+        get => _transport.ResetWatchHeld;
+        set => _transport.ResetWatchHeld = value;
+    }
+
     /// <summary>Closes the WebTransport session, then disposes the <see cref="SessionServer"/>.</summary>
     public async ValueTask DisposeAsync()
     {

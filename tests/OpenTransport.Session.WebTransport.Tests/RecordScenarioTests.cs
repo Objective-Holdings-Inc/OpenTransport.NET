@@ -149,6 +149,47 @@ internal sealed class RecordScenarioTests
     }
 
     /// <summary>
+    /// A client <c>cancel</c> while a patch is being applied stops the apply at once: the hub's gate is never
+    /// released, the stream is released with nothing held, and the session stays up (OT-SES-501, OT-SES-705).
+    /// </summary>
+    [Test]
+    public async Task OtSes705_501_StopWatchingCancelsTheApplyInFlight()
+    {
+        var hub = SeededHub();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        hub.ApplyGate = gate;
+        await using var loop = await Loopback.StartAsync(recordHubs: [hub]).ConfigureAwait(false);
+        await using var connected = await loop.OpenAsync().ConfigureAwait(false);
+        var released = Released(connected);
+        try
+        {
+            var stream = await Live.OpenBoardAsync(connected.Client.Client, BoardHub.PlanId)
+                .ConfigureAwait(false);
+            await ExpectPlanAsync(stream).ConfigureAwait(false);
+            await Live.WriteMessageAsync(stream, Live.Patch(null, 1)).ConfigureAwait(false);
+            await hub.ApplyEntered.Task.Bound().ConfigureAwait(false);
+            await stream
+                .ResetAsync(StreamResetCode.Cancel, CancellationToken.None)
+                .Bound()
+                .ConfigureAwait(false);
+            await hub.ApplyCancelled.Task.Bound().ConfigureAwait(false);
+            await released.Task.Bound().ConfigureAwait(false);
+            Expect.That(!gate.Task.IsCompleted, "the gate was released");
+            Expect.That(connected.Server.Server.LiveCount == 0, "the record stream is released");
+            await CancelLoopbackTests
+                .WaitAtRestAsync(connected.Server.Server)
+                .Bound()
+                .ConfigureAwait(false);
+            ExpectPublishNotCharged(connected);
+            ExpectOpen(connected);
+        }
+        finally
+        {
+            gate.TrySetResult();
+        }
+    }
+
+    /// <summary>
     /// Another writer deletes the record after the hub's open read it and before the open returns: the record,
     /// then the deletion case and <c>END</c> (OT-SES-700, OT-SES-704).
     /// </summary>

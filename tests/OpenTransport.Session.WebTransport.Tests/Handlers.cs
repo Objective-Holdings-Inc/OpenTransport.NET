@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using OpenTransport.Serialization;
 using OpenTransport.Session;
@@ -97,5 +98,161 @@ internal sealed class StallHandler : IOperationHandler
         {
             // The peer closed the session while the write was blocked on the stream window.
         }
+    }
+}
+
+/// <summary>
+/// Reads a number of frames (or the client direction to its end), signals <see cref="Entered"/>, waits on a gate the
+/// test holds, then answers with <c>END</c> or, with <c>writeUntilRefused</c>, writes <c>MESSAGE</c> frames until a
+/// write is refused. Each call ends exactly one of <see cref="Completed"/>, <see cref="Cancelled"/> and
+/// <see cref="Failed"/>.
+/// </summary>
+internal sealed class GateHandler : IOperationHandler
+{
+    /// <summary>Reads the client direction to its end.</summary>
+    internal const int ToEnd = -1;
+
+    private readonly int _readFrames;
+    private readonly bool _writeUntilRefused;
+    private int _calls;
+
+    internal GateHandler(int readFrames = 0, bool writeUntilRefused = false)
+    {
+        _readFrames = readFrames;
+        _writeUntilRefused = writeUntilRefused;
+    }
+
+    /// <summary>The handler runs: the server has read <c>OPEN</c>.</summary>
+    internal TaskCompletionSource Started { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal TaskCompletionSource Entered { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal TaskCompletionSource Gate { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal TaskCompletionSource Completed { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal TaskCompletionSource Cancelled { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Any other end: an exception the call token did not cause.</summary>
+    internal TaskCompletionSource<Exception> Failed { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal Task Ended => Task.WhenAny(Completed.Task, Cancelled.Task, Failed.Task);
+
+    internal int Calls => Volatile.Read(ref _calls);
+
+    /// <summary>The stream's peer reset when the call was cancelled.</summary>
+    internal StreamResetCode? ResetSeen { get; private set; }
+
+    public async ValueTask HandleAsync(OperationCall operation, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref _calls);
+        Started.TrySetResult();
+        try
+        {
+            for (var read = 0; _readFrames == ToEnd || read < _readFrames; read++)
+            {
+                var frame = await operation
+                    .Stream.ReadAsync(cancellationToken)
+                    .ConfigureAwait(false);
+                if (frame.IsEmpty)
+                {
+                    break;
+                }
+            }
+
+            Entered.TrySetResult();
+            await Gate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (_writeUntilRefused)
+            {
+                while (true)
+                {
+                    await operation
+                        .WriteMessageAsync(new byte[64], cancellationToken)
+                        .ConfigureAwait(false);
+                }
+            }
+
+            await operation.WriteEndAsync(cancellationToken).ConfigureAwait(false);
+            Completed.TrySetResult();
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            ResetSeen = operation.Stream.PeerReset;
+            Cancelled.TrySetResult();
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Failed.TrySetResult(ex);
+            throw;
+        }
+    }
+}
+
+/// <summary>
+/// One gated call per <c>OPEN</c>, handed to the test through <see cref="Calls"/>, so one session can race many
+/// resets against many returns. Each call ends once, as answered, cancelled or failed.
+/// </summary>
+internal sealed class RaceHandler : IOperationHandler
+{
+    private readonly Channel<RaceCall> _calls = Channel.CreateUnbounded<RaceCall>();
+
+    internal ChannelReader<RaceCall> Calls => _calls.Reader;
+
+    public async ValueTask HandleAsync(OperationCall operation, CancellationToken cancellationToken)
+    {
+        var call = new RaceCall();
+        _calls.Writer.TryWrite(call);
+        try
+        {
+            await call.Gate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await operation.WriteEndAsync(cancellationToken).ConfigureAwait(false);
+            call.End(RaceEnd.Completed, null);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            call.End(RaceEnd.Cancelled, null);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            call.End(RaceEnd.Failed, ex);
+            throw;
+        }
+    }
+}
+
+internal enum RaceEnd
+{
+    Completed,
+    Cancelled,
+    Failed,
+}
+
+internal sealed class RaceCall
+{
+    private int _ends;
+
+    internal TaskCompletionSource Gate { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal TaskCompletionSource<RaceEnd> Ended { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal Exception? Failure { get; private set; }
+
+    internal int Ends => Volatile.Read(ref _ends);
+
+    internal void End(RaceEnd end, Exception? failure)
+    {
+        Failure = failure;
+        Interlocked.Increment(ref _ends);
+        Ended.TrySetResult(end);
     }
 }

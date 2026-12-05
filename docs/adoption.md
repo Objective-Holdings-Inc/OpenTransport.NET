@@ -122,9 +122,8 @@ Another writer's change reaches each session through `SessionServer.PublishRecor
 them through `SessionServer.PublishRecordGone`, which sends the deletion case and `END`. Nothing published
 after that is sent or charged, and a patch in flight on that stream is cancelled. A client stops watching
 with a `cancel` reset ([OT-SES-705](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)),
-and later changes are not sent. On the WebSocket the reset also cancels an apply in flight. On WebTransport the
-session sees the reset only at its next read of the stream, so an apply in flight runs to its end first; this
-does not meet OT-SES-501 yet ([#173](https://github.com/Objective-Holdings-Inc/OpenTransport.NET/issues/173)).
+and later changes are not sent. On every transport the reset also cancels an apply in flight at once
+(OT-SES-501): the token passed to `ApplyAsync` is cancelled, so honour it.
 A record opened by id also gets what was published while `OpenAsync` ran: the record first, then the change, or
 the deletion case and `END`.
 

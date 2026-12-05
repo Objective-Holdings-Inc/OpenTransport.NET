@@ -90,6 +90,19 @@ OT-SES-202) and does not reset that stream alone. An operation stream still rese
 (OT-SES-510).
 There is no unbounded write queue in front of QUIC.
 
+## A peer reset stops the call
+
+A client `cancel` stops the handler at once (OT-SES-501), even when the handler neither reads nor
+writes the stream. The stream watches both sides of the QUIC stream once the session subscribes to
+it: `RESET_STREAM` aborts the reading side at once, also with data still unread, and
+`STOP_SENDING` aborts the writing side, the one signal of a client that already sent its FIN. A
+read or a write that fails on the abort raises it too, before it returns, so the call is cancelled
+before the handler sees the failure and the failure is not taken for a handler fault (OT-SES-410).
+The first of these paths raises the reset once. A FIN is not a reset: it completes the reading
+side only after the data is read and without an error. A local abort, a dispose and a session that
+ended are not a reset either. A code the table does not hold, including an abort whose HTTP/3
+code has no WebTransport code, is `internal-error` (OT-SES-500).
+
 `WT_MAX_DATA` and `WT_MAX_STREAMS` capsules (open points Q2 through Q20) are not implemented in
 the QUIC library. Drafts 15 and 17 stay opt-in there for that reason. This binding does not
 pretend those capsules exist.

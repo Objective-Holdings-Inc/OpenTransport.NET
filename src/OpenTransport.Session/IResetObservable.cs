@@ -5,7 +5,10 @@ namespace OpenTransport.Session;
 
 /// <summary>
 /// A stream that can tell the session layer a <c>RESET</c> arrived without the handler reading
-/// (OT-SES-920). WebSocket delivers reset as a multiplexed frame; WebTransport observes it on I/O.
+/// (OT-SES-920, OT-SES-501). WebSocket delivers reset as a multiplexed frame; WebTransport observes a peer abort of
+/// either side of the stream. A subscriber must not throw and must not block: it runs on the WebSocket receive loop,
+/// on a thread-pool continuation for a WebTransport watch, or inline on the caller's thread when a WebTransport read
+/// or write fails on the abort.
 /// </summary>
 internal interface IResetObservable
 {

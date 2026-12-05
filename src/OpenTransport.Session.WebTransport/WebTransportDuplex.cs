@@ -119,6 +119,13 @@ internal sealed class WebTransportDuplex : IDuplexSession, IAsyncDisposable
         set => _limits.FrameDeadlineArmed = value;
     }
 
+    /// <summary>Tests hold the reset watches of later streams until this completes. Production leaves it null.</summary>
+    internal Task? ResetWatchHeld
+    {
+        get => _limits.ResetWatchHeld;
+        set => _limits.ResetWatchHeld = value;
+    }
+
     /// <summary>
     /// Runs once, before <see cref="WhenClosed"/> completes, when the session ends. A close that already happened
     /// runs it on this call.

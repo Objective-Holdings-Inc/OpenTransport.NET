@@ -43,5 +43,11 @@ internal sealed class BindingLimits
     /// <summary>Tests observe that a started frame armed its deadline. Production leaves it null.</summary>
     internal Action? FrameDeadlineArmed { get; set; }
 
+    /// <summary>
+    /// Tests hold the reset watches of the streams that subscribe while this is set, until it completes, so only a
+    /// read or a write can observe a peer abort first. Production leaves it null.
+    /// </summary>
+    internal Task? ResetWatchHeld { get; set; }
+
     internal ValueTask Close(SessionCloseCode code) => _close(code, CancellationToken.None);
 }

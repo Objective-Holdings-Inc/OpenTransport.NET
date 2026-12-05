@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
 using OpenTransport.Quic;
@@ -11,9 +12,13 @@ namespace OpenTransport.Session.WebTransport;
 /// One WebTransport stream as an <see cref="IDuplexStream"/>. One read returns one frame. A session-ending
 /// abort waits until the session close is visible before the read returns empty. A claimed length above the
 /// frame's section 12 limit is returned as the header alone (OT-SES-101). Bytes enter the shared session
-/// budget before they are pulled from QUIC (OT-SES-950).
+/// budget before they are pulled from QUIC (OT-SES-950). A peer reset is observed without a read or a write
+/// (OT-SES-501): <c>RESET_STREAM</c> faults the reading side of the QUIC stream at once, even with data still
+/// unread, and <c>STOP_SENDING</c> faults the writing side, the one signal of a client that already sent its FIN.
+/// A FIN completes the reading side only after the data is read and does not fault it. The first peer abort,
+/// whichever path sees it, is the one reset raised.
 /// </summary>
-internal sealed class WebTransportFrameStream : IDuplexStream, IPrechargedWrite
+internal sealed class WebTransportFrameStream : IDuplexStream, IPrechargedWrite, IResetObservable
 {
     private const int StartCapacity = 256;
     private const int CompactAt = 4096;
@@ -23,12 +28,16 @@ internal sealed class WebTransportFrameStream : IDuplexStream, IPrechargedWrite
     private readonly Action _publishSessionEnd;
     private readonly BindingLimits _limits;
     private readonly bool _frameDeadlineClosesSession;
+    private readonly object _resetSync = new();
     private byte[] _buffer = new byte[StartCapacity];
     private int _count;
     private int _offset;
     private int _charged;
     private bool _peerFinished;
     private StreamResetCode? _peerReset;
+    private Action<StreamResetCode>? _resetObserved;
+    private bool _watchingResets;
+    private bool _resetRaised;
 
     internal WebTransportFrameStream(
         WebTransportStream stream,
@@ -45,7 +54,120 @@ internal sealed class WebTransportFrameStream : IDuplexStream, IPrechargedWrite
         _frameDeadlineClosesSession = frameDeadlineClosesSession;
     }
 
-    public StreamResetCode? PeerReset => _peerReset;
+    public StreamResetCode? PeerReset
+    {
+        get
+        {
+            lock (_resetSync)
+            {
+                return _peerReset;
+            }
+        }
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1003:Use generic EventHandler",
+        Justification = "IResetObservable takes the reset code, not EventArgs."
+    )]
+    public event Action<StreamResetCode>? ResetObserved
+    {
+        add
+        {
+            bool watch;
+            lock (_resetSync)
+            {
+                _resetObserved += value;
+                watch = !_watchingResets;
+                _watchingResets = true;
+            }
+
+            // One watch per side, started outside the lock: on a side that already closed the continuation runs
+            // here. Each watch ends with its side, which a dispose of the stream ends too.
+            if (watch)
+            {
+                Watch(_stream.ReadsClosed);
+                Watch(_stream.WritesClosed);
+            }
+        }
+        remove
+        {
+            lock (_resetSync)
+            {
+                _resetObserved -= value;
+            }
+        }
+    }
+
+    private void Watch(Task side)
+    {
+        var held = _limits.ResetWatchHeld;
+        _ = (held is null ? side : AfterHeldAsync(held, side)).ContinueWith(
+            static (closed, state) => ((WebTransportFrameStream)state!).OnSideClosed(closed),
+            this,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
+    }
+
+    private static async Task AfterHeldAsync(Task held, Task side)
+    {
+        await held.ConfigureAwait(false);
+        await side.ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// A side closed. Only a peer abort is a reset: a FIN, a delivered FIN of ours, a local abort or dispose, and
+    /// a session that ended are not. Reading the exception observes it.
+    /// </summary>
+    private void OnSideClosed(Task closed)
+    {
+        if (closed.Exception?.InnerException is WebTransportException aborted)
+        {
+            ObservePeerReset(aborted);
+        }
+    }
+
+    /// <summary>
+    /// The reset a peer abort carries, or null when <paramref name="exception"/> is not a peer abort of this stream
+    /// (a session that ended, a local abort). A code the table does not hold, including an abort whose HTTP/3 code
+    /// has no WebTransport code (a reserved code point or one outside the range), is <c>internal-error</c>
+    /// (OT-SES-500).
+    /// </summary>
+    internal static StreamResetCode? PeerResetCode(WebTransportException exception) =>
+        exception.Error is not WebTransportError.StreamAborted ? null
+        : exception.StreamErrorCode is uint code && code <= byte.MaxValue
+            ? StreamResetCodeExtensions.FromByte((byte)code)
+        : StreamResetCode.InternalError;
+
+    /// <summary>
+    /// Records the peer's reset code and raises <see cref="ResetObserved"/> once. A write or a read that fails on
+    /// the abort calls this before it returns, so the call is cancelled before its handler sees the failure and the
+    /// failure is not taken for a handler fault (OT-SES-410).
+    /// </summary>
+    private void ObservePeerReset(WebTransportException aborted)
+    {
+        if (PeerResetCode(aborted) is not StreamResetCode reset)
+        {
+            return;
+        }
+
+        Action<StreamResetCode>? observed;
+        lock (_resetSync)
+        {
+            if (_resetRaised)
+            {
+                return;
+            }
+
+            _resetRaised = true;
+            _peerReset = reset;
+            observed = _resetObserved;
+        }
+
+        observed?.Invoke(reset);
+    }
 
     public ValueTask WriteAsync(ReadOnlyMemory<byte> frame, CancellationToken cancellationToken) =>
         WriteChargedAsync(frame, charged: 0, cancellationToken);
@@ -80,13 +202,7 @@ internal sealed class WebTransportFrameStream : IDuplexStream, IPrechargedWrite
         }
         catch (WebTransportException ex) when (StreamIsGone(ex))
         {
-            if (ex.StreamErrorCode is uint code)
-            {
-                _peerReset =
-                    code <= byte.MaxValue
-                        ? StreamResetCodeExtensions.FromByte((byte)code)
-                        : StreamResetCode.InternalError;
-            }
+            ObservePeerReset(ex);
 
             // The operation task is not observed. A peer abort or a closed session ends the write.
             throw new OperationCanceledException("The stream write ended with the peer.", ex);
@@ -196,13 +312,10 @@ internal sealed class WebTransportFrameStream : IDuplexStream, IPrechargedWrite
                     throw;
                 }
                 catch (WebTransportException ex)
-                    when (ex.StreamErrorCode is uint code && !_session.Closed.IsCompleted)
+                    when (PeerResetCode(ex) is not null && !_session.Closed.IsCompleted)
                 {
                     DropBuffered();
-                    _peerReset =
-                        code <= byte.MaxValue
-                            ? StreamResetCodeExtensions.FromByte((byte)code)
-                            : StreamResetCode.InternalError;
+                    ObservePeerReset(ex);
                     _peerFinished = true;
                     return ReadOnlyMemory<byte>.Empty;
                 }

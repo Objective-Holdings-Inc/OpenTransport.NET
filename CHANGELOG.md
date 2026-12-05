@@ -6,6 +6,19 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Fixed
 
+- WebTransport stops a handler on a client `cancel` at once (#173) (OT-SES-501). The session saw a peer
+  `RESET_STREAM` only at its next read of the stream, so a handler that was not reading (a record hub's
+  `ApplyAsync`, a unary, server-stream or duplex handler awaiting other work) ran to its end first. The
+  WebTransport stream now raises the reset, with the peer's code, as soon as the peer aborts either side of the
+  QUIC stream: `RESET_STREAM` (even with data still unread) or `STOP_SENDING` (the only signal of a client that
+  already sent its FIN), as the WebSocket and the memory transport already did. A FIN is not a reset: a client
+  that half-closes its direction does not cancel the call. A handler write or read that fails on the abort now
+  cancels the call first, so a reset racing the handler's own return ends the call once instead of being taken
+  for a handler fault and answered with a 500 `PROBLEM` and an `internal-error` reset (OT-SES-410). A reset
+  after the handler returned changes nothing. A peer abort with a code the table does not hold, including one
+  whose HTTP/3 code has no WebTransport code, is `internal-error` (OT-SES-500); before, an abort with no
+  WebTransport code was not a reset, and a reading handler waited for the session to end.
+
 - The WebSocket host caps its upgraded sessions before a session is built (#92) (OT-SES-005). Nothing
   capped them: the accept channel holds 16, but the session was built and started before the write to it.
   `MapOpenTransportWebSocket` now takes a required `maxSessions` (at least 1, no default). After the CONNECT
@@ -180,9 +193,8 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   authorized, and a refused open answers its one 404 or 403 and reveals nothing (OT-SES-700). Once a stream's ending (the deletion case or a
   `PROBLEM`) is queued, a change published later is neither charged nor sent, and a change above the message
   limit no longer replaces the queued ending with a `too-large` reset (OT-SES-330). The other four record
-  scenarios and `hub-state-per-session` already passed on main; their tests stay as guards. Not covered yet: on
-  WebTransport a client `cancel` during an apply in flight is seen only after the apply returns, so the apply is
-  not stopped at once (OT-SES-501, #173); on the WebSocket and the memory transport it is.
+  scenarios and `hub-state-per-session` already passed on main; their tests stay as guards. On WebTransport a
+  client `cancel` during an apply in flight was seen only after the apply returned; #173 fixes that (above).
 
 - Anonymous sessions (#82) (OT-SES-226). `SessionOptions.AllowAnonymous` (default false) is the server's
   explicit opt-in. With it, an `AUTHENTICATE` with a null token makes the session ready with no principal and
