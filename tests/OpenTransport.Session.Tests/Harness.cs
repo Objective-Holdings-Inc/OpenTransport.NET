@@ -356,7 +356,8 @@ internal sealed class SessionHarness : IAsyncDisposable
         IOperationHandler? handler = null,
         IReadOnlyList<IRecordHub>? recordHubs = null,
         ICredentialValidator? validator = null,
-        TimeSpan? refreshValidationDeadline = null
+        TimeSpan? refreshValidationDeadline = null,
+        bool allowAnonymous = false
     )
     {
         var harness = Create(
@@ -368,7 +369,8 @@ internal sealed class SessionHarness : IAsyncDisposable
             handler,
             recordHubs,
             validator,
-            refreshValidationDeadline
+            refreshValidationDeadline,
+            allowAnonymous
         );
         harness.Server.Start();
         return harness;
@@ -383,7 +385,8 @@ internal sealed class SessionHarness : IAsyncDisposable
         IOperationHandler? handler = null,
         IReadOnlyList<IRecordHub>? recordHubs = null,
         ICredentialValidator? validator = null,
-        TimeSpan? refreshValidationDeadline = null
+        TimeSpan? refreshValidationDeadline = null,
+        bool allowAnonymous = false
     )
     {
         var time = new ManualTimeProvider(Start);
@@ -398,6 +401,7 @@ internal sealed class SessionHarness : IAsyncDisposable
             RefreshValidationDeadline =
                 refreshValidationDeadline
                 ?? TimeSpan.FromSeconds(SessionLimits.RefreshValidationDeadlineSeconds),
+            AllowAnonymous = allowAnonymous,
         };
         var controlGate = new ControlWriteGateSession(duplex.Server);
         SessionServer? server = null;
@@ -439,7 +443,7 @@ internal sealed class SessionHarness : IAsyncDisposable
             (c, o) => ProtocolCodec.WriteRefresh(c, o, new Refresh(token))
         );
 
-    internal async Task<SessionFrame> HandshakeAsync(string token = "member")
+    internal async Task<SessionFrame> HandshakeAsync(string? token = "member")
     {
         await WriteHelloAsync().ConfigureAwait(false);
         await WriteAuthenticateAsync(token).ConfigureAwait(false);

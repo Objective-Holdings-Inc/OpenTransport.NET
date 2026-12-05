@@ -145,7 +145,7 @@ internal sealed class HandshakeValidatorDeadlineTests
         internal void Unblock() => _release.Set();
 
         public ValueTask<CredentialValidation> ValidateAsync(
-            string? token,
+            string token,
             DateTimeOffset now,
             CancellationToken cancellationToken
         )
@@ -170,7 +170,7 @@ internal sealed class HandshakeValidatorDeadlineTests
     private sealed class ThrowingCallerValidator : ICredentialValidator
     {
         public ValueTask<CredentialValidation> ValidateAsync(
-            string? token,
+            string token,
             DateTimeOffset now,
             CancellationToken cancellationToken
         ) => throw new InvalidOperationException("validator failed for " + token);

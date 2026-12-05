@@ -153,8 +153,9 @@ for stays a cancellation.
 ### Not available yet
 
 - A Dart binding. The Dart repository is separate. This sample is C#.
-- Anonymous sessions ([OT-SES-226](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
-  Catalog format 1.0 marks no anonymous operation. The sample sets `AllowAnonymous` false.
+- An operation callable by an anonymous session. Anonymous sessions work (see "Anonymous sessions"
+  below), but catalog format 1.0 has no marker for an anonymous operation (spec point P58), so such a
+  session can open no operation yet. The sample sets `AllowAnonymous` false.
 - WebSocket fallback is `OpenTransport.Session.WebSocket`: `MapOpenTransportWebSocket` on
   `/{mount}-ws` and `WebSocketSessionConnector`. Credentials stay in `AUTHENTICATE`. See
   `docs/design/session-websocket.md`.
@@ -380,6 +381,23 @@ passes, or `ValidateAsync` throws (before or after it returns a task), the sessi
 even when the validator ignores its cancellation token or blocks its calling thread, but it cannot
 stop that work: a blocking validator still occupies one thread-pool thread until it returns, so
 `ValidateAsync` should observe the token and must not block.
+
+### Anonymous sessions
+
+A client with no token opens an anonymous session ([OT-SES-226](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)):
+pass `null` as the `AccessTokenProvider` to `SessionClient`, `WebSocketSessionConnector.ConnectAsync`
+or `WebTransportSessionConnector.ConnectAsync`, and `AUTHENTICATE` carries a null token. The client
+schedules no refresh, and `RefreshAuthenticationAsync` throws `InvalidOperationException`. A client that
+gets a token later opens a new session.
+
+The server refuses a null token unless the host sets `SessionOptions.AllowAnonymous = true`. Without
+it the client reads a `PROBLEM` 401 `unauthenticated` and the session closes `unauthenticated`, as
+for a bad token. With it the session is ready with no principal (`SessionServer.Principal` is null),
+and its lifetime is `MaximumCredentialLifetime`. The credential validator is never called for a null
+token, with or without the option. Each `OPEN` of an operation that the catalog does not mark
+anonymous is 401 `unauthenticated`, and the session stays up. Catalog format 1.0 marks none, so for
+now an anonymous session can open no operation. A `REFRESH` on it closes the session
+`protocol-violation`. It ends `auth-expired` at its expiry plus the grace.
 
 ### Logging
 

@@ -17,13 +17,13 @@ internal sealed class FixtureValidator : ICredentialValidator
     private readonly Dictionary<string, CredentialValidation> _cached = new(StringComparer.Ordinal);
 
     public ValueTask<CredentialValidation> ValidateAsync(
-        string? token,
+        string token,
         DateTimeOffset now,
         CancellationToken cancellationToken
     )
     {
         _ = cancellationToken;
-        if (token is null or "refused" or "anonymous")
+        if (token is "refused" or "anonymous")
         {
             return new ValueTask<CredentialValidation>(CredentialValidation.Refused);
         }

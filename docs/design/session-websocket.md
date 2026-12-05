@@ -19,7 +19,9 @@ The route therefore must not sit behind an authentication or authorization requi
 carries no credential, and a fallback policy or an authenticating middleware refuses it 401 before
 `AUTHENTICATE` can run. The mapping returns the host, not a convention builder; map it on an
 `AllowAnonymous` route group. Wiring, Origin and reverse-proxy notes: `docs/adoption.md`, "The
-WebSocket route and authorization".
+WebSocket route and authorization". That route group is HTTP only: an anonymous session (OT-SES-226)
+still needs `SessionOptions.AllowAnonymous` and a null `AccessTokenProvider` on the connector
+(`docs/adoption.md`, "Anonymous sessions").
 
 A refusal is the HTTP status `SessionConnect` named (400, 403, 404, 503) and no upgrade.
 `TakingSessions = false` is 503.
@@ -112,5 +114,5 @@ claim a full trim of ASP.NET Core.
 
 ## Out of this slice
 
-Anonymous sessions, typed hub generators, and publishing a package to a feed. A local folder
+Typed hub generators, and publishing a package to a feed. A local folder
 from `Scripts/PackAll.cs` is not a publish (`docs/adoption.md`).

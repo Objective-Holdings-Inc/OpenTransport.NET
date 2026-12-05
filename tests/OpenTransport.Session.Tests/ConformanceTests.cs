@@ -45,13 +45,13 @@ internal sealed class ConformanceTests
         "handshake-validation-deadline-expires",
         "handshake-validation-deadline-is-the-handshake-budget",
         "handshake-validation-throw-closes",
+        "anonymous-session",
     };
 
     private static readonly HashSet<string> SessionLaterSlice = new(System.StringComparer.Ordinal)
     {
         "unidirectional-stream-refused",
         "server-opened-stream-refused",
-        "anonymous-session",
     };
 
     private static readonly HashSet<string> RefreshInSlice = new(System.StringComparer.Ordinal)

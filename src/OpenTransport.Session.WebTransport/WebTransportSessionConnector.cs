@@ -23,7 +23,9 @@ public static class WebTransportSessionConnector
     /// <see cref="SessionClientOptions.KeepAliveInterval"/> replace the transport values before the connection opens
     /// (OT-SES-021). A value outside those bounds throws here.
     /// </param>
-    /// <param name="tokens">The access-token provider.</param>
+    /// <param name="tokens">
+    /// The access-token provider, or <see langword="null"/> for an anonymous session (OT-SES-226).
+    /// </param>
     /// <param name="offeredProtocols">The protocol tokens, in preference order.</param>
     /// <param name="cancellationToken">Cancels the connect.</param>
     /// <returns>The client session. The caller disposes it.</returns>
@@ -33,7 +35,7 @@ public static class WebTransportSessionConnector
         Uri uri,
         WebTransportClientOptions transportOptions,
         SessionClientOptions sessionOptions,
-        AccessTokenProvider tokens,
+        AccessTokenProvider? tokens,
         IReadOnlyList<string> offeredProtocols,
         CancellationToken cancellationToken = default
     )
@@ -41,7 +43,6 @@ public static class WebTransportSessionConnector
         ArgumentNullException.ThrowIfNull(uri);
         ArgumentNullException.ThrowIfNull(transportOptions);
         ArgumentNullException.ThrowIfNull(sessionOptions);
-        ArgumentNullException.ThrowIfNull(tokens);
         ArgumentNullException.ThrowIfNull(offeredProtocols);
         sessionOptions.Validate();
         RefuseTarget(uri, transportOptions);
@@ -73,7 +74,7 @@ public static class WebTransportSessionConnector
         async ValueTask<WebTransportClientSession> OpenClientAsync(
             WebTransportSession connected,
             SessionClientOptions clientOptions,
-            AccessTokenProvider tokenProvider,
+            AccessTokenProvider? tokenProvider,
             IReadOnlyList<string> offered,
             CancellationToken cancel
         )
@@ -110,7 +111,7 @@ public static class WebTransportSessionConnector
         SessionCodecKind codec,
         WebTransportStream control,
         SessionClientOptions sessionOptions,
-        AccessTokenProvider tokens
+        AccessTokenProvider? tokens
     )
     {
         var duplex = WebTransportDuplex.ForClient(

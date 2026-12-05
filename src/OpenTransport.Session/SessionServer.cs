@@ -107,7 +107,10 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
     }
 
-    /// <summary>The principal after a successful <c>AUTHENTICATE</c> or <c>REFRESH</c>.</summary>
+    /// <summary>
+    /// The principal after a successful <c>AUTHENTICATE</c> or <c>REFRESH</c>; <see langword="null"/> before readiness
+    /// and for an anonymous session (OT-SES-226).
+    /// </summary>
     public SessionPrincipal? Principal
     {
         get
@@ -539,56 +542,69 @@ public sealed partial class SessionServer : IAsyncDisposable
                 return;
             }
 
-            if (authenticate.Token is { } token && !ProtocolText.IsTokenWellFormed(token))
+            var token = authenticate.Token;
+            if (token is not null && !ProtocolText.IsTokenWellFormed(token))
             {
                 await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
                     .ConfigureAwait(false);
                 return;
             }
 
-            if (authenticate.Token is null && !_options.AllowAnonymous)
-            {
-                await RefuseAuthenticateAsync().ConfigureAwait(false);
-                return;
-            }
-
             var now = _options.TimeProvider.GetUtcNow();
-            // Like the refresh validation (OT-SES-261), the validator runs on the thread pool: one that blocks
-            // its caller or throws before it returns a task still leaves the control loop at the handshake budget.
-            var validating = Task.Run(
-                () =>
-                    _validator.ValidateAsync(authenticate.Token, now, handshakeCts.Token).AsTask(),
-                CancellationToken.None
-            );
-            if (
-                !await CompletesWithinDeadlineAsync(
-                        validating,
-                        handshakeCts.Token,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false)
-            )
+            SessionPrincipal? principal;
+            DateTimeOffset expiry;
+            if (token is null)
             {
-                return;
+                // OT-SES-226: an anonymous session only when the server opted in. It has no principal, the
+                // validator is not asked (nothing it returns may become the principal), and its expiry is the cap.
+                if (!_options.AllowAnonymous)
+                {
+                    await RefuseAuthenticateAsync().ConfigureAwait(false);
+                    return;
+                }
+
+                principal = null;
+                expiry = CredentialExpiry.Cap(now, null, _options.MaximumCredentialLifetime);
             }
-
-            var validation = await validating.ConfigureAwait(false);
-
-            if (!validation.Accepted || validation.Principal is null)
+            else
             {
-                await RefuseAuthenticateAsync().ConfigureAwait(false);
-                return;
-            }
+                // Like the refresh validation (OT-SES-261), the validator runs on the thread pool: one that blocks
+                // its caller or throws before it returns a task still leaves the control loop at the handshake budget.
+                var validating = Task.Run(
+                    () => _validator.ValidateAsync(token, now, handshakeCts.Token).AsTask(),
+                    CancellationToken.None
+                );
+                if (
+                    !await CompletesWithinDeadlineAsync(
+                            validating,
+                            handshakeCts.Token,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false)
+                )
+                {
+                    return;
+                }
 
-            var expiry = CredentialExpiry.Cap(
-                now,
-                validation.Expiry,
-                _options.MaximumCredentialLifetime
-            );
-            if (!CredentialExpiry.IsLaterThan(expiry, now))
-            {
-                await RefuseAuthenticateAsync().ConfigureAwait(false);
-                return;
+                var validation = await validating.ConfigureAwait(false);
+
+                if (!validation.Accepted || validation.Principal is null)
+                {
+                    await RefuseAuthenticateAsync().ConfigureAwait(false);
+                    return;
+                }
+
+                principal = validation.Principal;
+                expiry = CredentialExpiry.Cap(
+                    now,
+                    validation.Expiry,
+                    _options.MaximumCredentialLifetime
+                );
+                if (!CredentialExpiry.IsLaterThan(expiry, now))
+                {
+                    await RefuseAuthenticateAsync().ConfigureAwait(false);
+                    return;
+                }
             }
 
             if (_options.HoldAuthentication is not null)
@@ -628,9 +644,9 @@ public sealed partial class SessionServer : IAsyncDisposable
 
             lock (_gate)
             {
-                _principal = validation.Principal;
+                _principal = principal;
                 _expiry = expiry;
-                _anonymous = authenticate.Token is null;
+                _anonymous = principal is null;
                 _ready = true;
             }
 

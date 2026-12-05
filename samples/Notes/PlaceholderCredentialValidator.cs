@@ -29,7 +29,7 @@ internal sealed class PlaceholderCredentialValidator : ICredentialValidator
 
     /// <inheritdoc />
     public ValueTask<CredentialValidation> ValidateAsync(
-        string? token,
+        string token,
         DateTimeOffset now,
         CancellationToken cancellationToken
     )

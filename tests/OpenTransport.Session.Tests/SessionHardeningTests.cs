@@ -1144,7 +1144,7 @@ internal sealed class SessionHardeningTests
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public async ValueTask<CredentialValidation> ValidateAsync(
-            string? token,
+            string token,
             DateTimeOffset now,
             CancellationToken cancellationToken
         )
@@ -1187,7 +1187,7 @@ internal sealed class SessionHardeningTests
         private int _calls;
 
         public ValueTask<CredentialValidation> ValidateAsync(
-            string? token,
+            string token,
             DateTimeOffset now,
             CancellationToken cancellationToken
         )

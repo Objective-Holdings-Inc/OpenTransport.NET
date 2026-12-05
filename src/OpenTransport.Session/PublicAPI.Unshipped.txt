@@ -56,7 +56,7 @@ OpenTransport.Session.Hello.IsVersionWellFormed.get -> bool
 OpenTransport.Session.Hello.Major.get -> int
 OpenTransport.Session.Hello.Version.get -> string!
 OpenTransport.Session.ICredentialValidator
-OpenTransport.Session.ICredentialValidator.ValidateAsync(string? token, System.DateTimeOffset now, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.CredentialValidation!>
+OpenTransport.Session.ICredentialValidator.ValidateAsync(string! token, System.DateTimeOffset now, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.CredentialValidation!>
 OpenTransport.Session.IDuplexSession
 OpenTransport.Session.IDuplexSession.AcceptStreamsAsync(System.Threading.CancellationToken cancellationToken) -> System.Collections.Generic.IAsyncEnumerable<OpenTransport.Session.IDuplexStream!>!
 OpenTransport.Session.IDuplexSession.CloseAsync(OpenTransport.Session.SessionCloseCode code, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
@@ -189,7 +189,7 @@ OpenTransport.Session.SessionClient.Lifetime.get -> System.TimeSpan?
 OpenTransport.Session.SessionClient.OpenCallAsync(OpenTransport.Session.Open! open, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.IDuplexStream!>
 OpenTransport.Session.SessionClient.OpenClientChannelAsync(string! operationKey, System.Collections.Generic.IReadOnlySet<string!>! pushOperations, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.SessionClientChannel!>
 OpenTransport.Session.SessionClient.RefreshAuthenticationAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<System.TimeSpan>
-OpenTransport.Session.SessionClient.SessionClient(OpenTransport.Session.IDuplexSession! transport, OpenTransport.Session.SessionClientOptions! options, OpenTransport.Session.AccessTokenProvider! tokens) -> void
+OpenTransport.Session.SessionClient.SessionClient(OpenTransport.Session.IDuplexSession! transport, OpenTransport.Session.SessionClientOptions! options, OpenTransport.Session.AccessTokenProvider? tokens) -> void
 OpenTransport.Session.SessionClient.Transport.get -> OpenTransport.Session.SessionTransportKind
 OpenTransport.Session.SessionBaseAddress
 OpenTransport.Session.SessionClientChannel

@@ -106,11 +106,12 @@ project-reference consumers, and that copy rides the existing reference chain.
 `ListenAsync` and `Start` take the record hubs for that mount. The session drives a record `Open`
 when one is registered, and a client channel on the hub's `client` operation. The binding adds no second queue:
 a record outbox keeps one pending snapshot, and a client channel keeps at most 1,024 calls or
-4 MiB of `PUSH` payload. Anonymous sessions stay later. WebSocket fallback is
+4 MiB of `PUSH` payload. Anonymous sessions (OT-SES-226) are `SessionOptions.AllowAnonymous` and a null
+`AccessTokenProvider` on the connector. WebSocket fallback is
 `docs/design/session-websocket.md`.
 
 ## Out of this slice
 
-Anonymous sessions, and publishing a package to a feed. A local folder from
+Publishing a package to a feed. A local folder from
 `Scripts/PackAll.cs` is not a publish (`docs/adoption.md`). WebSocket fallback is
 `src/OpenTransport.Session.WebSocket`.

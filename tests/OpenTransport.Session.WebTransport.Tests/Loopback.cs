@@ -69,7 +69,8 @@ internal sealed class Loopback : IAsyncDisposable
         bool takingSessions = true,
         TimeSpan? idleTimeout = null,
         TimeSpan? keepAliveInterval = null,
-        IReadOnlyList<IRecordHub>? recordHubs = null
+        IReadOnlyList<IRecordHub>? recordHubs = null,
+        bool allowAnonymous = false
     )
     {
         var certificate = LoopbackCertificate.Create();
@@ -96,6 +97,7 @@ internal sealed class Loopback : IAsyncDisposable
                         TimeProvider = time,
                         IdleTimeout = idle,
                         KeepAliveInterval = keepAlive,
+                        AllowAnonymous = allowAnonymous,
                     },
                     new FixtureValidator(),
                     new DeskCatalog(),
@@ -160,7 +162,8 @@ internal sealed class Loopback : IAsyncDisposable
     }
 
     internal async Task<WebTransportClientSession> ConnectClientAsync(
-        Action<WebTransportClientOptions>? tune = null
+        Action<WebTransportClientOptions>? tune = null,
+        bool anonymous = false
     )
     {
         var transport = TransportOptions();
@@ -171,7 +174,7 @@ internal sealed class Loopback : IAsyncDisposable
                 Target("/desk"),
                 transport,
                 ClientOptions(),
-                Tokens.Provide,
+                anonymous ? null : Tokens.Provide,
                 [ProtocolTokens.MessagePack]
             )
             .Bound()

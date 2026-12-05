@@ -167,6 +167,21 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Added
 
+- Anonymous sessions (#82) (OT-SES-226). `SessionOptions.AllowAnonymous` (default false) is the server's
+  explicit opt-in. With it, an `AUTHENTICATE` with a null token makes the session ready with no principal and
+  the credential cap (`MaximumCredentialLifetime`, one hour by default) as its expiry and its
+  `AUTHENTICATED.expiresIn`. The credential validator is not called for it, so nothing a validator returns can
+  become the principal of a session without a token. Every `OPEN` is 401 `unauthenticated` (OT-SES-316),
+  because catalog format 1.0 marks no operation anonymous (spec point P58), and the session stays up. A
+  `REFRESH` closes it `protocol-violation` (OT-SES-250), and it closes `auth-expired` at the cap plus the
+  grace (OT-SES-225). Without the opt-in a null token is refused as a bad token, a `PROBLEM` 401 then the
+  close `unauthenticated` (OT-SES-221), and the validator is not called either. On the client a null
+  `AccessTokenProvider` (on `SessionClient`, `WebSocketSessionConnector.ConnectAsync` and
+  `WebTransportSessionConnector.ConnectAsync`) sends the null token, schedules no refresh, and
+  `RefreshAuthenticationAsync` throws `InvalidOperationException` without writing a frame. Breaking:
+  `ICredentialValidator.ValidateAsync` takes a non-null `string token`. The scenario
+  `session.json::anonymous-session` runs in slice on both transports (WebTransport and WebSocket, the
+  in-memory harness), with a loopback test on each real transport.
 - Documentation (#91): the WebSocket route is mapped allow-anonymous and the session layer authenticates.
   `docs/adoption.md` says that `/{mount}-ws` must be reachable with no credential (a global authorization
   middleware or a fallback policy refuses the upgrade 401 before `AUTHENTICATE` runs), shows the wiring

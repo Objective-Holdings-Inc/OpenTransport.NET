@@ -87,8 +87,12 @@ public sealed class SessionOptions
     public IRefreshPolicy RefreshPolicy { get; init; } = DefaultRefreshPolicy.Instance;
 
     /// <summary>
-    /// When <see langword="true"/>, a null <c>AUTHENTICATE</c> token is accepted as anonymous (OT-SES-226). Format 1.0
-    /// of the catalog marks no operation anonymous; this slice defaults to false and refuses a null token as a bad token.
+    /// When <see langword="true"/>, a null <c>AUTHENTICATE</c> token opens an anonymous session (OT-SES-226): no
+    /// principal, the validator is not called, <c>AUTHENTICATED</c> carries <see cref="MaximumCredentialLifetime"/>,
+    /// every <c>OPEN</c> of an operation the catalog does not mark anonymous is 401 <c>unauthenticated</c>
+    /// (OT-SES-316), and a <c>REFRESH</c> closes the session <c>protocol-violation</c> (OT-SES-250). Catalog format 1.0
+    /// marks no operation anonymous, so such a session can open no operation. Default <see langword="false"/>: a null
+    /// token is refused as a bad token (OT-SES-221).
     /// </summary>
     public bool AllowAnonymous { get; init; }
 

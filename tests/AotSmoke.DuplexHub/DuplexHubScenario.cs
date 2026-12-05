@@ -373,7 +373,7 @@ internal static class DuplexHubScenario
     private sealed class Tokens : ICredentialValidator
     {
         public ValueTask<CredentialValidation> ValidateAsync(
-            string? token,
+            string token,
             DateTimeOffset now,
             CancellationToken cancellationToken
         ) =>

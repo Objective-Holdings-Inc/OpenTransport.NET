@@ -43,13 +43,16 @@ public sealed class CredentialValidation
 /// <summary>A server-side credential validator. The library never parses tokens itself.</summary>
 public interface ICredentialValidator
 {
-    /// <summary>Validates a bearer token, or a null token for an anonymous session.</summary>
-    /// <param name="token">The token, or <see langword="null"/>.</param>
+    /// <summary>
+    /// Validates a bearer token. The server never calls it for the null token of an anonymous session: that session
+    /// has no principal (OT-SES-226, <see cref="SessionOptions.AllowAnonymous"/>).
+    /// </summary>
+    /// <param name="token">The token.</param>
     /// <param name="now">The validator's clock; tolerance may apply to <c>nbf</c> and <c>iat</c> only (OT-SES-224).</param>
     /// <param name="cancellationToken">Cancels the validation.</param>
     /// <returns>The outcome.</returns>
     ValueTask<CredentialValidation> ValidateAsync(
-        string? token,
+        string token,
         DateTimeOffset now,
         CancellationToken cancellationToken
     );

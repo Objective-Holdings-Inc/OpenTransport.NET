@@ -31,7 +31,9 @@ public static class WebSocketSessionConnector
     /// </summary>
     /// <param name="uri">The absolute <c>ws</c> or <c>wss</c> URL of <c>/{mount}-ws</c>. <c>ws</c> only for a loopback host; a remote host needs <c>wss</c>. No query, fragment, or user info.</param>
     /// <param name="sessionOptions">The session client options.</param>
-    /// <param name="tokens">The access-token provider.</param>
+    /// <param name="tokens">
+    /// The access-token provider, or <see langword="null"/> for an anonymous session (OT-SES-226).
+    /// </param>
     /// <param name="offeredProtocols">The protocol tokens, in preference order.</param>
     /// <param name="cancellationToken">Cancels the connect.</param>
     /// <returns>The client session. The caller disposes it.</returns>
@@ -45,14 +47,13 @@ public static class WebSocketSessionConnector
     public static async ValueTask<WebSocketClientSession> ConnectAsync(
         Uri uri,
         SessionClientOptions sessionOptions,
-        AccessTokenProvider tokens,
+        AccessTokenProvider? tokens,
         IReadOnlyList<string> offeredProtocols,
         CancellationToken cancellationToken = default
     )
     {
         ArgumentNullException.ThrowIfNull(uri);
         ArgumentNullException.ThrowIfNull(sessionOptions);
-        ArgumentNullException.ThrowIfNull(tokens);
         ArgumentNullException.ThrowIfNull(offeredProtocols);
         sessionOptions.Validate();
         RefuseTarget(uri);
@@ -105,7 +106,7 @@ public static class WebSocketSessionConnector
         WebSocketWire wire,
         SessionCodecKind codec,
         SessionClientOptions sessionOptions,
-        AccessTokenProvider tokens
+        AccessTokenProvider? tokens
     )
     {
         var duplex = WebSocketDuplex.ForClient(

@@ -15,7 +15,7 @@ public sealed class SessionClient : IAsyncDisposable
 {
     private readonly IDuplexSession _transport;
     private readonly SessionClientOptions _options;
-    private readonly AccessTokenProvider _tokens;
+    private readonly AccessTokenProvider? _tokens;
     private readonly CancellationTokenSource _runCts = new();
     private readonly SemaphoreSlim _controlWrite = new(1, 1);
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
@@ -29,16 +29,18 @@ public sealed class SessionClient : IAsyncDisposable
     /// <summary>Builds a client for one duplex session.</summary>
     /// <param name="transport">The abstract duplex session.</param>
     /// <param name="options">The client options.</param>
-    /// <param name="tokens">The token source; invoked for every <c>REFRESH</c> (OT-SES-258).</param>
+    /// <param name="tokens">
+    /// The token source; invoked for every <c>REFRESH</c> (OT-SES-258). <see langword="null"/> opens an anonymous
+    /// session (OT-SES-226): <c>AUTHENTICATE</c> carries a null token, and the session is never refreshed.
+    /// </param>
     public SessionClient(
         IDuplexSession transport,
         SessionClientOptions options,
-        AccessTokenProvider tokens
+        AccessTokenProvider? tokens
     )
     {
         ArgumentNullException.ThrowIfNull(transport);
         ArgumentNullException.ThrowIfNull(options);
-        ArgumentNullException.ThrowIfNull(tokens);
         ArgumentNullException.ThrowIfNull(options.CatalogVersion);
         ArgumentNullException.ThrowIfNull(options.TimeProvider);
         options.Validate();
@@ -93,7 +95,9 @@ public sealed class SessionClient : IAsyncDisposable
         );
         await WriteControlAsync(hello, cancellationToken).ConfigureAwait(false);
 
-        var token = await _tokens(false, cancellationToken).ConfigureAwait(false);
+        var token = _tokens is null
+            ? null
+            : await _tokens(false, cancellationToken).ConfigureAwait(false);
         _lastToken = token;
         var authenticate = FrameBytes.Encode(
             FrameType.Authenticate,
@@ -166,8 +170,16 @@ public sealed class SessionClient : IAsyncDisposable
     /// </summary>
     /// <param name="cancellationToken">Cancels the refresh.</param>
     /// <returns>The new remaining lifetime.</returns>
+    /// <exception cref="InvalidOperationException">The session is anonymous (OT-SES-226): it cannot be refreshed.</exception>
     public async ValueTask<TimeSpan> RefreshAuthenticationAsync(CancellationToken cancellationToken)
     {
+        if (_tokens is null)
+        {
+            throw new InvalidOperationException(
+                "An anonymous session cannot be refreshed (OT-SES-226); open a new session with a token."
+            );
+        }
+
         await _refreshGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -175,7 +187,7 @@ public sealed class SessionClient : IAsyncDisposable
                 TaskCreationOptions.RunContinuationsAsynchronously
             );
             _refreshWait = wait;
-            await SendRefreshAsync(cancellationToken).ConfigureAwait(false);
+            await SendRefreshAsync(_tokens, cancellationToken).ConfigureAwait(false);
             using var linked = cancellationToken.Register(() =>
                 wait.TrySetCanceled(cancellationToken)
             );
@@ -393,7 +405,7 @@ public sealed class SessionClient : IAsyncDisposable
     private void ApplyLifetime(TimeSpan lifetime)
     {
         Lifetime = lifetime;
-        if (_options.EnableAutoRefresh)
+        if (_options.EnableAutoRefresh && _tokens is not null)
         {
             Schedule(RefreshSchedule.Delay(lifetime, _options.RefreshBeforeExpiration));
         }
@@ -435,12 +447,15 @@ public sealed class SessionClient : IAsyncDisposable
         }
     }
 
-    private async ValueTask SendRefreshAsync(CancellationToken cancellationToken)
+    private async ValueTask SendRefreshAsync(
+        AccessTokenProvider tokens,
+        CancellationToken cancellationToken
+    )
     {
-        var token = await _tokens(_forceNext, cancellationToken).ConfigureAwait(false);
+        var token = await tokens(_forceNext, cancellationToken).ConfigureAwait(false);
         if (string.Equals(token, _lastToken, StringComparison.Ordinal))
         {
-            token = await _tokens(true, cancellationToken).ConfigureAwait(false);
+            token = await tokens(true, cancellationToken).ConfigureAwait(false);
         }
 
         _lastToken = token;
