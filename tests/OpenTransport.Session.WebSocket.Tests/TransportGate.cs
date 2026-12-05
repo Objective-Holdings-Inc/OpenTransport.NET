@@ -8,7 +8,8 @@ namespace OpenTransport.Session.WebSocket.Tests;
 /// <summary>
 /// A seam at the Kestrel connection: once armed, the server's next transport flush is held until
 /// <see cref="Release"/>, so a frame write is on the wire and not merely queued. The held flush observes its
-/// token as a real pipe flush does, so a cancelled write reaches Kestrel as a cancelled flush.
+/// token as a real pipe flush does, so a cancelled write reaches Kestrel as a cancelled flush; armed with
+/// <c>holdPastCancel</c>, it ignores the token until released, as a transport that does not honour a cancel.
 /// </summary>
 internal sealed class TransportGate
 {
@@ -16,6 +17,7 @@ internal sealed class TransportGate
     private TaskCompletionSource _holding = NewSource();
     private TaskCompletionSource _release = NewSource();
     private bool _armed;
+    private bool _holdPastCancel;
 
     /// <summary>Completes when an armed flush is held.</summary>
     internal Task Holding
@@ -29,13 +31,14 @@ internal sealed class TransportGate
         }
     }
 
-    internal void Arm()
+    internal void Arm(bool holdPastCancel = false)
     {
         lock (_sync)
         {
             _holding = NewSource();
             _release = NewSource();
             _armed = true;
+            _holdPastCancel = holdPastCancel;
         }
     }
 
@@ -49,7 +52,7 @@ internal sealed class TransportGate
 
     internal IDuplexPipe Wrap(IDuplexPipe inner) => new GatedPipe(inner, this);
 
-    private Task? TakeHold()
+    private (Task Release, bool PastCancel)? TakeHold()
     {
         lock (_sync)
         {
@@ -60,7 +63,7 @@ internal sealed class TransportGate
 
             _armed = false;
             _holding.TrySetResult();
-            return _release.Task;
+            return (_release.Task, _holdPastCancel);
         }
     }
 
@@ -113,11 +116,15 @@ internal sealed class TransportGate
         )
         {
             var hold = _gate.TakeHold();
-            return hold is null ? _inner.FlushAsync(cancellationToken) : HeldAsync(hold);
+            return hold is { } held
+                ? HeldAsync(held.Release, held.PastCancel)
+                : _inner.FlushAsync(cancellationToken);
 
-            async ValueTask<FlushResult> HeldAsync(Task release)
+            async ValueTask<FlushResult> HeldAsync(Task release, bool pastCancel)
             {
-                await release.WaitAsync(cancellationToken).ConfigureAwait(false);
+                await (pastCancel ? release : release.WaitAsync(cancellationToken)).ConfigureAwait(
+                    false
+                );
                 return await _inner.FlushAsync(cancellationToken).ConfigureAwait(false);
             }
         }

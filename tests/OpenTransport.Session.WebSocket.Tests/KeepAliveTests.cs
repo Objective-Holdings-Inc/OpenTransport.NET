@@ -105,6 +105,50 @@ internal sealed class KeepAliveTests
         }
     }
 
+    /// <summary>
+    /// The transport does not honour the cancel of the ping write, so the ping stays parked past its
+    /// bound and the session is disposed after the bound claimed overloaded. The close must still
+    /// complete: <see cref="IDuplexSession.WhenClosed"/> finishes and the host's closed callback runs
+    /// (the host forgets the session; the wrapper is not disposed, so only that callback does it).
+    /// </summary>
+    [Test]
+    public async Task OtSes940_StuckPingBoundCompletesTheCloseWhenTheSessionIsDisposed(
+        CancellationToken cancellationToken
+    )
+    {
+        var ping = TimeSpan.FromSeconds(SessionLimits.WebSocketPingIntervalMinimumSeconds);
+        var gate = new TransportGate();
+        await using var loop = await Loopback
+            .StartAsync(pingInterval: ping, gate: gate)
+            .ConfigureAwait(false);
+        var (raw, server) = await ConnectRawAsync(loop, cancellationToken).ConfigureAwait(false);
+        await using var rawClient = raw;
+        await using var serverSession = server;
+        var duplex = (WebSocketDuplex)server.Transport;
+        Expect.That(loop.TrackedSessions == 1, $"tracked {loop.TrackedSessions} before");
+        try
+        {
+            gate.Arm(holdPastCancel: true);
+            loop.Silence.Advance(ping);
+            await gate.Holding.Within("the ping reaches the transport").ConfigureAwait(false);
+            await BudgetTests
+                .WaitUntil(
+                    () => server.Transport.CloseCode == SessionCloseCode.Overloaded,
+                    "the ping bound claims overloaded"
+                )
+                .ConfigureAwait(false);
+            await duplex.DisposeAsync().Within("dispose of the session").ConfigureAwait(false);
+            await LoopbackTests
+                .WaitForClose(server.Transport, SessionCloseCode.Overloaded, "server")
+                .ConfigureAwait(false);
+            Expect.That(loop.TrackedSessions == 0, $"tracked {loop.TrackedSessions}");
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
     [Test]
     public async Task OtSes940_941_SilentPeerSendsCloseWithNoStatus(
         CancellationToken cancellationToken

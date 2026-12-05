@@ -444,14 +444,18 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
     private Task FailStuckWriteAsync() =>
         Task.Run(() =>
         {
-            lock (_gate)
-            {
-                _closeCode ??= SessionCloseCode.Overloaded;
-            }
-
+            ClaimOverloaded();
             _wire.Abort();
             CompleteClosed();
         });
+
+    private void ClaimOverloaded()
+    {
+        lock (_gate)
+        {
+            _closeCode ??= SessionCloseCode.Overloaded;
+        }
+    }
 
     /// <summary>
     /// Writes one frame while the write lock is held. A RESET of this stream asked for meanwhile is written
@@ -721,7 +725,13 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
     /// follows our own close frame. One ping waits for the lock at a time. The write has the bound of
     /// a close we send: a ping the peer does not take in that time means the peer stopped reading
     /// while it keeps the silence timer fed, and the session ends as a stuck frame write does
-    /// (<see cref="FailStuckWriteAsync"/>), so the lock is not held for ever.
+    /// (<see cref="FailStuckWriteAsync"/>), so the lock is not held for ever. The bound ends the
+    /// session itself, as the stuck frame bound does, and does not wait for the write to return: a
+    /// transport that does not honour the cancel, or a dispose that cancels the session meanwhile,
+    /// would otherwise leave the code claimed and the close never completed. It claims overloaded
+    /// before it cancels the write: Kestrel aborts the connection when a write is cancelled, and
+    /// the receive loop that sees that abort must read the session as closed overloaded, not as a
+    /// silent peer.
     /// </summary>
     private async Task PingAsync()
     {
@@ -737,9 +747,23 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
             {
                 if (CloseCode is null)
                 {
-                    using var bound = CancellationTokenSource.CreateLinkedTokenSource(_run.Token);
-                    bound.CancelAfter(CloseSendTimeout);
-                    await _wire.WritePingAsync(bound.Token).ConfigureAwait(false);
+                    using var write = CancellationTokenSource.CreateLinkedTokenSource(_run.Token);
+                    using var bound = new CancellationTokenSource(CloseSendTimeout);
+                    var expired = bound.Token.Register(() =>
+                    {
+                        ClaimOverloaded();
+                        write.Cancel();
+                        _ = FailStuckWriteAsync();
+                    });
+                    try
+                    {
+                        await _wire.WritePingAsync(write.Token).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        // Waits for a running callback, so the write is not disposed under it.
+                        await expired.DisposeAsync().ConfigureAwait(false);
+                    }
                 }
             }
             finally
@@ -747,13 +771,10 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
                 _write.Release();
             }
         }
-        catch (OperationCanceledException) when (!_run.IsCancellationRequested)
-        {
-            await FailStuckWriteAsync().ConfigureAwait(false);
-        }
         catch (OperationCanceledException)
         {
-            // The session is closing; the receive loop reports the end.
+            // The bound already ended the session, or the session is closing and the receive
+            // loop reports the end.
         }
         catch (IOException)
         {

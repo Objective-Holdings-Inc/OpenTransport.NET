@@ -16,6 +16,13 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   cannot pile up past the cap; one the application took holds its place until disposed. The docs tell the
   host to set Kestrel's `MaxConcurrentUpgradedConnections` to at least the cap; below it, Kestrel fails the
   upgrade with 500 instead of 503.
+- A ping the transport does not take ends the session `overloaded`, not `going-away` (#161). The ping's 2 s
+  bound cancelled the write first; Kestrel aborts the connection when a write is cancelled, and the receive
+  loop read that abort as a silent peer and claimed `going-away` before the ping path claimed `overloaded`
+  (6 of 6 full runs of the WebSocket session tests lost that race). The bound now claims `overloaded` first,
+  then cancels the write, and ends the session itself, as the stuck frame bound does, without waiting for the
+  write to return: a transport that does not honour the cancel, or a dispose meanwhile, no longer leaves the code
+  claimed with `WhenClosed` never completed and the host's closed callback never run.
 - The generated duplex client cancels and awaits its send when the read throws (#95). The send of the request
   sequence ran beside the read loop and was awaited only after the server's `END`, so a throw from the read (a
   problem of the server, a reset stream) or an early dispose of the response enumerator left it running and the
