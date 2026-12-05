@@ -191,6 +191,7 @@ OpenTransport.Session.SessionClient.OpenClientChannelAsync(string! operationKey,
 OpenTransport.Session.SessionClient.RefreshAuthenticationAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<System.TimeSpan>
 OpenTransport.Session.SessionClient.SessionClient(OpenTransport.Session.IDuplexSession! transport, OpenTransport.Session.SessionClientOptions! options, OpenTransport.Session.AccessTokenProvider! tokens) -> void
 OpenTransport.Session.SessionClient.Transport.get -> OpenTransport.Session.SessionTransportKind
+OpenTransport.Session.SessionBaseAddress
 OpenTransport.Session.SessionClientChannel
 OpenTransport.Session.SessionClientChannel.ReadAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.SessionFrame?>
 OpenTransport.Session.SessionClientChannel.Stream.get -> OpenTransport.Session.IDuplexStream!
@@ -389,6 +390,8 @@ OpenTransport.Session.WebsocketMessage
 const OpenTransport.Session.ProblemCodes.TypePrefix = "https://opentransport.dev/problems/" -> string!
 const OpenTransport.Session.ProtocolTokens.Json = "opentransport.1.json" -> string!
 const OpenTransport.Session.ProtocolTokens.MessagePack = "opentransport.1.msgpack" -> string!
+const OpenTransport.Session.SessionBaseAddress.ConfigurationKey = "OpenTransport:BaseAddress" -> string!
+const OpenTransport.Session.SessionBaseAddress.EnvironmentVariable = "OT_BASE_ADDRESS" -> string!
 const OpenTransport.Session.SessionLimits.ClientChannelQueueBytes = 4194304 -> int
 const OpenTransport.Session.SessionLimits.ClientChannelQueueCalls = 1024 -> int
 const OpenTransport.Session.SessionLimits.ControlPayload = 16384 -> int
@@ -493,6 +496,7 @@ static OpenTransport.Session.SessionVarint.Size(ulong value) -> int
 static OpenTransport.Session.SessionVarint.TryRead(System.ReadOnlySpan<byte> input, ref int offset, out ulong value) -> OpenTransport.Session.FrameReason
 static OpenTransport.Session.SessionVarint.Write(System.Buffers.IBufferWriter<byte>! output, ulong value) -> void
 static OpenTransport.Session.SlotValue.NullValue.Instance.get -> OpenTransport.Session.SlotValue.NullValue!
+static OpenTransport.Session.SessionBaseAddress.Resolve(System.Uri? address, string? configuredAddress = null, System.Func<string!, string?>? environment = null) -> System.Uri!
 static OpenTransport.Session.StreamResetCodeExtensions.FromByte(byte value) -> OpenTransport.Session.StreamResetCode
 static OpenTransport.Session.StreamResetCodeExtensions.ToReason(this OpenTransport.Session.StreamResetCode code) -> string!
 static OpenTransport.Session.WebsocketMessage.TryRead(System.ReadOnlySpan<byte> input, int messageLimit, out ulong streamId, out OpenTransport.Session.SessionFrame? frame) -> OpenTransport.Session.FrameReason

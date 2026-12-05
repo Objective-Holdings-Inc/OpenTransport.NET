@@ -109,7 +109,7 @@ internal sealed class NotesLoop : IAsyncDisposable
                 .ConfigureAwait(false);
             var accept = AcceptOneAsync(host, cancellationToken);
             var hash = SHA256.HashData(certificate.RawData);
-            var address = NotesAddress.Require(
+            var address = SessionBaseAddress.Resolve(
                 NotesAddress.FromListener(host.Listener.LocalEndPoint, NotesHost.Mount)
             );
             client = await NotesClient

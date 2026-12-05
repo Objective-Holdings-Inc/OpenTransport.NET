@@ -172,13 +172,52 @@ or port. The injection names, coordinated with OpenProxy:
 | Host report | bound URI after listen | `https://<host>:<port>/<mount>` |
 | Config | `OpenTransport:BaseAddress` | URI string |
 | Environment | `OT_BASE_ADDRESS` | URI string; overrides config when set |
-| Session | connect URI passed into `WebTransportSessionConnector.ConnectAsync` | `Uri`; the only address the library uses |
+| Session | connect URI passed into `WebTransportSessionConnector.ConnectAsync` / `WebSocketSessionConnector.ConnectAsync` | `Uri`; the only address the library uses |
 
-`OT_BASE_ADDRESS` overrides `OpenTransport:BaseAddress`. A missing value fails closed. Discovery
-names (`<session>.local`) are OpenProxy's; this repository consumes the injected URI only.
+`OT_BASE_ADDRESS` overrides `OpenTransport:BaseAddress`. A `Uri` passed in overrides both. A missing
+value fails closed. Discovery names (`<session>.local`) are OpenProxy's; this repository consumes
+the injected URI only.
+
+`SessionBaseAddress.Resolve(uri, configuredAddress, environment)` in `OpenTransport.Session` applies
+that order for an application host and for a client factory. It takes the `Uri` the caller was given
+and the `OpenTransport:BaseAddress` value the host read from its configuration. It reads
+`OT_BASE_ADDRESS` on every call (no cache); the optional third argument replaces the environment
+reader. It returns the injected address as a `Uri`, with no host, port or path added (a `Uri` collapses
+`.` and `..` path segments); text is trimmed of surrounding white space first. A blank
+`OT_BASE_ADDRESS` counts as not set and falls through to the configuration value; a non-blank one
+that is invalid fails and does not fall through. When none is set it throws `InvalidOperationException`
+naming all three sources. Each of these is refused, and the message names the source that supplied
+it: a value that is not an absolute `https`, `wss` or `ws` URI, a `ws` URI whose host is not a loopback
+address (the token travels in `AUTHENTICATE`, so plain `ws` never leaves the machine), port 0, a
+wildcard host (`0.0.0.0`, `::`), and a query, a fragment or user info (OT-SES-005). That is the union of
+what the two connectors accept: `WebTransportSessionConnector` takes `https` only and
+`WebSocketSessionConnector` takes `ws` and `wss`. The core library has no configuration dependency:
+read the config key with your own host's configuration and pass the string.
+
+```csharp
+using OpenTransport.Session;
+using OpenTransport.Session.WebTransport;
+using OpenTransport.WebTransport;
+
+// configuration is your host's IConfiguration; tokens is your AccessTokenProvider.
+var address = SessionBaseAddress.Resolve(null, configuration["OpenTransport:BaseAddress"]);
+await using var client = await WebTransportSessionConnector.ConnectAsync(
+    address,
+    new WebTransportClientOptions(),
+    new SessionClientOptions(),
+    tokens,
+    [ProtocolTokens.MessagePack]
+);
+```
+
+Generated hub clients carry no address. They take the `SessionClient` that a connector opened on the
+injected `Uri`; the generated code names no host, port or scheme.
 
 The Notes sample's client takes a `Uri`. `NotesLoop` connects with the URI the host reported after
-binding `IPEndPoint(Loopback, 0)`. `NotesAddress.Require` is the fail-closed resolver.
+binding `IPEndPoint(Loopback, 0)`, and `--serve` prints that same URI. A listener bound to a wildcard
+address names no host, so the sample refuses to build a URI from it and asks for an injected address.
+
+OpenAPI `servers` come from `OpenTransportOpenApiServers` and are omitted when it is not set.
 
 Two worktrees on one machine each bind port 0, so their ports differ. `Scripts/PackAll.cs` writes
 `.artifacts/packages` under that checkout. The in-process proof is

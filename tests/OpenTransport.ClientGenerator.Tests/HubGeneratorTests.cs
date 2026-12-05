@@ -121,6 +121,33 @@ internal sealed class HubGeneratorTests
     }
 
     [Test]
+    public void TheGeneratedCodeEmbedsNoHostPortOrAddress()
+    {
+        // A generated client is handed a SessionClient that a connector opened on an injected Uri
+        // (issue 74). Nothing it emits names a host, a port or a scheme.
+        var forbidden = new[]
+        {
+            "localhost",
+            "127.0.0.1",
+            "[::1]",
+            "://",
+            "Uri",
+            "BaseAddress",
+            "OT_BASE",
+        };
+        foreach (var file in Workspace.GenerateServices(Shapes(), "Acme.Shapes"))
+        {
+            foreach (var word in forbidden)
+            {
+                Expect.That(
+                    !file.Text.Contains(word, StringComparison.OrdinalIgnoreCase),
+                    $"{file.Name} contains {word}"
+                );
+            }
+        }
+    }
+
+    [Test]
     public void TheShapesOutputMatchesTheGoldenFiles()
     {
         var files = Workspace.GenerateServices(Shapes(), "Acme.Shapes");

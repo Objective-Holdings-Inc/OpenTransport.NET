@@ -19,7 +19,7 @@ internal static class NotesClient
     /// </summary>
     /// <param name="uri">
     /// The absolute https URL of the mount. Required. There is no default host or port; a missing
-    /// value must fail closed (<see cref="NotesAddress.Require"/>).
+    /// value must fail closed (<see cref="SessionBaseAddress.Resolve"/>).
     /// </param>
     /// <param name="certificateHash">SHA-256 of the server certificate's raw bytes.</param>
     /// <param name="time">The session clock. Transport deadlines stay on <see cref="TimeProvider.System"/>.</param>

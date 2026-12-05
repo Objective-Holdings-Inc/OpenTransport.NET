@@ -32,14 +32,9 @@ internal static class NotesServe
                     CancellationToken.None
                 )
                 .ConfigureAwait(false);
-            var port = host.Listener.LocalEndPoint.Port;
+            var address = NotesAddress.FromListener(host.Listener.LocalEndPoint, NotesHost.Mount);
             var hash = Convert.ToHexStringLower(SHA256.HashData(certificate.RawData));
-            Console.WriteLine(
-                string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"url=https://127.0.0.1:{port}/{NotesHost.Mount}"
-                )
-            );
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"url={address}"));
             Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"sha256={hash}"));
             Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"ready"));
             await Console.Out.FlushAsync().ConfigureAwait(false);

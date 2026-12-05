@@ -173,7 +173,7 @@ internal sealed class IsolationTests
                     endpoint is IPEndPoint { Port: not 0 },
                     $"{name} bound a fixed or missing port: {endpoint}"
                 );
-                var address = NotesAddress.Require(
+                var address = SessionBaseAddress.Resolve(
                     NotesAddress.FromListener(endpoint, NotesHost.Mount)
                 );
                 var accept = AcceptOneAsync(host);

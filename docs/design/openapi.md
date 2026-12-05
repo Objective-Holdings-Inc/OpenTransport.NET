@@ -131,7 +131,8 @@ is REST-without-auth and is **not** used.
 `Pascal(s)` splits on `-`, uppercases the first letter of each part, joins.
 
 `info.title` and `info.version` come from the catalog. `servers` come from
-`OpenTransportOpenApiServers` (semicolon-separated URLs). The document is
+`OpenTransportOpenApiServers` (semicolon-separated URLs); with none set the document has no
+`servers` and names no host or port. The document is
 `openapi: "3.2.0"` with `jsonSchemaDialect` the OAS 3.2 dialect URI.
 
 ## Build

@@ -98,6 +98,17 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Added
 
+- The base address is injected, never defaulted (#74). `SessionBaseAddress.Resolve` in
+  `OpenTransport.Session` resolves an explicit `Uri`, then `OT_BASE_ADDRESS`, then the
+  `OpenTransport:BaseAddress` value the host read, and returns it as a `Uri`, trimmed of surrounding
+  white space. With none set it throws `InvalidOperationException` naming all three sources; it
+  never picks `localhost` or a port. It refuses a relative URI, a scheme other than `https`, `wss`
+  or `ws`, `ws` for a host that is not loopback, port 0, a wildcard host, and a query, fragment or
+  user info (OT-SES-005). The environment is read on every call; nothing is cached. The Notes sample
+  uses it in place of its own resolver, `--serve` prints the URI built from the bound endpoint
+  instead of a literal host, and a wildcard-bound listener is refused instead of being given a
+  loopback host. The generated client code and the OpenAPI document are unchanged and carry no host
+  or port; tests now pin that.
 - `SessionOptions.RefreshValidationDeadline`, the `refreshValidationDeadline` of OT-SES-261 (#84).
   One deadline from the start of OT-SES-252 step 2 bounds the credential validation of one
   `REFRESH` and the `IRefreshPolicy.Accept` hook together, on every session transport. Unset it is

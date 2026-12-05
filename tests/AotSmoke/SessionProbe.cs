@@ -53,5 +53,30 @@ internal static class SessionProbe
             RefreshSchedule.Delay(TimeSpan.FromSeconds(300), TimeSpan.FromMinutes(5))
                 == TimeSpan.FromSeconds(150)
         );
+        check(
+            "session base address injected, verbatim",
+            SessionBaseAddress
+                .Resolve(
+                    null,
+                    "https://session-config.example/desk",
+                    static _ => "https://session-env.example:9443/desk"
+                )
+                .OriginalString == "https://session-env.example:9443/desk"
+        );
+        check("session base address missing refused", BaseAddressMissingIsRefused());
+    }
+
+    private static bool BaseAddressMissingIsRefused()
+    {
+        try
+        {
+            _ = SessionBaseAddress.Resolve(null, null, static _ => null);
+            return false;
+        }
+        catch (InvalidOperationException error)
+        {
+            return error.Message.Contains("OT_BASE_ADDRESS", StringComparison.Ordinal)
+                && error.Message.Contains("OpenTransport:BaseAddress", StringComparison.Ordinal);
+        }
     }
 }

@@ -62,6 +62,24 @@ internal sealed class GoldenTests
     }
 
     [Test]
+    public void NoInjectedServersOmitsServersAndNamesNoHostOrPort()
+    {
+        // The document needs no host or port (issue 74): servers come from the injected
+        // OpenTransportOpenApiServers or are omitted.
+        foreach (var name in new[] { "notes", "shapes" })
+        {
+            var doc = Workspace.Emit(Workspace.Golden(name));
+            Expect.That(doc["servers"] is null, name + " emitted servers nobody injected");
+            var text = doc.ToJsonString();
+            Expect.That(
+                !text.Contains("localhost", StringComparison.OrdinalIgnoreCase)
+                    && !text.Contains("127.0.0.1", StringComparison.Ordinal),
+                name + " names a default host"
+            );
+        }
+    }
+
+    [Test]
     public void ShapesCatalogProjectsUnaryAndStreamsAndLeavesDuplexUnprojected()
     {
         var doc = Workspace.Emit(

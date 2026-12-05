@@ -1,0 +1,335 @@
+using System;
+using TUnit.Core;
+
+namespace OpenTransport.Session.Tests;
+
+/// <summary>
+/// The injected base address (issue 74): an explicit Uri beats OT_BASE_ADDRESS, which beats
+/// OpenTransport:BaseAddress; none fails and names all three; no host or port is ever defaulted.
+/// </summary>
+[NotInParallel("ot-base-address")]
+internal sealed class SessionBaseAddressTests
+{
+    private const string FromEnvironment = "https://session-env.example:9443/notes";
+    private const string FromConfiguration = "https://session-config.example:10443/notes";
+
+    private static string? NoEnvironment(string name) => null;
+
+    private static Func<string, string?> Environment(string? value) =>
+        name => name == SessionBaseAddress.EnvironmentVariable ? value : null;
+
+    [Test]
+    public void TheEnvironmentVariableIsNamedAsTheContractStates()
+    {
+        string? asked = null;
+        var error = Throws(() =>
+            SessionBaseAddress.Resolve(
+                null,
+                null,
+                name =>
+                {
+                    asked = name;
+                    return null;
+                }
+            )
+        );
+        Expect.That(asked == "OT_BASE_ADDRESS", $"asked for {asked}: {error.Message}");
+    }
+
+    [Test]
+    public void TheConfigurationKeyIsNamedAsTheContractStates()
+    {
+        var error = Throws(() =>
+            SessionBaseAddress.Resolve(null, "http://session.example/", NoEnvironment)
+        );
+        Expect.That(
+            error.Message.StartsWith("OpenTransport:BaseAddress ", StringComparison.Ordinal),
+            error.Message
+        );
+    }
+
+    [Test]
+    public void MissingInjectionFailsAndNamesTheThreeSources()
+    {
+        var error = Throws(() => SessionBaseAddress.Resolve(null, null, NoEnvironment));
+        Expect.That(
+            error.Message.Contains("Uri", StringComparison.Ordinal)
+                && error.Message.Contains("OT_BASE_ADDRESS", StringComparison.Ordinal)
+                && error.Message.Contains("OpenTransport:BaseAddress", StringComparison.Ordinal),
+            error.Message
+        );
+        Expect.That(
+            !error.Message.Contains("localhost", StringComparison.OrdinalIgnoreCase)
+                && !error.Message.Contains("127.0.0.1", StringComparison.Ordinal),
+            error.Message
+        );
+    }
+
+    [Test]
+    public void BlankInjectionIsMissing()
+    {
+        Throws(() => SessionBaseAddress.Resolve(null, "  ", Environment("")));
+    }
+
+    [Test]
+    public void EnvironmentOverridesConfiguration()
+    {
+        var uri = SessionBaseAddress.Resolve(null, FromConfiguration, Environment(FromEnvironment));
+        Expect.That(uri.OriginalString == FromEnvironment, uri.OriginalString);
+    }
+
+    [Test]
+    public void ConfigurationIsUsedWhenTheEnvironmentIsNotSet()
+    {
+        var uri = SessionBaseAddress.Resolve(null, FromConfiguration, NoEnvironment);
+        Expect.That(uri.OriginalString == FromConfiguration, uri.OriginalString);
+    }
+
+    [Test]
+    public void AnExplicitUriOverridesBoth()
+    {
+        var explicitUri = new Uri("https://session-connect.example:11443/notes");
+        var uri = SessionBaseAddress.Resolve(
+            explicitUri,
+            FromConfiguration,
+            Environment(FromEnvironment)
+        );
+        Expect.That(ReferenceEquals(uri, explicitUri), uri.OriginalString);
+    }
+
+    [Test]
+    public void TheAddressIsReturnedVerbatim()
+    {
+        // No default port is added, no host or path is rewritten, and the case is kept.
+        var uri = SessionBaseAddress.Resolve(
+            null,
+            "https://Session-A.example/Notes",
+            NoEnvironment
+        );
+        Expect.That(uri.OriginalString == "https://Session-A.example/Notes", uri.OriginalString);
+        Expect.That(uri.IsDefaultPort, "a port was invented");
+    }
+
+    [Test]
+    public void TwoEnvironmentsInOneProcessDoNotInterfere()
+    {
+        var first = Environment("https://one.example:1111/notes");
+        var second = Environment("https://two.example:2222/notes");
+        var a1 = SessionBaseAddress.Resolve(null, null, first);
+        var b1 = SessionBaseAddress.Resolve(null, null, second);
+        var a2 = SessionBaseAddress.Resolve(null, null, first);
+        Expect.That(a1.OriginalString == "https://one.example:1111/notes", a1.OriginalString);
+        Expect.That(b1.OriginalString == "https://two.example:2222/notes", b1.OriginalString);
+        Expect.That(a2.OriginalString == a1.OriginalString, a2.OriginalString);
+    }
+
+    [Test]
+    public void TheProcessEnvironmentIsReadOnEveryCall()
+    {
+        var previous = System.Environment.GetEnvironmentVariable(
+            SessionBaseAddress.EnvironmentVariable
+        );
+        try
+        {
+            System.Environment.SetEnvironmentVariable(
+                SessionBaseAddress.EnvironmentVariable,
+                "https://first.example:3333/notes"
+            );
+            var first = SessionBaseAddress.Resolve(null);
+            System.Environment.SetEnvironmentVariable(
+                SessionBaseAddress.EnvironmentVariable,
+                "https://second.example:4444/notes"
+            );
+            var second = SessionBaseAddress.Resolve(null);
+            System.Environment.SetEnvironmentVariable(SessionBaseAddress.EnvironmentVariable, null);
+            var missing = Throws(() => SessionBaseAddress.Resolve(null));
+            Expect.That(first.Port == 3333 && second.Port == 4444, $"{first} {second}");
+            Expect.That(
+                missing.Message.Contains("OT_BASE_ADDRESS", StringComparison.Ordinal),
+                missing.Message
+            );
+        }
+        finally
+        {
+            System.Environment.SetEnvironmentVariable(
+                SessionBaseAddress.EnvironmentVariable,
+                previous
+            );
+        }
+    }
+
+    [Test]
+    public void ARelativeUriIsRefused()
+    {
+        Throws(() => SessionBaseAddress.Resolve(new Uri("/notes", UriKind.Relative)));
+        Throws(() => SessionBaseAddress.Resolve(null, "/notes", NoEnvironment));
+        Throws(() => SessionBaseAddress.Resolve(null, "not a uri", NoEnvironment));
+    }
+
+    [Test]
+    public void AnAddressTheConnectorsWouldRefuseIsRefusedAtResolution()
+    {
+        Throws(() => SessionBaseAddress.Resolve(new Uri("http://session.example/notes")));
+        Throws(() => SessionBaseAddress.Resolve(new Uri("https://session.example/notes?x=1")));
+        Throws(() => SessionBaseAddress.Resolve(new Uri("https://session.example/notes#top")));
+        Throws(() => SessionBaseAddress.Resolve(new Uri("https://user:secret@session.example/")));
+        Throws(() =>
+            SessionBaseAddress.Resolve(null, "https://session.example/notes?x=1", NoEnvironment)
+        );
+        Throws(() =>
+            SessionBaseAddress.Resolve(null, null, Environment("https://u@session.example/n"))
+        );
+    }
+
+    [Test]
+    public void ARefusalNamesTheSourceThatWasWrong()
+    {
+        var fromEnvironment = Throws(() =>
+            SessionBaseAddress.Resolve(
+                null,
+                FromConfiguration,
+                Environment("http://session.example/")
+            )
+        );
+        Expect.That(
+            fromEnvironment.Message.Contains("OT_BASE_ADDRESS", StringComparison.Ordinal),
+            fromEnvironment.Message
+        );
+        var fromConfiguration = Throws(() =>
+            SessionBaseAddress.Resolve(null, "http://session.example/", NoEnvironment)
+        );
+        Expect.That(
+            fromConfiguration.Message.Contains(
+                "OpenTransport:BaseAddress",
+                StringComparison.Ordinal
+            ),
+            fromConfiguration.Message
+        );
+    }
+
+    [Test]
+    public void PlainWsIsRefusedForARemoteHostAndNamesItsSource()
+    {
+        // A token must not be sent in clear to a host that came from the environment or a file.
+        var explicitUri = Throws(() =>
+            SessionBaseAddress.Resolve(new Uri("ws://session.example/"))
+        );
+        Expect.That(
+            explicitUri.Message.Contains("connect Uri", StringComparison.Ordinal),
+            explicitUri.Message
+        );
+        var fromEnvironment = Throws(() =>
+            SessionBaseAddress.Resolve(null, null, Environment("ws://session.example:80/m"))
+        );
+        Expect.That(
+            fromEnvironment.Message.Contains("OT_BASE_ADDRESS", StringComparison.Ordinal),
+            fromEnvironment.Message
+        );
+        var fromConfiguration = Throws(() =>
+            SessionBaseAddress.Resolve(null, "ws://192.0.2.1/m", NoEnvironment)
+        );
+        Expect.That(
+            fromConfiguration.Message.Contains(
+                "OpenTransport:BaseAddress",
+                StringComparison.Ordinal
+            ),
+            fromConfiguration.Message
+        );
+    }
+
+    [Test]
+    public void PlainWsIsAcceptedOnlyForALoopbackHost()
+    {
+        foreach (var text in new[] { "ws://127.0.0.1:1/m", "ws://[::1]:1/m", "ws://localhost:1/m" })
+        {
+            var uri = SessionBaseAddress.Resolve(null, text, NoEnvironment);
+            Expect.That(uri.OriginalString == text, uri.OriginalString);
+        }
+    }
+
+    [Test]
+    public void WssAndHttpsAreAcceptedForARemoteHost()
+    {
+        foreach (var text in new[] { "wss://session.example/m", "https://session.example:8443/m" })
+        {
+            var uri = SessionBaseAddress.Resolve(null, text, NoEnvironment);
+            Expect.That(uri.OriginalString == text, uri.OriginalString);
+        }
+    }
+
+    [Test]
+    public void ABlankEnvironmentValueFallsThroughToConfiguration()
+    {
+        foreach (var blank in new[] { "", "   ", "\n" })
+        {
+            var uri = SessionBaseAddress.Resolve(null, FromConfiguration, Environment(blank));
+            Expect.That(uri.OriginalString == FromConfiguration, uri.OriginalString);
+        }
+    }
+
+    [Test]
+    public void AnInvalidEnvironmentValueFailsAndDoesNotFallThroughToConfiguration()
+    {
+        var error = Throws(() =>
+            SessionBaseAddress.Resolve(null, FromConfiguration, Environment("session.example:9443"))
+        );
+        Expect.That(
+            error.Message.StartsWith("OT_BASE_ADDRESS ", StringComparison.Ordinal),
+            error.Message
+        );
+    }
+
+    [Test]
+    public void SurroundingWhitespaceFromAnEnvironmentFileIsTrimmed()
+    {
+        var fromEnvironment = SessionBaseAddress.Resolve(
+            null,
+            null,
+            Environment(" " + FromEnvironment + "\r\n")
+        );
+        Expect.That(
+            fromEnvironment.OriginalString == FromEnvironment,
+            fromEnvironment.OriginalString
+        );
+        var fromConfiguration = SessionBaseAddress.Resolve(
+            null,
+            "\t" + FromConfiguration + "\n",
+            NoEnvironment
+        );
+        Expect.That(
+            fromConfiguration.OriginalString == FromConfiguration,
+            fromConfiguration.OriginalString
+        );
+    }
+
+    [Test]
+    public void PortZeroIsRefused()
+    {
+        Throws(() => SessionBaseAddress.Resolve(new Uri("https://session.example:0/m")));
+        Throws(() => SessionBaseAddress.Resolve(null, "wss://session.example:0/m", NoEnvironment));
+        Throws(() => SessionBaseAddress.Resolve(null, null, Environment("ws://127.0.0.1:0/m")));
+    }
+
+    [Test]
+    public void AWildcardHostIsRefused()
+    {
+        Throws(() => SessionBaseAddress.Resolve(new Uri("https://0.0.0.0:9443/m")));
+        Throws(() => SessionBaseAddress.Resolve(new Uri("https://[::]:9443/m")));
+        Throws(() => SessionBaseAddress.Resolve(null, "wss://0.0.0.0/m", NoEnvironment));
+    }
+
+    private static InvalidOperationException Throws(Func<Uri> resolve)
+    {
+        Uri accepted;
+        try
+        {
+            accepted = resolve();
+        }
+        catch (InvalidOperationException error)
+        {
+            return error;
+        }
+
+        throw new InvalidOperationException($"the address was accepted: {accepted}");
+    }
+}
