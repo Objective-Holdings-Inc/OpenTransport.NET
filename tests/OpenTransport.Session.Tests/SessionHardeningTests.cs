@@ -20,22 +20,39 @@ internal sealed class SessionHardeningTests
 
     private const string Secret = "opaque-credential-value";
 
+    /// <summary>
+    /// Scenario <c>handshake-validation-deadline-expires</c> (OT-SES-227): <c>HELLO</c> and <c>AUTHENTICATE</c> arrive
+    /// at once, the validator does not return and does not observe cancellation (<c>stall-validation</c>). The close is
+    /// absent after 9999 ms and present after the remaining 1 ms, <c>internal-error</c> and not
+    /// <c>handshake-timeout</c>, with no <c>PROBLEM</c> and no <c>AUTHENTICATED</c>.
+    /// </summary>
     [Test]
-    public async Task HandshakeValidatorPastTheDeadlineClosesInternalError()
+    [Arguments(SessionTransportKind.WebTransport)]
+    [Arguments(SessionTransportKind.WebSocket)]
+    public async Task HandshakeValidationDeadlineExpires_OtSes227(SessionTransportKind transport)
     {
         var validator = new ScriptedValidator { Hang = true };
-        await using var harness = SessionHarness.StartReady(validator: validator);
+        await using var harness = SessionHarness.StartReady(
+            transport: transport,
+            validator: validator
+        );
         try
         {
             await harness.WriteHelloAsync().ConfigureAwait(false);
             await harness.WriteAuthenticateAsync("member").ConfigureAwait(false);
+            await ExpectServerHelloAsync(harness).ConfigureAwait(false);
             await validator.Entered.Task.WaitAsync(Bound).ConfigureAwait(false);
-            harness.Time.Advance(TimeSpan.FromSeconds(SessionLimits.HandshakeTimeoutSeconds));
+            harness.Time.Advance(TimeSpan.FromMilliseconds(9999));
+            Expect.That(harness.Server.CloseCode is null, "closed before the handshake budget");
+            harness.Time.Advance(TimeSpan.FromMilliseconds(1));
             await harness.WaitClosedAsync(SessionCloseCode.InternalError).ConfigureAwait(false);
+            ExpectCloseReasonIsTheCodeName(harness);
             validator.Release.TrySetResult();
             await validator.Finished.Task.WaitAsync(Bound).ConfigureAwait(false);
             Expect.That(harness.Server.Principal is null, "a late accept was applied");
             Expect.That(!harness.Server.IsReady, "the session became ready after the deadline");
+            var next = await harness.ReadControlAsync().WaitAsync(Bound).ConfigureAwait(false);
+            Expect.That(next is null, $"the close was preceded by {next?.Type}");
         }
         finally
         {
@@ -43,23 +60,80 @@ internal sealed class SessionHardeningTests
         }
     }
 
+    /// <summary>
+    /// Scenario <c>handshake-validation-deadline-is-the-handshake-budget</c> (OT-SES-227): <c>AUTHENTICATE</c> arrives
+    /// 4000 ms after the session was established and the validator stalls. The deadline is 10 s after the session was
+    /// established, so the close is absent after 5999 more milliseconds and present after the remaining 1 ms.
+    /// </summary>
     [Test]
-    public async Task HandshakeValidatorThrowClosesInternalErrorWithoutTheToken()
+    [Arguments(SessionTransportKind.WebTransport)]
+    [Arguments(SessionTransportKind.WebSocket)]
+    public async Task HandshakeValidationDeadlineIsTheHandshakeBudget_OtSes227(
+        SessionTransportKind transport
+    )
+    {
+        var validator = new ScriptedValidator { Hang = true };
+        await using var harness = SessionHarness.StartReady(
+            transport: transport,
+            validator: validator
+        );
+        try
+        {
+            await harness.WriteHelloAsync().ConfigureAwait(false);
+            await ExpectServerHelloAsync(harness).ConfigureAwait(false);
+            harness.Time.Advance(TimeSpan.FromMilliseconds(4000));
+            await harness.WriteAuthenticateAsync("member").ConfigureAwait(false);
+            await validator.Entered.Task.WaitAsync(Bound).ConfigureAwait(false);
+            harness.Time.Advance(TimeSpan.FromMilliseconds(5999));
+            Expect.That(
+                harness.Server.CloseCode is null,
+                "closed before the handshake budget measured from the session start"
+            );
+            harness.Time.Advance(TimeSpan.FromMilliseconds(1));
+            await harness.WaitClosedAsync(SessionCloseCode.InternalError).ConfigureAwait(false);
+            ExpectCloseReasonIsTheCodeName(harness);
+            validator.Release.TrySetResult();
+            await validator.Finished.Task.WaitAsync(Bound).ConfigureAwait(false);
+            Expect.That(harness.Server.Principal is null, "a late accept was applied");
+            var next = await harness.ReadControlAsync().WaitAsync(Bound).ConfigureAwait(false);
+            Expect.That(next is null, $"the close was preceded by {next?.Type}");
+        }
+        finally
+        {
+            validator.Release.TrySetResult();
+        }
+    }
+
+    /// <summary>
+    /// Scenario <c>handshake-validation-throw-closes</c> (OT-SES-227): the validator throws (<c>throw-validation</c>)
+    /// and the server closes <c>internal-error</c> at once, without advancing the clock, with the code name only, no
+    /// <c>PROBLEM</c> and no <c>AUTHENTICATED</c>.
+    /// </summary>
+    [Test]
+    [Arguments(SessionTransportKind.WebTransport)]
+    [Arguments(SessionTransportKind.WebSocket)]
+    public async Task HandshakeValidationThrowCloses_OtSes227(SessionTransportKind transport)
     {
         var validator = new ScriptedValidator { Throw = true };
-        await using var harness = SessionHarness.StartReady(validator: validator);
+        await using var harness = SessionHarness.StartReady(
+            transport: transport,
+            validator: validator
+        );
         await harness.WriteHelloAsync().ConfigureAwait(false);
         await harness.WriteAuthenticateAsync(Secret).ConfigureAwait(false);
+        await ExpectServerHelloAsync(harness).ConfigureAwait(false);
         await harness.WaitClosedAsync(SessionCloseCode.InternalError).ConfigureAwait(false);
-        Expect.That(
-            harness.Duplex.Server.CloseCode?.ToReason() == "internal-error",
-            harness.Duplex.Server.CloseCode?.ToReason() ?? "null"
-        );
-        var hello = await harness.ReadControlAsync().WaitAsync(Bound).ConfigureAwait(false);
-        Expect.That(hello is { Type: FrameType.Hello }, $"expected HELLO, got {hello?.Type}");
+        ExpectCloseReasonIsTheCodeName(harness);
         var next = await harness.ReadControlAsync().WaitAsync(Bound).ConfigureAwait(false);
         Expect.That(next is null, $"a fault wrote {next?.Type}");
         Expect.That(harness.Server.Principal is null, "the throw was applied");
+        Expect.That(!harness.Server.IsReady, "the session became ready after a throw");
+    }
+
+    private static async Task ExpectServerHelloAsync(SessionHarness harness)
+    {
+        var hello = await harness.ReadControlAsync().WaitAsync(Bound).ConfigureAwait(false);
+        Expect.That(hello is { Type: FrameType.Hello }, $"expected HELLO, got {hello?.Type}");
     }
 
     [Test]

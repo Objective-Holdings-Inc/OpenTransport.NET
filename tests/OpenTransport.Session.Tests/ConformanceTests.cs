@@ -42,6 +42,9 @@ internal sealed class ConformanceTests
         "idle-timeout-below-floor-refused",
         "keep-alive-interval-above-maximum-refused",
         "client-close",
+        "handshake-validation-deadline-expires",
+        "handshake-validation-deadline-is-the-handshake-budget",
+        "handshake-validation-throw-closes",
     };
 
     private static readonly HashSet<string> SessionLaterSlice = new(System.StringComparer.Ordinal)
