@@ -200,6 +200,9 @@ internal sealed class BudgetTests
         await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
         await using var connected = await loop.OpenAsync().ConfigureAwait(false);
         var before = connected.Server.BufferedBytes;
+        var armed = loop.Time.WhenTimerArmed(
+            TimeSpan.FromSeconds(SessionLimits.StartedFrameSeconds)
+        );
         await connected
             .Client.Socket.SendAsync(
                 new byte[ScratchBytes],
@@ -214,6 +217,7 @@ internal sealed class BudgetTests
                 "scratch budget"
             )
             .ConfigureAwait(false);
+        await armed.Within("started-frame deadline armed").ConfigureAwait(false);
         loop.Time.Advance(TimeSpan.FromSeconds(SessionLimits.StartedFrameSeconds));
         await LoopbackTests
             .WaitForClose(connected.Server.Transport, SessionCloseCode.ProtocolViolation, "server")

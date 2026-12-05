@@ -2,6 +2,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using OpenTransport.Serialization;
@@ -494,6 +495,19 @@ internal sealed class SessionHardeningTests
     }
 
     [Test]
+    [NotInParallel]
+    public async Task ObservedTasksIgnoreAFaultThatWasLeakedBeforeTheObservationStarted()
+    {
+        LeakAFaultedTask();
+        await WithObservedTasks(() => Task.CompletedTask).ConfigureAwait(false);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void LeakAFaultedTask() =>
+        _ = Task.FromException(new InvalidOperationException("leaked by an earlier test"));
+
+    [Test]
+    [NotInParallel]
     public async Task HandlerThrowIsInternalErrorAndLeavesNoUnobservedTask()
     {
         await ExpectHandlerFailureIsInternalErrorAsync(new InvalidOperationException("failed"))
@@ -501,6 +515,7 @@ internal sealed class SessionHardeningTests
     }
 
     [Test]
+    [NotInParallel]
     public async Task HandlerOwnCancellationExceptionIsInternalError()
     {
         await ExpectHandlerFailureIsInternalErrorAsync(new OperationCanceledException())
@@ -508,6 +523,7 @@ internal sealed class SessionHardeningTests
     }
 
     [Test]
+    [NotInParallel]
     public async Task HandlerOwnTaskCanceledExceptionIsInternalError()
     {
         await ExpectHandlerFailureIsInternalErrorAsync(new TaskCanceledException())
@@ -515,6 +531,7 @@ internal sealed class SessionHardeningTests
     }
 
     [Test]
+    [NotInParallel]
     public async Task HandlerCancelledBySessionShutdownWritesNothing()
     {
         await WithObservedTasks(async () =>
@@ -548,6 +565,7 @@ internal sealed class SessionHardeningTests
     }
 
     [Test]
+    [NotInParallel]
     public async Task HandlerThrowAfterAMessageWritesOneProblemThenFinishes()
     {
         await WithObservedTasks(async () =>
@@ -578,6 +596,7 @@ internal sealed class SessionHardeningTests
     }
 
     [Test]
+    [NotInParallel]
     public async Task HandlerWriteDuringTheInternalErrorWaitsThenIsRefused()
     {
         await WithObservedTasks(async () =>
@@ -679,6 +698,7 @@ internal sealed class SessionHardeningTests
     }
 
     [Test]
+    [NotInParallel]
     public async Task RecordOpenThrowDuringRejudgeWritesOneForbidden()
     {
         await WithObservedTasks(async () =>
@@ -727,6 +747,7 @@ internal sealed class SessionHardeningTests
     }
 
     [Test]
+    [NotInParallel]
     public async Task RecordOpenThrowAfterDemoteResetWritesNothing()
     {
         await WithObservedTasks(async () =>
@@ -784,6 +805,7 @@ internal sealed class SessionHardeningTests
     }
 
     [Test]
+    [NotInParallel]
     public async Task RecordOpenThrowAtTheDemoteDeadlineWritesOneEnding()
     {
         await WithObservedTasks(async () =>
@@ -1382,9 +1404,18 @@ internal sealed class SessionHardeningTests
         );
     }
 
+    /// <summary>
+    /// Runs <paramref name="body"/> and fails when an unobserved task fault is finalized during its window.
+    /// The observation is process-wide, so it is narrowed in two ways: the tests that call it are
+    /// <c>[NotInParallel]</c>, which keeps every other test from running during the window, and a
+    /// collection before the handler is subscribed finalizes the faults that earlier tests had already
+    /// leaked. It does not cover a background task of an earlier test that is still running and faults
+    /// inside the window: that fault is counted against this test.
+    /// </summary>
     private static async Task WithObservedTasks(Func<Task> body)
     {
         AppContext.SetSwitch("System.Threading.Tasks.ThrowUnobservedTaskExceptions", true);
+        CollectFinalizableTasks();
         var faults = 0;
         void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs args)
         {
@@ -1397,15 +1428,20 @@ internal sealed class SessionHardeningTests
         try
         {
             await body().ConfigureAwait(false);
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
+            CollectFinalizableTasks();
             Expect.That(faults == 0, $"unobserved tasks {faults}");
         }
         finally
         {
             TaskScheduler.UnobservedTaskException -= OnUnobserved;
         }
+    }
+
+    private static void CollectFinalizableTasks()
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
     }
 }

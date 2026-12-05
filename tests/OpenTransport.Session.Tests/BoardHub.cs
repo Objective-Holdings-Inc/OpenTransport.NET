@@ -119,15 +119,18 @@ internal sealed class BoardHub : IRecordHub
         _ = cancellationToken;
         _ = codec;
         LastPrincipal = principal;
+        // The signal tells a test that this apply has its input. A test sets InBand for the next apply
+        // as soon as the signal fires, so the decision is read before the signal, not after it.
+        var inBand = InBand;
         var applied = Interlocked.Increment(ref _applied);
         if (applied == SignalAfter)
         {
             AppliedSignal?.TrySetResult();
         }
 
-        if (InBand is not null)
+        if (inBand is not null)
         {
-            return new ValueTask<RecordApplyResult>(RecordApplyResult.InBand(InBand));
+            return new ValueTask<RecordApplyResult>(RecordApplyResult.InBand(inBand));
         }
 
         if (_codec != SessionCodecKind.MessagePack)

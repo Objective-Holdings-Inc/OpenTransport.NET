@@ -107,6 +107,8 @@ internal sealed class LongLivedTests
         var hub = new BoardHub(SessionCodecKind.MessagePack);
         hub.Seed(BoardHub.PlanId, "Plan", 0);
         await using var harness = SessionHarness.StartReady(recordHubs: [hub]);
+        var rejudged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Server.OnRejudgeFinished = () => rejudged.TrySetResult();
         await harness.HandshakeAsync().ConfigureAwait(false);
         var stream = await OpenBoardAsync(harness, BoardHub.PlanId).ConfigureAwait(false);
         await ExpectBoardAsync(harness, stream, BoardHub.PlanId, "Plan", 0).ConfigureAwait(false);
@@ -118,6 +120,9 @@ internal sealed class LongLivedTests
             harness.ReadRefreshed(refreshed!).ExpiresInMicroseconds == 300_000_000,
             "lifetime"
         );
+        // REFRESHED is written before the re-judge of the live record stream. The re-judge runs its
+        // record read check under a deadline on this clock, so it finishes before the clock moves on.
+        await rejudged.Task.WaitAsync(Wait).ConfigureAwait(false);
         harness.Time.Advance(TimeSpan.FromMilliseconds(200_000));
         Expect.That(harness.Duplex.Server.CloseCode is null, "the renewed session stayed up");
         await WriteMessageAsync(stream, Patch(null, 1)).ConfigureAwait(false);
@@ -728,7 +733,10 @@ internal sealed class LongLivedTests
     {
         var frame = await harness.ReadStreamAsync(stream).ConfigureAwait(false);
         Expect.That(frame is { Type: FrameType.Message }, $"got {frame?.Type}");
-        Expect.That(frame!.Payload.Span.SequenceEqual(Board(id, title, votes)), $"{title}/{votes}");
+        Expect.That(
+            frame!.Payload.Span.SequenceEqual(Board(id, title, votes)),
+            $"expected {title}/{votes}, got {Convert.ToHexString(frame.Payload.Span)}"
+        );
     }
 
     private static async Task ExpectProblemAsync(

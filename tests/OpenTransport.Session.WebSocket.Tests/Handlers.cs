@@ -78,6 +78,9 @@ internal sealed class FloodHandler : IOperationHandler
     private readonly TaskCompletionSource _started = new(
         TaskCreationOptions.RunContinuationsAsynchronously
     );
+    private readonly TaskCompletionSource _written = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
     private readonly int _payloadBytes;
     private readonly int _messages;
 
@@ -88,6 +91,9 @@ internal sealed class FloodHandler : IOperationHandler
     }
 
     internal Task Started => _started.Task;
+
+    /// <summary>Completes once every frame has been handed to the transport and no write is in flight.</summary>
+    internal Task Written => _written.Task;
 
     public async ValueTask HandleAsync(OperationCall operation, CancellationToken cancellationToken)
     {
@@ -102,6 +108,7 @@ internal sealed class FloodHandler : IOperationHandler
                 await operation.WriteMessageAsync(payload, cancellationToken).ConfigureAwait(false);
             }
 
+            _written.TrySetResult();
             await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)

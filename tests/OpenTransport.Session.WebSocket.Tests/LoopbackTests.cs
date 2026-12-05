@@ -150,7 +150,7 @@ internal sealed class LoopbackTests
     }
 
     [Test]
-    public async Task OtSes253_PeerThatStopsReadingDoesNotStallTheControlLoop()
+    public async Task OtSes253_DemoteWithUnreadServerFramesKeepsTheSessionUp()
     {
         var flood = new FloodHandler();
         await using var loop = await Loopback.StartAsync(flood).ConfigureAwait(false);
@@ -167,7 +167,13 @@ internal sealed class LoopbackTests
             .WriteAsync(Frames.Board(), CancellationToken.None)
             .Bound()
             .ConfigureAwait(false);
-        await flood.Started.Bound().ConfigureAwait(false);
+        // Started only says the handler was entered. The demote cancels the call token, and a frame
+        // write still in flight on that token ends the connection (NET #139), so it starts after the
+        // last write. The flood is 8 x 64 KiB and the client's receive loop keeps draining the socket,
+        // so after Written no write is blocked: this test covers the clean cancel of an idle handler,
+        // not a stalled peer. The deterministic test of a cancel under an in-flight write belongs to
+        // acceptance criterion 1 of NET #139.
+        await flood.Written.Bound().ConfigureAwait(false);
         loop.Time.Advance(TimeSpan.FromSeconds(10));
         loop.Tokens.Next = "member-demoted";
         var lifetime = await connected
@@ -182,8 +188,14 @@ internal sealed class LoopbackTests
         }
 
         await finished.Task.Bound().ConfigureAwait(false);
-        Expect.That(connected.Client.Client.CloseCode is null, "client closed");
-        Expect.That(connected.Server.Server.CloseCode is null, "server closed");
+        Expect.That(
+            connected.Client.Client.CloseCode is null,
+            $"client closed {connected.Client.Client.CloseCode?.ToReason()}"
+        );
+        Expect.That(
+            connected.Server.Server.CloseCode is null,
+            $"server closed {connected.Server.Server.CloseCode?.ToReason()}"
+        );
         Expect.That(
             connected.Server.BufferedBytes < SessionLimits.SessionBufferedBytes,
             $"budget {connected.Server.BufferedBytes}"

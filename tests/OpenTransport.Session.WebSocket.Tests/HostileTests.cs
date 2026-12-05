@@ -267,12 +267,16 @@ internal sealed class HostileTests
         await using var raw = await Rfc6455Client.ConnectReadyAsync(loop).ConfigureAwait(false);
         var server = await pending.Bound().ConfigureAwait(false);
         await using var serverSession = server;
+        var armed = loop.Time.WhenTimerArmed(
+            TimeSpan.FromSeconds(SessionLimits.StartedFrameSeconds)
+        );
         await raw.SendPartialBinaryAsync(
                 Frames.SocketMessage(1, Frames.Get()),
                 CancellationToken.None
             )
             .Within("slow-drip fragment")
             .ConfigureAwait(false);
+        await armed.Within("started-frame deadline armed").ConfigureAwait(false);
         loop.Time.Advance(TimeSpan.FromSeconds(SessionLimits.StartedFrameSeconds));
         await LoopbackTests
             .WaitForClose(server.Transport, SessionCloseCode.ProtocolViolation, "server")

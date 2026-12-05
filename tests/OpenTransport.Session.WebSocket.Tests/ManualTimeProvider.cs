@@ -10,9 +10,37 @@ internal sealed class ManualTimeProvider : TimeProvider
 {
     private readonly object _gate = new();
     private readonly List<ManualTimer> _timers = [];
+    private readonly List<(DateTimeOffset Due, TaskCompletionSource Armed)> _waiters = [];
     private DateTimeOffset _utcNow;
 
     internal ManualTimeProvider(DateTimeOffset utcNow) => _utcNow = utcNow;
+
+    /// <summary>
+    /// Runs on the thread that created a timer, after the timer has been armed and its waiters completed
+    /// and before <see cref="CreateTimer"/> returns. A test holds that thread here to fix the order of
+    /// the creation and of whatever the waiter does.
+    /// </summary>
+    internal Action? AfterTimerArmed { get; set; }
+
+    /// <summary>
+    /// Completes when a timer is created or changed to fire <paramref name="dueTime"/> after the clock's
+    /// current time. Call it before the action that arms the timer: the clock cannot reach the due time
+    /// until <see cref="Advance"/> runs, so a test that advances after this task completes advances onto
+    /// an armed timer and never past a timer the code under test has not created yet. The match is on the
+    /// due time alone: a test uses it only where no other timer on this clock can have that due time
+    /// before the one it waits for. A second timer with the same due time would complete the wait early
+    /// and bring the race back as a flaky failure, not as a vacuous pass.
+    /// </summary>
+    internal Task WhenTimerArmed(TimeSpan dueTime)
+    {
+        var armed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_gate)
+        {
+            _waiters.Add((_utcNow + dueTime, armed));
+        }
+
+        return armed.Task;
+    }
 
     public override DateTimeOffset GetUtcNow()
     {
@@ -33,12 +61,15 @@ internal sealed class ManualTimeProvider : TimeProvider
     {
         ArgumentNullException.ThrowIfNull(callback);
         var timer = new ManualTimer(this, callback, state);
-        timer.Change(dueTime, period);
+        // One acquisition: a waiter that wakes on this timer finds it in _timers, so an Advance that
+        // follows the wake-up fires it.
         lock (_gate)
         {
             _timers.Add(timer);
+            timer.ChangeLocked(dueTime, period);
         }
 
+        AfterTimerArmed?.Invoke();
         return timer;
     }
 
@@ -57,6 +88,19 @@ internal sealed class ManualTimeProvider : TimeProvider
         foreach (var (callback, state) in fire)
         {
             callback(state);
+        }
+    }
+
+    /// <summary>Completes the waiters for <paramref name="due"/>. The caller holds <c>_gate</c>.</summary>
+    private void CompleteWaiters(DateTimeOffset due)
+    {
+        for (var i = _waiters.Count - 1; i >= 0; i--)
+        {
+            if (_waiters[i].Due == due)
+            {
+                _waiters[i].Armed.TrySetResult();
+                _waiters.RemoveAt(i);
+            }
         }
     }
 
@@ -80,21 +124,29 @@ internal sealed class ManualTimeProvider : TimeProvider
         {
             lock (_provider._gate)
             {
-                if (_disposed)
-                {
-                    return false;
-                }
+                return ChangeLocked(dueTime, period);
+            }
+        }
 
-                _period = period;
-                if (dueTime == Timeout.InfiniteTimeSpan)
-                {
-                    _due = null;
-                    return true;
-                }
+        /// <summary>The caller holds the provider's gate.</summary>
+        internal bool ChangeLocked(TimeSpan dueTime, TimeSpan period)
+        {
+            if (_disposed)
+            {
+                return false;
+            }
 
-                _due = _provider._utcNow + dueTime;
+            _period = period;
+            if (dueTime == Timeout.InfiniteTimeSpan)
+            {
+                _due = null;
                 return true;
             }
+
+            var due = _provider._utcNow + dueTime;
+            _due = due;
+            _provider.CompleteWaiters(due);
+            return true;
         }
 
         internal void CollectDue(
