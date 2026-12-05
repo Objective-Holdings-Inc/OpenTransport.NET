@@ -151,7 +151,8 @@ internal sealed class WebSocketWire : IAsyncDisposable
         return ValueTask.CompletedTask;
     }
 
-    private static WebSocketWire Create(
+    /// <summary>Internal so a test can put a transport that holds a write under the socket.</summary>
+    internal static WebSocketWire Create(
         Stream raw,
         bool isServer,
         string? protocol,

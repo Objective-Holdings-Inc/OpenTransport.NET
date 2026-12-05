@@ -914,16 +914,21 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
             return;
         }
 
+        // The close ended every stream (OT-SES-241): a frame write still on the transport is owed
+        // to nobody, so it is cancelled rather than waited for, and the wait has the bound of a
+        // close we send. A peer that stopped reading must not park the receive loop and dispose.
+        _wire.CancelInflight();
+        using var bound = new CancellationTokenSource(CloseSendTimeout);
         try
         {
-            await _write.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+            await _write.WaitAsync(bound.Token).ConfigureAwait(false);
             try
             {
                 await _socket
                     .CloseOutputAsync(
                         _socket.CloseStatus ?? WebSocketCloseStatus.Empty,
                         _socket.CloseStatusDescription ?? string.Empty,
-                        CancellationToken.None
+                        bound.Token
                     )
                     .ConfigureAwait(false);
             }
@@ -939,6 +944,10 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
         catch (ObjectDisposedException)
         {
             // The socket is already released.
+        }
+        catch (OperationCanceledException)
+        {
+            _wire.Abort();
         }
     }
 

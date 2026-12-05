@@ -6,6 +6,17 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Fixed
 
+- The WebSocket close acknowledgement never waits on a stuck write (#140). A side that received the
+  peer's close (for example the server's `overloaded` close of OT-SES-930) answered it only after
+  taking the write lock, with no bound and no token. A frame of its own stuck in the transport because
+  the peer no longer read held that lock, so the receive loop and `DisposeAsync` hung until the peer
+  dropped the connection (40 s in the failing run of `OtSes930_950_NeverReadingPeerStillClosesOverloaded`).
+  The answer now cancels the frame still being written, which nobody is owed once the close ended every
+  stream (OT-SES-241), and waits for the lock and sends with the 2 s bound a close this side sends
+  already has; when that runs out the connection is aborted and the code already observed stands. The
+  spec names no bound for this; the gap and proposed wording are spec issue
+  Objective-Holdings-Inc/OpenTransport#73. A seam test holds a client frame write in the transport
+  (no kernel buffer sizes) while the server closes `overloaded`.
 - A stream cancel no longer aborts the WebSocket connection for a frame in flight; a bounded reset of another
   stream still can (#142) (OT-SES-253, OT-SES-501, OT-SES-920, #139). A frame write passed the call token to
   the transport write, so a cancel that landed while a frame of the stream was on the wire (a demote

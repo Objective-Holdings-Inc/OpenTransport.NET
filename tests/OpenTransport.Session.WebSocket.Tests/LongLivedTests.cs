@@ -30,6 +30,8 @@ internal sealed class LongLivedTests
         hub.Seed(BoardHub.PlanId, "Plan", 0);
         await using var loop = await Loopback.StartAsync(recordHubs: [hub]).ConfigureAwait(false);
         await using var connected = await loop.OpenAsync().ConfigureAwait(false);
+        var rejudged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        connected.Server.Server.OnRejudgeFinished = () => rejudged.TrySetResult();
         var stream = await OpenBoardAsync(connected.Client.Client, BoardHub.PlanId)
             .ConfigureAwait(false);
         await ExpectBoardAsync(stream, BoardHub.PlanId, "Plan", 0).ConfigureAwait(false);
@@ -40,6 +42,9 @@ internal sealed class LongLivedTests
             .Bound()
             .ConfigureAwait(false);
         Expect.That(lifetime == TimeSpan.FromSeconds(300), $"{lifetime}");
+        // REFRESHED is written before the re-judge of the live record stream. The re-judge runs its
+        // record read check under a deadline on this clock, so it finishes before the clock moves on.
+        await rejudged.Task.Bound().ConfigureAwait(false);
         loop.Time.Advance(TimeSpan.FromMilliseconds(200_000));
         Expect.That(connected.Server.Server.CloseCode is null, "the renewed session stayed up");
         await WriteMessageAsync(stream, Patch(null, 1)).ConfigureAwait(false);
