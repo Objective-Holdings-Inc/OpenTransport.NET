@@ -17,39 +17,57 @@ public sealed class ConnectorsHubClient
     public async global::System.Collections.Generic.IAsyncEnumerable<AccountStreamMessage> StreamAsync(global::System.Collections.Generic.IAsyncEnumerable<AccountStreamMessage> request, [global::System.Runtime.CompilerServices.EnumeratorCancellation] global::System.Threading.CancellationToken cancellationToken)
     {
         var stream = await _session.OpenCallAsync(new global::OpenTransport.Session.Open(AccountsCatalog.Op_Connectors_Stream, []), cancellationToken).ConfigureAwait(false);
+        using var sendCancellation = global::System.Threading.CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         async global::System.Threading.Tasks.Task SendAsync(global::System.Collections.Generic.IAsyncEnumerable<AccountStreamMessage> outgoing)
         {
-            await foreach (var outgoingItem in global::System.Threading.Tasks.TaskAsyncEnumerableExtensions.WithCancellation(outgoing, cancellationToken))
+            await foreach (var outgoingItem in global::System.Threading.Tasks.TaskAsyncEnumerableExtensions.WithCancellation(outgoing, sendCancellation.Token))
             {
                 var payload = new global::System.Buffers.ArrayBufferWriter<byte>();
                 if (Write(_session.Codec, payload, outgoingItem) != global::OpenTransport.Serialization.WireReason.None)
                 {
                     throw new global::System.InvalidOperationException("invalid-data");
                 }
-                await WriteEncodedAsync(stream, payload.WrittenMemory, cancellationToken).ConfigureAwait(false);
+                await WriteEncodedAsync(stream, payload.WrittenMemory, sendCancellation.Token).ConfigureAwait(false);
             }
-            await WriteEndAsync(stream, cancellationToken).ConfigureAwait(false);
+            await WriteEndAsync(stream, sendCancellation.Token).ConfigureAwait(false);
         }
         global::System.Threading.Tasks.Task send = SendAsync(request);
-        while (true)
+        var sendAwaited = false;
+        try
         {
-            var frame = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);
-            if (frame.Type == global::OpenTransport.Session.FrameType.End)
+            while (true)
             {
-                break;
+                var frame = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);
+                if (frame.Type == global::OpenTransport.Session.FrameType.End)
+                {
+                    break;
+                }
+                if (frame.Type != global::OpenTransport.Session.FrameType.Message)
+                {
+                    throw new global::System.InvalidOperationException(frame.Type.ToString());
+                }
+                AccountStreamMessage item;
+                if (Read(_session.Codec, frame.Payload.Span, out item) != global::OpenTransport.Serialization.WireReason.None)
+                {
+                    throw new global::System.InvalidOperationException("invalid-data");
+                }
+                yield return item;
             }
-            if (frame.Type != global::OpenTransport.Session.FrameType.Message)
-            {
-                throw new global::System.InvalidOperationException(frame.Type.ToString());
-            }
-            AccountStreamMessage item;
-            if (Read(_session.Codec, frame.Payload.Span, out item) != global::OpenTransport.Serialization.WireReason.None)
-            {
-                throw new global::System.InvalidOperationException("invalid-data");
-            }
-            yield return item;
+            sendAwaited = true;
+            await send.ConfigureAwait(false);
         }
-        await send.ConfigureAwait(false);
+        finally
+        {
+            if (!sendAwaited)
+            {
+                sendCancellation.Cancel();
+                try
+                {
+                    await send.ConfigureAwait(false);
+                }
+                catch (global::System.OperationCanceledException) when (sendCancellation.IsCancellationRequested) { }
+            }
+        }
     }
     private static global::OpenTransport.Serialization.WireReason Write(global::OpenTransport.Session.SessionCodecKind codec, global::System.Buffers.IBufferWriter<byte> output, AccountStreamMessage value)
     {

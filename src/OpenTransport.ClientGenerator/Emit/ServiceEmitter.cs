@@ -1411,17 +1411,24 @@ internal static partial class ServiceEmitter
                     $"public async {Coll}.IAsyncEnumerable<{CSharpType(op.Operation.Response)}> {name}({string.Join(", ", parameters)})"
                 );
                 OpenCall(code, catalogName, op);
+                code.Line(
+                    $"using var sendCancellation = {Threading}.CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);"
+                );
                 code.Open(
                     $"async {Tasks}.Task SendAsync({Coll}.IAsyncEnumerable<{CSharpType(op.Operation.Request!)}> outgoing)"
                 );
                 code.Open(
-                    $"await foreach (var outgoingItem in {AsyncEnum}.WithCancellation(outgoing, cancellationToken))"
+                    $"await foreach (var outgoingItem in {AsyncEnum}.WithCancellation(outgoing, sendCancellation.Token))"
                 );
-                EncodeWrite(code, "outgoingItem");
+                EncodeWrite(code, "outgoingItem", sendToken: "sendCancellation.Token");
                 code.Close();
-                code.Line("await WriteEndAsync(stream, cancellationToken).ConfigureAwait(false);");
+                code.Line(
+                    "await WriteEndAsync(stream, sendCancellation.Token).ConfigureAwait(false);"
+                );
                 code.Close();
                 code.Line($"{Tasks}.Task send = SendAsync(request);");
+                code.Line("var sendAwaited = false;");
+                code.Open("try");
                 code.Open("while (true)");
                 code.Line(
                     "var frame = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);"
@@ -1440,7 +1447,20 @@ internal static partial class ServiceEmitter
                 code.Close();
                 code.Line("yield return item;");
                 code.Close();
+                code.Line("sendAwaited = true;");
                 code.Line("await send.ConfigureAwait(false);");
+                code.Close();
+                code.Open("finally");
+                code.Open("if (!sendAwaited)");
+                code.Line("sendCancellation.Cancel();");
+                code.Open("try");
+                code.Line("await send.ConfigureAwait(false);");
+                code.Close();
+                code.Line(
+                    $"catch ({Sys}.OperationCanceledException) when (sendCancellation.IsCancellationRequested) {{ }}"
+                );
+                code.Close();
+                code.Close();
                 code.Close();
                 break;
             default:
@@ -1470,14 +1490,19 @@ internal static partial class ServiceEmitter
     private static void GuardedEnd(CodeBuilder code) =>
         GuardedWrite(code, "await WriteEndAsync(stream, cancellationToken).ConfigureAwait(false);");
 
-    private static void EncodeWrite(CodeBuilder code, string value, bool guarded = false)
+    private static void EncodeWrite(
+        CodeBuilder code,
+        string value,
+        bool guarded = false,
+        string sendToken = "cancellationToken"
+    )
     {
         code.Line($"var payload = new {Buffers}.ArrayBufferWriter<byte>();");
         code.Open($"if (Write(_session.Codec, payload, {value}) != {Ser}.WireReason.None)");
         code.Line($"throw new {Sys}.InvalidOperationException(\"invalid-data\");");
         code.Close();
-        const string write =
-            "await WriteEncodedAsync(stream, payload.WrittenMemory, cancellationToken).ConfigureAwait(false);";
+        var write =
+            $"await WriteEncodedAsync(stream, payload.WrittenMemory, {sendToken}).ConfigureAwait(false);";
         if (guarded)
         {
             GuardedWrite(code, write);

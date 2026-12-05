@@ -6,6 +6,14 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Fixed
 
+- The generated duplex client cancels and awaits its send when the read throws (#95). The send of the request
+  sequence ran beside the read loop and was awaited only after the server's `END`, so a throw from the read (a
+  problem of the server, a reset stream) or an early dispose of the response enumerator left it running and the
+  caller's request sequence enumerated for ever. The send now runs on a token linked to the call's; a `finally`
+  cancels it and awaits it, and observes only the cancellation it caused; any other fault of the send surfaces in
+  place of the exception of the read. The request sequence must honour its cancellation token, or the dispose of
+  the call waits for it. The duplex hub fixture scenario proves the read-throws path on both codecs and runs in the
+  Native AOT smoke.
 - The WebSocket host sends a real ping (#152) (OT-SES-940). The socket was created with `KeepAliveTimeout`
   infinite, and then `System.Net.WebSockets` sends an unsolicited pong (opcode 0xA) every interval and never a
   ping (opcode 0x9); a finite timeout sends a ping with an 8-byte payload, which the spec does not allow. The

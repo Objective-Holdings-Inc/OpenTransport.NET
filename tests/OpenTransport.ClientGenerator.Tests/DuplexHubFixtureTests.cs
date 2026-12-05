@@ -207,7 +207,14 @@ internal sealed class DuplexHubFixtureTests
     }
 
     [Test]
-    public async Task AUserCallsTheDuplexOperationAndACallerWithoutTheRoleGetsTheForbiddenProblem()
+    public Task AUserCallsTheDuplexOperationAndACallerWithoutTheRoleGetsTheForbiddenProblem() =>
+        RunScenario("RunAsync");
+
+    [Test]
+    public Task ADuplexCallWhoseReadThrowsCancelsAndAwaitsItsSendAndKeepsTheReadException() =>
+        RunScenario("RunReadFaultAsync");
+
+    private static async Task RunScenario(string method)
     {
         var (assembly, problems) = S2Compiler.Load(
             Workspace.GenerateServices(Fixture(), NAMESPACE),
@@ -216,7 +223,7 @@ internal sealed class DuplexHubFixtureTests
         Expect.That(assembly is not null, string.Join("\n", problems.Take(20)));
         var run = assembly!
             .GetType(NAMESPACE + ".DuplexHubScenario")!
-            .GetMethod("RunAsync", BindingFlags.NonPublic | BindingFlags.Static)!;
+            .GetMethod(method, BindingFlags.NonPublic | BindingFlags.Static)!;
         var failures = await (
             (Task<System.Collections.Generic.IReadOnlyList<string>>)
                 run.Invoke(null, [CancellationToken.None])!

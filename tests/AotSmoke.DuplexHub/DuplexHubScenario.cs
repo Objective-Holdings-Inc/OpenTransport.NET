@@ -35,6 +35,121 @@ internal static class DuplexHubScenario
         return failures;
     }
 
+    /// <summary>
+    /// The failures of a duplex call whose read throws while the request sequence is still open: the server answers
+    /// the first message and then ends the call with a problem, so the read of the client raises it. The generated
+    /// client must raise that problem unchanged, and must have cancelled and awaited its send of the request sequence
+    /// before it does: the sequence is disposed by the time the caller sees the problem, and the client disposes
+    /// without waiting for ever.
+    /// </summary>
+    internal static async Task<IReadOnlyList<string>> RunReadFaultAsync(
+        CancellationToken cancellationToken
+    )
+    {
+        var failures = new List<string>();
+        foreach (var codec in new[] { SessionCodecKind.MessagePack, SessionCodecKind.Json })
+        {
+            await AReadThatThrowsEndsTheSendAsync(codec, failures, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        return failures;
+    }
+
+    private static async Task AReadThatThrowsEndsTheSendAsync(
+        SessionCodecKind codec,
+        List<string> failures,
+        CancellationToken cancellationToken
+    )
+    {
+#pragma warning disable CA2000 // The finally below disposes it, bounded by a wait so a hang is a failure.
+        var connected = await ConnectAsync(
+                codec,
+                "user",
+                new HostStub { ThrowAfterFirstAnswer = ProblemCodes.Unauthenticated },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+#pragma warning restore CA2000
+        try
+        {
+            var requests = new OpenRequests();
+            var answers = 0;
+            Problem? problem = null;
+            try
+            {
+                await foreach (
+                    var _ in new ConnectorsHubClient(connected.Client)
+                        .StreamAsync(
+                            requests.SequenceAsync(CancellationToken.None),
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false)
+                )
+                {
+                    answers++;
+                }
+            }
+            catch (RemoteProblemException ex)
+            {
+                problem = ex.Problem;
+            }
+
+            if (answers != 1 || !IsProblem(problem, ProblemCodes.Unauthenticated))
+            {
+                failures.Add(
+                    $"{codec} read fault: {answers} answer(s), problem {problem?.Status.ToString() ?? "none"}"
+                );
+            }
+
+            // The call has raised its problem: the client has already awaited its send, so no wait is needed.
+            if (!requests.Disposed.Task.IsCompleted)
+            {
+                failures.Add($"{codec} read fault: the request sequence is still being enumerated");
+            }
+        }
+        finally
+        {
+            try
+            {
+                await connected
+                    .DisposeAsync()
+                    .AsTask()
+                    .WaitAsync(TimeSpan.FromSeconds(30), CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                failures.Add($"{codec} read fault: the dispose of the client did not complete");
+            }
+        }
+    }
+
+    /// <summary>
+    /// A request sequence of one message that then stays open until the call cancels it, the way a caller streaming
+    /// from a live source does.
+    /// </summary>
+    private sealed class OpenRequests
+    {
+        internal TaskCompletionSource Disposed { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal async IAsyncEnumerable<AccountStreamMessage> SequenceAsync(
+            [EnumeratorCancellation] CancellationToken cancellationToken = default
+        )
+        {
+            try
+            {
+                yield return new AccountOpen();
+                await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                _ = Disposed.TrySetResult();
+            }
+        }
+    }
+
     private static async Task AUserDuplexCallAnswersEachMessageAsync(
         SessionCodecKind codec,
         List<string> failures,
@@ -287,6 +402,9 @@ internal static class DuplexHubScenario
 
         internal Problem? Throw { get; init; }
 
+        /// <summary>Ends the call with this problem after the answer to the first message.</summary>
+        internal Problem? ThrowAfterFirstAnswer { get; init; }
+
         public override async IAsyncEnumerable<AccountStreamMessage> StreamAsync(
             IAsyncEnumerable<AccountStreamMessage> request,
             OperationCall call,
@@ -331,6 +449,10 @@ internal static class DuplexHubScenario
                     },
                     _ => throw new InvalidOperationException(message.GetType().Name),
                 };
+                if (ThrowAfterFirstAnswer is not null)
+                {
+                    throw new ProblemException(ThrowAfterFirstAnswer);
+                }
             }
         }
     }
