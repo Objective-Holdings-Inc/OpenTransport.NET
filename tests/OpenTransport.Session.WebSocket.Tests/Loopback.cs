@@ -64,7 +64,9 @@ internal sealed class Loopback : IAsyncDisposable
         IOperationHandler? handler = null,
         bool takingSessions = true,
         TimeSpan? pingInterval = null,
-        IReadOnlyList<IRecordHub>? recordHubs = null
+        IReadOnlyList<IRecordHub>? recordHubs = null,
+        TransportGate? gate = null,
+        Action<SessionPrincipal>? onCredentialRefreshed = null
     )
     {
         var time = new ManualTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
@@ -81,13 +83,36 @@ internal sealed class Loopback : IAsyncDisposable
             }
         );
         builder.Logging.ClearProviders();
-        builder.WebHost.UseKestrel(kestrel => kestrel.Listen(IPAddress.Loopback, 0));
+        builder.WebHost.UseKestrel(kestrel =>
+            kestrel.Listen(
+                IPAddress.Loopback,
+                0,
+                listen =>
+                {
+                    if (gate is not null)
+                    {
+                        listen.Use(next =>
+                            context =>
+                            {
+                                context.Transport = gate.Wrap(context.Transport);
+                                return next(context);
+                            }
+                        );
+                    }
+                }
+            )
+        );
         var app = builder.Build();
         app.UseWebSockets();
         var host = app.MapOpenTransportWebSocket(
             "desk",
             ["https://app.example"],
-            new SessionOptions { TimeProvider = time, WebSocketPingInterval = ping },
+            new SessionOptions
+            {
+                TimeProvider = time,
+                WebSocketPingInterval = ping,
+                OnCredentialRefreshed = onCredentialRefreshed,
+            },
             new FixtureValidator(),
             new DeskCatalog(),
             handler ?? new ItemHandler(),

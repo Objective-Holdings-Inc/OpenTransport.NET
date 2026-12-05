@@ -6,6 +6,21 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Fixed
 
+- A stream cancel no longer aborts the WebSocket connection for a frame in flight; a bounded reset of another
+  stream still can (#142) (OT-SES-253, OT-SES-501, OT-SES-920, #139). A frame write passed the call token to
+  the transport write, so a cancel that landed while a frame of the stream was on the wire (a demote
+  re-judge, a peer `RESET`, a handler giving up) aborted the Kestrel connection and both sides ended
+  `going-away`. The call token now stops only the wait for the write lock: a frame already on the wire is
+  finished, and the stream's `RESET` (a peer `RESET` answer, a stream-cap reset, the re-judge reset after
+  its deadline) is written right after it under the same hold, without the caller waiting, so a demote
+  resets the stream and the session goes on (OT-SES-259). A frame the peer has not taken 30 s after its
+  call was cancelled means the peer stopped taking frames: the session closes `overloaded` locally and the
+  transport is aborted, so the peer sees the connection end (`going-away`), not the close code. The 30 s
+  is this implementation's choice, the started-frame ceiling of OT-SES-510 and section 12, counted on the
+  session clock from the cancel, with no option; the spec question is OpenTransport#74. No timer exists
+  until a call is cancelled. Tests hold the frame in the Kestrel transport with a connection-middleware
+  seam (`TransportGate`) and drive the bound with the manual clock. The WebTransport form of the problem
+  is #143.
 - The generated hub client raises the problem the server sent (#130). A call answered with a `PROBLEM`
   used to fail with `InvalidOperationException("Problem")` on every shape, so the caller saw neither
   the status nor the type nor the errors. It now raises the new `RemoteProblemException` (a sealed

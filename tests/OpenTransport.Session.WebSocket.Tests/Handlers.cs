@@ -1,5 +1,6 @@
 using System;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using OpenTransport.Serialization;
 using OpenTransport.Session;
@@ -146,5 +147,61 @@ internal sealed class StallHandler : IOperationHandler
         }
 
         return new ItemHandler().HandleAsync(operation, cancellationToken);
+    }
+}
+
+/// <summary>
+/// Writes one <c>MESSAGE</c> on <c>v1/boards/open/{id}</c> each time the test calls <see cref="Next"/>, so the
+/// test knows which frame a <see cref="TransportGate"/> holds (OT-SES-253, OT-SES-920).
+/// </summary>
+internal sealed class PacedHandler : IOperationHandler
+{
+    internal const int PayloadBytes = 64 * 1024;
+    private readonly Channel<bool> _next = Channel.CreateUnbounded<bool>();
+    private readonly TaskCompletionSource _started = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+    private readonly TaskCompletionSource _callCancelled = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+    private readonly TaskCompletionSource _returned = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+
+    internal Task Started => _started.Task;
+
+    /// <summary>Completes when the call token is cancelled, even while a write of the call is in flight.</summary>
+    internal Task CallCancelled => _callCancelled.Task;
+
+    internal Task Returned => _returned.Task;
+
+    internal void Next() => _next.Writer.TryWrite(true);
+
+    public async ValueTask HandleAsync(OperationCall operation, CancellationToken cancellationToken)
+    {
+        if (operation.Operation.Key != "v1/boards/open/{id}")
+        {
+            await new ItemHandler().HandleAsync(operation, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        using var registration = cancellationToken.Register(
+            static state => ((TaskCompletionSource)state!).TrySetResult(),
+            _callCancelled
+        );
+        _started.TrySetResult();
+        var payload = new byte[PayloadBytes];
+        try
+        {
+            while (true)
+            {
+                await _next.Reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+                await operation.WriteMessageAsync(payload, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _returned.TrySetResult();
+        }
     }
 }

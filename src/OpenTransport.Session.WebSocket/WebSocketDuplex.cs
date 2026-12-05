@@ -24,6 +24,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
     private readonly SemaphoreSlim _write = new(1, 1);
     private readonly CancellationTokenSource _run = new();
     private readonly object _gate = new();
+    private readonly object _stuckGate = new();
     private readonly TaskCompletionSource _whenClosed = new(
         TaskCreationOptions.RunContinuationsAsynchronously
     );
@@ -38,6 +39,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
     private SessionCloseCode? _closeCode;
     private Action? _onClosed;
     private bool _closeSignaled;
+    private ITimer? _stuckFrameBound;
     private int _disposed;
 
     private WebSocketDuplex(
@@ -297,7 +299,11 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
 
         CancellationTokenSource? timeout = null;
         CancellationTokenSource? linked = null;
-        var writeToken = cancellationToken;
+        var lockToken = cancellationToken;
+        // A frame on the wire is finished, never cut: a half-written WebSocket frame cannot be resumed and a
+        // cancelled transport write aborts the connection. The caller's token stops the wait for the write
+        // lock only; a frame already on the wire takes the stream's cancel at its boundary (OT-SES-920).
+        // That token then only arms the session's bound (ArmStuckFrameBound).
         try
         {
             if (bound)
@@ -308,10 +314,10 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
                     cancellationToken,
                     timeout.Token
                 );
-                writeToken = linked.Token;
+                lockToken = linked.Token;
             }
 
-            await _write.WaitAsync(writeToken).ConfigureAwait(false);
+            await _write.WaitAsync(lockToken).ConfigureAwait(false);
             try
             {
                 ulong streamId;
@@ -329,10 +335,28 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
                     streamId = stream.Id.Value;
                 }
 
-                var message = Encode(streamId, frame.Span);
-                await _socket
-                    .SendAsync(message, WebSocketMessageType.Binary, endOfMessage: true, writeToken)
-                    .ConfigureAwait(false);
+                // One registration per frame; the bound's timer exists only after a cancel.
+                var onCancel = cancellationToken.CanBeCanceled
+                    ? cancellationToken.Register(
+                        static state => ((WebSocketDuplex)state!).ArmStuckFrameBound(),
+                        this
+                    )
+                    : default;
+                try
+                {
+                    await SendOnWireAsync(
+                            stream,
+                            streamId,
+                            frame,
+                            timeout?.Token ?? CancellationToken.None
+                        )
+                        .ConfigureAwait(false);
+                }
+                finally
+                {
+                    await onCancel.DisposeAsync().ConfigureAwait(false);
+                    DisarmStuckFrameBound();
+                }
             }
             catch (WebSocketException ex)
             {
@@ -361,6 +385,101 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Arms the session's bound on the frame on the wire, once its call is cancelled. The write lock holds one
+    /// frame at a time, so one timer per session is enough. The bound is the 30 s ceiling of a started frame
+    /// (OT-SES-510, section 12), counted on the session clock from the cancel: a peer that reads every frame
+    /// within that ceiling, as OT-SES-510 asks of a receiver, never trips it. The number is this
+    /// implementation's choice; the spec question is OpenTransport#74.
+    /// </summary>
+    private void ArmStuckFrameBound()
+    {
+        var clock = _limits.Deadlines ?? _limits.Clock;
+        lock (_stuckGate)
+        {
+            _stuckFrameBound ??= clock.CreateTimer(
+                static state => _ = ((WebSocketDuplex)state!).FailStuckWriteAsync(),
+                this,
+                TimeSpan.FromSeconds(SessionLimits.StartedFrameSeconds),
+                Timeout.InfiniteTimeSpan
+            );
+        }
+    }
+
+    private void DisarmStuckFrameBound()
+    {
+        ITimer? timer;
+        lock (_stuckGate)
+        {
+            timer = _stuckFrameBound;
+            _stuckFrameBound = null;
+        }
+
+        timer?.Dispose();
+    }
+
+    /// <summary>
+    /// The bound passed with the frame still on the wire: the peer stopped taking frames. The session closes
+    /// overloaded and the transport is aborted on purpose (OpenTransport#74). The code is claimed first, so
+    /// the receive loop that sees the abort reads the session as closed with it; the close frame never
+    /// reaches the peer, which sees the connection end. It runs on a task, like the silence close, so a
+    /// fault surfaces as an unobserved task exception and never on the timer thread.
+    /// </summary>
+    private Task FailStuckWriteAsync() =>
+        Task.Run(() =>
+        {
+            lock (_gate)
+            {
+                _closeCode ??= SessionCloseCode.Overloaded;
+            }
+
+            _wire.Abort();
+            CompleteClosed();
+        });
+
+    /// <summary>
+    /// Writes one frame while the write lock is held. A RESET of this stream asked for meanwhile is written
+    /// right after it, under the same hold, so it ends the stream at the frame boundary (OT-SES-920).
+    /// </summary>
+    private async ValueTask SendOnWireAsync(
+        WebSocketMuxStream stream,
+        ulong streamId,
+        ReadOnlyMemory<byte> frame,
+        CancellationToken wireToken
+    )
+    {
+        StreamResetCode? deferred;
+        stream.BeginWrite();
+        try
+        {
+            await _socket
+                .SendAsync(
+                    Encode(streamId, frame.Span),
+                    WebSocketMessageType.Binary,
+                    endOfMessage: true,
+                    wireToken
+                )
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            deferred = stream.EndWrite();
+        }
+
+        if (deferred is { } code)
+        {
+            var reset = FrameBytes.Encode(SessionFrame.Reset(code));
+            await _socket
+                .SendAsync(
+                    Encode(streamId, reset),
+                    WebSocketMessageType.Binary,
+                    endOfMessage: true,
+                    wireToken
+                )
+                .ConfigureAwait(false);
+        }
+    }
+
     internal async ValueTask ResetStreamAsync(
         WebSocketMuxStream stream,
         StreamResetCode code,
@@ -371,6 +490,12 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
         if (stream.Id is null)
         {
             stream.Abandon();
+            return;
+        }
+
+        // A frame of this stream is on the wire: its writer sends the RESET after it (OT-SES-920).
+        if (stream.TryDeferReset(code))
+        {
             return;
         }
 
@@ -937,7 +1062,10 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
         private readonly ISessionBuffer _budget;
         private readonly Channel<ReadOnlyMemory<byte>> _inbound;
         private readonly object _queue = new();
+        private readonly object _send = new();
         private int _queuedBytes;
+        private bool _writing;
+        private StreamResetCode? _deferredReset;
         private bool _abandoned;
         private bool _budgetReleased;
 
@@ -1189,6 +1317,46 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
             ResetSent = true;
             LocalSendEnded = true;
             IsOver = true;
+        }
+
+        /// <summary>Marks a frame of this stream on the wire; the write lock is held.</summary>
+        internal void BeginWrite()
+        {
+            lock (_send)
+            {
+                _writing = true;
+            }
+        }
+
+        /// <summary>Ends the frame on the wire and returns the RESET asked for meanwhile, if any.</summary>
+        internal StreamResetCode? EndWrite()
+        {
+            lock (_send)
+            {
+                _writing = false;
+                var deferred = _deferredReset;
+                _deferredReset = null;
+                return deferred;
+            }
+        }
+
+        /// <summary>
+        /// While a frame of this stream is on the wire, a RESET waits for that frame's boundary: the writer sends
+        /// it under the same hold of the write lock, and the caller does not wait (OT-SES-920).
+        /// </summary>
+        internal bool TryDeferReset(StreamResetCode code)
+        {
+            lock (_send)
+            {
+                if (!_writing)
+                {
+                    return false;
+                }
+
+                _deferredReset = code;
+                MarkResetSent();
+                return true;
+            }
         }
 
         internal void TakeResetAnswer(StreamResetCode code)
