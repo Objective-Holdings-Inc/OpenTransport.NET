@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using OpenTransport.Session;
@@ -66,7 +67,9 @@ internal sealed class Loopback : IAsyncDisposable
         TimeSpan? pingInterval = null,
         IReadOnlyList<IRecordHub>? recordHubs = null,
         TransportGate? gate = null,
-        Action<SessionPrincipal>? onCredentialRefreshed = null
+        Action<SessionPrincipal>? onCredentialRefreshed = null,
+        Action<WebApplicationBuilder>? configure = null,
+        Func<WebApplication, IEndpointRouteBuilder>? routeOn = null
     )
     {
         var time = new ManualTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
@@ -102,9 +105,10 @@ internal sealed class Loopback : IAsyncDisposable
                 }
             )
         );
+        configure?.Invoke(builder);
         var app = builder.Build();
         app.UseWebSockets();
-        var host = app.MapOpenTransportWebSocket(
+        var host = (routeOn?.Invoke(app) ?? app).MapOpenTransportWebSocket(
             "desk",
             ["https://app.example"],
             new SessionOptions

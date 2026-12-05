@@ -113,6 +113,13 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Added
 
+- Documentation (#91): the WebSocket route is mapped allow-anonymous and the session layer authenticates.
+  `docs/adoption.md` says that `/{mount}-ws` must be reachable with no credential (a global authorization
+  middleware or a fallback policy refuses the upgrade 401 before `AUTHENTICATE` runs), shows the wiring
+  (`MapGroup(string.Empty).AllowAnonymous()`, because `MapOpenTransportWebSocket` returns the host, not a
+  convention builder), what a host must not do, the `Origin` allow list (403) and a reverse proxy. A new
+  test in `tests/OpenTransport.Session.WebSocket.Tests` shows the 401 of a fallback policy without the
+  group and the working handshake with it.
 - The base address is injected, never defaulted (#74). `SessionBaseAddress.Resolve` in
   `OpenTransport.Session` resolves an explicit `Uri`, then `OT_BASE_ADDRESS`, then the
   `OpenTransport:BaseAddress` value the host read, and returns it as a `Uri`, trimmed of surrounding

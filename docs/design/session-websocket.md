@@ -15,6 +15,12 @@ upgraded stream (so a silence close can be a frame with no status). The core
 Credentials travel only in the `AUTHENTICATE` frame (OT-SES-013). They are never read from
 the URL, the query, or a header.
 
+The route therefore must not sit behind an authentication or authorization requirement: the upgrade
+carries no credential, and a fallback policy or an authenticating middleware refuses it 401 before
+`AUTHENTICATE` can run. The mapping returns the host, not a convention builder; map it on an
+`AllowAnonymous` route group. Wiring, Origin and reverse-proxy notes: `docs/adoption.md`, "The
+WebSocket route and authorization".
+
 A refusal is the HTTP status `SessionConnect` named (400, 403, 404, 503) and no upgrade.
 `TakingSessions = false` is 503.
 

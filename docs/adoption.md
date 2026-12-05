@@ -162,6 +162,110 @@ for stays a cancellation.
 - Session flow-control capsules (OpenTransport.Quic Q2-Q20). Drafts 15 and 17 are opt-in. The
   capsules are skipped by length. This endpoint does not hold sends back to limits a peer announced.
 
+### The WebSocket route and authorization
+
+A session authenticates inside the session, never on the HTTP upgrade
+([OT-SES-013](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)):
+
+> Credentials travel only in `AUTHENTICATE` (section 4.3). A server MUST refuse (400) a CONNECT or upgrade that carries an
+> `Authorization` header or a query string, and MUST NOT read a cookie, a client certificate or any other part of the
+> request as a credential of the session. A client MUST NOT send them.
+
+The browser WebSocket API cannot set an `Authorization` header, and the credential must not be in the
+URL (a URL is logged by proxies and servers, and a cookie of an upgrade goes to any page that opens
+one). So the request that reaches `/{mount}-ws` has no credential, and the route must be reachable
+without an authenticated user. An authentication or authorization step in front of the route does
+not protect it; it refuses the upgrade (401, 403 or a redirect) before `SessionConnect` and
+`AUTHENTICATE` run. The session layer enforces the authentication: `AUTHENTICATE` with a refused
+token is a 401 `PROBLEM` and a close `unauthenticated`, and no operation runs before
+`AUTHENTICATED` ([OT-SES-221](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md),
+[OT-SES-223](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
+A session that never sends `AUTHENTICATE` is closed `handshake-timeout` after 10 s
+([OT-SES-222](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
+
+`MapOpenTransportWebSocket` returns the `WebSocketSessionHost`, not the endpoint convention builder,
+and it adds no `AllowAnonymous` metadata. A `.AllowAnonymous()` on its result does not compile. A
+host with a fallback policy (`SetFallbackPolicy`), or a `RequireAuthorization()` on the group or app
+that holds the route, therefore refuses the upgrade 401 unless the route is mapped on a route group
+that is anonymous. (A default policy alone does not refuse it: it applies only to endpoints that
+carry authorization metadata, and this route has none.)
+
+```csharp
+using Microsoft.AspNetCore.Authorization;
+using OpenTransport.Session.WebSocket;
+
+builder.Services.AddAuthorizationBuilder().SetFallbackPolicy(
+    new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build()
+);
+
+var app = builder.Build();
+app.UseWebSockets();
+
+// The group carries AllowAnonymous; every endpoint mapped on it inherits it.
+var sessions = app.MapGroup(string.Empty)
+    .AllowAnonymous()
+    .MapOpenTransportWebSocket("notes", ["https://app.example"], options, validator, catalog, handler);
+```
+
+`MapGroup(string.Empty)` adds no path prefix, so the route stays `/notes-ws`. The snippet is the
+wiring of `AuthorizationPolicyTests` in `tests/OpenTransport.Session.WebSocket.Tests`: without the
+group, the fallback policy answers the upgrade 401; with it, the upgrade is accepted and
+`AUTHENTICATE` sets the principal. The test relies on the authentication and authorization
+middleware that `WebApplication` adds itself when the services are registered; a host that calls
+`UseAuthentication()` and `UseAuthorization()` explicitly must do so before it maps the route, and
+gets the same 401 without the anonymous group. The route is anonymous to HTTP only: the session still
+refuses an `AUTHENTICATE` without a token unless `SessionOptions.AllowAnonymous` is set (default
+false).
+
+A host must not:
+
+- put an authentication or authorization middleware, a `[Authorize]`-style requirement, a
+  `RequireAuthorization()` on a group that holds the route, or an authenticating reverse proxy
+  (forward-auth, an OAuth proxy) in front of `/{mount}-ws`;
+- read a cookie, a client certificate or a header as the credential of the session, or copy one into
+  `AUTHENTICATE`;
+- put a token in the query (`wss://host/notes-ws?access_token=...`). Any query is 400, and the
+  query naming `access_token` is the REST `token-in-url` of the spec; the WebSocket route refuses
+  every query with 400 before it looks at the name;
+- add an `Authorization` header to the upgrade, for example from a proxy: 400.
+
+#### Origin
+
+A browser always sends `Origin` on the upgrade. The server compares it with the `allowedOrigins`
+argument of `MapOpenTransportWebSocket` and refuses any other with 403 and no body
+([OT-SES-012](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md),
+[OT-SES-005](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)):
+
+> A server MUST check the `Origin` of a CONNECT or upgrade that carries one against its allow list (its own origin and
+> the origins its deployment allows) and MUST refuse (403) any other. A request without `Origin` comes from a client that
+> is not a browser and is not refused for it.
+
+The list is the plain argument; there is no option object for it. Each entry is compared whole and
+case-sensitively with the header: scheme, host and, when it is not the default, port, with no path
+and no trailing slash (`https://app.example`, `https://app.example:8443`). There is no wildcard.
+The list is not extended with the server's own origin: name it when a page served by the same host
+opens the session. An empty list refuses every request that carries an `Origin`. A request without
+`Origin` is not refused for it, so the origin check does not authenticate anything: that request
+authenticates with `AUTHENTICATE` like every other. The origin check is what stops another site's
+page from using a user's network position; it is not a credential check. The REST CORS rule
+(OT-SES-832) is a separate route.
+
+#### Behind a reverse proxy
+
+The proxy must pass the upgrade through unchanged for the checks above to mean what they say:
+
+- Forward `Upgrade`, `Connection`, `Sec-WebSocket-Protocol` and `Origin` as the browser sent them.
+  The check reads the `Origin` header, not `Host` or `X-Forwarded-*`, so a proxy that rewrites the
+  host or terminates TLS changes nothing. A proxy that drops `Origin` makes a browser request look
+  like a client that is not a browser, and the check is skipped.
+- Keep the path exactly `/{mount}-ws` (the match is ordinal; any other path is 404) and add no query
+  string.
+- Set the proxy's WebSocket idle (read) timeout above 30 s: the server pings at least every 15 s
+  (`webSocketPingInterval`, OT-SES-940) and closes a silent connection after 30 s, so a shorter proxy
+  timeout drops live sessions.
+- Add no `Authorization` header and apply no proxy-level authentication to this path.
+- Authorization of the rest of the host is unchanged: only this one route is exempt.
+
 ### Base address
 
 Listeners bind port 0 and report the bound URI. C# clients take that URI. There is no default host
