@@ -1,0 +1,1360 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using OpenTransport.Serialization.Tests;
+using TUnit.Core;
+
+namespace OpenTransport.ClientGenerator.Tests;
+
+/// <summary>
+/// What a caller of a generated hub client sees when the server answers a call with a <c>PROBLEM</c> (OT-SES-400): the
+/// session <c>RemoteProblemException</c> carrying the problem, for every call shape. The catalog has every shape (unary,
+/// server stream, client stream, duplex, the client channel and a record hub) and the problem statuses 401 and 422; the
+/// role gate answers 403 itself. The scenario is typed code compiled next to the generated output and run over the
+/// in-memory session transport, with the generated stubs, bindings and clients. A probe decorates the session where a
+/// test needs what the real transports do and the in-memory one does not: a write after the peer stopped reading fails
+/// with a cancellation, and a server can send a frame the real server never writes.
+/// </summary>
+internal sealed class ClientProblemTests
+{
+    private const string NAMESPACE = "Acme.Problems";
+
+    private static readonly byte[] _catalog = Encoding.UTF8.GetBytes(
+        """
+        {
+          "format": "1.0",
+          "info": { "title": "Problems", "version": "1.0" },
+          "types": [
+            { "name": "Empty", "entry": "object", "members": [] },
+            {
+              "name": "Note",
+              "entry": "object",
+              "members": [
+                { "name": "id", "type": "uuid", "position": 0 },
+                { "name": "text", "type": "string", "position": 1 }
+              ]
+            },
+            {
+              "name": "NotePatch",
+              "entry": "object",
+              "members": [{ "name": "text", "type": "string", "position": 0 }]
+            }
+          ],
+          "services": [
+            {
+              "id": "demo",
+              "pattern": "v1",
+              "mount": "demo",
+              "security": { "roles": ["reader"] },
+              "hubs": [
+                {
+                  "id": "calls",
+                  "pattern": "calls",
+                  "operations": [
+                    {
+                      "name": "Get",
+                      "pattern": "get/{id}",
+                      "shape": "unary",
+                      "method": "GET",
+                      "transports": ["rest", "websocket", "webtransport"],
+                      "parameters": [{ "name": "id", "type": "uuid" }],
+                      "response": "Note",
+                      "problems": [401, 422]
+                    },
+                    {
+                      "name": "Watch",
+                      "pattern": "watch/{id}",
+                      "shape": "server-stream",
+                      "method": "POST",
+                      "transports": ["rest", "websocket", "webtransport"],
+                      "parameters": [{ "name": "id", "type": "uuid" }],
+                      "request": "Empty",
+                      "response": "Note",
+                      "problems": [401, 422]
+                    },
+                    {
+                      "name": "Upload",
+                      "pattern": "upload",
+                      "shape": "client-stream",
+                      "method": "POST",
+                      "transports": ["rest", "websocket", "webtransport"],
+                      "parameters": [],
+                      "request": "Note",
+                      "response": "Empty",
+                      "problems": [401, 422]
+                    },
+                    {
+                      "name": "Chat",
+                      "pattern": "chat/{id}",
+                      "shape": "duplex",
+                      "method": "GET",
+                      "transports": ["websocket", "webtransport"],
+                      "parameters": [{ "name": "id", "type": "uuid" }],
+                      "request": "Note",
+                      "response": "Note",
+                      "problems": [401, 422]
+                    },
+                    {
+                      "name": "Notify",
+                      "pattern": "notify",
+                      "shape": "push",
+                      "method": "GET",
+                      "transports": ["websocket", "webtransport"],
+                      "parameters": [],
+                      "request": "Empty",
+                      "response": "string",
+                      "problems": []
+                    }
+                  ]
+                },
+                {
+                  "id": "notes",
+                  "pattern": "notes",
+                  "record": { "type": "Note", "patch": "NotePatch" },
+                  "operations": [
+                    {
+                      "name": "Open",
+                      "pattern": "open/{id}",
+                      "shape": "duplex",
+                      "method": "GET",
+                      "transports": ["websocket", "webtransport"],
+                      "parameters": [{ "name": "id", "type": "uuid" }],
+                      "request": "NotePatch",
+                      "response": "Note",
+                      "problems": [401, 403, 404]
+                    }
+                  ]
+                }
+              ],
+              "operations": []
+            }
+          ]
+        }
+        """
+    );
+
+    private const string SCENARIO = """
+        using System;
+        using System.Buffers;
+        using System.Collections.Generic;
+        using System.Runtime.CompilerServices;
+        using System.Threading;
+        using System.Threading.Tasks;
+        using OpenTransport.Serialization;
+        using OpenTransport.Session;
+
+        namespace Acme.Problems
+        {
+            internal static class ClientProblemScenario
+            {
+                private static readonly Guid _id = Guid.Parse("5f0c8a1e-2b3d-4c5e-8f9a-0b1c2d3e4f50");
+
+                private static readonly Problem _unauthenticated = ProblemCodes.Unauthenticated;
+
+                // A validation problem with errors, listed by the operations (OT-CAT-063).
+                private static readonly Problem _validation = new(
+                    "the note is refused",
+                    [
+                        new ProblemError("must not be empty", "/text"),
+                        new ProblemError("must be a uuid", "/id"),
+                    ],
+                    422,
+                    "invalid-note",
+                    "https://accounts.example/problems/invalid-note"
+                );
+
+                // What another server says: text of its own, which no caller of this server may be shown.
+                private static readonly Problem _foreign = new(
+                    "the other server's detail",
+                    [new ProblemError("the other server's error", "/other")],
+                    401,
+                    "other-server-title",
+                    "https://other.example/problems/other-type"
+                );
+
+                // A fault of an open record; the Open operation lists 401, 403 and 404 (OT-CAT-063).
+                private static readonly Problem _locked = new(
+                    "the note is locked",
+                    [],
+                    403,
+                    "note-locked",
+                    "https://accounts.example/problems/note-locked"
+                );
+
+                internal static async Task<IReadOnlyList<string>> RunAsync(
+                    string name,
+                    CancellationToken cancellationToken
+                )
+                {
+                    var failures = new List<string>();
+                    foreach (var codec in new[] { SessionCodecKind.MessagePack, SessionCodecKind.Json })
+                    {
+                        switch (name)
+                        {
+                            case "EveryShape":
+                                await EveryShapeAsync(codec, failures, cancellationToken).ConfigureAwait(false);
+                                break;
+                            case "ForwardedProblem":
+                                await ForwardedProblemAsync(codec, failures, cancellationToken).ConfigureAwait(false);
+                                break;
+                            case "ServerEndedTheCall":
+                                await ServerEndedTheCallAsync(codec, failures, cancellationToken).ConfigureAwait(false);
+                                break;
+                            case "UnobservedRecordFault":
+                                await UnobservedRecordFaultAsync(codec, failures, cancellationToken).ConfigureAwait(false);
+                                break;
+                            case "CallerEnumerableFaults":
+                                await CallerEnumerableFaultsAsync(codec, failures, cancellationToken)
+                                    .ConfigureAwait(false);
+                                break;
+                            case "RefusedProblems":
+                                await RefusedProblemsAsync(codec, failures, cancellationToken).ConfigureAwait(false);
+                                break;
+                            default:
+                                throw new ArgumentException(name, nameof(name));
+                        }
+                    }
+
+                    return failures;
+                }
+
+                private static async Task EveryShapeAsync(
+                    SessionCodecKind codec,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    await GuestIsForbiddenAsync(codec, failures, cancellationToken).ConfigureAwait(false);
+                    await ListedProblemsAsync(codec, failures, cancellationToken).ConfigureAwait(false);
+                    await RecordProblemsAsync(codec, failures, cancellationToken).ConfigureAwait(false);
+                }
+
+                // The role gate answers 403 forbidden before any stub runs, on every shape.
+                private static async Task GuestIsForbiddenAsync(
+                    SessionCodecKind codec,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    var stub = new Calls();
+                    await using var guest = await ConnectAsync(codec, "guest", stub, new Notes(), cancellationToken)
+                        .ConfigureAwait(false);
+                    var hub = new CallsHubClient(guest.Client);
+                    var label = codec + " guest ";
+                    var forbidden = ProblemCodes.Forbidden;
+                    await Expects(
+                            failures,
+                            label + "unary",
+                            forbidden,
+                            () => hub.GetAsync(_id, cancellationToken)
+                        )
+                        .ConfigureAwait(false);
+                    await Expects(
+                            failures,
+                            label + "server stream",
+                            forbidden,
+                            () => Drain(hub.WatchAsync(_id, new Empty(), cancellationToken))
+                        )
+                        .ConfigureAwait(false);
+                    await Expects(
+                            failures,
+                            label + "client stream",
+                            forbidden,
+                            () => hub.UploadAsync(Notes3(), cancellationToken)
+                        )
+                        .ConfigureAwait(false);
+                    await Expects(
+                            failures,
+                            label + "duplex",
+                            forbidden,
+                            () => Drain(hub.ChatAsync(_id, Notes3(), cancellationToken))
+                        )
+                        .ConfigureAwait(false);
+                    await Expects(
+                            failures,
+                            label + "client channel",
+                            forbidden,
+                            () => ReadNotify(hub, cancellationToken)
+                        )
+                        .ConfigureAwait(false);
+                    await Expects(
+                            failures,
+                            label + "record open",
+                            forbidden,
+                            () => OpenRecord(guest.Client, cancellationToken)
+                        )
+                        .ConfigureAwait(false);
+                    if (stub.Ran != 0)
+                    {
+                        failures.Add(label + "the stub ran " + stub.Ran + " time(s)");
+                    }
+                }
+
+                // A listed problem of the stub: 422 with errors, and 401 without; a problem after an item too.
+                private static async Task ListedProblemsAsync(
+                    SessionCodecKind codec,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    var label = codec + " user ";
+                    await using (
+                        var user = await ConnectAsync(
+                                codec,
+                                "user",
+                                new Calls { Fail = _validation },
+                                new Notes(),
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false)
+                    )
+                    {
+                        var hub = new CallsHubClient(user.Client);
+                        await Expects(
+                                failures,
+                                label + "unary 422",
+                                _validation,
+                                () => hub.GetAsync(_id, cancellationToken)
+                            )
+                            .ConfigureAwait(false);
+                        await Expects(
+                                failures,
+                                label + "server stream 422 before the first item",
+                                _validation,
+                                () => Drain(hub.WatchAsync(_id, new Empty(), cancellationToken))
+                            )
+                            .ConfigureAwait(false);
+                        await Expects(
+                                failures,
+                                label + "client stream 422",
+                                _validation,
+                                () => hub.UploadAsync(Notes3(), cancellationToken)
+                            )
+                            .ConfigureAwait(false);
+                        await Expects(
+                                failures,
+                                label + "duplex 422 before the first item",
+                                _validation,
+                                () => Drain(hub.ChatAsync(_id, Notes3(), cancellationToken))
+                            )
+                            .ConfigureAwait(false);
+                    }
+
+                    await using (
+                        var user = await ConnectAsync(
+                                codec,
+                                "user",
+                                new Calls { Fail = _validation, FailAfterItems = 1 },
+                                new Notes(),
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false)
+                    )
+                    {
+                        var hub = new CallsHubClient(user.Client);
+                        var seen = new List<Note>();
+                        await Expects(
+                                failures,
+                                label + "server stream 422 after an item",
+                                _validation,
+                                () => Collect(hub.WatchAsync(_id, new Empty(), cancellationToken), seen)
+                            )
+                            .ConfigureAwait(false);
+                        CheckCount(failures, label + "server stream", seen, 1);
+                        seen.Clear();
+                        await Expects(
+                                failures,
+                                label + "duplex 422 after an item",
+                                _validation,
+                                () => Collect(hub.ChatAsync(_id, Notes3(), cancellationToken), seen)
+                            )
+                            .ConfigureAwait(false);
+                        CheckCount(failures, label + "duplex", seen, 1);
+                    }
+
+                    await using (
+                        var user = await ConnectAsync(
+                                codec,
+                                "user",
+                                new Calls { Fail = _unauthenticated },
+                                new Notes(),
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false)
+                    )
+                    {
+                        var hub = new CallsHubClient(user.Client);
+                        await Expects(
+                                failures,
+                                label + "unary 401",
+                                _unauthenticated,
+                                () => hub.GetAsync(_id, cancellationToken)
+                            )
+                            .ConfigureAwait(false);
+                        await Expects(
+                                failures,
+                                label + "duplex 401",
+                                _unauthenticated,
+                                () => Drain(hub.ChatAsync(_id, Notes3(), cancellationToken))
+                            )
+                            .ConfigureAwait(false);
+                    }
+                }
+
+                // The record hub: an id that does not exist is 404 record-not-found; a fault after the open ends the stream.
+                private static async Task RecordProblemsAsync(
+                    SessionCodecKind codec,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    var label = codec + " user record ";
+                    await using (
+                        var user = await ConnectAsync(
+                                codec,
+                                "user",
+                                new Calls(),
+                                new Notes { Missing = true },
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false)
+                    )
+                    {
+                        await Expects(
+                                failures,
+                                label + "open 404",
+                                ProblemCodes.Create(404, "record-not-found"),
+                                () => OpenRecord(user.Client, cancellationToken)
+                            )
+                            .ConfigureAwait(false);
+                    }
+
+                    await using (
+                        var user = await ConnectAsync(
+                                codec,
+                                "user",
+                                new Calls(),
+                                new Notes { ApplyFault = _locked },
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false)
+                    )
+                    {
+                        var notes = new NotesHubClient(user.Client);
+                        var handle = await notes.OpenAsync(_id, cancellationToken).ConfigureAwait(false);
+                        await using (handle.ConfigureAwait(false))
+                        {
+                            var first = handle.Snapshot;
+                            await handle.ApplyAsync(new NotePatch { Text = "x" }, cancellationToken).ConfigureAwait(false);
+
+                            // The bound only ends a wait that a missing fault would leave open for ever.
+                            using var bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                            bound.CancelAfter(TimeSpan.FromSeconds(30));
+                            var wait = () => handle.WaitSnapshotAsync(first, bound.Token);
+                            await Expects(
+                                    failures,
+                                    label + "fault after the open",
+                                    _locked,
+                                    wait
+                                )
+                                .ConfigureAwait(false);
+                            await Expects(
+                                    failures,
+                                    label + "fault, a second wait",
+                                    _locked,
+                                    wait
+                                )
+                                .ConfigureAwait(false);
+                        }
+                    }
+                }
+
+                // A stub that calls another server through a generated client and lets the problem escape is answered 500.
+                private static async Task ForwardedProblemAsync(
+                    SessionCodecKind codec,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    var upstreams = new[]
+                    {
+                        (Name: "listed 401", Token: "user", Stub: new Calls { Fail = _foreign }),
+                        (Name: "403 forbidden", Token: "guest", Stub: new Calls()),
+                    };
+                    foreach (var upstream in upstreams)
+                    {
+                        await using var inner = await ConnectAsync(
+                                codec,
+                                upstream.Token,
+                                upstream.Stub,
+                                new Notes(),
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false);
+                        var forwarding = new Forwarding(new CallsHubClient(inner.Client));
+                        await using var outer = await ConnectAsync(codec, "user", forwarding, new Notes(), cancellationToken)
+                            .ConfigureAwait(false);
+                        var caught = await Caught(() => new CallsHubClient(outer.Client).GetAsync(_id, cancellationToken))
+                            .ConfigureAwait(false);
+                        Check(failures, codec + " forwarded " + upstream.Name, ProblemCodes.InternalError, caught);
+                    }
+                }
+
+                // A write that fails because the server stopped reading is not the answer: the server's PROBLEM is.
+                private static async Task ServerEndedTheCallAsync(
+                    SessionCodecKind codec,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    var label = codec + " ";
+
+                    // The server refuses the OPEN and stops reading before the client writes its request.
+                    await using (
+                        var guest = await ConnectAsync(
+                                codec,
+                                "guest",
+                                new Calls(),
+                                new Notes(),
+                                cancellationToken,
+                                new Probe { GateAfterWrites = 1 }
+                            )
+                            .ConfigureAwait(false)
+                    )
+                    {
+                        var hub = new CallsHubClient(guest.Client);
+                        await Expects(
+                                failures,
+                                label + "client stream refused at the open",
+                                ProblemCodes.Forbidden,
+                                () => hub.UploadAsync(Notes3(), cancellationToken)
+                            )
+                            .ConfigureAwait(false);
+                    }
+
+                    await using (
+                        var guest = await ConnectAsync(
+                                codec,
+                                "guest",
+                                new Calls(),
+                                new Notes(),
+                                cancellationToken,
+                                new Probe { GateAfterWrites = 1 }
+                            )
+                            .ConfigureAwait(false)
+                    )
+                    {
+                        var hub = new CallsHubClient(guest.Client);
+                        await Expects(
+                                failures,
+                                label + "unary refused at the open",
+                                ProblemCodes.Forbidden,
+                                () => hub.GetAsync(_id, cancellationToken)
+                            )
+                            .ConfigureAwait(false);
+                    }
+
+                    await using (
+                        var guest = await ConnectAsync(
+                                codec,
+                                "guest",
+                                new Calls(),
+                                new Notes(),
+                                cancellationToken,
+                                new Probe { GateAfterWrites = 1 }
+                            )
+                            .ConfigureAwait(false)
+                    )
+                    {
+                        var hub = new CallsHubClient(guest.Client);
+                        await Expects(
+                                failures,
+                                label + "server stream refused at the open",
+                                ProblemCodes.Forbidden,
+                                () => Drain(hub.WatchAsync(_id, new Empty(), cancellationToken))
+                            )
+                            .ConfigureAwait(false);
+                    }
+
+                    // A long upload: the first item is written before the call is found over, the second is not.
+                    await using (
+                        var guest = await ConnectAsync(
+                                codec,
+                                "guest",
+                                new Calls(),
+                                new Notes(),
+                                cancellationToken,
+                                new Probe { GateAfterWrites = 2 }
+                            )
+                            .ConfigureAwait(false)
+                    )
+                    {
+                        var hub = new CallsHubClient(guest.Client);
+                        await Expects(
+                                failures,
+                                label + "client stream refused during the upload",
+                                ProblemCodes.Forbidden,
+                                () => hub.UploadAsync(Notes3(), cancellationToken)
+                            )
+                            .ConfigureAwait(false);
+                    }
+
+                    // A cancellation the caller asked for stays a cancellation.
+                    var probe = new Probe { GateAfterWrites = 1 };
+                    await using (
+                        var user = await ConnectAsync(
+                                codec,
+                                "user",
+                                new Calls(),
+                                new Notes(),
+                                cancellationToken,
+                                probe
+                            )
+                            .ConfigureAwait(false)
+                    )
+                    {
+                        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                        var hub = new CallsHubClient(user.Client);
+                        var upload = Caught(() => hub.UploadAsync(Notes3(), cancel.Token));
+                        await probe.GateReached.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                        await cancel.CancelAsync().ConfigureAwait(false);
+                        var caught = await upload.ConfigureAwait(false);
+                        if (caught is not OperationCanceledException)
+                        {
+                            failures.Add(label + "caller cancel: " + (caught?.GetType().Name ?? "no exception"));
+                        }
+                    }
+                }
+
+                // A record that faults while nobody waits leaves no task exception for the finalizer to report.
+                private static async Task UnobservedRecordFaultAsync(
+                    SessionCodecKind codec,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    var unobserved = new List<string>();
+                    void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs e)
+                    {
+                        foreach (var inner in e.Exception.InnerExceptions)
+                        {
+                            if (inner is RemoteProblemException or ProblemException)
+                            {
+                                lock (unobserved)
+                                {
+                                    unobserved.Add(inner.GetType().Name);
+                                }
+                            }
+                        }
+                    }
+
+                    TaskScheduler.UnobservedTaskException += OnUnobserved;
+                    try
+                    {
+                        await FaultARecordNobodyWaitsForAsync(codec, cancellationToken).ConfigureAwait(false);
+                        GC.Collect();
+                        GC.WaitForPendingFinalizers();
+                        GC.Collect();
+                        GC.WaitForPendingFinalizers();
+                    }
+                    finally
+                    {
+                        TaskScheduler.UnobservedTaskException -= OnUnobserved;
+                    }
+
+                    lock (unobserved)
+                    {
+                        if (unobserved.Count != 0)
+                        {
+                            failures.Add(codec + " record fault: unobserved " + string.Join(", ", unobserved));
+                        }
+                    }
+                }
+
+                [MethodImpl(MethodImplOptions.NoInlining)]
+                private static async Task FaultARecordNobodyWaitsForAsync(
+                    SessionCodecKind codec,
+                    CancellationToken cancellationToken
+                )
+                {
+                    var probe = new Probe();
+                    var notes = new Notes { ApplyFault = _locked };
+                    await using var user = await ConnectAsync(codec, "user", new Calls(), notes, cancellationToken, probe)
+                        .ConfigureAwait(false);
+                    var client = new NotesHubClient(user.Client);
+                    var handle = await client.OpenAsync(_id, cancellationToken).ConfigureAwait(false);
+                    await handle.ApplyAsync(new NotePatch { Text = "x" }, cancellationToken).ConfigureAwait(false);
+
+                    // The loop processes a frame it has read to the end, so the dispose finds the fault stored.
+                    await probe.ProblemDelivered.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    await handle.DisposeAsync().ConfigureAwait(false);
+                }
+
+                // An exception of the caller's own request enumerable is not the server ending the call: it surfaces
+                // unchanged and at once. The call token stays uncancelled; the wait only bounds a failure.
+                private static async Task CallerEnumerableFaultsAsync(
+                    SessionCodecKind codec,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    var label = codec + " client stream, ";
+                    await using var user = await ConnectAsync(codec, "user", new Calls(), new Notes(), cancellationToken)
+                        .ConfigureAwait(false);
+                    var hub = new CallsHubClient(user.Client);
+
+                    var cancelled = await CaughtWithin(
+                            () => hub.UploadAsync(OwnCancellation(), CancellationToken.None),
+                            failures,
+                            label + "own cancellation"
+                        )
+                        .ConfigureAwait(false);
+                    if (cancelled is not null && cancelled is not OperationCanceledException)
+                    {
+                        failures.Add(label + "own cancellation: " + cancelled.GetType().Name + " " + cancelled.Message);
+                    }
+
+                    var broken = await CaughtWithin(
+                            () => hub.UploadAsync(Broken(), CancellationToken.None),
+                            failures,
+                            label + "own exception"
+                        )
+                        .ConfigureAwait(false);
+                    if (broken is not null && broken is not InvalidOperationException { Message: "the producer failed" })
+                    {
+                        failures.Add(label + "own exception: " + broken.GetType().Name + " " + broken.Message);
+                    }
+                }
+
+                private static async Task<Exception?> CaughtWithin(Func<Task> call, List<string> failures, string name)
+                {
+                    var caught = Caught(call);
+                    try
+                    {
+                        var seen = await caught.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+                        if (seen is null)
+                        {
+                            failures.Add(name + ": no exception");
+                        }
+
+                        return seen;
+                    }
+                    catch (TimeoutException)
+                    {
+                        failures.Add(name + ": the call did not end");
+                        return null;
+                    }
+                }
+
+                // The producer is cancelled by a token of its own, not by the call's.
+                private static async IAsyncEnumerable<Note> OwnCancellation()
+                {
+                    await Task.CompletedTask.ConfigureAwait(false);
+                    yield return new Note { Id = _id, Text = "one" };
+                    using var own = new CancellationTokenSource();
+                    await own.CancelAsync().ConfigureAwait(false);
+                    own.Token.ThrowIfCancellationRequested();
+                }
+
+                private static async IAsyncEnumerable<Note> Broken()
+                {
+                    await Task.CompletedTask.ConfigureAwait(false);
+                    yield return new Note { Id = _id, Text = "one" };
+                    throw new InvalidOperationException("the producer failed");
+                }
+
+                // A PROBLEM the client refuses (OT-SES-401) is a failed call with the wire reason, not a problem.
+                private static async Task RefusedProblemsAsync(
+                    SessionCodecKind codec,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    var teapot = Encode(codec, new Problem(null, [], 418, "teapot", "https://example.org/problems/teapot"));
+                    var garbage = codec == SessionCodecKind.Json ? new byte[] { (byte)'{' } : new byte[] { 0xC1 };
+                    var refused = new[]
+                    {
+                        (Name: "status 418", Payload: teapot, Reason: WireReason.Range),
+                        (Name: "unreadable", Payload: garbage, Reason: Reason(codec, garbage)),
+                    };
+                    foreach (var refusal in refused)
+                    {
+                        var probe = new Probe { ReplaceProblem = refusal.Payload };
+                        await using var guest = await ConnectAsync(
+                                codec,
+                                "guest",
+                                new Calls(),
+                                new Notes(),
+                                cancellationToken,
+                                probe
+                            )
+                            .ConfigureAwait(false);
+                        var hub = new CallsHubClient(guest.Client);
+                        var label = codec + " refused " + refusal.Name;
+                        var caught = await Caught(() => hub.GetAsync(_id, cancellationToken)).ConfigureAwait(false);
+                        if (caught is null || caught.GetType() != typeof(InvalidOperationException))
+                        {
+                            failures.Add(label + ": " + (caught?.GetType().Name ?? "no exception"));
+                        }
+                        else if (caught.Message != refusal.Reason.ToString())
+                        {
+                            failures.Add(label + ": the reason is " + caught.Message + ", not " + refusal.Reason);
+                        }
+
+                        if (refusal.Reason == WireReason.None)
+                        {
+                            failures.Add(label + ": the payload reads");
+                        }
+                    }
+                }
+
+                private static byte[] Encode(SessionCodecKind codec, Problem problem)
+                {
+                    var writer = new ArrayBufferWriter<byte>();
+                    if (ProtocolCodec.WriteProblem(codec, writer, problem) != WireReason.None)
+                    {
+                        throw new InvalidOperationException("the problem does not write");
+                    }
+
+                    return writer.WrittenMemory.ToArray();
+                }
+
+                private static WireReason Reason(SessionCodecKind codec, byte[] payload) =>
+                    ProtocolCodec.ReadProblem(codec, payload, out _);
+
+                private static async IAsyncEnumerable<Note> Notes3()
+                {
+                    await Task.CompletedTask.ConfigureAwait(false);
+                    yield return new Note { Id = _id, Text = "one" };
+                    yield return new Note { Id = _id, Text = "two" };
+                    yield return new Note { Id = _id, Text = "three" };
+                }
+
+                private static async Task Drain(IAsyncEnumerable<Note> items)
+                {
+                    await foreach (var _ in items.ConfigureAwait(false))
+                    {
+                    }
+                }
+
+                private static async Task Collect(IAsyncEnumerable<Note> items, List<Note> into)
+                {
+                    await foreach (var note in items.ConfigureAwait(false))
+                    {
+                        into.Add(note);
+                    }
+                }
+
+                private static async Task ReadNotify(CallsHubClient hub, CancellationToken cancellationToken)
+                {
+                    var channel = await hub.OpenClientChannelAsync(cancellationToken).ConfigureAwait(false);
+                    _ = await hub.ReadNotifyAsync(channel, cancellationToken).ConfigureAwait(false);
+                }
+
+                private static async Task OpenRecord(SessionClient client, CancellationToken cancellationToken)
+                {
+                    await using var handle = await new NotesHubClient(client).OpenAsync(_id, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+
+                private static async Task Expects(
+                    List<string> failures,
+                    string name,
+                    Problem expected,
+                    Func<Task> call
+                )
+                {
+                    Check(failures, name, expected, await Caught(call).ConfigureAwait(false));
+                }
+
+                private static async Task<Exception?> Caught(Func<Task> call)
+                {
+                    try
+                    {
+                        await call().ConfigureAwait(false);
+                        return null;
+                    }
+                    catch (Exception ex)
+                    {
+                        return ex;
+                    }
+                }
+
+                private static void CheckCount(List<string> failures, string name, List<Note> seen, int expected)
+                {
+                    if (seen.Count != expected)
+                    {
+                        failures.Add(name + ": " + seen.Count + " item(s) before the problem, not " + expected);
+                    }
+                }
+
+                // The exception is a RemoteProblemException with the problem the server wrote, member by member, and a
+                // message that holds no text of the server.
+                private static void Check(List<string> failures, string name, Problem expected, Exception? caught)
+                {
+                    if (caught is not RemoteProblemException { Problem: { } actual })
+                    {
+                        var seen = caught is null ? "no exception" : caught.GetType().Name + " " + caught.Message;
+                        failures.Add(name + ": " + seen);
+                        return;
+                    }
+
+                    if (actual.Status != expected.Status
+                        || actual.Type != expected.Type
+                        || actual.Title != expected.Title
+                        || actual.Detail != expected.Detail)
+                    {
+                        failures.Add(
+                            name + ": problem " + actual.Status + " " + actual.Type + " " + actual.Title + " " + actual.Detail
+                        );
+                    }
+
+                    if (actual.Errors.Count != expected.Errors.Count)
+                    {
+                        failures.Add(name + ": " + actual.Errors.Count + " error(s), not " + expected.Errors.Count);
+                        return;
+                    }
+
+                    for (var i = 0; i < expected.Errors.Count; i++)
+                    {
+                        if (actual.Errors[i].Message != expected.Errors[i].Message
+                            || actual.Errors[i].Path != expected.Errors[i].Path)
+                        {
+                            failures.Add(
+                                name + ": error " + i + " is " + actual.Errors[i].Path + " " + actual.Errors[i].Message
+                            );
+                        }
+                    }
+
+                    if (caught.Message != "The server answered the call with the problem " + expected.Status + ".")
+                    {
+                        failures.Add(name + ": the exception message is " + caught.Message);
+                    }
+                }
+
+                private static async Task<Connected> ConnectAsync(
+                    SessionCodecKind codec,
+                    string token,
+                    CallsHub calls,
+                    NotesRecordHub notes,
+                    CancellationToken cancellationToken,
+                    Probe? probe = null
+                )
+                {
+                    var pair = new MemoryDuplexPair(SessionTransportKind.WebTransport, codec);
+                    IDuplexSession clientSide = pair.Client;
+                    IDuplexSession serverSide = pair.Server;
+                    if (probe is not null)
+                    {
+                        clientSide = new ProbeSession(pair.Client, probe, server: false);
+                        serverSide = new ProbeSession(pair.Server, probe, server: true);
+                    }
+
+                    var (catalog, handler, records) = DemoBindings.Bind(calls, notes);
+                    var client = new SessionClient(
+                        clientSide,
+                        new SessionClientOptions { CatalogVersion = DemoCatalog.Version, EnableAutoRefresh = false },
+                        (_, _) => ValueTask.FromResult(token)
+                    );
+                    var server = new SessionServer(
+                        serverSide,
+                        new SessionOptions(),
+                        new Tokens(),
+                        catalog,
+                        handler,
+                        records
+                    );
+                    var connected = new Connected(client, server);
+                    try
+                    {
+                        server.Start();
+                        await client.HandshakeAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        await connected.DisposeAsync().ConfigureAwait(false);
+                        throw;
+                    }
+
+                    return connected;
+                }
+
+                private sealed class Connected(SessionClient client, SessionServer server) : IAsyncDisposable
+                {
+                    internal SessionClient Client { get; } = client;
+
+                    internal SessionServer Server { get; } = server;
+
+                    public async ValueTask DisposeAsync()
+                    {
+                        await Client.DisposeAsync().ConfigureAwait(false);
+                        await Server.DisposeAsync().ConfigureAwait(false);
+                    }
+                }
+
+                /// <summary>"user" holds the role of the service, "guest" holds none.</summary>
+                private sealed class Tokens : ICredentialValidator
+                {
+                    public ValueTask<CredentialValidation> ValidateAsync(
+                        string? token,
+                        DateTimeOffset now,
+                        CancellationToken cancellationToken
+                    ) =>
+                        ValueTask.FromResult(
+                            token switch
+                            {
+                                "user" => Accept(["reader"], now),
+                                "guest" => Accept([], now),
+                                _ => CredentialValidation.Refused,
+                            }
+                        );
+
+                    private static CredentialValidation Accept(string[] roles, DateTimeOffset now) =>
+                        CredentialValidation.Accept(
+                            new SessionPrincipal("account-owner", "https://issuer.example", roles, now),
+                            now.AddSeconds(300)
+                        );
+                }
+
+                /// <summary>The stub: raises <see cref="Fail"/> after <see cref="FailAfterItems"/> items, or answers.</summary>
+                private sealed class Calls : CallsHub
+                {
+                    private int _ran;
+
+                    internal int Ran => Volatile.Read(ref _ran);
+
+                    internal Problem? Fail { get; init; }
+
+                    internal int FailAfterItems { get; init; }
+
+                    public override Task<Note> GetAsync(Guid id, OperationCall call, CancellationToken cancellationToken)
+                    {
+                        _ = Interlocked.Increment(ref _ran);
+                        return Fail is null
+                            ? Task.FromResult(new Note { Id = id, Text = "ok" })
+                            : Task.FromException<Note>(new ProblemException(Fail));
+                    }
+
+                    public override async IAsyncEnumerable<Note> WatchAsync(
+                        Guid id,
+                        Empty request,
+                        OperationCall call,
+                        [EnumeratorCancellation] CancellationToken cancellationToken
+                    )
+                    {
+                        _ = Interlocked.Increment(ref _ran);
+                        for (var i = 0; i < FailAfterItems; i++)
+                        {
+                            await Task.CompletedTask.ConfigureAwait(false);
+                            yield return new Note { Id = id, Text = "item" };
+                        }
+
+                        if (Fail is not null)
+                        {
+                            throw new ProblemException(Fail);
+                        }
+                    }
+
+                    public override async Task<Empty> UploadAsync(
+                        IAsyncEnumerable<Note> request,
+                        OperationCall call,
+                        CancellationToken cancellationToken
+                    )
+                    {
+                        _ = Interlocked.Increment(ref _ran);
+                        if (Fail is not null && FailAfterItems == 0)
+                        {
+                            throw new ProblemException(Fail);
+                        }
+
+                        var count = 0;
+                        await foreach (var _ in request.WithCancellation(cancellationToken).ConfigureAwait(false))
+                        {
+                            count++;
+                            if (Fail is not null && count >= FailAfterItems)
+                            {
+                                throw new ProblemException(Fail);
+                            }
+                        }
+
+                        return new Empty();
+                    }
+
+                    public override async IAsyncEnumerable<Note> ChatAsync(
+                        Guid id,
+                        IAsyncEnumerable<Note> request,
+                        OperationCall call,
+                        [EnumeratorCancellation] CancellationToken cancellationToken
+                    )
+                    {
+                        _ = Interlocked.Increment(ref _ran);
+                        if (Fail is not null && FailAfterItems == 0)
+                        {
+                            throw new ProblemException(Fail);
+                        }
+
+                        var count = 0;
+                        await foreach (var note in request.WithCancellation(cancellationToken).ConfigureAwait(false))
+                        {
+                            yield return note;
+                            if (Fail is not null && ++count >= FailAfterItems)
+                            {
+                                throw new ProblemException(Fail);
+                            }
+                        }
+                    }
+                }
+
+                /// <summary>A stub that answers <c>Get</c> with what another server answers its own client.</summary>
+                private sealed class Forwarding(CallsHubClient upstream) : CallsHub
+                {
+                    public override Task<Note> GetAsync(Guid id, OperationCall call, CancellationToken cancellationToken) =>
+                        upstream.GetAsync(id, cancellationToken);
+
+                    public override IAsyncEnumerable<Note> WatchAsync(
+                        Guid id,
+                        Empty request,
+                        OperationCall call,
+                        CancellationToken cancellationToken
+                    ) => throw new NotSupportedException();
+
+                    public override Task<Empty> UploadAsync(
+                        IAsyncEnumerable<Note> request,
+                        OperationCall call,
+                        CancellationToken cancellationToken
+                    ) => throw new NotSupportedException();
+
+                    public override IAsyncEnumerable<Note> ChatAsync(
+                        Guid id,
+                        IAsyncEnumerable<Note> request,
+                        OperationCall call,
+                        CancellationToken cancellationToken
+                    ) => throw new NotSupportedException();
+                }
+
+                /// <summary>The record hub: <see cref="Missing"/> answers 404 on open, <see cref="ApplyFault"/> ends the stream on a patch.</summary>
+                private sealed class Notes : NotesRecordHub
+                {
+                    internal bool Missing { get; init; }
+
+                    internal Problem? ApplyFault { get; init; }
+
+                    public override ValueTask<RecordOpenResult> OpenAsync(
+                        Guid? id,
+                        SessionPrincipal principal,
+                        SessionCodecKind codec,
+                        CancellationToken cancellationToken
+                    )
+                    {
+                        var opened = id ?? Guid.NewGuid();
+                        return ValueTask.FromResult(
+                            Missing
+                                ? RecordOpenResult.NotFound()
+                                : RecordOpenResult.Opened(opened, Encode(new Note { Id = opened, Text = "start" }, codec))
+                        );
+                    }
+
+                    public override ValueTask<RecordApplyResult> ApplyAsync(
+                        Guid id,
+                        NotePatch patch,
+                        SessionPrincipal principal,
+                        SessionCodecKind codec,
+                        CancellationToken cancellationToken
+                    ) =>
+                        ValueTask.FromResult(
+                            ApplyFault is not null
+                                ? RecordApplyResult.Fault(ApplyFault)
+                                : RecordApplyResult.Snapshot(Encode(new Note { Id = id, Text = patch.Text }, codec))
+                        );
+
+                    public override bool MayRead(Guid id, SessionPrincipal principal) => true;
+                }
+
+                /// <summary>What a test needs from the transport that the in-memory one does not do by itself.</summary>
+                private sealed class Probe
+                {
+                    /// <summary>
+                    /// The client writes after this many wait until the server has ended the call and then fail with
+                    /// the cancellation the real transports raise; negative leaves the writes alone.
+                    /// </summary>
+                    internal int GateAfterWrites { get; init; } = -1;
+
+                    /// <summary>Replaces the payload of every PROBLEM frame the client reads.</summary>
+                    internal byte[]? ReplaceProblem { get; init; }
+
+                    internal TaskCompletionSource Ended { get; } = NewSignal();
+
+                    internal TaskCompletionSource GateReached { get; } = NewSignal();
+
+                    internal TaskCompletionSource ProblemDelivered { get; } = NewSignal();
+
+                    private static TaskCompletionSource NewSignal() =>
+                        new(TaskCreationOptions.RunContinuationsAsynchronously);
+                }
+
+                private sealed class ProbeSession(IDuplexSession inner, Probe probe, bool server) : IDuplexSession
+                {
+                    public SessionTransportKind Transport => inner.Transport;
+
+                    public SessionCodecKind Codec => inner.Codec;
+
+                    public IDuplexStream Control => inner.Control;
+
+                    public SessionCloseCode? CloseCode => inner.CloseCode;
+
+                    public Task WhenClosed => inner.WhenClosed;
+
+                    public event Action<ReadOnlyMemory<byte>>? DatagramReceived
+                    {
+                        add => inner.DatagramReceived += value;
+                        remove => inner.DatagramReceived -= value;
+                    }
+
+                    public async ValueTask<IDuplexStream> OpenStreamAsync(CancellationToken cancellationToken)
+                    {
+                        var stream = await inner.OpenStreamAsync(cancellationToken).ConfigureAwait(false);
+                        return new ProbeStream(stream, probe, this, server);
+                    }
+
+                    public async IAsyncEnumerable<IDuplexStream> AcceptStreamsAsync(
+                        [EnumeratorCancellation] CancellationToken cancellationToken
+                    )
+                    {
+                        await foreach (var stream in inner.AcceptStreamsAsync(cancellationToken).ConfigureAwait(false))
+                        {
+                            yield return new ProbeStream(stream, probe, this, server);
+                        }
+                    }
+
+                    public ValueTask SendDatagramAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken) =>
+                        inner.SendDatagramAsync(payload, cancellationToken);
+
+                    public void ObservePeerClose(SessionCloseCode code) => inner.ObservePeerClose(code);
+
+                    public ValueTask CloseAsync(SessionCloseCode code, CancellationToken cancellationToken) =>
+                        inner.CloseAsync(code, cancellationToken);
+                }
+
+                private sealed class ProbeStream(
+                    IDuplexStream inner,
+                    Probe probe,
+                    IDuplexSession session,
+                    bool server
+                ) : IDuplexStream
+                {
+                    private int _writes;
+
+                    public StreamResetCode? PeerReset => inner.PeerReset;
+
+                    public async ValueTask WriteAsync(ReadOnlyMemory<byte> frame, CancellationToken cancellationToken)
+                    {
+                        var number = Interlocked.Increment(ref _writes);
+                        if (!server && probe.GateAfterWrites >= 0 && number > probe.GateAfterWrites)
+                        {
+                            probe.GateReached.TrySetResult();
+                            await probe.Ended.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                            throw new OperationCanceledException("The stream write ended with the peer.");
+                        }
+
+                        await inner.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    public async ValueTask<ReadOnlyMemory<byte>> ReadAsync(CancellationToken cancellationToken)
+                    {
+                        var raw = await inner.ReadAsync(cancellationToken).ConfigureAwait(false);
+                        if (server || raw.Length == 0)
+                        {
+                            return raw;
+                        }
+
+                        var reason = FrameCodec.TryRead(
+                            raw.Span,
+                            session.Transport,
+                            SessionLimits.MessagePayload,
+                            out var frame,
+                            out _
+                        );
+                        if (reason != FrameReason.None || frame is not { Type: FrameType.Problem })
+                        {
+                            return raw;
+                        }
+
+                        probe.ProblemDelivered.TrySetResult();
+                        if (probe.ReplaceProblem is not { } payload)
+                        {
+                            return raw;
+                        }
+
+                        var replaced = new ArrayBufferWriter<byte>();
+                        FrameCodec.Write(replaced, new SessionFrame(FrameType.Problem, payload));
+                        return replaced.WrittenMemory.ToArray();
+                    }
+
+                    // The server finishing its direction ends the call: its PROBLEM is written, and a refusal before the
+                    // handler has stopped reading too (OT-SES-332).
+                    public async ValueTask FinishAsync(CancellationToken cancellationToken)
+                    {
+                        await inner.FinishAsync(cancellationToken).ConfigureAwait(false);
+                        if (server)
+                        {
+                            probe.Ended.TrySetResult();
+                        }
+                    }
+
+                    public ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken) =>
+                        inner.ResetAsync(code, cancellationToken);
+
+                    public ValueTask StopSendingAsync(StreamResetCode code, CancellationToken cancellationToken) =>
+                        inner.StopSendingAsync(code, cancellationToken);
+                }
+            }
+        }
+        """;
+
+    private static readonly Lazy<(Assembly? Assembly, IReadOnlyList<string> Problems)> _loaded =
+        new(() => S2Compiler.Load(Workspace.GenerateServices(_catalog, NAMESPACE), SCENARIO));
+
+    [Test]
+    public Task ACallThatTheServerAnswersWithAProblemRaisesTheProblemOnEveryShape() =>
+        Run("EveryShape");
+
+    [Test]
+    public Task AStubThatLetsTheProblemOfAnotherServerEscapeIsAnsweredInternalError() =>
+        Run("ForwardedProblem");
+
+    [Test]
+    public Task AWriteThatFailsBecauseTheServerEndedTheCallRaisesTheProblemOfTheServer() =>
+        Run("ServerEndedTheCall");
+
+    [Test]
+    public Task ARecordThatFaultsWhileNobodyWaitsLeavesNoUnobservedTaskException() =>
+        Run("UnobservedRecordFault");
+
+    [Test]
+    public Task AProblemWithAStatusOutsideTheSpecOrThatDoesNotReadIsRefused() =>
+        Run("RefusedProblems");
+
+    [Test]
+    public Task AnExceptionOfTheCallersOwnRequestSequenceSurfacesUnchangedAndAtOnce() =>
+        Run("CallerEnumerableFaults");
+
+    private static async Task Run(string name)
+    {
+        var (assembly, problems) = _loaded.Value;
+        Expect.That(assembly is not null, string.Join("\n", problems.Take(20)));
+        var run = assembly!
+            .GetType(NAMESPACE + ".ClientProblemScenario")!
+            .GetMethod("RunAsync", BindingFlags.NonPublic | BindingFlags.Static)!;
+
+        // The bound ends a call a regression would leave waiting for ever; a run that holds takes seconds.
+        using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var failures = await (
+            (Task<IReadOnlyList<string>>)run.Invoke(null, [name, bound.Token])!
+        ).ConfigureAwait(false);
+        Expect.That(failures.Count == 0, string.Join("\n", failures));
+    }
+}

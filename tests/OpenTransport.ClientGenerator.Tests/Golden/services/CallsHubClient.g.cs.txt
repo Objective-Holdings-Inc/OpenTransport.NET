@@ -17,7 +17,14 @@ public sealed class CallsHubClient
     public async global::System.Threading.Tasks.Task<Empty> AtAsync(int index, global::System.DateOnly day, global::System.Threading.CancellationToken cancellationToken)
     {
         var stream = await _session.OpenCallAsync(new global::OpenTransport.Session.Open(DemoCatalog.Op_Calls_At, [new global::OpenTransport.Session.OpenParameter("index", new global::OpenTransport.Session.SlotValue.Int32Value(index)), new global::OpenTransport.Session.OpenParameter("day", new global::OpenTransport.Session.SlotValue.DateValue(day))]), cancellationToken).ConfigureAwait(false);
-        await WriteEndAsync(stream, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await WriteEndAsync(stream, cancellationToken).ConfigureAwait(false);
+        }
+        catch (global::System.OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            await RaiseServerAnswerAsync(stream, ex, cancellationToken).ConfigureAwait(false);
+        }
         var message = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);
         if (message.Type != global::OpenTransport.Session.FrameType.Message)
         {
@@ -77,7 +84,14 @@ public sealed class CallsHubClient
     public async global::System.Threading.Tasks.Task<Note> GetAsync(global::System.Guid id, global::System.Threading.CancellationToken cancellationToken)
     {
         var stream = await _session.OpenCallAsync(new global::OpenTransport.Session.Open(DemoCatalog.Op_Calls_Get, [new global::OpenTransport.Session.OpenParameter("id", new global::OpenTransport.Session.SlotValue.UuidValue(id))]), cancellationToken).ConfigureAwait(false);
-        await WriteEndAsync(stream, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await WriteEndAsync(stream, cancellationToken).ConfigureAwait(false);
+        }
+        catch (global::System.OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            await RaiseServerAnswerAsync(stream, ex, cancellationToken).ConfigureAwait(false);
+        }
         var message = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);
         if (message.Type != global::OpenTransport.Session.FrameType.Message)
         {
@@ -104,8 +118,22 @@ public sealed class CallsHubClient
         {
             throw new global::System.InvalidOperationException("invalid-data");
         }
-        await WriteEncodedAsync(stream, payload.WrittenMemory, cancellationToken).ConfigureAwait(false);
-        await WriteEndAsync(stream, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await WriteEncodedAsync(stream, payload.WrittenMemory, cancellationToken).ConfigureAwait(false);
+        }
+        catch (global::System.OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            await RaiseServerAnswerAsync(stream, ex, cancellationToken).ConfigureAwait(false);
+        }
+        try
+        {
+            await WriteEndAsync(stream, cancellationToken).ConfigureAwait(false);
+        }
+        catch (global::System.OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            await RaiseServerAnswerAsync(stream, ex, cancellationToken).ConfigureAwait(false);
+        }
         var message = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);
         if (message.Type != global::OpenTransport.Session.FrameType.Message)
         {
@@ -134,9 +162,23 @@ public sealed class CallsHubClient
             {
                 throw new global::System.InvalidOperationException("invalid-data");
             }
-            await WriteEncodedAsync(stream, payload.WrittenMemory, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await WriteEncodedAsync(stream, payload.WrittenMemory, cancellationToken).ConfigureAwait(false);
+            }
+            catch (global::System.OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                await RaiseServerAnswerAsync(stream, ex, cancellationToken).ConfigureAwait(false);
+            }
         }
-        await WriteEndAsync(stream, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await WriteEndAsync(stream, cancellationToken).ConfigureAwait(false);
+        }
+        catch (global::System.OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            await RaiseServerAnswerAsync(stream, ex, cancellationToken).ConfigureAwait(false);
+        }
         var message = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);
         if (message.Type != global::OpenTransport.Session.FrameType.Message)
         {
@@ -163,8 +205,22 @@ public sealed class CallsHubClient
         {
             throw new global::System.InvalidOperationException("invalid-data");
         }
-        await WriteEncodedAsync(stream, payload.WrittenMemory, cancellationToken).ConfigureAwait(false);
-        await WriteEndAsync(stream, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await WriteEncodedAsync(stream, payload.WrittenMemory, cancellationToken).ConfigureAwait(false);
+        }
+        catch (global::System.OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            await RaiseServerAnswerAsync(stream, ex, cancellationToken).ConfigureAwait(false);
+        }
+        try
+        {
+            await WriteEndAsync(stream, cancellationToken).ConfigureAwait(false);
+        }
+        catch (global::System.OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            await RaiseServerAnswerAsync(stream, ex, cancellationToken).ConfigureAwait(false);
+        }
         while (true)
         {
             var frame = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);
@@ -194,6 +250,10 @@ public sealed class CallsHubClient
     {
         global::System.ArgumentNullException.ThrowIfNull(channel);
         var frame = await channel.ReadAsync(cancellationToken).ConfigureAwait(false);
+        if (frame is { Type: global::OpenTransport.Session.FrameType.Problem })
+        {
+            throw ProblemFault(_session.Codec, frame);
+        }
         if (frame is not { Type: global::OpenTransport.Session.FrameType.Push })
         {
             throw new global::System.InvalidOperationException(frame?.Type.ToString() ?? "closed");
@@ -371,6 +431,30 @@ public sealed class CallsHubClient
         {
             throw new global::System.InvalidOperationException(reason.ToString());
         }
+        if (frame.Type == global::OpenTransport.Session.FrameType.Problem)
+        {
+            throw ProblemFault(_session.Codec, frame);
+        }
         return frame;
+    }
+    /// <summary>A write of the request failed and the caller did not cancel: the server ended the call. Its PROBLEM is raised. A frame that is not a PROBLEM leaves the failed write as the failure; a stream the server ended with no frame (a reset, a FIN) raises what ReadFrameAsync reports for it, an InvalidOperationException with the frame reason, not the write's cancellation (OT-SES-321, OT-SES-332).</summary>
+    private async global::System.Threading.Tasks.Task RaiseServerAnswerAsync(global::OpenTransport.Session.IDuplexStream stream, global::System.OperationCanceledException sendFault, global::System.Threading.CancellationToken cancellationToken)
+    {
+        await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);
+        global::System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(sendFault).Throw();
+    }
+    /// <summary>The exception of a <c>PROBLEM</c> frame: the problem the server sent, or the refusal of a problem that is not one (OT-SES-401).</summary>
+    private static global::System.Exception ProblemFault(global::OpenTransport.Session.SessionCodecKind codec, global::OpenTransport.Session.SessionFrame frame)
+    {
+        var reason = global::OpenTransport.Session.ProtocolCodec.ReadProblem(codec, frame.Payload.Span, out var problem);
+        if (reason == global::OpenTransport.Serialization.WireReason.None && problem is { HasAllowedStatus: false })
+        {
+            reason = global::OpenTransport.Serialization.WireReason.Range;
+        }
+        if (reason != global::OpenTransport.Serialization.WireReason.None || problem is null)
+        {
+            return new global::System.InvalidOperationException(reason.ToString());
+        }
+        return new global::OpenTransport.Session.RemoteProblemException(problem);
     }
 }

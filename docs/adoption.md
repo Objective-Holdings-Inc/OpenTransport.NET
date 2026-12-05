@@ -103,6 +103,53 @@ only after it reads that frame, and there is no public signal for that accept. A
 turn can be `ClientPushResult.Closed`. The plain sample opens the channel and does not push. The
 loopback test waits on the session's channel-ready task, then asserts the push.
 
+### Problems on the generated client
+
+A call the server answers with a `PROBLEM` ([OT-SES-400](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md))
+raises `OpenTransport.Session.RemoteProblemException`. Its `Problem` holds the status, type, title,
+detail and errors the server sent, and a caller reacts to the status (401 refresh, 403 role) or shows
+the `errors` of a 422:
+
+```csharp
+try
+{
+    await foreach (var message in hub.StreamAsync(requests, cancellationToken))
+    {
+        // ...
+    }
+}
+catch (RemoteProblemException ex) when (ex.Problem.Status == 403)
+{
+    // the principal holds no role of the hub
+}
+```
+
+It is not a `ProblemException`. That type is what a stub throws to answer its own caller with a listed
+problem, and a `catch (ProblemException)` never sees a problem of another server. A stub that calls
+another server through a generated client and lets a `RemoteProblemException` escape is answered 500
+`internal-error`, with none of the other server's text; to answer with a problem, catch it and throw a
+`ProblemException` of your own.
+
+Every member of `Problem` (title, type, detail, each error's message and path) is text the server
+chose, and the client does not check it beyond the status. Treat it as untrusted: encode it before it
+goes to a log or to a screen, and never copy it into the problem of another call. OT-SES-402 binds
+servers, not the client that reads them. The message of the exception holds the status only.
+
+The exception is raised by:
+
+- a unary call, a client stream, and a server stream or a duplex call, whether the problem comes
+  before the first item or after some;
+- every `Read<Push>Async` of a client channel (a later `503 client-too-slow` too, not only the first
+  read);
+- `OpenAsync` of a record hub (403, 404 `record-not-found`), and `WaitSnapshotAsync` of an open record
+  whose stream ends with a `PROBLEM`; the record fault faults the wait, not `ApplyAsync` or `Snapshot`.
+
+A `PROBLEM` the client refuses is not a problem: a status outside the set of OT-SES-401 raises
+`InvalidOperationException` with the reason `Range`, and a payload that does not read raises it with
+the reason of the reader. A write of the request that fails because the server already ended the call
+(it answered a `PROBLEM` and stopped reading) raises that `PROBLEM`; a cancellation the caller asked
+for stays a cancellation.
+
 ### Not available yet
 
 - A Dart binding. The Dart repository is separate. This sample is C#.

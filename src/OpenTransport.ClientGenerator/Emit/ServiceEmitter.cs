@@ -1303,7 +1303,10 @@ internal static partial class ServiceEmitter
         }
 
         WireHelpers(code, [.. types.OrderBy(t => t, StringComparer.Ordinal)]);
-        ClientFrameHelpers(code);
+        ClientFrameHelpers(
+            code,
+            ops.Any(o => o.Operation.Shape is "unary" or "server-stream" or "client-stream")
+        );
         code.Close();
         return code.ToString();
     }
@@ -1328,10 +1331,10 @@ internal static partial class ServiceEmitter
                 OpenCall(code, catalogName, op);
                 if (op.Operation.Request is not null)
                 {
-                    EncodeWrite(code, "request");
+                    EncodeWrite(code, "request", guarded: true);
                 }
 
-                code.Line("await WriteEndAsync(stream, cancellationToken).ConfigureAwait(false);");
+                GuardedEnd(code);
                 ReadOne(code, CSharpType(op.Operation.Response), "response");
                 code.Line(
                     "var end = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);"
@@ -1350,8 +1353,8 @@ internal static partial class ServiceEmitter
                     $"public async {Coll}.IAsyncEnumerable<{CSharpType(op.Operation.Response)}> {name}({string.Join(", ", parameters)})"
                 );
                 OpenCall(code, catalogName, op);
-                EncodeWrite(code, "request");
-                code.Line("await WriteEndAsync(stream, cancellationToken).ConfigureAwait(false);");
+                EncodeWrite(code, "request", guarded: true);
+                GuardedEnd(code);
                 code.Open("while (true)");
                 code.Line(
                     "var frame = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);"
@@ -1385,9 +1388,9 @@ internal static partial class ServiceEmitter
                 code.Open(
                     $"await foreach (var item in {AsyncEnum}.WithCancellation(request, cancellationToken))"
                 );
-                EncodeWrite(code, "item");
+                EncodeWrite(code, "item", guarded: true);
                 code.Close();
-                code.Line("await WriteEndAsync(stream, cancellationToken).ConfigureAwait(false);");
+                GuardedEnd(code);
                 ReadOne(code, CSharpType(op.Operation.Response), "response");
                 code.Line(
                     "var end = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);"
@@ -1445,15 +1448,44 @@ internal static partial class ServiceEmitter
         }
     }
 
-    private static void EncodeWrite(CodeBuilder code, string value)
+    /// <summary>
+    /// A write of the request that fails with a cancellation the caller did not ask for means the server ended the
+    /// call and stopped reading (OT-SES-321, OT-SES-332), so its answer is read and raised. Only the transport write
+    /// is guarded: the caller's own request sequence is enumerated outside, so what it throws surfaces unchanged.
+    /// </summary>
+    private static void GuardedWrite(CodeBuilder code, string write)
+    {
+        code.Open("try");
+        code.Line(write);
+        code.Close();
+        code.Open(
+            $"catch ({Sys}.OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)"
+        );
+        code.Line(
+            "await RaiseServerAnswerAsync(stream, ex, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+    }
+
+    private static void GuardedEnd(CodeBuilder code) =>
+        GuardedWrite(code, "await WriteEndAsync(stream, cancellationToken).ConfigureAwait(false);");
+
+    private static void EncodeWrite(CodeBuilder code, string value, bool guarded = false)
     {
         code.Line($"var payload = new {Buffers}.ArrayBufferWriter<byte>();");
         code.Open($"if (Write(_session.Codec, payload, {value}) != {Ser}.WireReason.None)");
         code.Line($"throw new {Sys}.InvalidOperationException(\"invalid-data\");");
         code.Close();
-        code.Line(
-            "await WriteEncodedAsync(stream, payload.WrittenMemory, cancellationToken).ConfigureAwait(false);"
-        );
+        const string write =
+            "await WriteEncodedAsync(stream, payload.WrittenMemory, cancellationToken).ConfigureAwait(false);";
+        if (guarded)
+        {
+            GuardedWrite(code, write);
+        }
+        else
+        {
+            code.Line(write);
+        }
     }
 
     private static void ReadOne(CodeBuilder code, string type, string name)
@@ -1521,6 +1553,9 @@ internal static partial class ServiceEmitter
             code.Line(
                 "var frame = await channel.ReadAsync(cancellationToken).ConfigureAwait(false);"
             );
+            code.Open($"if (frame is {{ Type: {S}.FrameType.Problem }})");
+            code.Line("throw ProblemFault(_session.Codec, frame);");
+            code.Close();
             code.Open($"if (frame is not {{ Type: {S}.FrameType.Push }})");
             code.Line(
                 $"throw new {Sys}.InvalidOperationException(frame?.Type.ToString() ?? \"closed\");"
@@ -1615,6 +1650,7 @@ internal static partial class ServiceEmitter
         code.Line($"private readonly {S}.SessionTransportKind _transport;");
         code.Line($"private readonly {Sys}.Threading.SemaphoreSlim _write = new(1, 1);");
         code.Line($"private readonly object _gate = new();");
+        code.Line($"private {Sys}.Exception? _fault;");
         code.Line($"private readonly {Threading}.CancellationTokenSource _readStop = new();");
         code.Line($"private readonly {Tasks}.Task _reading;");
         code.Line(
@@ -1671,6 +1707,9 @@ internal static partial class ServiceEmitter
         code.Open($"if (!{Sys}.Object.ReferenceEquals(Snapshot, previous))");
         code.Line("return Snapshot;");
         code.Close();
+        code.Open("if (_fault is not null)");
+        code.Line("throw _fault;");
+        code.Close();
         code.Line("seen = _changed.Task;");
         code.Close();
         code.Line("await seen.WaitAsync(cancellationToken).ConfigureAwait(false);");
@@ -1686,6 +1725,15 @@ internal static partial class ServiceEmitter
         code.Line(
             $"var reason = {S}.FrameCodec.TryRead(raw.Span, _transport, {S}.SessionLimits.MessagePayload, out var next, out var consumed);"
         );
+        code.Open(
+            $"if (reason == {S}.FrameReason.None && next is {{ Type: {S}.FrameType.Problem }} && consumed == raw.Length)"
+        );
+        code.Open("lock (_gate)");
+        code.Line("_fault = ProblemFault(_codec, next);");
+        code.Line("_changed.TrySetResult();");
+        code.Close();
+        code.Line("return;");
+        code.Close();
         code.Open(
             $"if (reason != {S}.FrameReason.None || next is null || consumed != raw.Length || next.Type != {S}.FrameType.Message)"
         );
@@ -1733,7 +1781,7 @@ internal static partial class ServiceEmitter
         code.Close();
     }
 
-    private static void ClientFrameHelpers(CodeBuilder code)
+    private static void ClientFrameHelpers(CodeBuilder code, bool guardsSends)
     {
         code.Open(
             $"private static async {Tasks}.ValueTask WriteEncodedAsync({S}.IDuplexStream stream, {Sys}.ReadOnlyMemory<byte> payload, {Threading}.CancellationToken cancellationToken)"
@@ -1767,7 +1815,43 @@ internal static partial class ServiceEmitter
         );
         code.Line($"throw new {Sys}.InvalidOperationException(reason.ToString());");
         code.Close();
+        code.Open($"if (frame.Type == {S}.FrameType.Problem)");
+        code.Line("throw ProblemFault(_session.Codec, frame);");
+        code.Close();
         code.Line("return frame;");
+        code.Close();
+        if (guardsSends)
+        {
+            code.Line(
+                "/// <summary>A write of the request failed and the caller did not cancel: the server ended the call. Its PROBLEM is raised. A frame that is not a PROBLEM leaves the failed write as the failure; a stream the server ended with no frame (a reset, a FIN) raises what ReadFrameAsync reports for it, an InvalidOperationException with the frame reason, not the write's cancellation (OT-SES-321, OT-SES-332).</summary>"
+            );
+            code.Open(
+                $"private async {Tasks}.Task RaiseServerAnswerAsync({S}.IDuplexStream stream, {Sys}.OperationCanceledException sendFault, {Threading}.CancellationToken cancellationToken)"
+            );
+            code.Line("await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);");
+            code.Line(
+                $"{Sys}.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(sendFault).Throw();"
+            );
+            code.Close();
+        }
+        code.Line(
+            "/// <summary>The exception of a <c>PROBLEM</c> frame: the problem the server sent, or the refusal of a problem that is not one (OT-SES-401).</summary>"
+        );
+        code.Open(
+            $"private static {Sys}.Exception ProblemFault({S}.SessionCodecKind codec, {S}.SessionFrame frame)"
+        );
+        code.Line(
+            $"var reason = {S}.ProtocolCodec.ReadProblem(codec, frame.Payload.Span, out var problem);"
+        );
+        code.Open(
+            $"if (reason == {Ser}.WireReason.None && problem is {{ HasAllowedStatus: false }})"
+        );
+        code.Line($"reason = {Ser}.WireReason.Range;");
+        code.Close();
+        code.Open($"if (reason != {Ser}.WireReason.None || problem is null)");
+        code.Line($"return new {Sys}.InvalidOperationException(reason.ToString());");
+        code.Close();
+        code.Line($"return new {S}.RemoteProblemException(problem);");
         code.Close();
     }
 

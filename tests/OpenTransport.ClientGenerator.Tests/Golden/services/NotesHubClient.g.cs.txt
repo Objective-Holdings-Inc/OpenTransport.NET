@@ -63,6 +63,7 @@ public sealed class NotesHubClient
         private readonly global::OpenTransport.Session.SessionTransportKind _transport;
         private readonly global::System.Threading.SemaphoreSlim _write = new(1, 1);
         private readonly object _gate = new();
+        private global::System.Exception? _fault;
         private readonly global::System.Threading.CancellationTokenSource _readStop = new();
         private readonly global::System.Threading.Tasks.Task _reading;
         private global::System.Threading.Tasks.TaskCompletionSource _changed = new(global::System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
@@ -110,6 +111,10 @@ public sealed class NotesHubClient
                     {
                         return Snapshot;
                     }
+                    if (_fault is not null)
+                    {
+                        throw _fault;
+                    }
                     seen = _changed.Task;
                 }
                 await seen.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -127,6 +132,15 @@ public sealed class NotesHubClient
                         return;
                     }
                     var reason = global::OpenTransport.Session.FrameCodec.TryRead(raw.Span, _transport, global::OpenTransport.Session.SessionLimits.MessagePayload, out var next, out var consumed);
+                    if (reason == global::OpenTransport.Session.FrameReason.None && next is { Type: global::OpenTransport.Session.FrameType.Problem } && consumed == raw.Length)
+                    {
+                        lock (_gate)
+                        {
+                            _fault = ProblemFault(_codec, next);
+                            _changed.TrySetResult();
+                        }
+                        return;
+                    }
                     if (reason != global::OpenTransport.Session.FrameReason.None || next is null || consumed != raw.Length || next.Type != global::OpenTransport.Session.FrameType.Message)
                     {
                         return;
@@ -190,6 +204,24 @@ public sealed class NotesHubClient
         {
             throw new global::System.InvalidOperationException(reason.ToString());
         }
+        if (frame.Type == global::OpenTransport.Session.FrameType.Problem)
+        {
+            throw ProblemFault(_session.Codec, frame);
+        }
         return frame;
+    }
+    /// <summary>The exception of a <c>PROBLEM</c> frame: the problem the server sent, or the refusal of a problem that is not one (OT-SES-401).</summary>
+    private static global::System.Exception ProblemFault(global::OpenTransport.Session.SessionCodecKind codec, global::OpenTransport.Session.SessionFrame frame)
+    {
+        var reason = global::OpenTransport.Session.ProtocolCodec.ReadProblem(codec, frame.Payload.Span, out var problem);
+        if (reason == global::OpenTransport.Serialization.WireReason.None && problem is { HasAllowedStatus: false })
+        {
+            reason = global::OpenTransport.Serialization.WireReason.Range;
+        }
+        if (reason != global::OpenTransport.Serialization.WireReason.None || problem is null)
+        {
+            return new global::System.InvalidOperationException(reason.ToString());
+        }
+        return new global::OpenTransport.Session.RemoteProblemException(problem);
     }
 }

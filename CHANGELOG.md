@@ -6,6 +6,28 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Fixed
 
+- The generated hub client raises the problem the server sent (#130). A call answered with a `PROBLEM`
+  used to fail with `InvalidOperationException("Problem")` on every shape, so the caller saw neither
+  the status nor the type nor the errors. It now raises the new `RemoteProblemException` (a sealed
+  `Exception`, not a `ProblemException`) whose `Problem` is the one the server wrote, for a unary call, a
+  server stream (before the first item or after some), a client stream, a duplex call, every read of a
+  client channel and the open of a record hub. A new type, not `ProblemException`, because that is
+  what a stub throws to answer its own caller: a stub that called another server and let its problem
+  escape would otherwise have written the other server's title, type, detail and errors, text
+  OT-SES-402 forbids a server to send, to its own caller, and a forwarded 401 would have told that
+  caller to refresh a token that is fine. A `RemoteProblemException` that escapes a stub is answered
+  500 `internal-error` like any other fault. Every member of its `Problem` is untrusted server text
+  (encode it before it is logged or shown); its message holds only the status. A `PROBLEM` with a
+  status outside OT-SES-401, or one that does not read, is refused with `InvalidOperationException`
+  and the wire reason (`Range`, or the reason of the reader). A write of the request that fails with a
+  cancellation the caller did not ask for, because the server answered with a `PROBLEM` and stopped
+  reading (OT-SES-321, OT-SES-332), now raises that `PROBLEM` for a unary call, a server stream and a
+  client stream; it used to surface as the cancellation. An open record that ends with a `PROBLEM`
+  raises it from `WaitSnapshotAsync` (the wait used to stay open); the fault is stored and signalled,
+  so no task exception is left unobserved when nobody waits. The generated clients change, so
+  regenerate. The first-hub scenario of #129 asserts the 403 and the 401 through the generated client.
+  Left open in #134: the OT-SES-342 stream reset on a refused server frame, the send loop of a duplex
+  call after a problem, no FIN after `END`, and a record loop that ends without a problem.
 - The handshake credential validator runs off the control loop (#124). `ValidateAsync` is called through
   `Task.Run`, like the refresh validation (OT-SES-261), so a validator that blocks its calling thread
   before it returns a task is bounded by the 10 s handshake budget and closes the session

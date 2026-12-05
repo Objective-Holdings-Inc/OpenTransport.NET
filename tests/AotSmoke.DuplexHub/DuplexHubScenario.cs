@@ -1,5 +1,4 @@
 using System;
-using System.Buffers;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -111,9 +110,9 @@ internal static class DuplexHubScenario
             .ConfigureAwait(false);
         try
         {
-            var problem = await OpenAndReadProblemAsync(connected.Client, cancellationToken)
+            var problem = await CallAndCatchProblemAsync(connected.Client, cancellationToken)
                 .ConfigureAwait(false);
-            if (problem?.Status != 403)
+            if (!IsProblem(problem, ProblemCodes.Forbidden))
             {
                 failures.Add($"{codec} guest call: problem {problem?.Status.ToString() ?? "none"}");
             }
@@ -144,9 +143,9 @@ internal static class DuplexHubScenario
             .ConfigureAwait(false);
         try
         {
-            var problem = await OpenAndReadProblemAsync(connected.Client, cancellationToken)
+            var problem = await CallAndCatchProblemAsync(connected.Client, cancellationToken)
                 .ConfigureAwait(false);
-            if (problem?.Status != 401)
+            if (!IsProblem(problem, ProblemCodes.Unauthenticated))
             {
                 failures.Add($"{codec} listed problem: {problem?.Status.ToString() ?? "none"}");
             }
@@ -165,43 +164,38 @@ internal static class DuplexHubScenario
         yield return new AccountRemove { AccountId = _accountId };
     }
 
-    /// <summary>Opens the duplex call with the session client and reads the first frame of its stream, a PROBLEM.</summary>
-    private static async Task<Problem?> OpenAndReadProblemAsync(
+    /// <summary>
+    /// Calls the duplex operation through the generated client and returns the problem the client raises
+    /// (<see cref="RemoteProblemException"/>), or null when the call raised nothing: a stub that runs ends the call, so a
+    /// missing problem is a failure, not a wait.
+    /// </summary>
+    private static async Task<Problem?> CallAndCatchProblemAsync(
         SessionClient client,
         CancellationToken cancellationToken
     )
     {
-        var stream = await client
-            .OpenCallAsync(new Open(AccountsCatalog.Op_Connectors_Stream, []), cancellationToken)
-            .ConfigureAwait(false);
-
-        // The caller has nothing to send: with END a stub that runs ends the call, so a missing PROBLEM is a failure, not a wait.
-        var end = new ArrayBufferWriter<byte>();
-        FrameCodec.Write(end, SessionFrame.End);
-        await stream.WriteAsync(end.WrittenMemory, cancellationToken).ConfigureAwait(false);
-        var raw = await stream.ReadAsync(cancellationToken).ConfigureAwait(false);
-        var read = FrameCodec.TryRead(
-            raw.Span,
-            client.Transport,
-            SessionLimits.MessagePayload,
-            out var frame,
-            out var consumed
-        );
-        if (
-            read != FrameReason.None
-            || frame is not { Type: FrameType.Problem }
-            || consumed != raw.Length
-        )
+        try
         {
+            await foreach (
+                var _ in new ConnectorsHubClient(client)
+                    .StreamAsync(Requests(), cancellationToken)
+                    .ConfigureAwait(false)
+            ) { }
+
             return null;
         }
-
-        return
-            OpenTransport.Serialization.WireReason.None
-            == ProtocolCodec.ReadProblem(client.Codec, frame.Payload.Span, out var problem)
-            ? problem
-            : null;
+        catch (RemoteProblemException ex)
+        {
+            return ex.Problem;
+        }
     }
+
+    private static bool IsProblem(Problem? problem, Problem expected) =>
+        problem is not null
+        && problem.Status == expected.Status
+        && problem.Type == expected.Type
+        && problem.Title == expected.Title
+        && problem.Errors.Count == 0;
 
     private static async Task<Connected> ConnectAsync(
         SessionCodecKind codec,

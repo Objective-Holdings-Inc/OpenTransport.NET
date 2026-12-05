@@ -118,6 +118,24 @@ public sealed class ConnectorsHubClient
         {
             throw new global::System.InvalidOperationException(reason.ToString());
         }
+        if (frame.Type == global::OpenTransport.Session.FrameType.Problem)
+        {
+            throw ProblemFault(_session.Codec, frame);
+        }
         return frame;
+    }
+    /// <summary>The exception of a <c>PROBLEM</c> frame: the problem the server sent, or the refusal of a problem that is not one (OT-SES-401).</summary>
+    private static global::System.Exception ProblemFault(global::OpenTransport.Session.SessionCodecKind codec, global::OpenTransport.Session.SessionFrame frame)
+    {
+        var reason = global::OpenTransport.Session.ProtocolCodec.ReadProblem(codec, frame.Payload.Span, out var problem);
+        if (reason == global::OpenTransport.Serialization.WireReason.None && problem is { HasAllowedStatus: false })
+        {
+            reason = global::OpenTransport.Serialization.WireReason.Range;
+        }
+        if (reason != global::OpenTransport.Serialization.WireReason.None || problem is null)
+        {
+            return new global::System.InvalidOperationException(reason.ToString());
+        }
+        return new global::OpenTransport.Session.RemoteProblemException(problem);
     }
 }
