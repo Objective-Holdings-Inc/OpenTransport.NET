@@ -1137,6 +1137,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
     }
 
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "OT-SES-410: a handler or hub that throws is 500 internal-error with a null detail. A write that loses the race to a re-judge or a deadline is observed here, the exception text is not a wire value."
+    )]
     private async Task RunOperationAsync(IDuplexStream stream, CancellationToken cancellationToken)
     {
         LiveStream? live = null;
@@ -1351,7 +1356,22 @@ public sealed partial class SessionServer : IAsyncDisposable
                 _transport.Codec,
                 _transport.Transport
             );
-            await _handler.HandleAsync(call, callLinked.Token).ConfigureAwait(false);
+            try
+            {
+                await _handler.HandleAsync(call, callLinked.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+                when (ex is not OperationCanceledException || !callLinked.IsCancellationRequested)
+            {
+                // OT-SES-410: a handler that fails is 500 internal-error, including a cancellation
+                // exception the call token did not cause. A re-judge, deadline, peer reset or session
+                // close that cancelled the call writes nothing here, and the owner writes the one ending
+                // (OT-SES-259, OT-SES-501).
+                await WriteInternalErrorOnceAsync(stream, live, cancellationToken)
+                    .ConfigureAwait(false);
+                return;
+            }
+
             if (!live.Stopping)
             {
                 live.ServerEnded = true;
@@ -1586,6 +1606,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         private bool _disposeRequested;
         private bool _disposed;
         private bool _abandoned;
+        private bool _terminalClaimed;
         private IResetObservable? _resets;
         private Action<StreamResetCode>? _onReset;
 
@@ -1730,8 +1751,10 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
 
         /// <summary>
-        /// Claims the one terminal for a hub failure that no re-judge is ending (OT-SES-410).
+        /// Claims the one terminal for a handler or hub failure that no re-judge is ending (OT-SES-410).
         /// A demote or a deadline that already owns the stream returns false (OT-SES-259, OT-SES-501).
+        /// After the claim the gate refuses every later write, reset and finish from the application,
+        /// and the call token is cancelled so a pump the handler left behind stops.
         /// </summary>
         internal bool TryClaimIdleTerminal()
         {
@@ -1743,8 +1766,19 @@ public sealed partial class SessionServer : IAsyncDisposable
                 }
 
                 ServerEnded = true;
-                return true;
+                _terminalClaimed = true;
             }
+
+            try
+            {
+                CallCts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // The live stream already disposed.
+            }
+
+            return true;
         }
 
         internal ValueTask ResetAbandonedAsync()
@@ -1824,7 +1858,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             lock (_sync)
             {
-                return Stopping || _abandoned || _disposed;
+                return Stopping || _abandoned || _disposed || _terminalClaimed;
             }
         }
 

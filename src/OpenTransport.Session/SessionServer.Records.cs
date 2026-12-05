@@ -107,36 +107,9 @@ public sealed partial class SessionServer
         }
         catch (Exception)
         {
-            // The re-judge already stopped this stream, or a deadline already reset it.
-            // That owner writes the one ending (OT-SES-259, OT-SES-330, OT-SES-501).
-            if (!live.TryClaimIdleTerminal())
-            {
-                return;
-            }
-
-            try
-            {
-                await WriteStreamProblemAsync(
-                        stream,
-                        ProblemCodes.InternalError,
-                        CancellationToken.None
-                    )
-                    .ConfigureAwait(false);
-            }
-            catch (Exception)
-            {
-                try
-                {
-                    await stream
-                        .ResetAsync(StreamResetCode.InternalError, CancellationToken.None)
-                        .ConfigureAwait(false);
-                }
-                catch (Exception)
-                {
-                    // The claim keeps every other writer off this stream. The session stays up.
-                }
-            }
-
+            // Nothing else writes before hub.OpenAsync returns, so the write is not bounded by a token here.
+            await WriteInternalErrorOnceAsync(stream, live, CancellationToken.None)
+                .ConfigureAwait(false);
             return;
         }
 
@@ -212,6 +185,54 @@ public sealed partial class SessionServer
             catch (OperationCanceledException)
             {
                 // The reader stops with the stream.
+            }
+        }
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "OT-SES-410: a handler or hub that throws is 500 internal-error with a null detail. A write that loses the race to a re-judge or a deadline is observed here, the exception text is not a wire value."
+    )]
+    private async Task WriteInternalErrorOnceAsync(
+        IDuplexStream stream,
+        LiveStream live,
+        CancellationToken cancellationToken
+    )
+    {
+        // The re-judge already stopped this stream, or a deadline already reset it.
+        // That owner writes the one ending (OT-SES-259, OT-SES-330, OT-SES-501).
+        if (!live.TryClaimIdleTerminal())
+        {
+            return;
+        }
+
+        try
+        {
+            // The claim makes the gate refuse later application writes. A write already in flight
+            // finishes first, so the PROBLEM is the last frame and never shares the stream with one.
+            await live.WriteLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await WriteStreamProblemAsync(stream, ProblemCodes.InternalError, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                live.WriteLock.Release();
+            }
+        }
+        catch (Exception)
+        {
+            try
+            {
+                await stream
+                    .ResetAsync(StreamResetCode.InternalError, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // The claim keeps every other writer off this stream. The session stays up.
             }
         }
     }

@@ -180,6 +180,160 @@ internal sealed class SessionHardeningTests
     }
 
     [Test]
+    public async Task HandlerThrowIsInternalErrorAndLeavesNoUnobservedTask()
+    {
+        await ExpectHandlerFailureIsInternalErrorAsync(new InvalidOperationException("failed"))
+            .ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task HandlerOwnCancellationExceptionIsInternalError()
+    {
+        await ExpectHandlerFailureIsInternalErrorAsync(new OperationCanceledException())
+            .ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task HandlerOwnTaskCanceledExceptionIsInternalError()
+    {
+        await ExpectHandlerFailureIsInternalErrorAsync(new TaskCanceledException())
+            .ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task HandlerCancelledBySessionShutdownWritesNothing()
+    {
+        await WithObservedTasks(async () =>
+            {
+                await using var harness = SessionHarness.StartReady();
+                harness.Handler.Holds["v1/items/get/{id}"] = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                // Any server write on an operation stream enters this gate and completes the signal.
+                harness.BlockOperationWrite = new TaskCompletionSource();
+                harness.OperationWriteEntered = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                await harness.HandshakeAsync().ConfigureAwait(false);
+                var stream = await harness
+                    .OpenOperationAsync(
+                        "v1/items/get/{id}",
+                        new OpenParameter("id", new SlotValue.UuidValue(SessionHarness.ItemId))
+                    )
+                    .ConfigureAwait(false);
+                await harness.Handler.Entered.Task.WaitAsync(Bound).ConfigureAwait(false);
+                await harness.Server.DisposeAsync().AsTask().WaitAsync(Bound).ConfigureAwait(false);
+                await harness.Handler.HandleReturned.Task.WaitAsync(Bound).ConfigureAwait(false);
+                await WaitIdleAsync(harness).ConfigureAwait(false);
+                Expect.That(
+                    !harness.OperationWriteEntered.Task.IsCompleted,
+                    "the session wrote to a stream the shutdown cancelled"
+                );
+            })
+            .ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task HandlerThrowAfterAMessageWritesOneProblemThenFinishes()
+    {
+        await WithObservedTasks(async () =>
+            {
+                await using var harness = SessionHarness.StartReady();
+                harness.Handler.ThrowAfterMessage = true;
+                await harness.HandshakeAsync().ConfigureAwait(false);
+                var stream = await harness
+                    .OpenOperationAsync(
+                        "v1/items/get/{id}",
+                        new OpenParameter("id", new SlotValue.UuidValue(SessionHarness.ItemId))
+                    )
+                    .ConfigureAwait(false);
+                var frames = await ReadFramesAsync(harness, stream).ConfigureAwait(false);
+                Expect.That(
+                    frames.Count == 2
+                        && frames[0].Type == FrameType.Message
+                        && frames[1].Type == FrameType.Problem,
+                    FrameList(frames)
+                );
+                var body = harness.ReadProblem(frames[1]);
+                Expect.That(
+                    body.Status == 500 && body.Title == "internal-error" && body.Detail is null,
+                    $"{body.Status} {body.Title} {body.Detail}"
+                );
+            })
+            .ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task HandlerWriteDuringTheInternalErrorWaitsThenIsRefused()
+    {
+        await WithObservedTasks(async () =>
+            {
+                await using var harness = SessionHarness.StartReady();
+                harness.Handler.PumpThenThrow = true;
+                var block = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                harness.BlockOperationWrite = block;
+                harness.OperationWriteEntered = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                await harness.HandshakeAsync().ConfigureAwait(false);
+                var stream = await harness
+                    .OpenOperationAsync(
+                        "v1/items/get/{id}",
+                        new OpenParameter("id", new SlotValue.UuidValue(SessionHarness.ItemId))
+                    )
+                    .ConfigureAwait(false);
+                // The handler threw and the one PROBLEM is now held inside the transport write.
+                await harness.OperationWriteEntered.Task.WaitAsync(Bound).ConfigureAwait(false);
+                // The pump writes while that PROBLEM is in flight. It must neither interleave with it nor follow it.
+                harness.Handler.PumpGate.TrySetResult();
+                block.TrySetResult();
+                var frames = await ReadFramesAsync(harness, stream).ConfigureAwait(false);
+                var outcome = await harness.Handler.Pump!.WaitAsync(Bound).ConfigureAwait(false);
+                Expect.That(
+                    outcome == "refused",
+                    $"the pump {outcome} around the terminal PROBLEM"
+                );
+                Expect.That(
+                    frames.Count == 1 && frames[0].Type == FrameType.Problem,
+                    FrameList(frames)
+                );
+            })
+            .ConfigureAwait(false);
+    }
+
+    private static async Task ExpectHandlerFailureIsInternalErrorAsync(Exception failure)
+    {
+        await WithObservedTasks(async () =>
+            {
+                await using var harness = SessionHarness.StartReady();
+                harness.Handler.ThrowOnEntry = failure;
+                await harness.HandshakeAsync().ConfigureAwait(false);
+                var stream = await harness
+                    .OpenOperationAsync(
+                        "v1/items/get/{id}",
+                        new OpenParameter("id", new SlotValue.UuidValue(SessionHarness.ItemId))
+                    )
+                    .ConfigureAwait(false);
+                var problem = await ReadProblemAsync(harness, stream).ConfigureAwait(false);
+                Expect.That(
+                    problem.Status == 500 && problem.Title == "internal-error",
+                    $"{problem.Status} {problem.Title}"
+                );
+                Expect.That(problem.Detail is null, problem.Detail ?? "null");
+                await WaitIdleAsync(harness).ConfigureAwait(false);
+                Expect.That(
+                    harness.Server.QueuedBytes == 0,
+                    $"queued {harness.Server.QueuedBytes}"
+                );
+                Expect.That(harness.Server.CloseCode is null, "the session closed");
+                await StillRefreshesAsync(harness).ConfigureAwait(false);
+            })
+            .ConfigureAwait(false);
+    }
+
+    [Test]
     public async Task RecordApplyThrowReleasesTheWriterAndTheBudget()
     {
         var hub = new ThrowingHub { ThrowOnApply = true };

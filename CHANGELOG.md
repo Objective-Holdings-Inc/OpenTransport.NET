@@ -6,6 +6,12 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Fixed
 
+- A handler that throws is answered with 500 `internal-error` (OT-SES-410, #113). The session
+  writes the one `PROBLEM` unless a re-judge or a deadline already owns the stream, and the throw no
+  longer faults an unobserved task. A cancellation exception the call did not cause (a handler's own
+  timeout) is a failure and gets the same 500; a cancel by a re-judge, a peer reset or the session
+  closing writes nothing extra. After the 500 is claimed the stream refuses every later write, reset
+  and finish from the handler, so no frame follows the terminal `PROBLEM`.
 - A full WebSocket accept channel no longer stalls the receive loop (OT-SES-930, #99). The loop does
   not wait for the application to accept a stream: an `OPEN` that finds the channel full closes the
   session `overloaded`, so a control frame is never stuck behind a waiting accept write.

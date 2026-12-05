@@ -34,6 +34,24 @@ internal sealed class ScriptableHandler : IOperationHandler
     /// <summary>After the call token fires, the handler throws a non-cancellation exception.</summary>
     internal bool ThrowAfterCancel { get; set; }
 
+    /// <summary>The handler throws this exception as soon as it is entered.</summary>
+    internal Exception? ThrowOnEntry { get; set; }
+
+    /// <summary>The get handler throws after its MESSAGE instead of writing END.</summary>
+    internal bool ThrowAfterMessage { get; set; }
+
+    /// <summary>
+    /// The handler starts a pump that waits for <see cref="PumpGate"/> and then writes a MESSAGE with
+    /// no cancellation token, and then throws. The gate, not a token, must refuse that write.
+    /// </summary>
+    internal bool PumpThenThrow { get; set; }
+
+    internal TaskCompletionSource PumpGate { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Completes with <c>written</c> or <c>refused</c> once the pump's write ended.</summary>
+    internal Task<string>? Pump { get; private set; }
+
     /// <summary>After the call token fires, the handler attempts another terminal write.</summary>
     internal bool WriteAfterCancel { get; set; }
 
@@ -65,6 +83,25 @@ internal sealed class ScriptableHandler : IOperationHandler
         }
     }
 
+    private async Task<string> PumpAsync(OperationCall operation)
+    {
+        await PumpGate.Task.ConfigureAwait(false);
+        var payload = new ArrayBufferWriter<byte>();
+        var reason = ProtocolCodec.WriteTick(operation.Codec, payload, 7);
+        Expect.That(reason == WireReason.None, $"WriteTick: {reason}");
+        try
+        {
+            await operation
+                .WriteMessageAsync(payload.WrittenMemory, CancellationToken.None)
+                .ConfigureAwait(false);
+            return "written";
+        }
+        catch (OperationCanceledException)
+        {
+            return "refused";
+        }
+    }
+
     private async ValueTask HandleCoreAsync(
         OperationCall operation,
         CancellationToken cancellationToken
@@ -73,6 +110,17 @@ internal sealed class ScriptableHandler : IOperationHandler
         LastPrincipal = operation.Principal;
         Interlocked.Increment(ref EnteredCount);
         Entered.TrySetResult();
+        if (ThrowOnEntry is not null)
+        {
+            throw ThrowOnEntry;
+        }
+
+        if (PumpThenThrow)
+        {
+            Pump = PumpAsync(operation);
+            throw new InvalidOperationException("The handler failed.");
+        }
+
         if (Holds.TryGetValue(operation.Operation.Key, out var hold))
         {
             if (IgnoreHoldCancellation)
@@ -114,6 +162,11 @@ internal sealed class ScriptableHandler : IOperationHandler
             await operation
                 .WriteMessageAsync(payload.WrittenMemory, cancellationToken)
                 .ConfigureAwait(false);
+            if (ThrowAfterMessage)
+            {
+                throw new InvalidOperationException("The handler failed.");
+            }
+
             await operation.WriteEndAsync(cancellationToken).ConfigureAwait(false);
             Interlocked.Increment(ref CompletedCalls);
             return;
