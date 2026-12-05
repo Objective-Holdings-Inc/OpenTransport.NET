@@ -33,6 +33,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
     private readonly WebSocketMuxStream _control;
     private readonly BindingLimits _limits;
     private readonly ITimer _silence;
+    private readonly ITimer? _ping;
     private readonly Task _receive;
     private ulong _nextOutgoing = 1;
     private ulong _nextIncoming = 1;
@@ -41,6 +42,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
     private bool _closeSignaled;
     private ITimer? _stuckFrameBound;
     private int _disposed;
+    private int _pinging;
 
     private WebSocketDuplex(
         WebSocketWire wire,
@@ -49,7 +51,8 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
         TimeProvider clock,
         TimeSpan resetDisposeTimeout,
         bool armFrameDeadlines,
-        TimeProvider silenceClock
+        TimeProvider silenceClock,
+        TimeSpan? pingInterval
     )
     {
         _wire = wire;
@@ -85,6 +88,11 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
             TimeSpan.FromSeconds(SessionLimits.WebSocketSilenceSeconds),
             Timeout.InfiniteTimeSpan
         );
+        if (pingInterval is { } interval)
+        {
+            _ping = silenceClock.CreateTimer(_ => _ = PingAsync(), state: null, interval, interval);
+        }
+
         _receive = Task.Run(() => ReceiveLoopAsync(_run.Token));
     }
 
@@ -93,7 +101,8 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
         SessionCodecKind codec,
         TimeProvider deadlines,
         TimeSpan resetDisposeTimeout,
-        TimeProvider silenceClock
+        TimeProvider silenceClock,
+        TimeSpan pingInterval
     ) =>
         new(
             wire,
@@ -102,7 +111,8 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
             deadlines,
             resetDisposeTimeout,
             armFrameDeadlines: true,
-            silenceClock
+            silenceClock,
+            pingInterval
         );
 
     internal static WebSocketDuplex ForClient(
@@ -118,7 +128,8 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
             clock,
             TimeSpan.FromSeconds(SessionOptions.DefaultStreamResetDisposeSeconds),
             armFrameDeadlines: true,
-            silenceClock
+            silenceClock,
+            pingInterval: null
         );
 
     internal NetWebSocket Socket => _socket;
@@ -267,6 +278,11 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
         _wire.ControlActivity -= ResetSilence;
         _wire.ApplicationMessage -= ResetSilence;
         await _silence.DisposeAsync().ConfigureAwait(false);
+        if (_ping is not null)
+        {
+            await _ping.DisposeAsync().ConfigureAwait(false);
+        }
+
         ReleaseSocket();
         await _wire.DisposeAsync().ConfigureAwait(false);
         _write.Dispose();
@@ -698,6 +714,60 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
         );
 
     private Task OnSilenceAsync() => CloseSilentAsync().AsTask();
+
+    /// <summary>
+    /// Sends the keep-alive ping (OT-SES-940). It takes the write lock so that it checks the close
+    /// code and writes under one hold: a close sent after the check waits for the ping, and no ping
+    /// follows our own close frame. One ping waits for the lock at a time. The write has the bound of
+    /// a close we send: a ping the peer does not take in that time means the peer stopped reading
+    /// while it keeps the silence timer fed, and the session ends as a stuck frame write does
+    /// (<see cref="FailStuckWriteAsync"/>), so the lock is not held for ever.
+    /// </summary>
+    private async Task PingAsync()
+    {
+        if (Interlocked.Exchange(ref _pinging, 1) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            await _write.WaitAsync(_run.Token).ConfigureAwait(false);
+            try
+            {
+                if (CloseCode is null)
+                {
+                    using var bound = CancellationTokenSource.CreateLinkedTokenSource(_run.Token);
+                    bound.CancelAfter(CloseSendTimeout);
+                    await _wire.WritePingAsync(bound.Token).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                _write.Release();
+            }
+        }
+        catch (OperationCanceledException) when (!_run.IsCancellationRequested)
+        {
+            await FailStuckWriteAsync().ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // The session is closing; the receive loop reports the end.
+        }
+        catch (IOException)
+        {
+            // The connection ended under the ping; the receive loop reports the end.
+        }
+        catch (ObjectDisposedException)
+        {
+            // The session was disposed while the ping waited.
+        }
+        finally
+        {
+            Volatile.Write(ref _pinging, 0);
+        }
+    }
 
     private async ValueTask<bool> HandleMessageAsync(ReadOnlyMemory<byte> message)
     {

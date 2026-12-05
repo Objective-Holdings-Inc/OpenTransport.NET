@@ -47,8 +47,18 @@ The client assigns a stream id at the first write, under the write lock, so conc
 
 OT-SES-940. `SessionOptions.WebSocketPingInterval` defaults to 15 seconds, minimum 1 second,
 maximum 15 seconds. A value outside that range throws before the route is mapped. The ping
-is an RFC 6455 control frame, not a session frame. The host and the client create the socket
-with that interval and with `KeepAliveTimeout` disabled, so a missing pong is not an abort.
+is an RFC 6455 control frame, not a session frame. The host writes a ping with no payload (the
+two bytes `89 00`) at that interval on the session's keep-alive clock. It takes the write lock,
+checks that the session has no close code and writes under that one hold, so no ping follows
+our own close frame and the ping is ordered with the close paths. A ping the transport does not
+take within 2 seconds (the bound of a close frame we send) means the peer stopped reading while
+it keeps the silence timer fed: the session closes `overloaded` and the transport is aborted, as
+for a stuck frame write. The client sends no ping; it
+answers the server's ping with a pong, which the BCL socket does itself. The socket's own
+heartbeat is off on both sides (`KeepAliveInterval` infinite): with `KeepAliveTimeout`
+infinite it sends an unsolicited pong and never a ping, and with a finite timeout it sends a
+ping with an 8-byte payload, which OT-SES-940 does not allow. A missing pong is not an abort:
+nothing times out on it, and only the 30 second silence close below ends the connection.
 A side that has received nothing for 30 seconds (a complete application message, a ping, or a
 pong; not a continuation fragment) writes a close frame with an empty payload: no status
 code and no reason. That close is not a session close. Each side reports `going-away`

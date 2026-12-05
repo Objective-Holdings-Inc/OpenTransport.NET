@@ -186,18 +186,15 @@ internal sealed class AcceptBackpressureTests
                 async context =>
                 {
                     var wire = await WebSocketWire
-                        .AcceptAsync(
-                            context,
-                            ProtocolTokens.MessagePack,
-                            TimeSpan.FromSeconds(SessionLimits.WebSocketPingIntervalSeconds)
-                        )
+                        .AcceptAsync(context, ProtocolTokens.MessagePack)
                         .ConfigureAwait(false);
                     var duplex = WebSocketDuplex.ForServer(
                         wire,
                         SessionCodecKind.MessagePack,
                         TimeProvider.System,
                         TimeSpan.FromSeconds(SessionOptions.DefaultStreamResetDisposeSeconds),
-                        TimeProvider.System
+                        TimeProvider.System,
+                        TimeSpan.FromSeconds(SessionLimits.WebSocketPingIntervalSeconds)
                     );
                     session.TrySetResult(duplex);
                     await duplex.WhenClosed.ConfigureAwait(false);

@@ -6,6 +6,17 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Fixed
 
+- The WebSocket host sends a real ping (#152) (OT-SES-940). The socket was created with `KeepAliveTimeout`
+  infinite, and then `System.Net.WebSockets` sends an unsolicited pong (opcode 0xA) every interval and never a
+  ping (opcode 0x9); a finite timeout sends a ping with an 8-byte payload, which the spec does not allow. The
+  socket's own heartbeat is now off and the host writes the empty ping itself, at `webSocketPingInterval`, on the
+  keep-alive clock, under the write lock so that no ping follows our own close frame, and with the 2 s bound of
+  a close frame: a ping the transport does not take in that time ends the session `overloaded` and aborts the
+  transport, as a stuck frame write does. The client sends no unsolicited pong any more; it answers the
+  server's ping. The keep-alive tests now observe the ping frame and the close frame on a raw RFC 6455 client
+  and no longer sleep (#93): the idle test advances the clock to the silence floor, reads the ping, answers it,
+  and checks the session is still open past the floor; the client silence test checks the server received a
+  close frame with no status.
 - The WebSocket close acknowledgement never waits on a stuck write (#140). A side that received the
   peer's close (for example the server's `overloaded` close of OT-SES-930) answered it only after
   taking the write lock, with no bound and no token. A frame of its own stuck in the transport because

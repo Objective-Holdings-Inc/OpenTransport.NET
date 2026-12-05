@@ -52,11 +52,7 @@ internal sealed class WebSocketWire : IAsyncDisposable
         remove => _stream.ApplicationMessage -= value;
     }
 
-    internal static async Task<WebSocketWire> AcceptAsync(
-        HttpContext context,
-        string protocol,
-        TimeSpan pingInterval
-    )
+    internal static async Task<WebSocketWire> AcceptAsync(HttpContext context, string protocol)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(protocol);
@@ -75,13 +71,12 @@ internal sealed class WebSocketWire : IAsyncDisposable
         context.Response.Headers.SecWebSocketAccept = AcceptKey(key);
         context.Response.Headers.SecWebSocketProtocol = protocol;
         var raw = await upgrade.UpgradeAsync().ConfigureAwait(false);
-        return Create(raw, isServer: true, protocol, pingInterval, owner: null);
+        return Create(raw, isServer: true, protocol, owner: null);
     }
 
     internal static async Task<WebSocketWire> ConnectAsync(
         Uri uri,
         IReadOnlyList<string> offeredProtocols,
-        TimeSpan pingInterval,
         CancellationToken cancellationToken
     )
     {
@@ -112,7 +107,7 @@ internal sealed class WebSocketWire : IAsyncDisposable
             var ownedTcp = tcp;
             raw = null;
             tcp = null;
-            return Create(ownedStream, isServer: false, protocol, pingInterval, ownedTcp);
+            return Create(ownedStream, isServer: false, protocol, ownedTcp);
         }
         catch
         {
@@ -127,6 +122,10 @@ internal sealed class WebSocketWire : IAsyncDisposable
 
     internal ValueTask WriteEmptyCloseAsync(CancellationToken cancellationToken) =>
         _stream.WriteEmptyCloseAsync(cancellationToken);
+
+    /// <summary>Writes a ping with no payload (OT-SES-940). A server wire only.</summary>
+    internal ValueTask WritePingAsync(CancellationToken cancellationToken) =>
+        _stream.WritePingAsync(cancellationToken);
 
     public ValueTask DisposeAsync()
     {
@@ -156,7 +155,6 @@ internal sealed class WebSocketWire : IAsyncDisposable
         Stream raw,
         bool isServer,
         string? protocol,
-        TimeSpan pingInterval,
         TcpClient? owner
     )
     {
@@ -169,8 +167,10 @@ internal sealed class WebSocketWire : IAsyncDisposable
                 {
                     IsServer = isServer,
                     SubProtocol = protocol,
-                    KeepAliveInterval = pingInterval,
-                    KeepAliveTimeout = Timeout.InfiniteTimeSpan,
+                    // The socket's own heartbeat is off: it sends a pong, or a ping with an 8-byte
+                    // payload, and OT-SES-940 asks for a ping with no payload. The server writes
+                    // that ping itself (WritePingAsync); a client only answers pings.
+                    KeepAliveInterval = Timeout.InfiniteTimeSpan,
                 }
             );
             return new WebSocketWire(stream, socket, protocol);
@@ -274,6 +274,7 @@ internal sealed class WebSocketWire : IAsyncDisposable
 
     private sealed class ConnectionStream : Stream
     {
+        private static readonly byte[] PingFrame = [0x89, 0x00];
         private readonly Stream _inner;
         private readonly bool _isServer;
         private readonly TcpClient? _owner;
@@ -367,6 +368,32 @@ internal sealed class WebSocketWire : IAsyncDisposable
             {
                 await _inner.WriteAsync(frame, bound.Token).ConfigureAwait(false);
                 await _inner.FlushAsync(bound.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _send.Release();
+            }
+        }
+
+        internal async ValueTask WritePingAsync(CancellationToken cancellationToken)
+        {
+            if (!_isServer)
+            {
+                throw new InvalidOperationException(
+                    "Only a server wire sends the keep-alive ping."
+                );
+            }
+
+            if (_aborted)
+            {
+                throw new IOException("The WebSocket send was aborted.");
+            }
+
+            await _send.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await _inner.WriteAsync(PingFrame, cancellationToken).ConfigureAwait(false);
+                await _inner.FlushAsync(cancellationToken).ConfigureAwait(false);
             }
             finally
             {

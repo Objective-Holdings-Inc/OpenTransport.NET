@@ -79,7 +79,7 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
 
     internal TimeSpan PingInterval => _options.WebSocketPingInterval;
 
-    /// <summary>Clock for the 30 s silence close (OT-SES-940). Tests replace it; production uses the system clock.</summary>
+    /// <summary>Clock for the 30 s silence close and the keep-alive ping (OT-SES-940). Tests replace it; production uses the system clock.</summary>
     internal TimeProvider SilenceClock
     {
         get => _silenceClock;
@@ -191,7 +191,7 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         }
 
         WebSocketWire? wire = await WebSocketWire
-            .AcceptAsync(context, response.Protocol, _options.WebSocketPingInterval)
+            .AcceptAsync(context, response.Protocol)
             .ConfigureAwait(false);
 
         WebSocketServerSession wrapped;
@@ -244,7 +244,8 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
             codec,
             _options.TimeProvider,
             _options.StreamResetDisposeTimeout,
-            SilenceClock
+            SilenceClock,
+            _options.WebSocketPingInterval
         );
         var server = new SessionServer(
             duplex,

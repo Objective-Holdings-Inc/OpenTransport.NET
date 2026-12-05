@@ -138,6 +138,29 @@ internal sealed class Rfc6455Client : IAsyncDisposable
         return SendFrameAsync(opcode: 0x8, payload, fin: true, cancellationToken);
     }
 
+    internal Task SendPongAsync(
+        ReadOnlyMemory<byte> payload,
+        CancellationToken cancellationToken
+    ) => SendFrameAsync(opcode: 0xA, payload, fin: true, cancellationToken);
+
+    /// <summary>Reads to the next ping frame and returns its payload. A close frame first is an error.</summary>
+    internal async Task<byte[]> ReceivePingAsync(CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            var (opcode, payload) = await ReadFrameAsync(cancellationToken).ConfigureAwait(false);
+            if (opcode == 0x9)
+            {
+                return payload;
+            }
+
+            if (opcode == 0x8)
+            {
+                throw new IOException("The peer closed the WebSocket before it sent a ping.");
+            }
+        }
+    }
+
     internal async Task<byte[]> ReceiveBinaryAsync(CancellationToken cancellationToken)
     {
         while (true)

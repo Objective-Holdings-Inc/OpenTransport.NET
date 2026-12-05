@@ -13,7 +13,7 @@ public static class WebSocketSessionConnector
 {
     private static TimeProvider _silenceClock = TimeProvider.System;
 
-    /// <summary>Clock for the 30 s silence close (OT-SES-940). Tests replace it; production uses the system clock.</summary>
+    /// <summary>Clock for the 30 s silence close and the keep-alive ping (OT-SES-940). Tests replace it; production uses the system clock.</summary>
     internal static TimeProvider SilenceClock
     {
         get => _silenceClock;
@@ -63,12 +63,11 @@ public static class WebSocketSessionConnector
             );
         }
 
-        var ping = TimeSpan.FromSeconds(SessionLimits.WebSocketPingIntervalSeconds);
         WebSocketWire? wire = null;
         try
         {
             wire = await WebSocketWire
-                .ConnectAsync(uri, offeredProtocols, ping, cancellationToken)
+                .ConnectAsync(uri, offeredProtocols, cancellationToken)
                 .ConfigureAwait(false);
             if (!SessionConnect.TryAcceptAnswer(offeredProtocols, wire.SubProtocol, out var codec))
             {

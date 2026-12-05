@@ -125,22 +125,16 @@ internal sealed class CloseAcknowledgementTests
                     serverTcp.GetStream(),
                     isServer: true,
                     ProtocolTokens.MessagePack,
-                    Timeout.InfiniteTimeSpan,
                     serverTcp
                 ),
                 SessionCodecKind.MessagePack,
                 time,
                 TimeSpan.FromSeconds(SessionOptions.DefaultStreamResetDisposeSeconds),
-                time
+                time,
+                Timeout.InfiniteTimeSpan
             );
             var client = WebSocketDuplex.ForClient(
-                WebSocketWire.Create(
-                    held,
-                    isServer: false,
-                    ProtocolTokens.MessagePack,
-                    Timeout.InfiniteTimeSpan,
-                    clientTcp
-                ),
+                WebSocketWire.Create(held, isServer: false, ProtocolTokens.MessagePack, clientTcp),
                 SessionCodecKind.MessagePack,
                 time,
                 time

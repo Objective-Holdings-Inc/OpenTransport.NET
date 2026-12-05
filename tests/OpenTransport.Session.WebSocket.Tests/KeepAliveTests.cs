@@ -1,4 +1,5 @@
 using System;
+using System.Net.WebSockets;
 using System.Threading;
 using System.Threading.Tasks;
 using OpenTransport.Session;
@@ -10,9 +11,9 @@ namespace OpenTransport.Session.WebSocket.Tests;
 [NotInParallel("session-websocket")]
 internal sealed class KeepAliveTests
 {
-    private const int SurvivalSeconds = 20;
-
-    private const int SurvivalTimeoutMilliseconds = 40_000;
+    private static readonly TimeSpan Silence = TimeSpan.FromSeconds(
+        SessionLimits.WebSocketSilenceSeconds
+    );
 
     [Test]
     public async Task OtSes940_HostTakesTheWebSocketPingInterval()
@@ -26,38 +27,82 @@ internal sealed class KeepAliveTests
         Expect.That(connected.Server.Server.IsReady, "server is not ready");
     }
 
+    /// <summary>
+    /// The ping timer and the silence timer run on the manual clock. Near the floor the server has
+    /// sent a ping with no payload; the pong re-arms the silence timer, so a second advance of the
+    /// same size passes the floor measured from the start and the session is still open, and the
+    /// server has sent another ping. Only the pong keeps the session open.
+    /// </summary>
     [Test]
-    [Timeout(SurvivalTimeoutMilliseconds)]
     public async Task OtSes940_IdleSessionSurvivesPastTheSilenceFloor(
         CancellationToken cancellationToken
     )
     {
         var ping = TimeSpan.FromSeconds(SessionLimits.WebSocketPingIntervalMinimumSeconds);
+        var nearFloor = Silence - ping;
         await using var loop = await Loopback.StartAsync(pingInterval: ping).ConfigureAwait(false);
-        await using var connected = await loop.OpenAsync().ConfigureAwait(false);
-        var started = TimeProvider.System.GetTimestamp();
-        await Task.Delay(TimeSpan.FromSeconds(SurvivalSeconds), cancellationToken)
+        var (raw, server) = await ConnectRawAsync(loop, cancellationToken).ConfigureAwait(false);
+        await using var rawClient = raw;
+        await using var serverSession = server;
+        loop.Silence.Advance(nearFloor);
+        var first = await raw.ReceivePingAsync(cancellationToken)
+            .Within("server ping frame")
             .ConfigureAwait(false);
-        var elapsed = TimeProvider.System.GetElapsedTime(started);
-        Console.WriteLine(
-            $"OT-SES-940 idle survival waited {elapsed.TotalSeconds:0.000} s (ping {ping})."
-        );
-        Expect.That(
-            connected.Client.Client.CloseCode is null,
-            "client closed during the idle wait"
-        );
-        Expect.That(
-            connected.Server.Server.CloseCode is null,
-            "server closed during the idle wait"
-        );
-        Expect.That(connected.Server.Server.IsReady, "server left ready during the idle wait");
-        loop.Time.Advance(TimeSpan.FromSeconds(SessionLimits.RefreshMinIntervalSeconds));
-        loop.Tokens.Next = "member-renewed";
-        var lifetime = await connected
-            .Client.Client.RefreshAuthenticationAsync(cancellationToken)
-            .Within("refresh while ping is active")
+        Expect.That(first.Length == 0, $"keep-alive ping payload {first.Length} bytes");
+        Expect.That(server.Transport.CloseCode is null, "server closed before the silence floor");
+        var rearmed = loop.Silence.WhenTimerArmed(Silence);
+        await raw.SendPongAsync(first, cancellationToken).ConfigureAwait(false);
+        await rearmed.Within("the pong re-arms the silence timer").ConfigureAwait(false);
+        loop.Silence.Advance(nearFloor);
+        var second = await raw.ReceivePingAsync(cancellationToken)
+            .Within("second server ping frame")
             .ConfigureAwait(false);
-        Expect.That(lifetime == TimeSpan.FromSeconds(300), $"{lifetime}");
+        Expect.That(second.Length == 0, $"second ping payload {second.Length} bytes");
+        Expect.That(
+            server.Transport.CloseCode is null,
+            "server closed although the pong answered the ping"
+        );
+        Expect.That(server.Socket.State == WebSocketState.Open, $"socket {server.Socket.State}");
+        Expect.That(server.Server.IsReady, "server left ready during the idle time");
+    }
+
+    /// <summary>
+    /// The peer keeps its connection and the silence timer is never advanced, so no silence close can
+    /// end the session, and the transport does not take the ping: the gate holds the server's next
+    /// flush, as a peer that stopped reading does once the send buffer is full. The ping write holds
+    /// the write lock, so the session must end by the bound of the ping and not wait for the peer.
+    /// </summary>
+    [Test]
+    public async Task OtSes940_PingTheTransportDoesNotTakeEndsTheSessionOverloaded(
+        CancellationToken cancellationToken
+    )
+    {
+        var ping = TimeSpan.FromSeconds(SessionLimits.WebSocketPingIntervalMinimumSeconds);
+        var gate = new TransportGate();
+        await using var loop = await Loopback
+            .StartAsync(pingInterval: ping, gate: gate)
+            .ConfigureAwait(false);
+        var (raw, server) = await ConnectRawAsync(loop, cancellationToken).ConfigureAwait(false);
+        await using var rawClient = raw;
+        await using var serverSession = server;
+        try
+        {
+            gate.Arm();
+            loop.Silence.Advance(ping);
+            await gate.Holding.Within("the ping reaches the transport").ConfigureAwait(false);
+            await LoopbackTests
+                .WaitForClose(
+                    server.Transport,
+                    SessionCloseCode.Overloaded,
+                    "server",
+                    WebSocketDuplex.CloseSendTimeout + TimeSpan.FromSeconds(4)
+                )
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
 
     [Test]
@@ -66,22 +111,10 @@ internal sealed class KeepAliveTests
     )
     {
         await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
-        var pending = loop.AcceptServerAsync();
-        await using var raw = await Rfc6455Client.ConnectReadyAsync(loop).ConfigureAwait(false);
-        WebSocketServerSession server;
-        try
-        {
-            server = await pending.Bound().ConfigureAwait(false);
-        }
-        catch
-        {
-            await raw.DisposeAsync().ConfigureAwait(false);
-            throw;
-        }
-
+        var (raw, server) = await ConnectRawAsync(loop, cancellationToken).ConfigureAwait(false);
+        await using var rawClient = raw;
         await using var serverSession = server;
-        await WaitUntilReady(server, cancellationToken).ConfigureAwait(false);
-        loop.Silence.Advance(TimeSpan.FromSeconds(SessionLimits.WebSocketSilenceSeconds));
+        loop.Silence.Advance(Silence);
         var close = await raw.ReceiveCloseAsync(cancellationToken)
             .Within("server silence close frame")
             .ConfigureAwait(false);
@@ -92,18 +125,33 @@ internal sealed class KeepAliveTests
             .ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Only the client's silence timer runs on the clock this test advances, so the server's close
+    /// is its answer to a frame that came in. The server maps a close frame with no payload to
+    /// going-away. A close with any status maps to its own code, and an aborted socket is not
+    /// closed by the peer, so a received close that maps to going-away carried no status.
+    /// </summary>
     [Test]
     public async Task OtSes940_941_ClientSilenceSendsCloseWithNoStatus()
     {
         await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
+        var clientSilence = new ManualTimeProvider(
+            new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)
+        );
+        WebSocketSessionConnector.SilenceClock = clientSilence;
         await using var connected = await loop.OpenAsync().ConfigureAwait(false);
-        loop.Silence.Advance(TimeSpan.FromSeconds(SessionLimits.WebSocketSilenceSeconds));
+        clientSilence.Advance(Silence);
         await LoopbackTests
             .WaitForClose(connected.Client.Transport, SessionCloseCode.GoingAway, "client")
             .ConfigureAwait(false);
         await LoopbackTests
             .WaitForClose(connected.Server.Transport, SessionCloseCode.GoingAway, "server")
             .ConfigureAwait(false);
+        var state = connected.Server.Socket.State;
+        Expect.That(
+            state is WebSocketState.CloseReceived or WebSocketState.Closed,
+            $"the server saw no close frame (socket {state})"
+        );
     }
 
     [Test]
@@ -115,6 +163,34 @@ internal sealed class KeepAliveTests
         await LoopbackTests
             .WaitForClose(connected.Server.Transport, SessionCloseCode.GoingAway, "server")
             .ConfigureAwait(false);
+    }
+
+    private static async Task<(Rfc6455Client Raw, WebSocketServerSession Server)> ConnectRawAsync(
+        Loopback loop,
+        CancellationToken cancellationToken
+    )
+    {
+        var pending = loop.AcceptServerAsync();
+        var raw = await Rfc6455Client.ConnectReadyAsync(loop).ConfigureAwait(false);
+        try
+        {
+            var server = await pending.Bound().ConfigureAwait(false);
+            try
+            {
+                await WaitUntilReady(server, cancellationToken).ConfigureAwait(false);
+                return (raw, server);
+            }
+            catch
+            {
+                await server.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
+        }
+        catch
+        {
+            await raw.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
     }
 
     private static async Task WaitUntilReady(
