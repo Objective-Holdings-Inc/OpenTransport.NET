@@ -14,6 +14,7 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/AotSmoke/AotSmoke.csproj" />
+    <Project Path="tests/AotSmoke.DuplexHub/AotSmoke.DuplexHub.csproj" />
     <Project Path="tests/AotSmoke.SessionWebTransport/AotSmoke.SessionWebTransport.csproj" />
     <Project Path="tests/Benchmarks/Benchmarks.csproj" />
     <Project Path="tests/OpenTransport.CatalogWriter.Contracts/OpenTransport.CatalogWriter.Contracts.csproj" />

@@ -53,6 +53,12 @@ jobs:
         run: |
           dotnet publish tests/AotSmoke --configuration Release --output artifacts/aot
           ./artifacts/aot/AotSmoke
+      - name: Native AOT publish and run (duplex hub)
+        if: ${{ hashFiles('tests/AotSmoke.DuplexHub/*.csproj') != '' }}
+        shell: bash
+        run: |
+          dotnet publish tests/AotSmoke.DuplexHub --configuration Release --output artifacts/aot-duplex
+          ./artifacts/aot-duplex/AotSmoke.DuplexHub
       - name: Test
         if: ${{ hashFiles('*.slnx', '*.sln') != '' }}
         run: dotnet test --configuration Release --no-build

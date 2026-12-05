@@ -86,6 +86,13 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   replaced and a result that completes later is dropped. The library enforces it even when the
   validator ignores its cancellation token or the hook blocks its thread. A refusal judged inside
   the deadline is still that step's `PROBLEM` and the session stays open (OT-SES-255).
+- The hub generators run on the spec fixture `conformance/catalog/duplex-hub.catalog.json`, the
+  first hub of a real application (#121, spec #40): one hub with the role `User`, one duplex
+  operation of a six-case union, problems 401 and 403. The generator needed no change. The tests
+  pin the output (goldens in `Golden/duplex-hub`, the stub, the client without a client channel, the
+  catalog descriptor with its role and problems) and run the output end to end over the in-memory
+  session. `tests/AotSmoke.DuplexHub` generates the same fixture during its build and runs the same
+  scenario as a Native AOT binary.
 - `OpenTransport.Session.WebSocket` (slice S7e): `SessionServer` and `SessionClient` over a
   WebSocket. The core session project stays free of ASP.NET Core. The host maps `/{mount}-ws`
   through `MapOpenTransportWebSocket`; the client is `WebSocketSessionConnector`. Streams are

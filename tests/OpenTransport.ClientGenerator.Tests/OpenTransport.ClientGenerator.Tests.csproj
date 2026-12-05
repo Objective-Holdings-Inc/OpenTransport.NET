@@ -49,6 +49,11 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <None
+      Include="../AotSmoke.DuplexHub/DuplexHubScenario.cs"
+      Link="DuplexHubScenario.cs.txt"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <None
       Include="../AotSmoke/dto.catalog.json"
       Link="dto.catalog.json"
       CopyToOutputDirectory="PreserveNewest"
