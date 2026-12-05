@@ -282,6 +282,16 @@ or port. The injection names, coordinated with OpenProxy:
 value fails closed. Discovery names (`<session>.local`) are OpenProxy's; this repository consumes
 the injected URI only.
 
+Plain `ws` is for a loopback host only: an IP literal that `IPAddress.IsLoopback` accepts
+(`127.0.0.0/8`, `[::1]`, `[::ffff:127.0.0.1]`) or exactly the name `localhost`, in any case. A remote
+host needs `wss` (or `https` for WebTransport): the token travels in `AUTHENTICATE`, and a session
+authenticates inside TLS. `WebSocketSessionConnector.ConnectAsync` applies the same rule as `Resolve`,
+so a `Uri` handed straight to the connector is refused with `InvalidOperationException` before any
+socket is opened; the message names the host class (a remote host), never the host or a credential.
+Every other name fails closed, a trailing-dot `localhost.` included, and so do the deprecated
+IPv4-compatible forms such as `[::127.0.0.1]`. `ws://localhost` is name-based: the host's resolver or
+hosts file decides where it goes, and a hostile resolver is host configuration, outside this rule.
+
 `SessionBaseAddress.Resolve(uri, configuredAddress, environment)` in `OpenTransport.Session` applies
 that order for an application host and for a client factory. It takes the `Uri` the caller was given
 and the `OpenTransport:BaseAddress` value the host read from its configuration. It reads

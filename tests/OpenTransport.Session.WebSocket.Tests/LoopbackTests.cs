@@ -303,6 +303,29 @@ internal sealed class LoopbackTests
             .Bound()
             .ConfigureAwait(false);
 
+    // Issue 138: the AUTHENTICATE token must never travel in clear to a remote host. The refusal happens
+    // before any socket is opened: a name that does not resolve, or an address that does not answer,
+    // would otherwise surface as a socket error, not as this refusal.
+    [Test]
+    [Arguments("ws://session.example/m")]
+    [Arguments("ws://203.0.113.5/m")]
+    [Arguments("ws://[2001:db8::1]/m")]
+    [Arguments("ws://localhost.example/m")]
+    [Arguments("ws://LOCALHOST.example/m")]
+    [Arguments("ws://localhost./m")]
+    [Arguments("ws://127.0.0.1.evil.example/m")]
+    [Arguments("ws://[::ffff:203.0.113.5]/m")]
+    [Arguments("ws://[::127.0.0.1]/m")]
+    public async Task OtSes900_ConnectorRefusesPlainWsToARemoteHost(string target)
+    {
+        var uri = new Uri(target);
+        var message = await ExpectConnectorRefuses(uri, "ws is accepted only for a loopback host")
+            .Bound()
+            .ConfigureAwait(false);
+        Expect.That(message.Contains("remote host", StringComparison.Ordinal), message);
+        Expect.That(!message.Contains(uri.Host, StringComparison.OrdinalIgnoreCase), message);
+    }
+
     [Test]
     public async Task HostDropsSessionsWhenTheyEnd()
     {
@@ -380,7 +403,7 @@ internal sealed class LoopbackTests
         );
     }
 
-    private static async Task ExpectConnectorRefuses(Uri uri, string text)
+    private static async Task<string> ExpectConnectorRefuses(Uri uri, string text)
     {
         WebSocketClientSession? client = null;
         try
@@ -394,15 +417,15 @@ internal sealed class LoopbackTests
                 )
                 .Bound()
                 .ConfigureAwait(false);
-            Expect.That(false, "the connector connected");
         }
         catch (InvalidOperationException ex)
         {
             Expect.That(ex.Message.Contains(text, StringComparison.Ordinal), ex.Message);
+            return ex.Message;
         }
         catch (WebSocketException)
         {
-            Expect.That(false, "the connector opened a socket");
+            throw new InvalidOperationException("the connector opened a socket");
         }
         finally
         {
@@ -411,5 +434,7 @@ internal sealed class LoopbackTests
                 await client.DisposeAsync().Bound().ConfigureAwait(false);
             }
         }
+
+        throw new InvalidOperationException("the connector connected");
     }
 }

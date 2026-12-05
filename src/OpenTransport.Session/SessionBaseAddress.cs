@@ -58,6 +58,33 @@ public static class SessionBaseAddress
         );
     }
 
+    /// <summary>
+    /// The one rule for plain <c>ws</c>: the token travels in <c>AUTHENTICATE</c>, so a session authenticates inside
+    /// TLS (section 14 of the session specification) and plain <c>ws</c> never leaves the machine. Resolution and the
+    /// WebSocket connector both call it, so a <see cref="Uri"/> handed straight to a connector is as safe as a
+    /// resolved one. The message names the host class, never the host, a token or user info.
+    /// </summary>
+    internal static void RefusePlainWsOffLoopback(Uri address, string source)
+    {
+        if (
+            string.Equals(address.Scheme, Uri.UriSchemeWs, StringComparison.OrdinalIgnoreCase)
+            && !IsLoopbackHost(address)
+        )
+        {
+            throw new InvalidOperationException(
+                $"{source} names a remote host over plain ws; ws is accepted only for a loopback host, so a remote host needs TLS (wss or https)."
+            );
+        }
+    }
+
+    // An IP literal is loopback when IPAddress.IsLoopback says so (127.0.0.0/8, ::1, ::ffff:127.x): Uri.IsLoopback
+    // is wider and also accepts the deprecated IPv4-compatible IPv6 forms. The one name accepted is exactly
+    // localhost (the Uri has already lower-cased the host), so localhost. and localhost.example are refused.
+    private static bool IsLoopbackHost(Uri address) =>
+        IPAddress.TryParse(address.DnsSafeHost, out var ip)
+            ? IPAddress.IsLoopback(ip)
+            : string.Equals(address.DnsSafeHost, "localhost", StringComparison.Ordinal);
+
     private static Uri Parse(string text, string source)
     {
         if (!Uri.TryCreate(text.Trim(), UriKind.Absolute, out var parsed))
@@ -86,16 +113,7 @@ public static class SessionBaseAddress
             );
         }
 
-        if (
-            string.Equals(address.Scheme, Uri.UriSchemeWs, StringComparison.OrdinalIgnoreCase)
-            && !address.IsLoopback
-        )
-        {
-            // The token travels in AUTHENTICATE: plain ws never leaves the machine.
-            throw new InvalidOperationException(
-                $"{source} must be an https or wss URI; ws is accepted only for a loopback host."
-            );
-        }
+        RefusePlainWsOffLoopback(address, source);
 
         if (address.Port == 0)
         {

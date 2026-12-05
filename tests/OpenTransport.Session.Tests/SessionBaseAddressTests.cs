@@ -238,13 +238,38 @@ internal sealed class SessionBaseAddressTests
     }
 
     [Test]
-    public void PlainWsIsAcceptedOnlyForALoopbackHost()
+    [Arguments("ws://127.0.0.1:1/m")]
+    [Arguments("ws://[::1]:1/m")]
+    [Arguments("ws://localhost:1/m")]
+    [Arguments("ws://LOCALHOST:1/m")]
+    [Arguments("ws://LocalHost:1/m")]
+    [Arguments("ws://127.1:1/m")]
+    [Arguments("ws://2130706433:1/m")]
+    [Arguments("ws://[::ffff:127.0.0.1]:1/m")]
+    public void PlainWsIsAcceptedOnlyForALoopbackHost(string text)
     {
-        foreach (var text in new[] { "ws://127.0.0.1:1/m", "ws://[::1]:1/m", "ws://localhost:1/m" })
-        {
-            var uri = SessionBaseAddress.Resolve(null, text, NoEnvironment);
-            Expect.That(uri.OriginalString == text, uri.OriginalString);
-        }
+        var uri = SessionBaseAddress.Resolve(null, text, NoEnvironment);
+        Expect.That(uri.OriginalString == text, uri.OriginalString);
+    }
+
+    // The rule is one exact name, localhost, and an IP literal that IPAddress.IsLoopback accepts. Uri.IsLoopback
+    // is wider: it also accepts the deprecated IPv4-compatible IPv6 forms, which a router could in principle
+    // route, and a trailing dot or a longer name is another name that a resolver can point anywhere.
+    [Test]
+    [Arguments("ws://session.example/m")]
+    [Arguments("ws://203.0.113.5/m")]
+    [Arguments("ws://[2001:db8::1]/m")]
+    [Arguments("ws://localhost.example/m")]
+    [Arguments("ws://LOCALHOST.example/m")]
+    [Arguments("ws://localhost./m")]
+    [Arguments("ws://127.0.0.1.evil.example/m")]
+    [Arguments("ws://[::ffff:203.0.113.5]/m")]
+    [Arguments("ws://[::127.0.0.1]/m")]
+    [Arguments("ws://[::7f00:1]/m")]
+    public void PlainWsIsRefusedForEveryHostThatIsNotLoopback(string text)
+    {
+        var error = Throws(() => SessionBaseAddress.Resolve(null, text, NoEnvironment));
+        Expect.That(error.Message.Contains("remote host", StringComparison.Ordinal), error.Message);
     }
 
     [Test]

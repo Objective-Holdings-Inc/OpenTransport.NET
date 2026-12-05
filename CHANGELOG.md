@@ -21,6 +21,13 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   until a call is cancelled. Tests hold the frame in the Kestrel transport with a connection-middleware
   seam (`TransportGate`) and drive the bound with the manual clock. The WebTransport form of the problem
   is #143.
+- `WebSocketSessionConnector` refuses plain `ws` to a remote host (#138). It accepted `ws` for any
+  host and then opened a plain TCP connection, so the `AUTHENTICATE` token and every frame could
+  travel in clear. `ws` is now accepted only for a loopback host (the rule `SessionBaseAddress.Resolve`
+  already applied, now one internal helper both call); a remote host needs `wss`. The refusal is an
+  `InvalidOperationException` thrown before any socket is opened; it names the host class and never
+  the host or a credential. `wss`, `https`, and the query, fragment and user-info refusals are
+  unchanged. No public API change.
 - The generated hub client raises the problem the server sent (#130). A call answered with a `PROBLEM`
   used to fail with `InvalidOperationException("Problem")` on every shape, so the caller saw neither
   the status nor the type nor the errors. It now raises the new `RemoteProblemException` (a sealed

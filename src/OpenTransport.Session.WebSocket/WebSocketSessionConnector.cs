@@ -29,7 +29,7 @@ public static class WebSocketSessionConnector
     /// <see cref="SessionClient"/> for the <c>AUTHENTICATE</c> frame. The offered tokens go in
     /// <c>Sec-WebSocket-Protocol</c> (OT-SES-010).
     /// </summary>
-    /// <param name="uri">The absolute <c>ws</c> or <c>wss</c> URL of <c>/{mount}-ws</c>. No query, fragment, or user info.</param>
+    /// <param name="uri">The absolute <c>ws</c> or <c>wss</c> URL of <c>/{mount}-ws</c>. <c>ws</c> only for a loopback host; a remote host needs <c>wss</c>. No query, fragment, or user info.</param>
     /// <param name="sessionOptions">The session client options.</param>
     /// <param name="tokens">The access-token provider.</param>
     /// <param name="offeredProtocols">The protocol tokens, in preference order.</param>
@@ -136,6 +136,8 @@ public static class WebSocketSessionConnector
                 "The session URL must be an absolute ws or wss URL."
             );
         }
+
+        SessionBaseAddress.RefusePlainWsOffLoopback(uri, "The session URL");
 
         if (uri.Query.Length > 0)
         {
