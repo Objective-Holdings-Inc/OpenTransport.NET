@@ -27,6 +27,7 @@ internal sealed class BudgetTests
         var hold = new HoldHandler();
         await using var loop = await Loopback.StartAsync(hold).ConfigureAwait(false);
         await using var connected = await loop.OpenAsync().ConfigureAwait(false);
+        await WaitAtRest(connected.Server).ConfigureAwait(false);
         var before = connected.Server.BufferedBytes;
         var stream = await connected
             .Client.Client.OpenCallAsync(
@@ -134,6 +135,7 @@ internal sealed class BudgetTests
         var hold = new HoldHandler();
         await using var loop = await Loopback.StartAsync(hold).ConfigureAwait(false);
         await using var connected = await loop.OpenAsync().ConfigureAwait(false);
+        await WaitAtRest(connected.Server).ConfigureAwait(false);
         var before = connected.Server.BufferedBytes;
         var payload = new byte[SessionLimits.MessagePayload];
         for (var i = 0; i < QueuedAtCapStreams; i++)
@@ -199,6 +201,7 @@ internal sealed class BudgetTests
     {
         await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
         await using var connected = await loop.OpenAsync().ConfigureAwait(false);
+        await WaitAtRest(connected.Server).ConfigureAwait(false);
         var before = connected.Server.BufferedBytes;
         var armed = loop.Time.WhenTimerArmed(
             TimeSpan.FromSeconds(SessionLimits.StartedFrameSeconds)
@@ -238,6 +241,7 @@ internal sealed class BudgetTests
         await using var raw = await Rfc6455Client.ConnectReadyAsync(loop).ConfigureAwait(false);
         var server = await pending.Bound().ConfigureAwait(false);
         await using var serverSession = server;
+        await WaitAtRest(server).ConfigureAwait(false);
         var before = server.BufferedBytes;
         var message = Frames.SocketMessage(1, Frames.Get());
         const int First = 2;
@@ -260,6 +264,15 @@ internal sealed class BudgetTests
         );
         Expect.That(server.Transport.CloseCode is null, "server closed");
     }
+
+    /// <summary>
+    /// Waits until <paramref name="server"/> holds no session budget. The handshake's last frame holds its
+    /// bytes while it is on the wire (OT-SES-950) and the server releases them only when its write
+    /// returns, which can be after the peer has read the frame and finished the handshake. A baseline read
+    /// before that release includes the frame and then drops by its size.
+    /// </summary>
+    internal static Task WaitAtRest(WebSocketServerSession server) =>
+        WaitUntil(() => server.BufferedBytes == 0, "budget at rest");
 
     internal static async Task WaitUntil(Func<bool> done, string what)
     {

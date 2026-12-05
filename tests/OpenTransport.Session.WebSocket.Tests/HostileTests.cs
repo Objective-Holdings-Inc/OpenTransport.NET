@@ -291,6 +291,7 @@ internal sealed class HostileTests
         await using var raw = await Rfc6455Client.ConnectReadyAsync(loop).ConfigureAwait(false);
         var server = await pending.Bound().ConfigureAwait(false);
         await using var serverSession = server;
+        await BudgetTests.WaitAtRest(server).ConfigureAwait(false);
         var before = server.BufferedBytes;
         var fragment = new byte[1024 * 1024];
         await raw.SendPartialBinaryAsync(fragment, CancellationToken.None)
