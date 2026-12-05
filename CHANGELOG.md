@@ -29,8 +29,8 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 - Credential validation on the handshake uses the 10 s HELLO/AUTHENTICATE budget (OT-SES-222, #30).
   When that budget expires during validation, or the validator throws, the session closes
   `internal-error` and a result that arrives later is not applied. A refresh validator or refresh
-  policy that throws does the same and does not replace the principal. The spec names no deadline
-  for refresh validation (OT-SES-252 steps 2 and 5; section 12 has no row).
+  policy that throws does the same and does not replace the principal. The deadline of a refresh is
+  `refreshValidationDeadline` (OT-SES-261, #84).
 - A record re-judge runs `MayRead` on the one `rejudgeDeadline` (OT-SES-259, #59). The control loop
   does not wait past that deadline. The deadline resets the stream `internal-error` and writes no
   `PROBLEM`.
@@ -67,6 +67,16 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Added
 
+- `SessionOptions.RefreshValidationDeadline`, the `refreshValidationDeadline` of OT-SES-261 (#84).
+  One deadline from the start of OT-SES-252 step 2 bounds the credential validation of one
+  `REFRESH` and the `IRefreshPolicy.Accept` hook together, on every session transport. Unset it is
+  10 s; a value that is not greater than zero and at most 30 s is refused before serving
+  (`SessionLimits.RefreshValidationDeadlineSeconds` and `...CeilingSeconds`). When the deadline
+  passes, or the validator or hook throws, the session closes `internal-error` with the code name
+  only: no control `PROBLEM`, no exception text, no token, the principal and expiry are not
+  replaced and a result that completes later is dropped. The library enforces it even when the
+  validator ignores its cancellation token or the hook blocks its thread. A refusal judged inside
+  the deadline is still that step's `PROBLEM` and the session stays open (OT-SES-255).
 - `OpenTransport.Session.WebSocket` (slice S7e): `SessionServer` and `SessionClient` over a
   WebSocket. The core session project stays free of ASP.NET Core. The host maps `/{mount}-ws`
   through `MapOpenTransportWebSocket`; the client is `WebSocketSessionConnector`. Streams are

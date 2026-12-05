@@ -73,6 +73,16 @@ public sealed class SessionOptions
     public TimeSpan RejudgeDeadline { get; init; } =
         TimeSpan.FromSeconds(SessionLimits.RejudgeDeadlineSeconds);
 
+    /// <summary>
+    /// The refresh validation deadline of OT-SES-261, default ten seconds, greater than zero and at most thirty.
+    /// A value outside that range throws; the library does not cap it silently. It starts when the credential
+    /// validation of one <c>REFRESH</c> starts and covers that validation and <see cref="RefreshPolicy"/>. When it
+    /// passes, or either throws, the session closes <c>internal-error</c> with no control <c>PROBLEM</c>, the
+    /// principal is not replaced and a result that arrives later is discarded.
+    /// </summary>
+    public TimeSpan RefreshValidationDeadline { get; init; } =
+        TimeSpan.FromSeconds(SessionLimits.RefreshValidationDeadlineSeconds);
+
     /// <summary>Check 5 of OT-SES-252. Default: a newer <c>iat</c> when both credentials have one.</summary>
     public IRefreshPolicy RefreshPolicy { get; init; } = DefaultRefreshPolicy.Instance;
 
@@ -95,8 +105,8 @@ public sealed class SessionOptions
     /// <exception cref="ArgumentOutOfRangeException">
     /// The grace is negative or above 30 s, the idle timeout is below 30 s or above one hour, the keep-alive
     /// interval is below 1 s or above 10 s, the WebSocket ping interval is below 1 s or above 15 s, the re-judge
-    /// deadline is not greater than zero and at most 30 s, a lifetime is not positive, or the stream-reset dispose
-    /// bound is not positive.
+    /// deadline or the refresh validation deadline is not greater than zero and at most 30 s, a lifetime is not
+    /// positive, or the stream-reset dispose bound is not positive.
     /// </exception>
     public void Validate()
     {
@@ -171,6 +181,19 @@ public sealed class SessionOptions
                 nameof(RejudgeDeadline),
                 RejudgeDeadline,
                 "rejudgeDeadline is greater than zero and at most 30 seconds (OT-SES-259)."
+            );
+        }
+
+        if (
+            RefreshValidationDeadline <= TimeSpan.Zero
+            || RefreshValidationDeadline
+                > TimeSpan.FromSeconds(SessionLimits.RefreshValidationDeadlineCeilingSeconds)
+        )
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(RefreshValidationDeadline),
+                RefreshValidationDeadline,
+                "refreshValidationDeadline is greater than zero and at most 30 seconds (OT-SES-261)."
             );
         }
 

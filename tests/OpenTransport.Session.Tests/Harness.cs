@@ -355,7 +355,8 @@ internal sealed class SessionHarness : IAsyncDisposable
         Action<SessionPrincipal>? onCredentialRefreshed = null,
         IOperationHandler? handler = null,
         IReadOnlyList<IRecordHub>? recordHubs = null,
-        ICredentialValidator? validator = null
+        ICredentialValidator? validator = null,
+        TimeSpan? refreshValidationDeadline = null
     )
     {
         var harness = Create(
@@ -366,7 +367,8 @@ internal sealed class SessionHarness : IAsyncDisposable
             onCredentialRefreshed,
             handler,
             recordHubs,
-            validator
+            validator,
+            refreshValidationDeadline
         );
         harness.Server.Start();
         return harness;
@@ -380,7 +382,8 @@ internal sealed class SessionHarness : IAsyncDisposable
         Action<SessionPrincipal>? onCredentialRefreshed = null,
         IOperationHandler? handler = null,
         IReadOnlyList<IRecordHub>? recordHubs = null,
-        ICredentialValidator? validator = null
+        ICredentialValidator? validator = null,
+        TimeSpan? refreshValidationDeadline = null
     )
     {
         var time = new ManualTimeProvider(Start);
@@ -392,6 +395,9 @@ internal sealed class SessionHarness : IAsyncDisposable
             RefreshPolicy = policy ?? DefaultRefreshPolicy.Instance,
             HoldAuthentication = holdAuthentication,
             OnCredentialRefreshed = onCredentialRefreshed,
+            RefreshValidationDeadline =
+                refreshValidationDeadline
+                ?? TimeSpan.FromSeconds(SessionLimits.RefreshValidationDeadlineSeconds),
         };
         var controlGate = new ControlWriteGateSession(duplex.Server);
         SessionServer? server = null;

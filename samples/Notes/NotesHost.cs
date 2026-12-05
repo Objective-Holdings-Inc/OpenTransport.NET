@@ -54,6 +54,7 @@ internal static class NotesHost
         // OT-SES-021: idleTimeout default 30 s, floor 30 s, ceiling 1 h.
         // keepAliveInterval default 10 s, minimum 1 s, maximum 10 s. The QUIC stack sends the PING.
         // OT-SES-259: rejudgeDeadline default 5 s, greater than zero and at most 30 s.
+        // OT-SES-261: refreshValidationDeadline default 10 s, greater than zero and at most 30 s.
         // OT-SES-225: expiryGrace default 5 s, at most 30 s.
         // OT-SES-224: maximumCredentialLifetime default 1 h. A token without exp gets this from accept.
         var options = new SessionOptions
@@ -62,6 +63,9 @@ internal static class NotesHost
             IdleTimeout = TimeSpan.FromSeconds(SessionLimits.IdleTimeoutSeconds),
             KeepAliveInterval = TimeSpan.FromSeconds(SessionLimits.KeepAliveIntervalSeconds),
             RejudgeDeadline = TimeSpan.FromSeconds(SessionLimits.RejudgeDeadlineSeconds),
+            RefreshValidationDeadline = TimeSpan.FromSeconds(
+                SessionLimits.RefreshValidationDeadlineSeconds
+            ),
             ExpiryGrace = TimeSpan.FromSeconds(SessionLimits.ExpiryGraceSeconds),
             MaximumCredentialLifetime = TimeSpan.FromHours(
                 SessionLimits.MaximumCredentialLifetimeHours

@@ -79,6 +79,8 @@ internal sealed class ConformanceTests
         "refresh-demotes-ends-stream",
         "refresh-demote-unary-finishes",
         "refresh-websocket-fallback",
+        "refresh-validation-deadline-expires",
+        "refresh-validation-refusal-keeps-session",
     };
 
     private static readonly HashSet<string> RefreshLaterSlice = new(System.StringComparer.Ordinal)
@@ -87,8 +89,6 @@ internal sealed class ConformanceTests
         "refresh-zero-lifetime",
         "authenticate-expired-in-tolerance",
         "authenticate-zero-lifetime",
-        "refresh-validation-deadline-expires",
-        "refresh-validation-refusal-keeps-session",
     };
 
     private static readonly HashSet<string> HubsInSlice = new(System.StringComparer.Ordinal)

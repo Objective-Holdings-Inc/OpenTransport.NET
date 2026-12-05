@@ -146,6 +146,46 @@ internal sealed class HandshakeTests
     }
 
     [Test]
+    public void OtSes261_RefreshValidationDeadlineDefaultsToTenSeconds()
+    {
+        Expect.That(
+            new SessionOptions().RefreshValidationDeadline == TimeSpan.FromSeconds(10),
+            "unset refreshValidationDeadline is not 10 s"
+        );
+    }
+
+    [Test]
+    [Arguments(0)]
+    [Arguments(-1)]
+    [Arguments(31_000)]
+    [Arguments(30_001)]
+    public void OtSes261_RefreshValidationDeadlineOutsideTheRangeIsRefused(int milliseconds)
+    {
+        var deadline = TimeSpan.FromMilliseconds(milliseconds);
+        Expect.Throws<ArgumentOutOfRangeException>(() =>
+            new SessionOptions { RefreshValidationDeadline = deadline }.Validate()
+        );
+        Expect.Throws<ArgumentOutOfRangeException>(() =>
+            SessionHarness.Create(refreshValidationDeadline: deadline)
+        );
+    }
+
+    [Test]
+    public void OtSes261_RefreshValidationDeadlineMaxValueIsRefused()
+    {
+        Expect.Throws<ArgumentOutOfRangeException>(static () =>
+            new SessionOptions { RefreshValidationDeadline = TimeSpan.MaxValue }.Validate()
+        );
+    }
+
+    [Test]
+    public void OtSes261_RefreshValidationDeadlineAtTheBoundsIsAccepted()
+    {
+        new SessionOptions { RefreshValidationDeadline = TimeSpan.FromSeconds(30) }.Validate();
+        new SessionOptions { RefreshValidationDeadline = TimeSpan.FromMilliseconds(1) }.Validate();
+    }
+
+    [Test]
     public async Task OtSes222_HandshakeTimeoutAfterTenSeconds()
     {
         await using var harness = SessionHarness.StartReady();

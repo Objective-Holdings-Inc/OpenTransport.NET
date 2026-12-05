@@ -395,38 +395,43 @@ public sealed partial class SessionServer : IAsyncDisposable
         _runCts.Dispose();
     }
 
+    /// <summary>
+    /// Waits for application work inside <paramref name="deadline"/>. True means the work finished and
+    /// <paramref name="work"/> holds its result. False means the session is closing, or the deadline passed or the
+    /// work threw: the session is closed <c>internal-error</c> (code name only), the result is never read and a
+    /// later completion is observed and dropped (OT-SES-222 for <c>AUTHENTICATE</c>, OT-SES-261 for <c>REFRESH</c>).
+    /// </summary>
     [SuppressMessage(
         "Design",
         "CA1031:Do not catch general exception types",
-        Justification = "OT-SES-222 budgets AUTHENTICATE validation at 10 s. Expiry or any throw closes internal-error and the text is not a wire value. A result that arrives later is not applied."
+        Justification = "OT-SES-222 and OT-SES-261 bound application credential work. Expiry or any throw closes internal-error and the text is not a wire value. A result that arrives later is not applied."
     )]
-    private async Task<CredentialValidation?> ValidateForHandshakeAsync(
-        string? token,
-        DateTimeOffset now,
+    private async Task<bool> CompletesWithinDeadlineAsync(
+        Task work,
         CancellationToken deadline,
         CancellationToken sessionToken
     )
     {
-        var task = _validator.ValidateAsync(token, now, deadline).AsTask();
         try
         {
-            return await task.WaitAsync(deadline).ConfigureAwait(false);
+            await work.WaitAsync(deadline).ConfigureAwait(false);
+            return true;
         }
         catch (OperationCanceledException) when (sessionToken.IsCancellationRequested)
         {
-            Observe(task);
-            return null;
+            Observe(work);
+            return false;
         }
         catch (Exception)
         {
-            Observe(task);
+            Observe(work);
             if (_transport.CloseCode is null)
             {
                 await CloseAsync(SessionCloseCode.InternalError, CancellationToken.None)
                     .ConfigureAwait(false);
             }
 
-            return null;
+            return false;
         }
     }
 
@@ -548,17 +553,22 @@ public sealed partial class SessionServer : IAsyncDisposable
             }
 
             var now = _options.TimeProvider.GetUtcNow();
-            var validation = await ValidateForHandshakeAsync(
-                    authenticate.Token,
-                    now,
-                    handshakeCts.Token,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-            if (validation is null)
+            var validating = _validator
+                .ValidateAsync(authenticate.Token, now, handshakeCts.Token)
+                .AsTask();
+            if (
+                !await CompletesWithinDeadlineAsync(
+                        validating,
+                        handshakeCts.Token,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false)
+            )
             {
                 return;
             }
+
+            var validation = await validating.ConfigureAwait(false);
 
             if (!validation.Accepted || validation.Principal is null)
             {
@@ -709,11 +719,6 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
     }
 
-    [SuppressMessage(
-        "Design",
-        "CA1031:Do not catch general exception types",
-        Justification = "OT-SES-252 steps 2 and 5 name no validation deadline. A throw closes internal-error, does not apply the result, and does not write the exception text. Section 12 has no row for this wait."
-    )]
     private async Task HandleRefreshAsync(SessionFrame frame, CancellationToken cancellationToken)
     {
         bool anonymous;
@@ -782,23 +787,31 @@ public sealed partial class SessionServer : IAsyncDisposable
             return;
         }
 
-        CredentialValidation validation;
-        try
-        {
-            validation = await _validator
-                .ValidateAsync(refresh.Token, now, cancellationToken)
-                .ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        // OT-SES-261: one deadline from the start of step 2 covers the validation and the policy hook of step 5.
+        // Both run on the thread pool, so a validator or hook that blocks its caller or ignores the token still
+        // leaves the control loop at the deadline.
+        using var deadlineSource = new CancellationTokenSource(
+            _options.RefreshValidationDeadline,
+            _options.TimeProvider
+        );
+        using var deadlineLink = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            deadlineSource.Token
+        );
+        var deadline = deadlineLink.Token;
+        var validating = Task.Run(
+            () => _validator.ValidateAsync(refresh.Token, now, deadline).AsTask(),
+            CancellationToken.None
+        );
+        if (
+            !await CompletesWithinDeadlineAsync(validating, deadline, cancellationToken)
+                .ConfigureAwait(false)
+        )
         {
             return;
         }
-        catch (Exception)
-        {
-            await CloseAsync(SessionCloseCode.InternalError, CancellationToken.None)
-                .ConfigureAwait(false);
-            return;
-        }
+
+        var validation = await validating.ConfigureAwait(false);
 
         var nextExpiry = CredentialExpiry.Cap(
             now,
@@ -833,17 +846,21 @@ public sealed partial class SessionServer : IAsyncDisposable
             return;
         }
 
-        bool accepted;
-        try
+        var policy = _options.RefreshPolicy;
+        var judging = Task.Run(() => policy.Accept(current, incoming), CancellationToken.None);
+        if (
+            !await CompletesWithinDeadlineAsync(judging, deadline, cancellationToken)
+                .ConfigureAwait(false)
+        )
         {
-            accepted = _options.RefreshPolicy.Accept(current, incoming);
-        }
-        catch (Exception)
-        {
-            await CloseAsync(SessionCloseCode.InternalError, CancellationToken.None)
-                .ConfigureAwait(false);
             return;
         }
+
+        var accepted = await judging.ConfigureAwait(false);
+
+        // The deadline stops mattering once step 5 has answered; the REFRESHED write and the re-judge have their own bounds.
+        deadlineLink.Dispose();
+        deadlineSource.Dispose();
 
         if (!accepted)
         {

@@ -72,6 +72,21 @@ principal that started it ([OT-SES-253](https://github.com/Objective-Holdings-In
 A throw leaves the new credential in place, the re-judge still runs, and the session then closes
 `internal-error` with the code name only.
 
+### Refresh validation deadline
+
+`refreshValidationDeadline` defaults to 10 s, the handshake budget. A configured value must be
+greater than zero and at most 30 s, and any other value is refused before the server serves
+([OT-SES-261](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
+One deadline starts with the credential validation of a `REFRESH` and covers that validation and
+`IRefreshPolicy.Accept` together. If it passes, or either throws, the session closes
+`internal-error` with the code name only: no control `PROBLEM`, no exception text, no token, the
+principal and expiry stay as they were and a late result is dropped. A refusal inside the deadline
+is the step's `PROBLEM` (401 or 403) and the session stays open. The library ends the wait even when
+`ICredentialValidator.ValidateAsync` ignores its cancellation token or the policy blocks, but it
+cannot stop that work: the application's `ValidateAsync` must observe the token, and
+`IRefreshPolicy.Accept` must not block. An abandoned validator or hook still holds a thread-pool
+thread until it returns, so enough of them can starve the pool and delay the close itself.
+
 ### OPEN deadlines
 
 [OT-SES-510](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md).

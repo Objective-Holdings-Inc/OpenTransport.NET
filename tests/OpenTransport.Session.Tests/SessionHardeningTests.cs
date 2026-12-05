@@ -72,9 +72,248 @@ internal sealed class SessionHardeningTests
         harness.Time.Advance(TimeSpan.FromSeconds(150));
         await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
         await harness.WaitClosedAsync(SessionCloseCode.InternalError).ConfigureAwait(false);
+        ExpectCloseReasonIsTheCodeName(harness);
         Expect.That(ReferenceEquals(harness.Server.Principal, before), "the refresh was applied");
         var next = await harness.ReadControlAsync().WaitAsync(Bound).ConfigureAwait(false);
         Expect.That(next is null, $"a fault wrote {next?.Type}");
+    }
+
+    [Test]
+    [Arguments(SessionTransportKind.WebTransport)]
+    [Arguments(SessionTransportKind.WebSocket)]
+    public async Task RefreshValidatorNeverAnswersClosesInternalError(
+        SessionTransportKind transport
+    )
+    {
+        var validator = new ScriptedValidator { HangOnCall = 2 };
+        await using var harness = SessionHarness.StartReady(
+            transport: transport,
+            validator: validator
+        );
+        try
+        {
+            await harness.HandshakeAsync().ConfigureAwait(false);
+            var before = harness.Server.Principal;
+            harness.Time.Advance(TimeSpan.FromSeconds(150));
+            await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+            await validator.HungCall.Task.WaitAsync(Bound).ConfigureAwait(false);
+            harness.Time.Advance(
+                TimeSpan.FromMilliseconds(SessionLimits.RefreshValidationDeadlineSeconds * 1000 - 1)
+            );
+            Expect.That(
+                harness.Server.CloseCode is null,
+                "closed before refreshValidationDeadline"
+            );
+            harness.Time.Advance(TimeSpan.FromMilliseconds(1));
+            await harness.WaitClosedAsync(SessionCloseCode.InternalError).ConfigureAwait(false);
+            ExpectCloseReasonIsTheCodeName(harness);
+            validator.Release.TrySetResult();
+            await validator.Finished.Task.WaitAsync(Bound).ConfigureAwait(false);
+            Expect.That(
+                ReferenceEquals(harness.Server.Principal, before),
+                "a late accept replaced the principal"
+            );
+            var next = await harness.ReadControlAsync().WaitAsync(Bound).ConfigureAwait(false);
+            Expect.That(next is null, $"the close was preceded by {next?.Type}");
+        }
+        finally
+        {
+            validator.Release.TrySetResult();
+        }
+    }
+
+    [Test]
+    [Arguments(SessionTransportKind.WebTransport)]
+    [Arguments(SessionTransportKind.WebSocket)]
+    public async Task RefreshValidationRefusalKeepsSession(SessionTransportKind transport)
+    {
+        var validator = new ScriptedValidator();
+        await using var harness = SessionHarness.StartReady(
+            transport: transport,
+            validator: validator
+        );
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        var before = harness.Server.Principal;
+        harness.Time.Advance(TimeSpan.FromSeconds(150));
+        await harness.WriteRefreshAsync("refused").ConfigureAwait(false);
+        var problem = await harness.ReadControlAsync().WaitAsync(Bound).ConfigureAwait(false);
+        Expect.That(problem is { Type: FrameType.Problem }, $"got {problem?.Type}");
+        var body = harness.ReadProblem(problem!);
+        Expect.That(body.Status == 401 && body.Title == "unauthenticated", body.Title);
+        Expect.That(harness.Server.CloseCode is null, "a refusal closed the session");
+        Expect.That(ReferenceEquals(harness.Server.Principal, before), "a refusal replaced it");
+        harness.Time.Advance(
+            TimeSpan.FromSeconds(SessionLimits.RefreshValidationDeadlineSeconds + 1)
+        );
+        Expect.That(harness.Server.CloseCode is null, "the finished wait closed the session later");
+        var stream = await harness.OpenGetAsync().ConfigureAwait(false);
+        await harness.WriteEndAsync(stream).ConfigureAwait(false);
+        var message = await harness.ReadStreamAsync(stream).ConfigureAwait(false);
+        Expect.That(message is { Type: FrameType.Message }, $"got {message?.Type}");
+    }
+
+    [Test]
+    [Arguments(SessionTransportKind.WebTransport)]
+    [Arguments(SessionTransportKind.WebSocket)]
+    public async Task RefreshPolicyBlockingClosesInternalErrorAtTheDeadline(
+        SessionTransportKind transport
+    )
+    {
+        var policy = new BlockingPolicy();
+        await using var harness = SessionHarness.StartReady(transport: transport, policy: policy);
+        try
+        {
+            await harness.HandshakeAsync().ConfigureAwait(false);
+            var before = harness.Server.Principal;
+            harness.Time.Advance(TimeSpan.FromSeconds(150));
+            await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+            await policy.Entered.Task.WaitAsync(Bound).ConfigureAwait(false);
+            harness.Time.Advance(
+                TimeSpan.FromMilliseconds(SessionLimits.RefreshValidationDeadlineSeconds * 1000 - 1)
+            );
+            Expect.That(
+                harness.Server.CloseCode is null,
+                "closed before refreshValidationDeadline"
+            );
+            harness.Time.Advance(TimeSpan.FromMilliseconds(1));
+            await harness.WaitClosedAsync(SessionCloseCode.InternalError).ConfigureAwait(false);
+            ExpectCloseReasonIsTheCodeName(harness);
+            policy.Release.TrySetResult();
+            await policy.Finished.Task.WaitAsync(Bound).ConfigureAwait(false);
+            Expect.That(
+                ReferenceEquals(harness.Server.Principal, before),
+                "a late accept replaced the principal"
+            );
+            var next = await harness.ReadControlAsync().WaitAsync(Bound).ConfigureAwait(false);
+            Expect.That(next is null, $"the close was preceded by {next?.Type}");
+        }
+        finally
+        {
+            policy.Release.TrySetResult();
+        }
+    }
+
+    [Test]
+    public async Task RefreshDeadlineCoversValidationAndPolicyTogether()
+    {
+        var validator = new ScriptedValidator { HangOnCall = 2 };
+        var policy = new BlockingPolicy();
+        await using var harness = SessionHarness.StartReady(validator: validator, policy: policy);
+        try
+        {
+            await harness.HandshakeAsync().ConfigureAwait(false);
+            harness.Time.Advance(TimeSpan.FromSeconds(150));
+            await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+            await validator.HungCall.Task.WaitAsync(Bound).ConfigureAwait(false);
+            harness.Time.Advance(TimeSpan.FromSeconds(6));
+            validator.Release.TrySetResult();
+            await policy.Entered.Task.WaitAsync(Bound).ConfigureAwait(false);
+            // The deadline started with step 2 and is not renewed for step 5: six seconds went to the
+            // validator, so the hook has the four that are left.
+            harness.Time.Advance(TimeSpan.FromMilliseconds(3999));
+            Expect.That(
+                harness.Server.CloseCode is null,
+                "closed before refreshValidationDeadline"
+            );
+            harness.Time.Advance(TimeSpan.FromMilliseconds(1));
+            await harness.WaitClosedAsync(SessionCloseCode.InternalError).ConfigureAwait(false);
+            ExpectCloseReasonIsTheCodeName(harness);
+        }
+        finally
+        {
+            validator.Release.TrySetResult();
+            policy.Release.TrySetResult();
+        }
+    }
+
+    [Test]
+    public async Task RefreshHonoursAConfiguredDeadline()
+    {
+        var validator = new ScriptedValidator { HangOnCall = 2 };
+        await using var harness = SessionHarness.StartReady(
+            validator: validator,
+            refreshValidationDeadline: TimeSpan.FromSeconds(30)
+        );
+        try
+        {
+            await harness.HandshakeAsync().ConfigureAwait(false);
+            harness.Time.Advance(TimeSpan.FromSeconds(150));
+            await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+            await validator.HungCall.Task.WaitAsync(Bound).ConfigureAwait(false);
+            harness.Time.Advance(TimeSpan.FromSeconds(29));
+            Expect.That(harness.Server.CloseCode is null, "closed at the 10 s default");
+            harness.Time.Advance(TimeSpan.FromSeconds(1));
+            await harness.WaitClosedAsync(SessionCloseCode.InternalError).ConfigureAwait(false);
+            ExpectCloseReasonIsTheCodeName(harness);
+        }
+        finally
+        {
+            validator.Release.TrySetResult();
+        }
+    }
+
+    [Test]
+    [Arguments(SessionTransportKind.WebTransport, false)]
+    [Arguments(SessionTransportKind.WebTransport, true)]
+    [Arguments(SessionTransportKind.WebSocket, false)]
+    [Arguments(SessionTransportKind.WebSocket, true)]
+    public Task RefreshValidatorThrowOnEitherPathClosesInternalError(
+        SessionTransportKind transport,
+        bool synchronous
+    ) =>
+        RefreshFaultClosesAsync(
+            transport,
+            new FaultOnRefreshValidator(
+                new InvalidOperationException("validator failed for member-renewed"),
+                synchronous
+            )
+        );
+
+    [Test]
+    [Arguments(SessionTransportKind.WebTransport, false)]
+    [Arguments(SessionTransportKind.WebTransport, true)]
+    [Arguments(SessionTransportKind.WebSocket, false)]
+    [Arguments(SessionTransportKind.WebSocket, true)]
+    public Task RefreshValidatorCancellationNotCausedByTheDeadlineClosesInternalError(
+        SessionTransportKind transport,
+        bool synchronous
+    ) =>
+        RefreshFaultClosesAsync(
+            transport,
+            new FaultOnRefreshValidator(
+                new OperationCanceledException("not the deadline"),
+                synchronous
+            )
+        );
+
+    private static async Task RefreshFaultClosesAsync(
+        SessionTransportKind transport,
+        ICredentialValidator validator
+    )
+    {
+        await using var harness = SessionHarness.StartReady(
+            transport: transport,
+            validator: validator
+        );
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        var before = harness.Server.Principal;
+        harness.Time.Advance(TimeSpan.FromSeconds(150));
+        await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+        await harness.WaitClosedAsync(SessionCloseCode.InternalError).ConfigureAwait(false);
+        ExpectCloseReasonIsTheCodeName(harness);
+        Expect.That(ReferenceEquals(harness.Server.Principal, before), "the refresh was applied");
+        var next = await harness.ReadControlAsync().WaitAsync(Bound).ConfigureAwait(false);
+        Expect.That(next is null, $"a fault wrote {next?.Type}");
+    }
+
+    /// <summary>
+    /// The transport takes the code and writes the code's name as the reason, so a text of the exception or the
+    /// token cannot reach it (OT-SES-240, OT-SES-261).
+    /// </summary>
+    private static void ExpectCloseReasonIsTheCodeName(SessionHarness harness)
+    {
+        var reason = harness.Duplex.Server.CloseCode?.ToReason();
+        Expect.That(reason == "internal-error", $"close reason {reason ?? "null"}");
     }
 
     [Test]
@@ -86,6 +325,7 @@ internal sealed class SessionHardeningTests
         harness.Time.Advance(TimeSpan.FromSeconds(150));
         await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
         await harness.WaitClosedAsync(SessionCloseCode.InternalError).ConfigureAwait(false);
+        ExpectCloseReasonIsTheCodeName(harness);
         Expect.That(ReferenceEquals(harness.Server.Principal, before), "the refresh was applied");
         var next = await harness.ReadControlAsync().WaitAsync(Bound).ConfigureAwait(false);
         Expect.That(next is null, $"a fault wrote {next?.Type}");
@@ -792,6 +1032,12 @@ internal sealed class SessionHardeningTests
 
         internal int ThrowOnCall { get; init; }
 
+        internal int HangOnCall { get; init; }
+
+        /// <summary>Completes when the call numbered <see cref="HangOnCall"/> has started.</summary>
+        internal TaskCompletionSource HungCall { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         internal TaskCompletionSource Entered { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -816,7 +1062,12 @@ internal sealed class SessionHardeningTests
                     throw new InvalidOperationException("validator failed for " + token);
                 }
 
-                if (Hang)
+                if (call == HangOnCall)
+                {
+                    HungCall.TrySetResult();
+                }
+
+                if (Hang || call == HangOnCall)
                 {
                     await Release.Task.ConfigureAwait(false);
                 }
@@ -824,6 +1075,60 @@ internal sealed class SessionHardeningTests
                 return await _inner
                     .ValidateAsync(token, now, cancellationToken)
                     .ConfigureAwait(false);
+            }
+            finally
+            {
+                Finished.TrySetResult();
+            }
+        }
+    }
+
+    /// <summary>Answers the handshake, then faults the refresh validation, before or after it returns a task.</summary>
+    private sealed class FaultOnRefreshValidator(Exception fault, bool synchronous)
+        : ICredentialValidator
+    {
+        private readonly FixtureValidator _inner = new();
+        private int _calls;
+
+        public ValueTask<CredentialValidation> ValidateAsync(
+            string? token,
+            DateTimeOffset now,
+            CancellationToken cancellationToken
+        )
+        {
+            if (Interlocked.Increment(ref _calls) < 2)
+            {
+                return _inner.ValidateAsync(token, now, cancellationToken);
+            }
+
+            if (synchronous)
+            {
+                throw fault;
+            }
+
+            return ValueTask.FromException<CredentialValidation>(fault);
+        }
+    }
+
+    /// <summary>A policy that blocks its caller's thread and ignores everything until released.</summary>
+    private sealed class BlockingPolicy : IRefreshPolicy
+    {
+        internal TaskCompletionSource Entered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal TaskCompletionSource Release { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal TaskCompletionSource Finished { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public bool Accept(SessionPrincipal previous, SessionPrincipal incoming)
+        {
+            Entered.TrySetResult();
+            try
+            {
+                Release.Task.GetAwaiter().GetResult();
+                return true;
             }
             finally
             {

@@ -85,6 +85,16 @@ public static class SessionLimits
     public const int RejudgeDeadlineCeilingSeconds = 30;
 
     /// <summary>
+    /// Default seconds the credential validation and the refresh policy hook of one <c>REFRESH</c> may take
+    /// together (OT-SES-261), the handshake budget of OT-SES-222. Unset
+    /// <c>SessionOptions.RefreshValidationDeadline</c> is this value.
+    /// </summary>
+    public const int RefreshValidationDeadlineSeconds = 10;
+
+    /// <summary>Ceiling of <c>refreshValidationDeadline</c>, in seconds (OT-SES-261).</summary>
+    public const int RefreshValidationDeadlineCeilingSeconds = 30;
+
+    /// <summary>
     /// Bytes buffered per session, received and queued to send. Past this the session closes
     /// <c>overloaded</c> (section 12, OT-SES-950).
     /// </summary>

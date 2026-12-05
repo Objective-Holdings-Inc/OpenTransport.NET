@@ -267,6 +267,8 @@ OpenTransport.Session.SessionOptions.OnCredentialRefreshed.get -> System.Action<
 OpenTransport.Session.SessionOptions.OnCredentialRefreshed.init -> void
 OpenTransport.Session.SessionOptions.RefreshPolicy.get -> OpenTransport.Session.IRefreshPolicy!
 OpenTransport.Session.SessionOptions.RefreshPolicy.init -> void
+OpenTransport.Session.SessionOptions.RefreshValidationDeadline.get -> System.TimeSpan
+OpenTransport.Session.SessionOptions.RefreshValidationDeadline.init -> void
 OpenTransport.Session.SessionOptions.RejudgeDeadline.get -> System.TimeSpan
 OpenTransport.Session.SessionOptions.RejudgeDeadline.init -> void
 OpenTransport.Session.SessionOptions.SessionOptions() -> void
@@ -405,6 +407,8 @@ const OpenTransport.Session.SessionLimits.RefreshBeforeExpirationMinutes = 5 -> 
 const OpenTransport.Session.SessionLimits.RefreshFloodCount = 10 -> int
 const OpenTransport.Session.SessionLimits.RefreshFloodWindowSeconds = 60 -> int
 const OpenTransport.Session.SessionLimits.RefreshMinIntervalSeconds = 5 -> int
+const OpenTransport.Session.SessionLimits.RefreshValidationDeadlineCeilingSeconds = 30 -> int
+const OpenTransport.Session.SessionLimits.RefreshValidationDeadlineSeconds = 10 -> int
 const OpenTransport.Session.SessionLimits.RejudgeDeadlineCeilingSeconds = 30 -> int
 const OpenTransport.Session.SessionLimits.RejudgeDeadlineSeconds = 5 -> int
 const OpenTransport.Session.SessionLimits.SessionBufferedBytes = 16777216 -> int
