@@ -310,7 +310,7 @@ internal sealed class LongLivedLoopbackTests
         );
     }
 
-    private static async Task<IDuplexStream> OpenBoardAsync(SessionClient client, Guid id)
+    internal static async Task<IDuplexStream> OpenBoardAsync(SessionClient client, Guid id)
     {
         return await client
             .OpenCallAsync(
@@ -321,7 +321,7 @@ internal sealed class LongLivedLoopbackTests
             .ConfigureAwait(false);
     }
 
-    private static async Task<SessionClientChannel> OpenItemsChannelAsync(Connected connected)
+    internal static async Task<SessionClientChannel> OpenItemsChannelAsync(Connected connected)
     {
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         connected.Server.Server.ChannelReady = ready;
@@ -333,7 +333,7 @@ internal sealed class LongLivedLoopbackTests
         return channel;
     }
 
-    private static Task WriteMessageAsync(IDuplexStream stream, byte[] payload) =>
+    internal static Task WriteMessageAsync(IDuplexStream stream, byte[] payload) =>
         stream
             .WriteAsync(
                 FrameBytes.Encode(new SessionFrame(FrameType.Message, payload)),
@@ -341,7 +341,7 @@ internal sealed class LongLivedLoopbackTests
             )
             .Bound();
 
-    private static async Task ExpectBoardAsync(
+    internal static async Task ExpectBoardAsync(
         IDuplexStream stream,
         Guid id,
         string title,
@@ -371,7 +371,7 @@ internal sealed class LongLivedLoopbackTests
         Expect.That(body.Status == status && body.Title == title, body.Title);
     }
 
-    private static async Task ExpectPushAsync(
+    internal static async Task ExpectPushAsync(
         SessionClientChannel channel,
         string operation,
         long count
@@ -395,7 +395,7 @@ internal sealed class LongLivedLoopbackTests
         Expect.That(push.ValuePayload.Span.SequenceEqual(expected.WrittenSpan), "value");
     }
 
-    private static byte[] Patch(string? title, int? votes)
+    internal static byte[] Patch(string? title, int? votes)
     {
         var buffer = new ArrayBufferWriter<byte>();
         var reason = ProtocolCodec.WriteBoardPatch(

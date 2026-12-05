@@ -40,11 +40,30 @@ internal sealed class BoardHub : IRecordHub
     /// <summary>Tests hold <see cref="OpenAsync"/> until the call token cancels or the gate opens.</summary>
     internal TaskCompletionSource? OpenGate { get; set; }
 
+    /// <summary>Tests observe that <see cref="OpenAsync"/> has read the record and is about to return it.</summary>
+    internal TaskCompletionSource? OpenRead { get; set; }
+
+    /// <summary>Tests hold <see cref="OpenAsync"/> after the read, so a writer can change the record meanwhile.</summary>
+    internal TaskCompletionSource? OpenReadGate { get; set; }
+
     /// <summary>Tests observe that a refresh re-judge has entered <see cref="MayRead"/>.</summary>
     internal TaskCompletionSource? MayReadEntered { get; set; }
 
     /// <summary>Tests hold <see cref="MayRead"/> until this completes. The wait ignores cancellation.</summary>
     internal TaskCompletionSource? MayReadGate { get; set; }
+
+    /// <summary>Every later apply ends the stream with this problem (the scenario step <c>fail</c>).</summary>
+    internal Problem? Fault { get; set; }
+
+    /// <summary>Tests observe that an apply has its input. Production leaves it null.</summary>
+    internal TaskCompletionSource? ApplyEntered { get; set; }
+
+    /// <summary>Tests hold an apply until the gate opens or the call token cancels.</summary>
+    internal TaskCompletionSource? ApplyGate { get; set; }
+
+    /// <summary>Completes when the call token cancels a held apply (OT-SES-501).</summary>
+    internal TaskCompletionSource ApplyCancelled { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     internal SessionPrincipal? LastPrincipal { get; private set; }
 
@@ -105,10 +124,27 @@ internal sealed class BoardHub : IRecordHub
             votes = board.Votes;
         }
 
+        OpenRead?.TrySetResult();
+        if (OpenReadGate is { } readGate)
+        {
+            await readGate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         return RecordOpenResult.Opened(id.Value, EncodeBoard(id.Value, title, votes));
     }
 
-    public ValueTask<RecordApplyResult> ApplyAsync(
+    /// <summary>Another writer deletes the record. Returns the deletion case the app publishes (OT-SES-704).</summary>
+    internal byte[] Remove(Guid id)
+    {
+        lock (_gate)
+        {
+            _boards.Remove(id);
+        }
+
+        return EncodeDeleted(id);
+    }
+
+    public async ValueTask<RecordApplyResult> ApplyAsync(
         Guid id,
         ReadOnlyMemory<byte> message,
         SessionPrincipal principal,
@@ -116,7 +152,30 @@ internal sealed class BoardHub : IRecordHub
         CancellationToken cancellationToken
     )
     {
-        _ = cancellationToken;
+        ApplyEntered?.TrySetResult();
+        if (ApplyGate is { } gate)
+        {
+            try
+            {
+                await gate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                ApplyCancelled.TrySetResult();
+                throw;
+            }
+        }
+
+        return Apply(id, message.Span, principal, codec);
+    }
+
+    private RecordApplyResult Apply(
+        Guid id,
+        ReadOnlySpan<byte> message,
+        SessionPrincipal principal,
+        SessionCodecKind codec
+    )
+    {
         _ = codec;
         LastPrincipal = principal;
         // The signal tells a test that this apply has its input. A test sets InBand for the next apply
@@ -128,46 +187,44 @@ internal sealed class BoardHub : IRecordHub
             AppliedSignal?.TrySetResult();
         }
 
+        if (Fault is { } fault)
+        {
+            return RecordApplyResult.Fault(fault);
+        }
+
         if (inBand is not null)
         {
-            return new ValueTask<RecordApplyResult>(RecordApplyResult.InBand(inBand));
+            return RecordApplyResult.InBand(inBand);
         }
 
         if (_codec != SessionCodecKind.MessagePack)
         {
-            return new ValueTask<RecordApplyResult>(
-                RecordApplyResult.Fault(ProblemCodes.InvalidData)
-            );
+            return RecordApplyResult.Fault(ProblemCodes.InvalidData);
         }
 
-        if (!TryPatch(message.Span, out var title, out var votes, out var delete))
+        if (!TryPatch(message, out var title, out var votes, out var delete))
         {
-            return new ValueTask<RecordApplyResult>(
-                RecordApplyResult.Fault(ProblemCodes.InvalidData)
-            );
+            return RecordApplyResult.Fault(ProblemCodes.InvalidData);
         }
 
         lock (_gate)
         {
             if (!_boards.TryGetValue(id, out var board))
             {
-                return new ValueTask<RecordApplyResult>(
-                    RecordApplyResult.Fault(ProblemCodes.RecordNotFound)
-                );
+                // The record ceased to exist before this apply (OT-SES-704).
+                return RecordApplyResult.Gone(EncodeDeleted(id));
             }
 
             if (delete)
             {
                 _boards.Remove(id);
-                return new ValueTask<RecordApplyResult>(RecordApplyResult.Gone(EncodeDeleted(id)));
+                return RecordApplyResult.Gone(EncodeDeleted(id));
             }
 
             var nextTitle = title ?? board.Title;
             var nextVotes = votes ?? board.Votes;
             _boards[id] = (nextTitle, nextVotes);
-            return new ValueTask<RecordApplyResult>(
-                RecordApplyResult.Snapshot(EncodeBoard(id, nextTitle, nextVotes))
-            );
+            return RecordApplyResult.Snapshot(EncodeBoard(id, nextTitle, nextVotes));
         }
     }
 

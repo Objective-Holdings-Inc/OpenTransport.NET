@@ -167,6 +167,23 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Added
 
+- The five record-hub scenarios and hub state per session (#83). `stale-patch-conflict`,
+  `refused-patch-kept-open`, `patch-validation`, `deleted-by-another-writer` and `stop-watching` of
+  `record-hub.json`, and `hub-state-per-session` of `hubs.json`, are in slice, with a test per scenario on the
+  memory transport, the WebSocket loopback and the WebTransport loopback, plus two writers on two sessions where
+  the second deletes the record during the first one's patch. `SessionServer.PublishRecordGone` is new: another
+  writer's deletion reaches each live stream of the record as the deletion case and `END` (OT-SES-704); there was
+  no way to send it before. A record opened by id holds what another writer publishes while the hub's
+  `OpenAsync` runs: the stream sends the record first, then that change, or the deletion case and `END`
+  (OT-SES-700, OT-SES-701, OT-SES-704); before, both were lost. Until the hub returns the record, what is held
+  is not charged and nothing is reset or closed: an oversized change only resets the stream once the open is
+  authorized, and a refused open answers its one 404 or 403 and reveals nothing (OT-SES-700). Once a stream's ending (the deletion case or a
+  `PROBLEM`) is queued, a change published later is neither charged nor sent, and a change above the message
+  limit no longer replaces the queued ending with a `too-large` reset (OT-SES-330). The other four record
+  scenarios and `hub-state-per-session` already passed on main; their tests stay as guards. Not covered yet: on
+  WebTransport a client `cancel` during an apply in flight is seen only after the apply returns, so the apply is
+  not stopped at once (OT-SES-501, #173); on the WebSocket and the memory transport it is.
+
 - Anonymous sessions (#82) (OT-SES-226). `SessionOptions.AllowAnonymous` (default false) is the server's
   explicit opt-in. With it, an `AUTHENTICATE` with a null token makes the session ready with no principal and
   the credential cap (`MaximumCredentialLifetime`, one hour by default) as its expiry and its

@@ -25,6 +25,32 @@ public sealed partial class SessionServer
     {
         ArgumentException.ThrowIfNullOrEmpty(operationKey);
         var copy = payload.ToArray();
+        foreach (var stream in FindRecordStreams(operationKey, id))
+        {
+            OfferSnapshot(stream, copy);
+        }
+    }
+
+    /// <summary>
+    /// Ends every live stream of <paramref name="operationKey"/> and <paramref name="id"/> because the record
+    /// ceased to exist by another writer: the deletion case, then <c>END</c> (OT-SES-704). Changes published
+    /// after it are not sent. This does not wait for the peer to read.
+    /// </summary>
+    /// <param name="operationKey">The record <c>Open</c> key.</param>
+    /// <param name="id">The record.</param>
+    /// <param name="payload">The encoded deletion case of the response union. It is copied.</param>
+    public void PublishRecordGone(string operationKey, Guid id, ReadOnlyMemory<byte> payload)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(operationKey);
+        var copy = payload.ToArray();
+        foreach (var stream in FindRecordStreams(operationKey, id))
+        {
+            OfferStrict(stream, copy, ends: true, problem: null);
+        }
+    }
+
+    private List<LiveStream> FindRecordStreams(string operationKey, Guid id)
+    {
         List<LiveStream>? found = null;
         lock (_gate)
         {
@@ -44,14 +70,11 @@ public sealed partial class SessionServer
 
         if (found is null)
         {
-            return;
+            return [];
         }
 
         AfterRecordPublishScan?.Invoke();
-        foreach (var stream in found)
-        {
-            OfferSnapshot(stream, copy);
-        }
+        return found;
     }
 
     [SuppressMessage(
@@ -82,7 +105,12 @@ public sealed partial class SessionServer
         live.RecordHub = hub;
         if (requested is Guid known)
         {
+            // A change or a deletion another writer publishes while OpenAsync runs is held here and goes
+            // after the record (OT-SES-700, OT-SES-701, OT-SES-704). A created record has no id to publish to yet.
+            // Until the hub returns the record, what is held is not charged and nothing is reset or closed, so a
+            // refused open reveals nothing (OT-SES-700).
             live.RecordId = known;
+            live.Mailbox = new RecordMailbox { Opening = true };
         }
 
         register(live);
@@ -150,18 +178,23 @@ public sealed partial class SessionServer
             return;
         }
 
-        live.RecordId = opened.Id;
-        var box = new RecordMailbox();
-        live.Mailbox = box;
+        bool oversized;
         bool overload;
         lock (_gate)
         {
-            overload = !TryReserveLocked(payload.Length);
-            if (!overload)
-            {
-                box.Sticky = payload;
-                box.StickyCharge = payload.Length;
-            }
+            live.RecordId = opened.Id;
+            var box = live.Mailbox ??= new RecordMailbox();
+            box.Opening = false;
+            oversized = box.OversizedWhileOpening;
+            overload = !oversized && !TryChargeOpenedLocked(box, payload);
+        }
+
+        if (oversized)
+        {
+            // An oversized change arrived while OpenAsync ran. The open is authorized now, so it resets the
+            // stream, as it would have after the record (OT-SES-501).
+            await stream.ResetAsync(StreamResetCode.TooLarge, callStop.Token).ConfigureAwait(false);
+            return;
         }
 
         if (overload)
@@ -469,8 +502,7 @@ public sealed partial class SessionServer
     {
         if (payload.Length > SessionLimits.MessagePayload)
         {
-            DropRecord(live);
-            _ = live.Inner.ResetAsync(StreamResetCode.TooLarge, CancellationToken.None).AsTask();
+            ResetOversize(live);
             return;
         }
 
@@ -480,6 +512,13 @@ public sealed partial class SessionServer
             var box = live.Mailbox;
             if (box is null || box.Closed)
             {
+                return;
+            }
+
+            if (box.Opening)
+            {
+                // Charged when the hub returns the record (OT-SES-700).
+                box.Pending = payload;
                 return;
             }
 
@@ -513,8 +552,7 @@ public sealed partial class SessionServer
     {
         if (payload.Length > SessionLimits.MessagePayload)
         {
-            DropRecord(live);
-            _ = live.Inner.ResetAsync(StreamResetCode.TooLarge, CancellationToken.None).AsTask();
+            ResetOversize(live);
             return;
         }
 
@@ -537,6 +575,21 @@ public sealed partial class SessionServer
                 box.PendingCharge = 0;
             }
 
+            if (box.Opening)
+            {
+                // Charged when the hub returns the record (OT-SES-700).
+                box.Strict.Enqueue(
+                    new RecordNote
+                    {
+                        Payload = payload,
+                        Ends = ends,
+                        Problem = problem,
+                    }
+                );
+                box.Closed = ends;
+                return;
+            }
+
             if (!TryReserveLocked(payload.Length))
             {
                 box.Closed = true;
@@ -553,6 +606,13 @@ public sealed partial class SessionServer
                         Problem = problem,
                     }
                 );
+
+                // The stream's one ending is queued (OT-SES-330, OT-SES-704). The writer drains what is
+                // queued up to it, and nothing offered later is charged or sent.
+                if (ends)
+                {
+                    box.Closed = true;
+                }
             }
 
             Pulse(box);
@@ -562,6 +622,64 @@ public sealed partial class SessionServer
         {
             CloseFireAndForget(SessionCloseCode.Overloaded);
         }
+    }
+
+    /// <summary>
+    /// A message above the limit resets the stream with <c>too-large</c>, unless the stream already has its one
+    /// ending queued or was dropped (OT-SES-330, OT-SES-501).
+    /// </summary>
+    private void ResetOversize(LiveStream live)
+    {
+        lock (_gate)
+        {
+            if (live.Mailbox is not { Closed: false } box)
+            {
+                return;
+            }
+
+            box.Closed = true;
+            ReleaseMailboxLocked(box);
+            Pulse(box);
+            if (box.Opening)
+            {
+                // Before the open is authorized nothing reaches the wire (OT-SES-700). The open resets the
+                // stream once the hub returns the record.
+                box.OversizedWhileOpening = true;
+                return;
+            }
+        }
+
+        _ = live.Inner.ResetAsync(StreamResetCode.TooLarge, CancellationToken.None).AsTask();
+    }
+
+    /// <summary>
+    /// Charges the record and what was held while <c>OpenAsync</c> ran, in one reservation, after the hub
+    /// returned the record. False when the session budget cannot hold it (OT-SES-950).
+    /// </summary>
+    private bool TryChargeOpenedLocked(RecordMailbox box, byte[] payload)
+    {
+        long total = payload.Length + (box.Pending?.Length ?? 0);
+        foreach (var note in box.Strict)
+        {
+            total += note.Payload?.Length ?? 0;
+        }
+
+        if (total > int.MaxValue || !TryReserveLocked((int)total))
+        {
+            return false;
+        }
+
+        box.Sticky = payload;
+        box.StickyCharge = payload.Length;
+        box.PendingCharge = box.Pending?.Length ?? 0;
+        for (var i = box.Strict.Count; i > 0; i--)
+        {
+            var note = box.Strict.Dequeue();
+            note.Charge = note.Payload?.Length ?? 0;
+            box.Strict.Enqueue(note);
+        }
+
+        return true;
     }
 
     private void DropRecord(LiveStream live)
@@ -726,6 +844,12 @@ public sealed partial class SessionServer
         internal readonly Queue<RecordNote> Strict = new();
         internal TaskCompletionSource Signal = NewSignal();
         internal bool Closed;
+
+        /// <summary>The hub's <c>OpenAsync</c> runs: held messages are not charged yet (OT-SES-700).</summary>
+        internal bool Opening;
+
+        /// <summary>An oversized change arrived while <c>OpenAsync</c> ran; acted on once the open is authorized.</summary>
+        internal bool OversizedWhileOpening;
     }
 
     private struct RecordNote

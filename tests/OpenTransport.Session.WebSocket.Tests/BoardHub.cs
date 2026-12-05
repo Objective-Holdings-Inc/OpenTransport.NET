@@ -25,6 +25,29 @@ internal sealed class BoardHub : IRecordHub
 
     internal TaskCompletionSource? AppliedSignal { get; set; }
 
+    /// <summary>Every later apply ends the stream with this problem (the scenario steps <c>fail</c>, <c>fail-validation</c>).</summary>
+    internal Problem? Fault { get; set; }
+
+    /// <summary>Tests observe that the held apply has its input. Production leaves it null.</summary>
+    internal TaskCompletionSource ApplyEntered { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>The next apply, and only that one, waits for this gate or its call token.</summary>
+    internal TaskCompletionSource? ApplyGate;
+
+    /// <summary>Completes when the call token cancels the held apply (OT-SES-501).</summary>
+    internal TaskCompletionSource ApplyCancelled { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Tests observe that the held open has looked the record up and is about to answer.</summary>
+    internal TaskCompletionSource OpenRead { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>The next open, and only that one, waits for this gate after its lookup.</summary>
+    internal TaskCompletionSource? OpenReadGate;
+
+    internal int Applied => Volatile.Read(ref _applied);
+
     internal SessionPrincipal? LastPrincipal { get; private set; }
 
     public string OperationKey => Key;
@@ -37,7 +60,7 @@ internal sealed class BoardHub : IRecordHub
         }
     }
 
-    public ValueTask<RecordOpenResult> OpenAsync(
+    public async ValueTask<RecordOpenResult> OpenAsync(
         Guid? id,
         SessionPrincipal principal,
         SessionCodecKind codec,
@@ -46,31 +69,41 @@ internal sealed class BoardHub : IRecordHub
     {
         _ = principal;
         _ = codec;
-        _ = cancellationToken;
         if (id is null)
         {
-            return new ValueTask<RecordOpenResult>(RecordOpenResult.NotFound());
+            return RecordOpenResult.NotFound();
         }
 
-        string title;
-        int votes;
+        bool found;
+        (string Title, int Votes) board;
         lock (_gate)
         {
-            if (!_boards.TryGetValue(id.Value, out var board))
-            {
-                return new ValueTask<RecordOpenResult>(RecordOpenResult.NotFound());
-            }
-
-            title = board.Title;
-            votes = board.Votes;
+            found = _boards.TryGetValue(id.Value, out board);
         }
 
-        return new ValueTask<RecordOpenResult>(
-            RecordOpenResult.Opened(id.Value, Encode(id.Value, title, votes))
-        );
+        if (Interlocked.Exchange(ref OpenReadGate, null) is { } readGate)
+        {
+            OpenRead.TrySetResult();
+            await readGate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        return found
+            ? RecordOpenResult.Opened(id.Value, Encode(id.Value, board.Title, board.Votes))
+            : RecordOpenResult.NotFound();
     }
 
-    public ValueTask<RecordApplyResult> ApplyAsync(
+    /// <summary>Another writer deletes the record. Returns the deletion case the app publishes (OT-SES-704).</summary>
+    internal byte[] Remove(Guid id)
+    {
+        lock (_gate)
+        {
+            _boards.Remove(id);
+        }
+
+        return Deleted(id);
+    }
+
+    public async ValueTask<RecordApplyResult> ApplyAsync(
         Guid id,
         ReadOnlyMemory<byte> message,
         SessionPrincipal principal,
@@ -79,7 +112,25 @@ internal sealed class BoardHub : IRecordHub
     )
     {
         _ = codec;
-        _ = cancellationToken;
+        if (Interlocked.Exchange(ref ApplyGate, null) is { } gate)
+        {
+            ApplyEntered.TrySetResult();
+            try
+            {
+                await gate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                ApplyCancelled.TrySetResult();
+                throw;
+            }
+        }
+
+        return Apply(id, message.Span, principal);
+    }
+
+    private RecordApplyResult Apply(Guid id, ReadOnlySpan<byte> message, SessionPrincipal principal)
+    {
         LastPrincipal = principal;
         var applied = Interlocked.Increment(ref _applied);
         if (applied == SignalAfter)
@@ -87,33 +138,34 @@ internal sealed class BoardHub : IRecordHub
             AppliedSignal?.TrySetResult();
         }
 
-        if (InBand is not null)
+        if (Fault is { } fault)
         {
-            return new ValueTask<RecordApplyResult>(RecordApplyResult.InBand(InBand));
+            return RecordApplyResult.Fault(fault);
         }
 
-        if (!TryPatch(message.Span, out var title, out var votes))
+        if (InBand is { } inBand)
         {
-            return new ValueTask<RecordApplyResult>(
-                RecordApplyResult.Fault(ProblemCodes.InvalidData)
-            );
+            return RecordApplyResult.InBand(inBand);
+        }
+
+        if (!TryPatch(message, out var title, out var votes, out var delete))
+        {
+            return RecordApplyResult.Fault(ProblemCodes.InvalidData);
         }
 
         lock (_gate)
         {
-            if (!_boards.TryGetValue(id, out var board))
+            // A record that ceased to exist before this apply ends the stream (OT-SES-704).
+            if (!_boards.TryGetValue(id, out var board) || delete)
             {
-                return new ValueTask<RecordApplyResult>(
-                    RecordApplyResult.Fault(ProblemCodes.RecordNotFound)
-                );
+                _boards.Remove(id);
+                return RecordApplyResult.Gone(Deleted(id));
             }
 
             var nextTitle = title ?? board.Title;
             var nextVotes = votes ?? board.Votes;
             _boards[id] = (nextTitle, nextVotes);
-            return new ValueTask<RecordApplyResult>(
-                RecordApplyResult.Snapshot(Encode(id, nextTitle, nextVotes))
-            );
+            return RecordApplyResult.Snapshot(Encode(id, nextTitle, nextVotes));
         }
     }
 
@@ -144,17 +196,51 @@ internal sealed class BoardHub : IRecordHub
         return buffer.WrittenSpan.ToArray();
     }
 
-    private static bool TryPatch(ReadOnlySpan<byte> message, out string? title, out int? votes)
+    /// <summary>The <c>boardDeleted</c> case of the response union.</summary>
+    internal static byte[] Deleted(Guid id)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        var writer = new MessagePackWriter(buffer);
+        var reason = writer.WriteUnionBegin(ProtocolShapes.BoardOutput, 1, new ObjectShape("id"));
+        if (reason != WireReason.None)
+        {
+            throw new InvalidOperationException($"The deletion did not encode: {reason}.");
+        }
+
+        writer.WriteUuid(id);
+        writer.EndContainer();
+        return buffer.WrittenSpan.ToArray();
+    }
+
+    private static bool TryPatch(
+        ReadOnlySpan<byte> message,
+        out string? title,
+        out int? votes,
+        out bool delete
+    )
     {
         title = null;
         votes = null;
+        delete = false;
         var reader = new MessagePackReader(message);
         var reason = reader.ReadUnionBegin(
             ProtocolShapes.BoardInput,
             [ProtocolShapes.Empty, ProtocolShapes.BoardPatch],
             out var index
         );
-        if (reason != WireReason.None || index != 1)
+        if (reason != WireReason.None)
+        {
+            return false;
+        }
+
+        if (index == 0)
+        {
+            delete = true;
+            reader.EndContainer();
+            return reader.Finish() == WireReason.None;
+        }
+
+        if (index != 1)
         {
             return false;
         }

@@ -103,6 +103,31 @@ only after it reads that frame, and there is no public signal for that accept. A
 turn can be `ClientPushResult.Closed`. The plain sample opens the channel and does not push. The
 loopback test waits on the session's channel-ready task, then asserts the push.
 
+### Record hub writes
+
+`IRecordHub.ApplyAsync` answers each client message with one `RecordApplyResult`
+([OT-SES-702](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md) to
+[OT-SES-704](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)):
+
+- `Snapshot`: the whole record after the change.
+- `InBand`: a refusal the response union declares (`boardRejected`). The stream stays open and the next
+  patch applies.
+- `Fault`: a `PROBLEM` ends the stream, and the server stops reading. Use 409 for a conflict with the
+  record's state and 422 `validation` with a member path per error. The session and the other streams stay
+  up; the client opens the record again and the first message resynchronises it.
+- `Gone`: the deletion case, then `END`. Return it too when the record no longer exists at apply time.
+
+Changes are last-writer-wins. Map a domain conflict onto these results; do not invent a second wire.
+Another writer's change reaches each session through `SessionServer.PublishRecord`. Its deletion reaches
+them through `SessionServer.PublishRecordGone`, which sends the deletion case and `END`. Nothing published
+after that is sent or charged, and a patch in flight on that stream is cancelled. A client stops watching
+with a `cancel` reset ([OT-SES-705](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)),
+and later changes are not sent. On the WebSocket the reset also cancels an apply in flight. On WebTransport the
+session sees the reset only at its next read of the stream, so an apply in flight runs to its end first; this
+does not meet OT-SES-501 yet ([#173](https://github.com/Objective-Holdings-Inc/OpenTransport.NET/issues/173)).
+A record opened by id also gets what was published while `OpenAsync` ran: the record first, then the change, or
+the deletion case and `END`.
+
 ### Problems on the generated client
 
 A call the server answers with a `PROBLEM` ([OT-SES-400](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md))

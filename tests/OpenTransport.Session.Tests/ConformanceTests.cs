@@ -105,12 +105,10 @@ internal sealed class ConformanceTests
         "client-channel-message-refused",
         "client-channel-too-slow",
         "push-of-another-operation",
-    };
-
-    private static readonly HashSet<string> HubsLaterSlice = new(System.StringComparer.Ordinal)
-    {
         "hub-state-per-session",
     };
+
+    private static readonly HashSet<string> HubsLaterSlice = new(System.StringComparer.Ordinal);
 
     private static readonly HashSet<string> RecordInSlice = new(System.StringComparer.Ordinal)
     {
@@ -119,16 +117,14 @@ internal sealed class ConformanceTests
         "open-unknown-id",
         "open-forbidden",
         "client-end-keeps-watching",
-    };
-
-    private static readonly HashSet<string> RecordLaterSlice = new(System.StringComparer.Ordinal)
-    {
         "stale-patch-conflict",
         "refused-patch-kept-open",
         "patch-validation",
         "deleted-by-another-writer",
         "stop-watching",
     };
+
+    private static readonly HashSet<string> RecordLaterSlice = new(System.StringComparer.Ordinal);
 
     private static readonly HashSet<string> WebSocketInSlice = new(System.StringComparer.Ordinal)
     {

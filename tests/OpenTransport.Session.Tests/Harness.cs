@@ -357,7 +357,8 @@ internal sealed class SessionHarness : IAsyncDisposable
         IReadOnlyList<IRecordHub>? recordHubs = null,
         ICredentialValidator? validator = null,
         TimeSpan? refreshValidationDeadline = null,
-        bool allowAnonymous = false
+        bool allowAnonymous = false,
+        ISessionBuffer? buffer = null
     )
     {
         var harness = Create(
@@ -372,6 +373,11 @@ internal sealed class SessionHarness : IAsyncDisposable
             refreshValidationDeadline,
             allowAnonymous
         );
+        if (buffer is not null)
+        {
+            harness.Server.UseSessionBuffer(buffer);
+        }
+
         harness.Server.Start();
         return harness;
     }
@@ -692,9 +698,10 @@ internal sealed class ControlWriteGateSession : IDuplexSession
 
 /// <summary>
 /// Forwards an operation stream and can hold the next server write without observing cancellation,
-/// so a re-judge has to time out the write lock instead of unblocking the write.
+/// so a re-judge has to time out the write lock instead of unblocking the write. A reset the inner stream
+/// observes is forwarded, as the memory transport reports it (OT-SES-501).
 /// </summary>
-internal sealed class OperationWriteGateStream : IDuplexStream
+internal sealed class OperationWriteGateStream : IDuplexStream, IResetObservable
 {
     private readonly IDuplexStream _inner;
     private readonly ControlWriteGateSession _session;
@@ -706,6 +713,17 @@ internal sealed class OperationWriteGateStream : IDuplexStream
     }
 
     public StreamResetCode? PeerReset => _inner.PeerReset;
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage(
+        "Design",
+        "CA1003:Use generic EventHandler",
+        Justification = "IResetObservable takes the reset code, not EventArgs."
+    )]
+    public event Action<StreamResetCode>? ResetObserved
+    {
+        add => ((IResetObservable)_inner).ResetObserved += value;
+        remove => ((IResetObservable)_inner).ResetObserved -= value;
+    }
 
     public async ValueTask WriteAsync(
         ReadOnlyMemory<byte> frame,

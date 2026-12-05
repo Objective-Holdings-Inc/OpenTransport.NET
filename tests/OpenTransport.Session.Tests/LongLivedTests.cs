@@ -697,7 +697,7 @@ internal sealed class LongLivedTests
         );
     }
 
-    private static async Task<IDuplexStream> OpenBoardAsync(SessionHarness harness, Guid id) =>
+    internal static async Task<IDuplexStream> OpenBoardAsync(SessionHarness harness, Guid id) =>
         await harness
             .OpenOperationAsync(BoardHub.Key, new OpenParameter("id", new SlotValue.UuidValue(id)))
             .ConfigureAwait(false);
@@ -715,7 +715,7 @@ internal sealed class LongLivedTests
         return stream;
     }
 
-    private static Task WriteMessageAsync(IDuplexStream stream, byte[] payload) =>
+    internal static Task WriteMessageAsync(IDuplexStream stream, byte[] payload) =>
         stream
             .WriteAsync(
                 FrameBytes.Encode(new SessionFrame(FrameType.Message, payload)),
@@ -723,7 +723,7 @@ internal sealed class LongLivedTests
             )
             .AsTask();
 
-    private static async Task ExpectBoardAsync(
+    internal static async Task ExpectBoardAsync(
         SessionHarness harness,
         IDuplexStream stream,
         Guid id,
@@ -789,7 +789,7 @@ internal sealed class LongLivedTests
         Expect.That(result == ClientPushResult.Queued, result.ToString());
     }
 
-    private static byte[] Board(Guid id, string title, int votes)
+    internal static byte[] Board(Guid id, string title, int votes)
     {
         var buffer = new ArrayBufferWriter<byte>();
         var reason = ProtocolCodec.WriteBoard(
@@ -803,7 +803,7 @@ internal sealed class LongLivedTests
         return buffer.WrittenSpan.ToArray();
     }
 
-    private static byte[] Patch(string? title, int? votes)
+    internal static byte[] Patch(string? title, int? votes)
     {
         var buffer = new ArrayBufferWriter<byte>();
         var reason = ProtocolCodec.WriteBoardPatch(
@@ -816,7 +816,7 @@ internal sealed class LongLivedTests
         return buffer.WrittenSpan.ToArray();
     }
 
-    private static byte[] Delete()
+    internal static byte[] Delete()
     {
         var buffer = new ArrayBufferWriter<byte>();
         var writer = new MessagePackWriter(buffer);
@@ -826,7 +826,7 @@ internal sealed class LongLivedTests
         return buffer.WrittenSpan.ToArray();
     }
 
-    private static byte[] Deleted(Guid id)
+    internal static byte[] Deleted(Guid id)
     {
         var buffer = new ArrayBufferWriter<byte>();
         var writer = new MessagePackWriter(buffer);

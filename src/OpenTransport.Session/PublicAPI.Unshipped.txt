@@ -300,6 +300,7 @@ OpenTransport.Session.SessionServer.Expiry.get -> System.DateTimeOffset?
 OpenTransport.Session.SessionServer.IsReady.get -> bool
 OpenTransport.Session.SessionServer.Principal.get -> OpenTransport.Session.SessionPrincipal?
 OpenTransport.Session.SessionServer.PublishRecord(string! operationKey, System.Guid id, System.ReadOnlyMemory<byte> payload) -> void
+OpenTransport.Session.SessionServer.PublishRecordGone(string! operationKey, System.Guid id, System.ReadOnlyMemory<byte> payload) -> void
 OpenTransport.Session.SessionServer.PushAsync(string! operationKey, OpenTransport.Session.ClientPushWrite! write, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.ClientPushResult>
 OpenTransport.Session.SessionServer.RevokeAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.SessionServer.RunAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
