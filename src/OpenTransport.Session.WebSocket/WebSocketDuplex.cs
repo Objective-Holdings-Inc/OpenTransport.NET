@@ -934,6 +934,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
     internal sealed class WebSocketMuxStream : IDuplexStream, IPrechargedWrite, IResetObservable
     {
         private readonly WebSocketDuplex _duplex;
+        private readonly ISessionBuffer _budget;
         private readonly Channel<ReadOnlyMemory<byte>> _inbound;
         private readonly object _queue = new();
         private int _queuedBytes;
@@ -948,8 +949,13 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
         public event Action<StreamResetCode>? ResetObserved;
 
         internal WebSocketMuxStream(WebSocketDuplex duplex, ulong? id)
+            : this(duplex, id, duplex._limits.Budget) { }
+
+        /// <summary>The budget is a parameter so a test can order a close against a charge.</summary>
+        internal WebSocketMuxStream(WebSocketDuplex duplex, ulong? id, ISessionBuffer budget)
         {
             _duplex = duplex;
+            _budget = budget;
             Id = id;
             _inbound = Channel.CreateBounded<ReadOnlyMemory<byte>>(
                 new BoundedChannelOptions(16)
@@ -1023,7 +1029,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
                             _queuedBytes = 0;
                         }
 
-                        _duplex._limits.Budget.Release(frame.Length);
+                        _budget.Release(frame.Length);
                     }
                 }
 
@@ -1088,58 +1094,18 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
                 return true;
             }
 
-            var cap = Id == 0 ? SessionLimits.ControlPayload : SessionLimits.MessagePayload;
-            lock (_queue)
+            var charged = Charge(frame);
+            if (charged == Charged.SessionCap)
             {
-                // One legal max-size payload may exceed the cap by its frame header (OT-SES-950).
-                if (_queuedBytes > 0 && _queuedBytes + frame.Length > cap)
-                {
-                    cap = -1;
-                }
-                else
-                {
-                    _queuedBytes += frame.Length;
-                }
-            }
-
-            if (cap < 0)
-            {
-                if (Id == 0)
-                {
-                    ReleaseQueuedBudget();
-                    await _duplex._limits.Close(SessionCloseCode.Overloaded).ConfigureAwait(false);
-                    return false;
-                }
-
-                ReleaseQueuedBudget();
-                await _duplex
-                    .ResetStreamAsync(
-                        this,
-                        StreamResetCode.Overloaded,
-                        bound: true,
-                        CancellationToken.None
-                    )
-                    .ConfigureAwait(false);
-                return true;
-            }
-
-            if (!_duplex._limits.Budget.TryHold(frame.Length))
-            {
-                lock (_queue)
-                {
-                    _queuedBytes -= frame.Length;
-                }
-
                 await _duplex._limits.Close(SessionCloseCode.Overloaded).ConfigureAwait(false);
                 return false;
             }
 
-            if (!_inbound.Writer.TryWrite(frame))
+            if (charged != Charged.Queued)
             {
-                _duplex._limits.Budget.Release(frame.Length);
-                lock (_queue)
+                if (charged == Charged.StreamCap)
                 {
-                    _queuedBytes -= frame.Length;
+                    ReleaseQueuedBudget();
                 }
 
                 if (Id == 0)
@@ -1170,6 +1136,52 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
             }
 
             return true;
+        }
+
+        /// <summary>
+        /// Counts the frame against the stream cap, holds it against the session cap and queues it, as one
+        /// step under the queue lock. A close (<see cref="Abandon"/>) takes the same lock, so it sees the
+        /// frame fully charged or not at all: the bytes it releases are exactly the bytes held, and a frame
+        /// that fails to queue is released here, once.
+        /// </summary>
+        private Charged Charge(ReadOnlyMemory<byte> frame)
+        {
+            var cap = Id == 0 ? SessionLimits.ControlPayload : SessionLimits.MessagePayload;
+            lock (_queue)
+            {
+                if (_budgetReleased)
+                {
+                    return Charged.Refused;
+                }
+
+                // One legal max-size payload may exceed the cap by its frame header (OT-SES-950).
+                if (_queuedBytes > 0 && _queuedBytes + frame.Length > cap)
+                {
+                    return Charged.StreamCap;
+                }
+
+                if (!_budget.TryHold(frame.Length))
+                {
+                    return Charged.SessionCap;
+                }
+
+                if (!_inbound.Writer.TryWrite(frame))
+                {
+                    _budget.Release(frame.Length);
+                    return Charged.Refused;
+                }
+
+                _queuedBytes += frame.Length;
+                return Charged.Queued;
+            }
+        }
+
+        private enum Charged
+        {
+            Queued,
+            StreamCap,
+            SessionCap,
+            Refused,
         }
 
         internal void MarkResetSent()
@@ -1213,7 +1225,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
 
             if (n > 0)
             {
-                _duplex._limits.Budget.Release(n);
+                _budget.Release(n);
             }
         }
 

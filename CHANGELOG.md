@@ -6,6 +6,13 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Fixed
 
+- A WebSocket stream releases its queued-byte budget exactly once (OT-SES-950, #111). A session close
+  that landed between a frame's count and its hold, or between its hold and its write, released bytes
+  that were never held or released the same frame twice; `SessionByteBudget.Release` subtracts before it
+  throws `InvalidOperationException`, so `Held` went negative and the session cap weakened for the other
+  streams. The stream now holds, queues and then counts a frame in one locked step that a close cannot
+  split. One visible consequence: a frame that reaches an already abandoned stream while the session
+  budget is full resets that stream, where it used to close the session `overloaded`.
 - A handler that throws is answered with 500 `internal-error` (OT-SES-410, #113). The session
   writes the one `PROBLEM` unless a re-judge or a deadline already owns the stream, and the throw no
   longer faults an unobserved task. A cancellation exception the call did not cause (a handler's own
