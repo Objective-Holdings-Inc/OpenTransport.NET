@@ -1,6 +1,6 @@
 ---
-lockVersion: 4
-date: 2026-12-01
+lockVersion: 5
+date: 2026-12-06
 owner: the repository owner
 built: false
 ---
@@ -45,7 +45,7 @@ guard exists yet.
 
 ### D4. IEEE decimals and the full IEEE type set
 
-- Decision: the decimal slot is IEEE 754 decimal (`Decimal128` general, `Decimal32` and `Decimal64` as their own kinds); `System.Decimal` is not a wire type; the type set follows `OpenTransport` `spec/slots.json`.
+- Decision: the decimal slot is IEEE 754 decimal (`Decimal128` general, `Decimal32` and `Decimal64` as their own kinds); `System.Decimal` is not a wire type; a C# `decimal` is a second C# type of the `decimal128` slot, converted at the edge under the `fixed96` convert (spec P81), and has no form of its own; the type set follows `OpenTransport` `spec/slots.json`.
 - Owner words: "No. Use Decimal128, support all of the DecimalXX for ieee standards. You'll have to convert for RavenDb." (relayed by the Orchestrator, 2026-11-30)
 - Date: 2026-11-30
 - Ports: `OpenTransport` DESIGN-LOCK D11
@@ -99,3 +99,10 @@ guard exists yet.
 - Owner instruction: "write the `byte[]` exception into DESIGN-LOCK.md D6 (the spec's slot table pins C# bytes to byte[]: DTO members of kind bytes expose the private array through the getter; document that and mark the owner question: an `ImmutableArray<byte>`/ReadOnlyMemory slot change would be a spec decision)" (relayed by the Orchestrator, 2026-12-02).
 - Change: D6 records the exception and the owner question. No code changes.
 - Evidence: `docs/design/open-points.md` S7-Q10 and S7-Q11; `tests/OpenTransport.ClientGenerator.E2E.Rich/RichOwnershipTests.cs` pins that a `bytes` member is a `byte[]` and that the `init` accessor clones.
+
+### C5. Publication bump
+
+- Date: 2026-12-06
+- Owner instruction: owner decision, 2026-12-06: `lockVersion` moves once, at publication, with every change accepted since the last bump (lockVersion 4, 2026-12-01).
+- Change: `lockVersion` 4 to 5. The text of D1 to D6 is unchanged except the clause of D4 on `System.Decimal` (item 3). The one bump covers these accepted changes, all built on main: (1) `OpenTransport` D21 amended on 2026-12-02 (spec C13, OT-CAT-110, OT-CAT-111): `[ClientDefault]` marks a request-only member whose initializer is a client constructor constant, the catalog writer emits `clientDefault` and the client generator writes the constant, the writer still writes the member and the reader still refuses a missing one (#55, 1e639de); D6 ports D21 and is unchanged. (2) The anonymous operation marker `security.anonymous`, spec C14 (owner decision, 2026-12-06, spec issue #80; OT-CAT-120, OT-CAT-121, OT-SES-316; spec `4e2fc8f`): the catalog reader and the generated descriptor take the one form of the marker and refuse `anonymous-on-push`, `anonymous-on-record` and `anonymous-with-roles`, the session server lets an anonymous session open a marked operation, and the OpenAPI document writes `security: []` for it (#193, 43faf25, issue #189). (3) A C# `decimal` is a second C# type of the `decimal128` slot (spec P81, `ac15fd8`, confirmed by the owner on 2026-12-06): D4's clause on `System.Decimal` is clarified by this owner confirmation (2026-12-06), its wire rule unchanged: the wire type stays `decimal128` and `System.Decimal` is converted at the edge and is never a form of its own (#180, in the first surface 5b83309, #181). (4) The five record-hub scenarios of `record-hub.json` and `hub-state-per-session` of `hubs.json` are in slice on the memory transport and both loopbacks (#83, cc5aa40), and two session rules are built, with no change to a decision of this lock: OT-SES-261, the refresh validation deadline (spec P79, owner ruling 2026-12-04; #123, db27ce1), and OT-SES-227, a fault in the validation of `AUTHENTICATE` (spec P80, owner decision 2026-12-06): the handshake credential validator runs off the control loop and is bounded by the handshake budget (#126, 5c44b2c), and the three handshake scenarios run in slice on both transports (#133, 835849b). Not included: the other commits since lockVersion 4 build or fix decisions that are already locked or rules already in the spec (the session layers over WebTransport and WebSocket, the adoption kit, the OpenAPI document, hardening and flaky-test fixes, the package gate and the Corvus test dependency, #192). The owner decision of 2026-12-04 that the client generator consumes a catalog with services (`docs/design/open-points.md` S7-Q6) changes no decision D1 to D6 and no wire form, so it stays an open-points record.
+- Evidence: none to run: no test pins `lockVersion`, and the guards of D1 to D6 are unchanged. Each cited commit carries its own tests.
