@@ -20,13 +20,13 @@ internal sealed class ReservedNamesTests
         var path = Path.Combine(SpecLocator.Find(), "spec", "slots.json");
         using var document = JsonDocument.Parse(File.ReadAllBytes(path));
         var missing = document
-            .RootElement.GetProperty("kinds")
+            .RootElement.GetProperty("kinds"u8)
             .EnumerateArray()
             .SelectMany(kind =>
                 _languages.Select(language =>
-                    kind.GetProperty("languages")
+                    kind.GetProperty("languages"u8)
                         .GetProperty(language)
-                        .GetProperty("type")
+                        .GetProperty("type"u8)
                         .GetString()!
                 )
             )

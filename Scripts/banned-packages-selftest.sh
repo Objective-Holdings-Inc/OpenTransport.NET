@@ -67,8 +67,18 @@ d=$(new_repo directive)
 printf '#:package FluentAssertions@8.0.0\nConsole.WriteLine(1);\n' > "$d/app.cs"
 expect "a #:package directive" "$d" 1 "app.cs:1: banned package FluentAssertions"
 
+d=$(new_repo jsoneverything)
+mkdir -p "$d/a" "$d/b" "$d/c"
+printf '<Project><ItemGroup><PackageReference Include="JsonSchema.Net" Version="9.7.1" /></ItemGroup></Project>\n' > "$d/a/A.csproj"
+printf '<Project><ItemGroup><PackageVersion Include="jsonpointer.net" Version="7.1.0" /></ItemGroup></Project>\n' > "$d/b/Directory.Packages.props"
+printf '{\n  "dependencies": {\n    "net11.0": {\n      "Json.More.Net": { "type": "Transitive" }\n    }\n  }\n}\n' > "$d/c/packages.lock.json"
+expect "JsonSchema.Net, in a project" "$d" 1 "a/A.csproj:1: banned package JsonSchema.Net"
+expect "JsonPointer.Net, lower case, in a props file" "$d" 1 "b/Directory.Packages.props:1: banned package jsonpointer.net"
+expect "Json.More.Net, as a lock file key" "$d" 1 "c/packages.lock.json:4: banned package Json.More.Net"
+expect "the three json-everything packages" "$d" 1 "banned-packages: 3 hit(s)"
+
 d=$(new_repo clean)
-printf '<Project><ItemGroup><PackageReference Include="TUnit" Version="1" /></ItemGroup></Project>\n' > "$d/A.csproj"
+printf '<Project><ItemGroup><PackageReference Include="TUnit" Version="1" /><PackageReference Include="Corvus.Text.Json.Validator" Version="[5.8.14]" /></ItemGroup></Project>\n' > "$d/A.csproj"
 expect "a clean repository" "$d" 0 "banned-packages: ok"
 expect "a clean repository, packages only" "$d" 0 "banned-packages: ok" --packages-only
 

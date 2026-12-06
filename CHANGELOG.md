@@ -4,6 +4,19 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Test dependency
+
+- The OpenAPI 3.2 document test validates with `Corvus.Text.Json.Validator` 5.8.14 (Apache-2.0, test-only,
+  pinned exactly) instead of `JsonSchema.Net`, which carries the Open Source Maintenance Fee licence
+  (OpenTransport #87). The schema is compiled once per process, `format` is an annotation, and the dialect and
+  meta documents come from `Vendor/`. The same two emitted documents are accepted; the old and the new library
+  agree on 8,137 documents (the emitted ones, the official OpenAPI fixtures and 8,067 mutations). The gate
+  script bans `JsonSchema.Net`, `JsonPointer.Net` and `Json.More.Net`; the self-check has a case for each.
+  The Corvus analyzer `CTJ001` stays on: the `OpenApiEmitter.Emit` and `JsonNode.Parse` calls in the tests that
+  took a string literal take a `u8` literal. So do the 34 `GetProperty`, `TryGetProperty`, `Guid.Parse` and
+  `BigInteger.Parse` calls in `OpenTransport.ClientGenerator.Tests`, which reaches the spec repository's
+  `OpenTransport.Validation.Testing` (and with it Corvus.Text.Json) through a project reference.
+
 ### Fixed
 
 - The client finishes its direction right after its `END` (#179, #57, #134 item 3) (OT-SES-330). The generated

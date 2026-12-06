@@ -31,22 +31,22 @@ internal sealed class RefusalTests
         var path = Path.Combine(SpecLocator.Find(), "conformance", "catalog", "refusals.json");
         document = JsonDocument.Parse(File.ReadAllBytes(path));
         var cases = new List<Case>();
-        foreach (var item in document.RootElement.GetProperty("cases").EnumerateArray())
+        foreach (var item in document.RootElement.GetProperty("cases"u8).EnumerateArray())
         {
-            var text = item.TryGetProperty("catalogText", out var raw)
+            var text = item.TryGetProperty("catalogText"u8, out var raw)
                 ? raw.GetString()!
-                : item.GetProperty("catalog").GetRawText();
+                : item.GetProperty("catalog"u8).GetRawText();
             cases.Add(
                 new Case(
-                    item.GetProperty("id").GetString()!,
+                    item.GetProperty("id"u8).GetString()!,
                     text,
                     [
-                        .. item.GetProperty("expect")
+                        .. item.GetProperty("expect"u8)
                             .EnumerateArray()
                             .Select(f =>
                                 (
-                                    f.GetProperty("code").GetString()!,
-                                    f.GetProperty("path").GetString()!
+                                    f.GetProperty("code"u8).GetString()!,
+                                    f.GetProperty("path"u8).GetString()!
                                 )
                             ),
                     ]
@@ -186,20 +186,20 @@ internal sealed class RefusalTests
         var mask = model.Enums.Single(e => e.Name == "Mask64");
         Expect.That(
             mask.Members.Single(m => m.Name == "high").Value
-                == BigInteger.Parse("9223372036854775808", CultureInfo.InvariantCulture),
+                == BigInteger.Parse("9223372036854775808"u8, CultureInfo.InvariantCulture),
             "Mask64.high"
         );
         Expect.That(
             mask.Members.Single(m => m.Name == "all").Value
-                == BigInteger.Parse("18446744073709551615", CultureInfo.InvariantCulture),
+                == BigInteger.Parse("18446744073709551615"u8, CultureInfo.InvariantCulture),
             "Mask64.all"
         );
         var edge = model.Enums.Single(e => e.Name == "Edge");
         Expect.That(
             edge.Members.Select(m => m.Value)
                 .SequenceEqual([
-                    BigInteger.Parse("9007199254740992", CultureInfo.InvariantCulture),
-                    BigInteger.Parse("9007199254740993", CultureInfo.InvariantCulture),
+                    BigInteger.Parse("9007199254740992"u8, CultureInfo.InvariantCulture),
+                    BigInteger.Parse("9007199254740993"u8, CultureInfo.InvariantCulture),
                 ]),
             "two values that are one double apart stay two values"
         );

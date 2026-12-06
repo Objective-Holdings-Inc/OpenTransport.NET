@@ -440,12 +440,12 @@ internal sealed class CliTests
         try
         {
             var catalog = document
-                .RootElement.GetProperty("cases")
+                .RootElement.GetProperty("cases"u8)
                 .EnumerateArray()
-                .First(c => c.GetProperty("id").GetString() == "duplicate-service-id");
+                .First(c => c.GetProperty("id"u8).GetString() == "duplicate-service-id");
             File.WriteAllText(
                 Path.Combine(folder, "c.json"),
-                catalog.GetProperty("catalog").GetRawText()
+                catalog.GetProperty("catalog"u8).GetRawText()
             );
             var refused = Run(
                 folder,

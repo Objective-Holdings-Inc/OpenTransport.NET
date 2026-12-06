@@ -93,15 +93,15 @@ internal sealed class CatalogRefusalTests
             )
         );
         var cases = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var @case in document.RootElement.GetProperty("cases").EnumerateArray())
+        foreach (var @case in document.RootElement.GetProperty("cases"u8).EnumerateArray())
         {
-            foreach (var expect in @case.GetProperty("expect").EnumerateArray())
+            foreach (var expect in @case.GetProperty("expect"u8).EnumerateArray())
             {
                 // eight cases are not JSON documents and hold their text as a string
-                var text = @case.TryGetProperty("catalog", out var catalog)
+                var text = @case.TryGetProperty("catalog"u8, out var catalog)
                     ? catalog.GetRawText()
-                    : @case.GetProperty("catalogText").GetString()!;
-                cases.TryAdd(expect.GetProperty("code").GetString()!, text);
+                    : @case.GetProperty("catalogText"u8).GetString()!;
+                cases.TryAdd(expect.GetProperty("code"u8).GetString()!, text);
             }
         }
 

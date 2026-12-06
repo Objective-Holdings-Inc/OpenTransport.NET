@@ -175,7 +175,7 @@ internal sealed class GoldenTests
         try
         {
             _ = OpenApiEmitter.Emit(
-                """{"format":"0.9","info":{"title":"x","version":"1.0"},"types":[],"services":[]}"""
+                """{"format":"0.9","info":{"title":"x","version":"1.0"},"types":[],"services":[]}"""u8
             );
             throw new InvalidOperationException("unsupported format was accepted");
         }

@@ -1,9 +1,8 @@
 using System;
-using System.IO;
-using System.Linq;
-using System.Text;
-using System.Text.Json.Nodes;
-using Json.Schema;
+using System.Collections.Generic;
+using Corvus.Text.Json;
+using Corvus.Text.Json.RuntimeEvaluator;
+using Corvus.Text.Json.Validator;
 using OpenTransport.OpenApi;
 using OpenTransport.Serialization.Tests;
 using TUnit.Core;
@@ -16,6 +15,13 @@ namespace OpenTransport.OpenApi.Tests;
 /// </summary>
 internal sealed class SchemaValidationTests
 {
+    private const string DialectId = "https://spec.openapis.org/oas/3.2/dialect/2025-09-17";
+    private const string MetaId = "https://spec.openapis.org/oas/3.2/meta/2025-09-17";
+
+    // The library caches a compiled schema process-wide by its $id, so the schema is compiled once and
+    // every test shares it; a second compile of the same $id could pick up the first one's entry.
+    private static readonly Lazy<JsonSchema> OpenApi32 = new(Compile);
+
     [Test]
     [Arguments("notes")]
     [Arguments("shapes")]
@@ -25,61 +31,55 @@ internal sealed class SchemaValidationTests
             Workspace.Golden(catalog),
             new OpenApiEmitOptions { Servers = ["/"] }
         );
-        var instance = JsonNode.Parse(Encoding.UTF8.GetString(bytes))!;
-        var schema = Load("openapi-3.2-schema.json");
-        Register(
-            "https://spec.openapis.org/oas/3.2/dialect/2025-09-17",
-            "openapi-3.2-dialect.json"
+        using var results = JsonSchemaResultsCollector.CreateUnrented(
+            JsonSchemaResultsLevel.Detailed,
+            1024
         );
-        Register("https://spec.openapis.org/oas/3.2/meta/2025-09-17", "openapi-3.2-meta.json");
-        var result = schema.Evaluate(
-            instance,
-            new EvaluationOptions { OutputFormat = OutputFormat.List }
-        );
-        Expect.That(result.IsValid, Explain(result));
+        var valid = OpenApi32.Value.Validate(bytes, results);
+        Expect.That(valid, Explain(valid, results));
     }
 
-    private static JsonSchema Load(string file) => JsonSchema.FromFile(Workspace.Vendor(file));
-
-    private static void Register(string id, string file)
+    private static JsonSchema Compile()
     {
-        var schema = Load(file);
-        SchemaRegistry.Global.Register(new Uri(id), schema);
+        // format is an annotation, as the 2020-12 core says; the dialect and meta documents the schema
+        // refers to come from Vendor/, and no reference is fetched from a file or over the network.
+        var options = new JsonSchema.Options(
+            additionalSchemaFiles:
+            [
+                new AdditionalSchemaFile(DialectId, Workspace.Vendor("openapi-3.2-dialect.json")),
+                new AdditionalSchemaFile(MetaId, Workspace.Vendor("openapi-3.2-meta.json")),
+            ],
+            allowFileSystemAndHttpResolution: false,
+            defaultDialect: JsonSchemaDialect.Draft202012,
+            alwaysAssertFormat: false,
+            additionalDocumentResolver: null
+        );
+        return JsonSchema.FromFile(Workspace.Vendor("openapi-3.2-schema.json"), options);
     }
 
-    private static string Explain(EvaluationResults result)
+    private static string Explain(bool valid, JsonSchemaResultsCollector results)
     {
-        if (result.IsValid)
+        if (valid)
         {
             return "valid";
         }
 
-        var parts = new System.Collections.Generic.List<string>();
-        Collect(result, parts);
-        return parts.Count == 0 ? "invalid with no details" : string.Join("\n", parts);
-    }
-
-    private static void Collect(
-        EvaluationResults result,
-        System.Collections.Generic.List<string> parts
-    )
-    {
-        if (result.HasErrors && result.Errors is not null)
+        var parts = new List<string>();
+        foreach (var result in results.EnumerateResults())
         {
-            foreach (var error in result.Errors)
+            var message = result.GetMessageText();
+            if (!result.IsMatch && message.Length > 0)
             {
-                parts.Add(result.InstanceLocation + " " + error);
+                parts.Add(
+                    result.GetDocumentEvaluationLocationText()
+                        + " "
+                        + result.GetSchemaEvaluationLocationText()
+                        + " "
+                        + message
+                );
             }
         }
 
-        if (!result.HasDetails)
-        {
-            return;
-        }
-
-        foreach (var nested in result.Details.Where(d => !d.IsValid))
-        {
-            Collect(nested, parts);
-        }
+        return parts.Count == 0 ? "invalid with no details" : string.Join("\n", parts);
     }
 }

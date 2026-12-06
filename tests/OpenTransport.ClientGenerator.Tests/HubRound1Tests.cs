@@ -126,7 +126,7 @@ internal sealed class HubRound1Tests
     {
         var loaded = LoadShapes();
         var dispatcher = Dispatcher(loaded);
-        var id = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+        var id = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"u8);
         loaded
             .GetType("Acme.Shapes.Round1Calls")!
             .GetProperty("Get")!
@@ -177,7 +177,7 @@ internal sealed class HubRound1Tests
                     (_, _, _) => Task.FromResult<object>(new object())
                 )
             );
-        var id = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+        var id = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"u8);
         var (call, client) = await OpenCallAsync(id).ConfigureAwait(false);
         await WriteFrameAsync(
                 client,
@@ -211,7 +211,7 @@ internal sealed class HubRound1Tests
                     (_, _, _) => Task.FromResult<object>(new object())
                 )
             );
-        var id = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+        var id = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"u8);
         var (call, client) = await OpenCallAsync(id).ConfigureAwait(false);
         await client.FinishAsync(CancellationToken.None).ConfigureAwait(false);
         await dispatcher.HandleAsync(call, CancellationToken.None).ConfigureAwait(false);
@@ -235,7 +235,7 @@ internal sealed class HubRound1Tests
                     (_, _, _) => Task.FromResult<object>(new object())
                 )
             );
-        var id = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+        var id = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"u8);
         var (call, client) = await OpenCallAsync(id).ConfigureAwait(false);
         await client
             .WriteAsync(new byte[] { 0xff, 0xff, 0xff, 0xff }, CancellationToken.None)
@@ -274,7 +274,7 @@ internal sealed class HubRound1Tests
     {
         var loaded = LoadShapes();
         var dispatcher = Dispatcher(loaded);
-        var id = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+        var id = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"u8);
         var descriptor = new OperationDescriptor(
             "v1/calls/chat/{id}",
             CallShape.Duplex,
@@ -301,7 +301,7 @@ internal sealed class HubRound1Tests
     {
         var loaded = LoadShapes();
         var dispatcher = Dispatcher(loaded);
-        var id = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+        var id = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"u8);
         var descriptor = new OperationDescriptor(
             "v1/calls/chat/{id}",
             CallShape.Duplex,

@@ -253,17 +253,17 @@ internal sealed class AnonymousFuzzTests
     {
         using var document = JsonDocument.Parse(text);
         var count = 0;
-        foreach (var service in document.RootElement.GetProperty("services").EnumerateArray())
+        foreach (var service in document.RootElement.GetProperty("services"u8).EnumerateArray())
         {
-            var operations = service.GetProperty("operations").EnumerateArray().ToList();
-            foreach (var hub in service.GetProperty("hubs").EnumerateArray())
+            var operations = service.GetProperty("operations"u8).EnumerateArray().ToList();
+            foreach (var hub in service.GetProperty("hubs"u8).EnumerateArray())
             {
-                operations.AddRange(hub.GetProperty("operations").EnumerateArray());
+                operations.AddRange(hub.GetProperty("operations"u8).EnumerateArray());
             }
 
             count += operations.Count(o =>
-                o.TryGetProperty("security", out _)
-                && o.GetProperty("transports").EnumerateArray().Any(t => t.GetString() == "rest")
+                o.TryGetProperty("security"u8, out _)
+                && o.GetProperty("transports"u8).EnumerateArray().Any(t => t.GetString() == "rest")
             );
         }
 

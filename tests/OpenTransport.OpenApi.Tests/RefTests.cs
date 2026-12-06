@@ -22,7 +22,7 @@ internal sealed class RefTests
                 """
                 { "name": "Box", "entry": "object", "parameters": ["T"],
                   "members": [{ "name": "value", "type": "T", "position": 0 }] }
-                """
+                """u8
             )
         );
         types.Add(
@@ -30,7 +30,7 @@ internal sealed class RefTests
                 """
                 { "name": "Derived", "entry": "object", "parent": "Box<T>", "parameters": ["T"],
                   "members": [{ "name": "extra", "type": "int32", "position": 0 }] }
-                """
+                """u8
             )
         );
         types.Add(
@@ -38,7 +38,7 @@ internal sealed class RefTests
                 """
                 { "name": "Foo", "entry": "object", "parameters": ["T"],
                   "members": [{ "name": "page", "type": "Page<T>", "position": 0 }] }
-                """
+                """u8
             )
         );
 

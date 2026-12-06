@@ -2,8 +2,10 @@
 // The repository gate for what must never ship.
 //
 // 1. Banned packages, always and first: no commercial or community-licensed test dependency in any
-//    Objective-Holdings repository. The whole text of every tracked *.csproj, *.props, *.targets,
-//    *.fsproj, *.vbproj and packages.lock.json is read, and the `#:package` lines of every tracked *.cs.
+//    Objective-Holdings repository (FluentAssertions; the json-everything packages JsonSchema.Net,
+//    JsonPointer.Net and Json.More.Net, which carry the Open Source Maintenance Fee licence). The
+//    whole text of every tracked *.csproj, *.props, *.targets, *.fsproj, *.vbproj and
+//    packages.lock.json is read, and the `#:package` lines of every tracked *.cs.
 //    A package id that is a banned id or starts with one (FluentAssertions.Json too), case-insensitive,
 //    in the Include or Update attribute of a PackageReference, PackageVersion or GlobalPackageReference
 //    (either quote, any attribute order, the element spread over lines, a `;` list), as a key of a lock
@@ -25,7 +27,13 @@ using System.Diagnostics;
 using System.IO;
 using System.Text.RegularExpressions;
 
-string[] bannedPackages = ["FluentAssertions"];
+string[] bannedPackages =
+[
+    "FluentAssertions",
+    "JsonSchema.Net",
+    "JsonPointer.Net",
+    "Json.More.Net",
+];
 
 var packagesOnly = args is ["--packages-only"];
 if (args.Length > 0 && !packagesOnly)

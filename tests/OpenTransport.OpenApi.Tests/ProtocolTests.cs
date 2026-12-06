@@ -171,7 +171,7 @@ internal sealed class ProtocolTests
                   ],
                   "services": []
                 }
-                """
+                """u8
             );
             throw new InvalidOperationException("unresolved parent was accepted");
         }
@@ -238,7 +238,7 @@ internal sealed class ProtocolTests
                   ],
                   "services": []
                 }
-                """
+                """u8
             );
             throw new InvalidOperationException("colliding Problem was accepted");
         }
