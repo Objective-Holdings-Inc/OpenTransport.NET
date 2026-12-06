@@ -20,6 +20,7 @@ internal sealed record OperationDecl(
     string Response,
     IReadOnlyList<int> Problems,
     IReadOnlyList<string> Roles,
+    bool Anonymous,
     string? Summary,
     string? Description,
     string? Obsolete
@@ -148,6 +149,7 @@ internal static class ServiceModel
             operation.Get("response")!.Text,
             [.. operation.Get("problems")!.Items.Select(p => (int)p.Integer)],
             roles,
+            operation.Get("security")?.Get("anonymous")?.Boolean == true,
             operation.Get("summary")?.Text,
             operation.Get("description")?.Text,
             operation.Get("obsolete")?.Text

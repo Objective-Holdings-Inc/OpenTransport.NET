@@ -145,7 +145,11 @@ internal sealed class PathBuilder
             ("deprecated", op.Obsolete ? JsonValue.Create(true) : null),
             ("requestBody", RequestBody(op)),
             ("responses", Responses(op)),
-            ("security", Nodes.Arr(Nodes.Obj(("bearer", new JsonArray())))),
+            // session.md 10.7: the empty requirement on an anonymous operation, the bearer one on every other.
+            (
+                "security",
+                op.Anonymous ? new JsonArray() : Nodes.Arr(Nodes.Obj(("bearer", new JsonArray())))
+            ),
             ("x-roles", rolesNode),
             ("x-opentransport", Extension(service, hub, op, composed, sessionKey: false))
         );

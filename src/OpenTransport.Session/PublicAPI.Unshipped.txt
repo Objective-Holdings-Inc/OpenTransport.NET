@@ -104,7 +104,7 @@ OpenTransport.Session.OperationCall
 OpenTransport.Session.OperationCall.Codec.get -> OpenTransport.Session.SessionCodecKind
 OpenTransport.Session.OperationCall.Open.get -> OpenTransport.Session.Open!
 OpenTransport.Session.OperationCall.Operation.get -> OpenTransport.Session.OperationDescriptor!
-OpenTransport.Session.OperationCall.Principal.get -> OpenTransport.Session.SessionPrincipal!
+OpenTransport.Session.OperationCall.Principal.get -> OpenTransport.Session.SessionPrincipal?
 OpenTransport.Session.OperationCall.Stream.get -> OpenTransport.Session.IDuplexStream!
 OpenTransport.Session.OperationCall.Transport.get -> OpenTransport.Session.SessionTransportKind
 OpenTransport.Session.OperationCall.ServerEnded.get -> bool
@@ -113,10 +113,11 @@ OpenTransport.Session.OperationCall.WriteMessageAsync(System.ReadOnlyMemory<byte
 OpenTransport.Session.OperationCall.WriteProblemAsync(OpenTransport.Session.Problem! problem, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.OperationDescriptor
 OpenTransport.Session.OperationDescriptor.HubKey.get -> string?
+OpenTransport.Session.OperationDescriptor.IsAnonymous.get -> bool
 OpenTransport.Session.OperationDescriptor.IsLongLived.get -> bool
 OpenTransport.Session.OperationDescriptor.IsRecordHub.get -> bool
 OpenTransport.Session.OperationDescriptor.Key.get -> string!
-OpenTransport.Session.OperationDescriptor.OperationDescriptor(string! key, OpenTransport.Session.CallShape shape, System.Collections.Generic.IReadOnlyList<OpenTransport.Session.ParameterSlot!>! parameters, System.Collections.Generic.IReadOnlyList<string!>! roles, string? hubKey = null, bool recordHub = false, System.Collections.Generic.IReadOnlyList<int>? problems = null) -> void
+OpenTransport.Session.OperationDescriptor.OperationDescriptor(string! key, OpenTransport.Session.CallShape shape, System.Collections.Generic.IReadOnlyList<OpenTransport.Session.ParameterSlot!>! parameters, System.Collections.Generic.IReadOnlyList<string!>! roles, string? hubKey = null, bool recordHub = false, System.Collections.Generic.IReadOnlyList<int>? problems = null, bool anonymous = false) -> void
 OpenTransport.Session.OperationDescriptor.Parameters.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.Session.ParameterSlot!>!
 OpenTransport.Session.OperationDescriptor.Problems.get -> System.Collections.Generic.IReadOnlyList<int>!
 OpenTransport.Session.OperationDescriptor.Roles.get -> System.Collections.Generic.IReadOnlyList<string!>!

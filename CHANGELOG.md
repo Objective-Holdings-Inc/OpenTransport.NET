@@ -90,7 +90,8 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 - A token provider that returns null is refused (#171): `SessionClient` throws `InvalidOperationException` at
   the handshake or the refresh instead of quietly opening an anonymous session and scheduling refreshes with no
   credential. `docs/adoption.md` states what `AllowAnonymous` costs (a place under the session cap for an hour)
-  and says not to set it before the catalog can mark an anonymous operation (P58).
+  and said not to set it before the catalog can mark an anonymous operation (P58); the catalog marks one since
+  #189 (below), and that advice now reads: set it only for a host whose catalog marks an operation anonymous.
 - The WebTransport host caps its sessions (#163) (OT-SES-005), as the WebSocket host does since #92:
   `WebTransportSessionHost.ListenAsync` and `Start` take a required `maxSessions` (at least 1, no default). A
   CONNECT over the cap is answered 503 before a session is built; the place is released once, when the session's
@@ -306,6 +307,20 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Added
 
+- The anonymous operation marker `security.anonymous` (#189, spec #80, OT-CAT-120, OT-CAT-121, OT-SES-316), at
+  spec `4e2fc8f`. The catalog reader accepts the one form of the marker (`{ "anonymous": true }` on an
+  operation; every other value, an empty `security`, another key, and a marker on a hub or a service are
+  `schema`) and refuses `anonymous-on-push`, `anonymous-on-record` and `anonymous-with-roles` at the pointers of
+  `conformance/catalog/refusals.json` (345 cases now). The generated catalog builds the descriptor of a marked
+  operation with `anonymous: true` (`OperationDescriptor.IsAnonymous`; the constructor refuses a client channel,
+  a push, a record hub `Open` and an operation with roles). The session server lets an anonymous session open
+  such an operation with no principal and no role gate (`OperationCall.Principal` is now nullable); every other
+  `OPEN` and the client channel of a hub stay 401 `unauthenticated`, and an authenticated session calls it like
+  any other. The OpenAPI emitter writes `security: []` for it; it does not run the catalog check, so it reads only
+  `{ "anonymous": true }` and refuses any other `security` of an operation (`schema`), and a marked push, record hub
+  operation or operation with effective roles (`anonymous-on-push`, `anonymous-on-record`, `anonymous-with-roles`),
+  rather than publish a role-gated operation as public. The REST projection (OT-SES-830) is not in this
+  repository.
 - A C# `decimal` member is the `decimal128` slot (#180), as design lock D11 has it: money is decimal128 and no
   new kind is added. The generator core maps `System.Decimal` (and `decimal?`, lists and maps of it) to
   `decimal128` in the catalog and the codecs instead of refusing it with OTS0013, and converts at the edge: the
@@ -348,7 +363,8 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   the credential cap (`MaximumCredentialLifetime`, one hour by default) as its expiry and its
   `AUTHENTICATED.expiresIn`. The credential validator is not called for it, so nothing a validator returns can
   become the principal of a session without a token. Every `OPEN` is 401 `unauthenticated` (OT-SES-316),
-  because catalog format 1.0 marks no operation anonymous (spec point P58), and the session stays up. A
+  because catalog format 1.0 marked no operation anonymous then (spec point P58; since #189 only an operation
+  the catalog marks is served, see below), and the session stays up. A
   `REFRESH` closes it `protocol-violation` (OT-SES-250), and it closes `auth-expired` at the cap plus the
   grace (OT-SES-225). Without the opt-in a null token is refused as a bad token, a `PROBLEM` 401 then the
   close `unauthenticated` (OT-SES-221), and the validator is not called either. On the client a null
@@ -430,7 +446,7 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   stream and leaves an in-flight unary on the principal that started it (OT-SES-253). A client
   channel is `<hub>/client`, capped at 1,024 calls or 4 MiB of `PUSH` payload, whichever is
   reached first (OT-SES-610 to 613). Closing the session cancels every open call (OT-SES-240,
-  OT-SES-241). Anonymous sessions stay later. WebSocket fallback is
+  OT-SES-241). Anonymous sessions were a later slice (#82, #189). WebSocket fallback is
   `OpenTransport.Session.WebSocket`.
 - `ClientDefaultAttribute` (`OpenTransport.Serialization`, no arguments) marks a request member whose initializer is a
   client constructor constant (OT-CAT-110). The S2b catalog writer emits `clientDefault` in the member's slot JSON form
@@ -451,7 +467,7 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   QUIC varint length + payload, OT-SES-100 to 106), HELLO/AUTHENTICATE/AUTHENTICATED, REFRESH in the order of
   OT-SES-252, expiry at the token's `exp` plus grace (OT-SES-224, 225), the client refresh schedule of OT-SES-258
   (`AccessTokenProvider`, `TimeProvider`), CONNECT judgment (OT-SES-001, 005, 010, 012, 013), and OPEN of operations
-  (OT-SES-310 to 312). Record hubs and client channels are slice S7d-2. Anonymous sessions are a later slice.
+  (OT-SES-310 to 312). Record hubs and client channels are slice S7d-2. Anonymous sessions were a later slice (#82, #189).
   Tests replay `vectors/session.json` (81 cases) and the in-slice scenarios of `session.json` and `refresh.json`, and
   cover the SignalR parity checklist of appendix A.
 

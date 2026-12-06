@@ -45,6 +45,7 @@ internal sealed class DeskCatalog : IOperationCatalog
             []
         ),
         ["v1/items/upload"] = new("v1/items/upload", CallShape.ClientStream, [], []),
+        ["v1/public/welcome"] = new("v1/public/welcome", CallShape.Unary, [], [], anonymous: true),
     };
 
     public string Version => "2.1";

@@ -432,7 +432,7 @@ internal static class DuplexHubScenario
                                 AgeMicroseconds = 1_500_000L,
                                 Id = _accountId,
                                 Kind = ConnectorKind.Calendar,
-                                Label = call.Principal.Subject,
+                                Label = call.Principal?.Subject ?? "anonymous",
                                 State = AccountState.Connected,
                             },
                         ],

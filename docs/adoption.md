@@ -184,9 +184,10 @@ for stays a cancellation.
 ### Not available yet
 
 - A Dart binding. The Dart repository is separate. This sample is C#.
-- An operation callable by an anonymous session. Anonymous sessions work (see "Anonymous sessions"
-  below), but catalog format 1.0 has no marker for an anonymous operation (spec point P58), so such a
-  session can open no operation yet. The sample sets `AllowAnonymous` false.
+- The REST projection of an anonymous operation (OT-SES-830, the `Authorization` header rules). This
+  repository serves no REST; the host that does is OpenEndpoints. The session side works: an anonymous
+  session opens an operation the catalog marks `security.anonymous` (see "Anonymous sessions" below).
+  The sample marks none and sets `AllowAnonymous` false.
 - WebSocket fallback is `OpenTransport.Session.WebSocket`: `MapOpenTransportWebSocket` on
   `/{mount}-ws` and `WebSocketSessionConnector`. Credentials stay in `AUTHENTICATE`. See
   `docs/design/session-websocket.md`.
@@ -426,17 +427,23 @@ The server refuses a null token unless the host sets `SessionOptions.AllowAnonym
 it the client reads a `PROBLEM` 401 `unauthenticated` and the session closes `unauthenticated`, as
 for a bad token. With it the session is ready with no principal (`SessionServer.Principal` is null),
 and its lifetime is `MaximumCredentialLifetime`. The credential validator is never called for a null
-token, with or without the option. Each `OPEN` of an operation that the catalog does not mark
-anonymous is 401 `unauthenticated`, and the session stays up. Catalog format 1.0 marks none, so for
-now an anonymous session can open no operation. A `REFRESH` on it closes the session
-`protocol-violation`. It ends `auth-expired` at its expiry plus the grace.
+token, with or without the option. An anonymous session opens only an operation the catalog marks
+anonymous (`security.anonymous` on the operation, OT-CAT-120; the generated catalog builds its
+descriptor with `anonymous: true`, `OperationDescriptor.IsAnonymous`): it runs with no principal
+(`OperationCall.Principal` is null) and no role gate. Each `OPEN` of any other operation, and of the
+client channel of a hub, which is never anonymous, is 401 `unauthenticated`, and the session stays
+up. An authenticated session calls an anonymous operation like any other. A `REFRESH` on an
+anonymous session closes it `protocol-violation`. It ends `auth-expired` at its expiry plus the
+grace. Every limit of section 12 applies to an anonymous session and an anonymous operation as to
+any other (OT-SES-226).
 
 The cost of the option (#171): an anonymous session holds a place under the host's session cap
 (`maxSessions`) for `MaximumCredentialLifetime` plus the grace, one hour by default, not for the
 handshake budget. A peer with no credential that opens N sessions with `HELLO` and a null
-`AUTHENTICATE` fills a cap of N for that hour, and since catalog 1.0 marks no operation anonymous the
-option buys nothing yet. Do not set `AllowAnonymous` before the catalog can mark an anonymous operation
-(spec point P58, OpenTransport#80). A provider that returns null is not an anonymous client: the
+`AUTHENTICATE` fills a cap of N for that hour. Set `AllowAnonymous` only for a host whose catalog marks
+an operation anonymous: with none the option buys nothing. The spec asks a server to rate an anonymous
+caller by something other than a principal (the session), and no limit keyed by principal may be skipped
+because there is none (`session.md` section 14). A provider that returns null is not an anonymous client: the
 client throws `InvalidOperationException`; pass no provider for an anonymous session.
 
 ### Refresh callbacks

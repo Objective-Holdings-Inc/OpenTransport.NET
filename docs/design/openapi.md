@@ -113,11 +113,12 @@ cookie or form parameters.
 
 ### Security
 
-Format 1.0 has no anonymous mark (anonymous is a later slice). Every projected
-operation has `security: [{ bearer: [] }]`. `x-roles` is the effective role list when
-it is present and non-empty. Absent roles = authenticated, no role gate. Empty
-`roles` = no role gate (OT-CAT-8.2). OpenEndpoints' `Roles == null` → `security: []`
-is REST-without-auth and is **not** used.
+Every projected operation has `security: [{ bearer: [] }]`, except an operation the catalog marks
+anonymous (`security.anonymous`, OT-CAT-120): it has the empty requirement `security: []` and no
+`x-roles`, since an anonymous operation has no roles (OT-CAT-121; `session.md` 10.7). `x-roles` is
+the effective role list when it is present and non-empty. Absent roles = authenticated, no role
+gate. Empty `roles` = no role gate (OT-CAT-8.2). The marker is read from the operation only; an
+operation with no `security` is never written as `security: []`.
 
 ### Names
 

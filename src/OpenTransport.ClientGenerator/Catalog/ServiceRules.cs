@@ -201,6 +201,7 @@ internal sealed partial class ServiceRules
         var sessionOperations = 0;
         var names = new Dictionary<string, string>(StringComparer.Ordinal);
         var operations = service.Get("operations")!.Items;
+        var serviceGated = HasRoles(service);
         for (var j = 0; j < operations.Count; j++)
         {
             sessionOperations += CheckOperation(
@@ -210,7 +211,9 @@ internal sealed partial class ServiceRules
                 null,
                 inHub: false,
                 names,
-                ServiceModel.Pascal(id) + "Client"
+                ServiceModel.Pascal(id) + "Client",
+                serviceGated,
+                recordHub: false
             );
         }
 
@@ -266,6 +269,8 @@ internal sealed partial class ServiceRules
 
             var hubNames = new Dictionary<string, string>(StringComparer.Ordinal);
             var hubOperations = hub.Get("operations")!.Items;
+            // The effective roles are the hub's own, else the service's (catalog.md 8.2).
+            var hubGated = hub.Get("security") is null ? serviceGated : HasRoles(hub);
             for (var j = 0; j < hubOperations.Count; j++)
             {
                 sessionOperations += CheckOperation(
@@ -275,7 +280,9 @@ internal sealed partial class ServiceRules
                     hubPattern,
                     inHub: true,
                     hubNames,
-                    ServiceModel.Pascal(hubId) + "HubClient"
+                    ServiceModel.Pascal(hubId) + "HubClient",
+                    hubGated,
+                    recordHub: hub.Get("record") is not null
                 );
             }
 
@@ -304,7 +311,9 @@ internal sealed partial class ServiceRules
         string? hubPattern,
         bool inHub,
         Dictionary<string, string> names,
-        string clientName
+        string clientName,
+        bool gated,
+        bool recordHub
     )
     {
         var name = operation.Get("name")!.Text;
@@ -348,9 +357,51 @@ internal sealed partial class ServiceRules
             );
         }
 
+        CheckAnonymous(operation, path, gated, recordHub);
         CheckParameters(operation, path, composed);
         CheckFrames(operation, path);
         return CheckTransports(operation, path, inHub, name) ? 1 : 0;
+    }
+
+    /// <summary>Whether the <c>security</c> of a service or hub lists a role; none is no role gate (OT-SES-312).</summary>
+    private static bool HasRoles(JsonValue owner) =>
+        owner.Get("security")?.Get("roles")?.Items.Count > 0;
+
+    /// <summary>OT-CAT-120 and OT-CAT-121: the marker is never on a push or a record hub, nor under a role gate.</summary>
+    private void CheckAnonymous(JsonValue operation, string path, bool gated, bool recordHub)
+    {
+        if (operation.Get("security") is null)
+        {
+            return;
+        }
+
+        var marker = path + "/security/anonymous";
+        if (operation.Get("shape")!.Text == "push")
+        {
+            Add(
+                "anonymous-on-push",
+                marker,
+                "a push is called by the server on the client channel of its hub, which is never anonymous (OT-CAT-120)"
+            );
+        }
+
+        if (recordHub)
+        {
+            Add(
+                "anonymous-on-record",
+                marker,
+                "the operations of a record hub judge the principal of the session, which an anonymous caller has none of (OT-CAT-120)"
+            );
+        }
+
+        if (gated)
+        {
+            Add(
+                "anonymous-with-roles",
+                marker,
+                "the effective roles of an anonymous operation are absent or empty: an anonymous caller holds no role (OT-CAT-121)"
+            );
+        }
     }
 
     /// <summary>OT-CAT-070: routes are compared as templates, ordinally, and a path that differs only in case is refused.</summary>

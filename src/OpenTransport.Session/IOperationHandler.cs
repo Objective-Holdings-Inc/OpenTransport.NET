@@ -22,7 +22,7 @@ public sealed class OperationCall
     internal OperationCall(
         OperationDescriptor operation,
         Open open,
-        SessionPrincipal principal,
+        SessionPrincipal? principal,
         IDuplexStream stream,
         SessionCodecKind codec,
         SessionTransportKind transport
@@ -42,8 +42,12 @@ public sealed class OperationCall
     /// <summary>The <c>OPEN</c>.</summary>
     public Open Open { get; }
 
-    /// <summary>The principal at <c>OPEN</c> time. A unary or client-stream call keeps this across a refresh (OT-SES-253).</summary>
-    public SessionPrincipal Principal { get; }
+    /// <summary>
+    /// The principal at <c>OPEN</c> time. A unary or client-stream call keeps this across a refresh (OT-SES-253).
+    /// <see langword="null"/> only for an anonymous session calling an operation the catalog marks anonymous
+    /// (<see cref="OperationDescriptor.IsAnonymous"/>, OT-SES-226).
+    /// </summary>
+    public SessionPrincipal? Principal { get; }
 
     /// <summary>The stream.</summary>
     public IDuplexStream Stream { get; }

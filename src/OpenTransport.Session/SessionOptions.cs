@@ -90,9 +90,10 @@ public sealed class SessionOptions
     /// When <see langword="true"/>, a null <c>AUTHENTICATE</c> token opens an anonymous session (OT-SES-226): no
     /// principal, the validator is not called, <c>AUTHENTICATED</c> carries <see cref="MaximumCredentialLifetime"/>,
     /// every <c>OPEN</c> of an operation the catalog does not mark anonymous is 401 <c>unauthenticated</c>
-    /// (OT-SES-316), and a <c>REFRESH</c> closes the session <c>protocol-violation</c> (OT-SES-250). Catalog format 1.0
-    /// marks no operation anonymous, so such a session can open no operation. Default <see langword="false"/>: a null
-    /// token is refused as a bad token (OT-SES-221).
+    /// (OT-SES-316), and a <c>REFRESH</c> closes the session <c>protocol-violation</c> (OT-SES-250). An anonymous
+    /// session opens only an operation the catalog marks anonymous (<c>security.anonymous</c>, OT-CAT-120), with no
+    /// principal and no role gate; the client channel of a hub is never anonymous. Default <see langword="false"/>: a
+    /// null token is refused as a bad token (OT-SES-221).
     /// </summary>
     public bool AllowAnonymous { get; init; }
 

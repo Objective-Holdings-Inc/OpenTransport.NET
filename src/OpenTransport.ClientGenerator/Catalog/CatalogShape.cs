@@ -503,6 +503,27 @@ internal sealed partial class CatalogShape
         }
     }
 
+    /// <summary>The one form of the marker: <c>{ "anonymous": true }</c> and nothing else (OT-CAT-120).</summary>
+    private void OperationSecurity(JsonValue security)
+    {
+        if (!Closed(security, ["anonymous"], out var keys))
+        {
+            return;
+        }
+
+        foreach (var (name, value) in keys)
+        {
+            if (name != "anonymous")
+            {
+                Unknown(security, name);
+            }
+            else if (value.Kind != JsonValueKind.Boolean || !value.Boolean)
+            {
+                Add(SCHEMA, value.Path, "the only value of anonymous is true (OT-CAT-120)");
+            }
+        }
+    }
+
     private void Role(JsonValue role) =>
         Pattern(role, RolePattern(), INVALID_NAME, "a role ^[A-Za-z][A-Za-z0-9._-]*$");
 
@@ -621,6 +642,9 @@ internal sealed partial class CatalogShape
                     break;
                 case "problems":
                     Problems(value);
+                    break;
+                case "security":
+                    OperationSecurity(value);
                     break;
                 case "summary" or "description" or "obsolete":
                     Text(value, 1);

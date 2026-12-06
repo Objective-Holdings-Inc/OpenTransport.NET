@@ -16,6 +16,8 @@ internal static class Frames
                 ProtocolCodec.WriteOpen(codec, output, new Open(operation, parameters))
         );
 
+    internal static byte[] Welcome() => Open("v1/public/welcome");
+
     internal static byte[] Get() =>
         Open("v1/items/get/{id}", new OpenParameter("id", new SlotValue.UuidValue(ItemId)));
 

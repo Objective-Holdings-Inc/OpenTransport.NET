@@ -46,6 +46,8 @@ internal sealed class ConformanceTests
         "handshake-validation-deadline-is-the-handshake-budget",
         "handshake-validation-throw-closes",
         "anonymous-session",
+        "anonymous-operation",
+        "anonymous-operation-on-authenticated-session",
     };
 
     private static readonly HashSet<string> SessionLaterSlice = new(System.StringComparer.Ordinal)

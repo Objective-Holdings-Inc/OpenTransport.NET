@@ -72,6 +72,34 @@ internal sealed class DeskCatalog : IOperationCatalog
                 recordHub: true
             ),
             ["v1/echo"] = Op("v1/echo", CallShape.Unary, [], ["member"]),
+            ["v1/public/welcome"] = Op(
+                "v1/public/welcome",
+                CallShape.Unary,
+                [],
+                [],
+                anonymous: true
+            ),
+            ["v1/public/lobby/watch"] = Op(
+                "v1/public/lobby/watch",
+                CallShape.ServerStream,
+                [],
+                [],
+                anonymous: true
+            ),
+            ["v1/public/lobby/upload"] = Op(
+                "v1/public/lobby/upload",
+                CallShape.ClientStream,
+                [],
+                [],
+                anonymous: true
+            ),
+            ["v1/public/lobby/chat"] = Op(
+                "v1/public/lobby/chat",
+                CallShape.Duplex,
+                [],
+                [],
+                anonymous: true
+            ),
         };
     }
 
@@ -86,6 +114,7 @@ internal sealed class DeskCatalog : IOperationCatalog
         ParameterSlot[] parameters,
         string[] roles,
         string? hubKey = null,
-        bool recordHub = false
-    ) => new(key, shape, parameters, roles, hubKey, recordHub);
+        bool recordHub = false,
+        bool anonymous = false
+    ) => new(key, shape, parameters, roles, hubKey, recordHub, anonymous: anonymous);
 }

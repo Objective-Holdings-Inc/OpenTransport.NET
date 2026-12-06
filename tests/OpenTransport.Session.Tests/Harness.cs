@@ -89,6 +89,18 @@ internal sealed class ScriptableHandler : IOperationHandler
         }
     }
 
+    /// <summary>The <c>MESSAGE</c> payload of <c>v1/public/welcome</c> in <paramref name="codec"/>: the string <c>welcome</c>.</summary>
+    internal static ReadOnlyMemory<byte> WelcomePayload(SessionCodecKind codec)
+    {
+        var payload = new ArrayBufferWriter<byte>();
+        var reason =
+            codec == SessionCodecKind.MessagePack
+                ? new MessagePackWriter(payload).WriteString("welcome")
+                : new JsonWriter(payload).WriteString("welcome");
+        Expect.That(reason == WireReason.None, $"WriteString: {reason}");
+        return payload.WrittenMemory;
+    }
+
     private async Task<string> PumpAsync(OperationCall operation)
     {
         await PumpGate.Task.ConfigureAwait(false);
@@ -232,6 +244,16 @@ internal sealed class ScriptableHandler : IOperationHandler
             );
             await operation
                 .WriteMessageAsync(frame!.Payload, cancellationToken)
+                .ConfigureAwait(false);
+            await operation.WriteEndAsync(cancellationToken).ConfigureAwait(false);
+            Interlocked.Increment(ref CompletedCalls);
+            return;
+        }
+
+        if (operation.Operation.Key == "v1/public/welcome")
+        {
+            await operation
+                .WriteMessageAsync(WelcomePayload(operation.Codec), cancellationToken)
                 .ConfigureAwait(false);
             await operation.WriteEndAsync(cancellationToken).ConfigureAwait(false);
             Interlocked.Increment(ref CompletedCalls);

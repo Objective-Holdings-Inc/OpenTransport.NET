@@ -1320,16 +1320,20 @@ public sealed partial class SessionServer : IAsyncDisposable
 
             if (principal is null || anonymous)
             {
-                await WriteStreamProblemAsync(
-                        stream,
-                        ProblemCodes.Unauthenticated,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-                return;
+                // OT-SES-316: an anonymous session opens only an operation the catalog marks anonymous. Such an
+                // operation has no role gate (OT-CAT-121), so OT-SES-312 has nothing to judge.
+                if (!descriptor.IsAnonymous)
+                {
+                    await WriteStreamProblemAsync(
+                            stream,
+                            ProblemCodes.Unauthenticated,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                    return;
+                }
             }
-
-            if (!principal.HoldsAny(descriptor.Roles))
+            else if (!principal.HoldsAny(descriptor.Roles))
             {
                 await WriteStreamProblemAsync(stream, ProblemCodes.Forbidden, cancellationToken)
                     .ConfigureAwait(false);
@@ -1340,6 +1344,19 @@ public sealed partial class SessionServer : IAsyncDisposable
                 descriptor.IsRecordHub && _recordHubs.TryGetValue(descriptor.Key, out var recordHub)
             )
             {
+                // The descriptor constructor refuses an anonymous record hub Open (OT-CAT-120), so the judging above
+                // left a principal here. A record hub is never driven without one: fail closed.
+                if (principal is null)
+                {
+                    await WriteStreamProblemAsync(
+                            stream,
+                            ProblemCodes.Unauthenticated,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                    return;
+                }
+
                 await DriveRecordAsync(
                         stream,
                         descriptor,

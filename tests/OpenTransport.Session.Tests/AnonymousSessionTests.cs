@@ -9,8 +9,8 @@ namespace OpenTransport.Session.Tests;
 /// <summary>
 /// Anonymous sessions (OT-SES-226): an <c>AUTHENTICATE</c> with a null token. The server opts in with
 /// <see cref="SessionOptions.AllowAnonymous"/>; without it a null token is refused as a bad token. An anonymous session
-/// has no principal, the credential cap as its lifetime, opens no operation in catalog format 1.0 (OT-SES-316) and
-/// cannot be refreshed (OT-SES-250).
+/// has no principal, the credential cap as its lifetime, opens only an operation the catalog marks anonymous
+/// (OT-SES-316, <c>AnonymousOperationTests</c>) and cannot be refreshed (OT-SES-250).
 /// </summary>
 internal sealed class AnonymousSessionTests
 {

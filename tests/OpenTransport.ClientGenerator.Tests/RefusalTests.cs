@@ -64,8 +64,8 @@ internal sealed class RefusalTests
         using (document)
         {
             Expect.That(
-                cases.Count == 327,
-                $"refusals.json holds {cases.Count} cases, expected 327"
+                cases.Count == 345,
+                $"refusals.json holds {cases.Count} cases, expected 345"
             );
             var failures = new List<string>();
             var exact = 0;
@@ -104,7 +104,7 @@ internal sealed class RefusalTests
                 $"refusals.json: {cases.Count} cases, {exact} refused with exactly their findings"
             );
             Expect.That(failures.Count == 0, string.Join("\n", failures.Take(20)));
-            Expect.That(exact == 327, $"{exact}");
+            Expect.That(exact == 345, $"{exact}");
         }
     }
 

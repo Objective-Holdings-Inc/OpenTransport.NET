@@ -14,6 +14,11 @@ public sealed class OperationDescriptor
     /// <param name="hubKey">The hub path of a client channel, a <c>push</c>, or a record <c>Open</c>.</param>
     /// <param name="recordHub"><see langword="true"/> when this descriptor is a record hub's <c>Open</c> (OT-SES-700).</param>
     /// <param name="problems">The operation's catalog <c>problems</c> statuses (OT-CAT-063, OT-SES-410).</param>
+    /// <param name="anonymous">
+    /// <see langword="true"/> when the catalog marks the operation anonymous (<c>security.anonymous</c>, OT-CAT-120): an
+    /// anonymous session may open it (OT-SES-316). Never a client channel, a <c>push</c> or a record hub's <c>Open</c>,
+    /// and never with roles (OT-CAT-120, OT-CAT-121).
+    /// </param>
     public OperationDescriptor(
         string key,
         CallShape shape,
@@ -21,7 +26,8 @@ public sealed class OperationDescriptor
         IReadOnlyList<string> roles,
         string? hubKey = null,
         bool recordHub = false,
-        IReadOnlyList<int>? problems = null
+        IReadOnlyList<int>? problems = null,
+        bool anonymous = false
     )
     {
         ArgumentNullException.ThrowIfNull(key);
@@ -42,6 +48,22 @@ public sealed class OperationDescriptor
             throw new ArgumentException("A record hub Open is duplex.", nameof(recordHub));
         }
 
+        if (anonymous && (shape is CallShape.ClientChannel or CallShape.Push || recordHub))
+        {
+            throw new ArgumentException(
+                "A client channel, a push and a record hub Open are never anonymous (OT-CAT-120).",
+                nameof(anonymous)
+            );
+        }
+
+        if (anonymous && roles.Count > 0)
+        {
+            throw new ArgumentException(
+                "An anonymous operation has no roles (OT-CAT-121).",
+                nameof(anonymous)
+            );
+        }
+
         Key = key;
         Shape = shape;
         Parameters = parameters;
@@ -55,6 +77,7 @@ public sealed class OperationDescriptor
         HubKey = hubKey;
         IsRecordHub = recordHub;
         Problems = problems ?? [];
+        IsAnonymous = anonymous;
     }
 
     /// <summary>The composed path.</summary>
@@ -77,6 +100,9 @@ public sealed class OperationDescriptor
 
     /// <summary>The catalog <c>problems</c> statuses this operation may raise (OT-SES-410).</summary>
     public IReadOnlyList<int> Problems { get; }
+
+    /// <summary>Whether the catalog marks this operation anonymous: a session with no principal may open it (OT-SES-316).</summary>
+    public bool IsAnonymous { get; }
 
     /// <summary>Whether this stream lives on across a refresh and must be re-judged (OT-SES-253).</summary>
     public bool IsLongLived =>

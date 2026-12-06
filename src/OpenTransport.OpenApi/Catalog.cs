@@ -33,6 +33,8 @@ internal sealed class Catalog
                     {
                         AllowTrailingCommas = false,
                         CommentHandling = JsonCommentHandling.Disallow,
+                        // a repeated key is read one way by one reader and another way by the next (the marker, the roles)
+                        AllowDuplicateProperties = false,
                     }
                 ) ?? throw new OpenApiException("invalid-catalog", "the catalog is empty");
         }
@@ -179,12 +181,16 @@ internal sealed class Catalog
 
     private static CatalogService ReadService(JsonObject o)
     {
+        var serviceRoles = Roles(o, "service");
         var hubs = new List<CatalogHub>();
         foreach (var h in Array(o["hubs"]))
         {
             if (h is JsonObject hub)
             {
-                hubs.Add(ReadHub(hub));
+                var read = ReadHub(hub);
+                // The effective roles are the hub's own, even when empty, else the service's (catalog.md 8.2).
+                CheckAnonymous(read.Operations, read.Roles ?? serviceRoles, IsRecordHub(hub));
+                hubs.Add(read);
             }
         }
 
@@ -197,12 +203,13 @@ internal sealed class Catalog
             }
         }
 
+        CheckAnonymous(operations, serviceRoles, recordHub: false);
         return new CatalogService
         {
             Id = o["id"]!.GetValue<string>(),
             Pattern = o["pattern"]?.GetValue<string>(),
             Mount = o["mount"]?.GetValue<string>(),
-            Roles = Roles(o["security"] as JsonObject),
+            Roles = serviceRoles,
             Hubs = hubs,
             Operations = operations,
             Description = o["description"]?.GetValue<string>(),
@@ -224,7 +231,7 @@ internal sealed class Catalog
         {
             Id = o["id"]!.GetValue<string>(),
             Pattern = o["pattern"]!.GetValue<string>(),
-            Roles = Roles(o["security"] as JsonObject),
+            Roles = Roles(o, "hub"),
             Operations = operations,
             Description = o["description"]?.GetValue<string>(),
         };
@@ -282,7 +289,75 @@ internal sealed class Catalog
             Summary = o["summary"]?.GetValue<string>(),
             Description = o["description"]?.GetValue<string>(),
             Obsolete = o["obsolete"] is not null,
+            Anonymous = ReadAnonymous(o),
         };
+    }
+
+    /// <summary>
+    /// The one form of the marker is exactly <c>{ "anonymous": true }</c> (OT-CAT-120). This reader does not run the
+    /// catalog check, and the marker makes the document say that the operation needs no token, so any other form is
+    /// refused here instead of read as the marker.
+    /// </summary>
+    private static bool ReadAnonymous(JsonObject operation)
+    {
+        if (!operation.TryGetPropertyValue("security", out var security))
+        {
+            return false;
+        }
+
+        if (
+            security is JsonObject { Count: 1 } marker
+            && marker["anonymous"] is JsonValue flag
+            && flag.TryGetValue<bool>(out var anonymous)
+            && anonymous
+        )
+        {
+            return true;
+        }
+
+        throw new OpenApiException(
+            "schema",
+            $"the security of operation '{operation["name"]}' is not exactly {{ \"anonymous\": true }} (OT-CAT-120)"
+        );
+    }
+
+    /// <summary>
+    /// OT-CAT-120 and OT-CAT-121: an anonymous operation is no push, no operation of a record hub, and has no roles. The
+    /// same rules as the catalog check, kept here because a published document must never say <c>security: []</c> for an
+    /// operation a role gate protects.
+    /// </summary>
+    private static void CheckAnonymous(
+        IReadOnlyList<CatalogOperation> operations,
+        IReadOnlyList<string>? effectiveRoles,
+        bool recordHub
+    )
+    {
+        foreach (var operation in operations.Where(o => o.Anonymous))
+        {
+            if (operation.Shape == "push")
+            {
+                throw new OpenApiException(
+                    "anonymous-on-push",
+                    $"the push '{operation.Name}' is marked anonymous (OT-CAT-120)"
+                );
+            }
+
+            if (recordHub)
+            {
+                throw new OpenApiException(
+                    "anonymous-on-record",
+                    $"'{operation.Name}' of a record hub is marked anonymous (OT-CAT-120)"
+                );
+            }
+
+            if (effectiveRoles is { Count: > 0 })
+            {
+                throw new OpenApiException(
+                    "anonymous-with-roles",
+                    $"'{operation.Name}' is marked anonymous and its effective roles are not empty (OT-CAT-121)"
+                );
+            }
+        }
     }
 
     private static List<CatalogMember> ReadMembers(JsonObject o)
@@ -311,15 +386,85 @@ internal sealed class Catalog
         return members;
     }
 
-    private static IReadOnlyList<string>? Roles(JsonObject? security)
+    /// <summary>
+    /// The roles of a service or a hub: none when it has no <c>security</c>. A <c>security</c> that is there is an object
+    /// whose only key is <c>roles</c>, an array of non-empty strings (catalog.md 8.2); anything else is
+    /// refused, never read as no gate: a gate lost here is an operation published as open.
+    /// </summary>
+    private static List<string>? Roles(JsonObject owner, string what)
     {
-        if (security is null || security["roles"] is not JsonArray roles)
+        if (!owner.TryGetPropertyValue("security", out var security))
         {
             return null;
         }
 
-        return [.. roles.OfType<JsonValue>().Select(v => v.GetValue<string>())];
+        if (security is not JsonObject { Count: 1 } gate || gate["roles"] is not JsonArray roles)
+        {
+            throw Malformed(what, "its security is not exactly { \"roles\": [...] }");
+        }
+
+        var list = new List<string>();
+        foreach (var role in roles)
+        {
+            if (
+                role is not JsonValue v
+                || !v.TryGetValue<string>(out var text)
+                || !IsRole(text)
+                || list.Contains(text, StringComparer.Ordinal)
+            )
+            {
+                throw Malformed(what, "the roles are not unique names ^[A-Za-z][A-Za-z0-9._-]*$");
+            }
+
+            list.Add(text);
+        }
+
+        return list;
     }
+
+    /// <summary>A hub with a <c>record</c> key is a record hub; the key holds exactly a <c>type</c> and a <c>patch</c> name.</summary>
+    private static bool IsRecordHub(JsonObject hub)
+    {
+        if (!hub.TryGetPropertyValue("record", out var record))
+        {
+            return false;
+        }
+
+        if (
+            record is not JsonObject { Count: 2 } keys
+            || keys["type"] is not JsonValue type
+            || !type.TryGetValue<string>(out var typeName)
+            || !IsTypeName(typeName)
+            || keys["patch"] is not JsonValue patch
+            || !patch.TryGetValue<string>(out var patchName)
+            || !IsTypeName(patchName)
+        )
+        {
+            throw Malformed(
+                "hub",
+                "its record is not exactly { \"type\": a type name, \"patch\": a type name }"
+            );
+        }
+
+        return true;
+    }
+
+    /// <summary>A role: ASCII, <c>^[A-Za-z][A-Za-z0-9._-]*$</c>.</summary>
+    private static bool IsRole(string text) =>
+        text.Length > 0
+        && IsAsciiLetter(text[0])
+        && text.All(c => IsAsciiLetter(c) || c is >= '0' and <= '9' or '.' or '_' or '-');
+
+    /// <summary>A type name: ASCII, <c>^[A-Z][A-Za-z0-9]*$</c>.</summary>
+    private static bool IsTypeName(string text) =>
+        text.Length > 0
+        && text[0] is >= 'A' and <= 'Z'
+        && text.All(c => IsAsciiLetter(c) || c is >= '0' and <= '9');
+
+    private static bool IsAsciiLetter(char c) => c is >= 'A' and <= 'Z' or >= 'a' and <= 'z';
+
+    private static OpenApiException Malformed(string what, string why) =>
+        new("schema", $"a {what} of the catalog is refused: {why} (OT-CAT-001, catalog.md 8.2)");
 
     private static JsonArray Array(JsonNode? node) => node as JsonArray ?? [];
 }
@@ -424,6 +569,9 @@ internal sealed class CatalogOperation
     public string? Description { get; init; }
 
     public bool Obsolete { get; init; }
+
+    /// <summary>The catalog marks the operation anonymous (<c>security.anonymous</c>, OT-CAT-120).</summary>
+    public bool Anonymous { get; init; }
 }
 
 internal sealed record CatalogParameter(string Name, TypeExpr Type, string? Description);

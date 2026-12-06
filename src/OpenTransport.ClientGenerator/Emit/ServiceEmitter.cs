@@ -247,6 +247,7 @@ internal static partial class ServiceEmitter
         var roles = RolesLiteral(op.Operation.Roles);
         var hub = op.Hub is null ? string.Empty : ", " + HubPathConst(op.Hub.Id);
         var record = op.IsRecordOpen ? ", recordHub: true" : string.Empty;
+        var anonymous = op.Operation.Anonymous ? ", anonymous: true" : string.Empty;
         var problems =
             op.Operation.Problems.Count == 0
                 ? "[]"
@@ -256,7 +257,7 @@ internal static partial class ServiceEmitter
                         op.Operation.Problems.Select(p => p.ToString(CultureInfo.InvariantCulture))
                     )
                     + "]";
-        return $"[{op.Constant}] = new({op.Constant}, {S}.CallShape.{shape}, [{slots}], {roles}{hub}{record}, problems: {problems})";
+        return $"[{op.Constant}] = new({op.Constant}, {S}.CallShape.{shape}, [{slots}], {roles}{hub}{record}, problems: {problems}{anonymous})";
     }
 
     private static string RolesLiteral(IReadOnlyList<string> roles) =>
