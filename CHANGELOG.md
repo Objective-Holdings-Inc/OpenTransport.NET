@@ -6,6 +6,132 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Fixed
 
+- The client finishes its direction right after its `END` (#179, #57, #134 item 3) (OT-SES-330). The generated
+  client's END helper and `SessionClient.OpenClientChannelAsync` wrote `END` and returned, so on WebTransport the
+  request direction was never FIN'd. Both now call `FinishAsync` right after `END`, on every shape that sends one
+  (unary, server stream, client stream, duplex, client channel, record handle). The in-memory transport's
+  `FinishAsync` ended both directions of the stream; it now ends only the sending one, as the real transports do,
+  so a client that finished its direction still reads the answer.
+- `OpenClientChannelAsync` raises the server's `PROBLEM` when the server refused the `OPEN` (#135 item 2). The
+  `END` after the `OPEN` was written unguarded, so on a transport whose writes fail once the server stopped
+  reading, a refused channel (403 from the role gate) surfaced as a cancellation. A write that fails with a
+  cancellation the caller did not ask for now reads the server's answer and raises `RemoteProblemException`.
+- A handler that answers with a `PROBLEM` before the client's `END` stops the client's sending (#135 item 1)
+  (OT-SES-332). `OperationCall.WriteProblemAsync` wrote the `PROBLEM` and FIN but no `STOP_SENDING`, so a client
+  still writing its request kept writing into a call that was over. The call stream now notes when a read
+  returned the client's `END` or its FIN; a handler `PROBLEM` written before that sends `STOP_SENDING` with
+  `cancel` (a `RESET` with `cancel` on the WebSocket) right after its FIN, under the same write gate.
+- The generated client resets the stream with `frame-error` when it refuses a frame or a value from the server
+  (#134 items 1 and 4) (OT-SES-342): a frame that does not read, a frame out of order, a `MESSAGE` whose value
+  does not read, and a `PROBLEM` it refuses (a status outside OT-SES-401, `Range`, or a payload that does not
+  read); `too-large` for a frame over its limit. It raised the failure and left the stream open. The open
+  record's reader no longer ends in silence: a FIN with no terminal frame (`missing-end`, OT-SES-331), a refused
+  frame, a peer reset and an `END` (the record ceased to exist, OT-SES-704) each fault `WaitSnapshotAsync`,
+  which waited for ever before. Item 2 (the duplex send after a problem) was fixed by #95; item 5 (the docs on
+  `Read<Push>Async`) was already true on main.
+- A peer `RESET` of one WebSocket stream no longer cuts the frame of another stream on the wire (#142)
+  (OT-SES-253, OT-SES-920). The answer to a peer `RESET` and the `overloaded` reset of a stream past its cap
+  cancelled whatever transport write was in flight first; the other stream's frame arrived truncated, or Kestrel
+  aborted the connection. The bounded write now waits for the write lock behind that frame, up to the 2 s bound
+  of a close frame we send, and only past it aborts the transport and closes `overloaded`. The reset call is
+  cancelled before the answer is written, so its handler stops while the answer waits.
+- No byte follows a cut WebSocket frame (#151). A transport write that did not finish (the close
+  acknowledgement, `SendCloseAsync`, the empty close and a bound cancelled it) may have put part of a frame,
+  or part of a TLS record, on the wire, and the close frame written after it was read by the peer as payload.
+  The wire now aborts the transport when a write does not finish, and refuses every later write, so the peer
+  sees the connection end instead of a malformed frame sequence. The session outcome is unchanged (the code
+  claimed first stands, OT-SES-241). The close acknowledgement tests now assert that nothing follows the cut
+  frame and the transport ends, where they asserted the close frame that followed it.
+- A local `ResetAsync` or `StopSendingAsync` of the WebSocket control stream is refused (#112) (OT-SES-202). It put
+  a `RESET` on stream 0, which the peer answers by closing `protocol-violation`; it now throws
+  `InvalidOperationException` and writes nothing. A fault on the control stream closes the session.
+- The client no longer closes `protocol-violation` for its own faults (#88). The control loop mapped any
+  `OverflowException` or `ArgumentOutOfRangeException` to `protocol-violation`, so a refresh callback that threw
+  one, or a legal lifetime past the longest wait of a timer (about 49.7 days), closed the session after a legal
+  frame. The refresh timer now waits at most that long and re-arms for the rest. A subscriber of
+  `AuthenticationRefreshed` or `AuthenticationRefreshFailed` that throws no longer stops anything: the control loop
+  keeps reading (`REFRESHED`, `PROBLEM`, `DRAIN`), the refresh it observed still completes, and its exception is
+  kept, as is a token-provider or transport failure of the automatic refresh (only the first until it is taken):
+  the next `RefreshAuthenticationAsync` fails with it at once and sends nothing, and when no call takes it,
+  `DisposeAsync` raises it after the control loop ended and everything is released. The automatic refresh never
+  takes it and never faults: it keeps every failure of its token provider (a null token, an exception, a timeout of
+  the provider's own) and of the transport, and drops only its own stop (a cancellation while the client is stopping), a
+  refusal (already reported by `AuthenticationRefreshFailed`) and the end of the session (which every later call
+  reports). A second `DisposeAsync` or `CloseAsync`, a `CloseAsync` after `DisposeAsync`, and the two at the same
+  time do nothing more. A refresh that `DisposeAsync` ends before it awaited its answer leaves no unobserved task
+  exception. A closed or disposed
+  client arms no refresh timer and starts no refresh, and `DisposeAsync` waits for one already running. The test
+  clock now refuses a wait the system timer refuses.
+- The WebSocket receive loop returns a buffer it grew for a large message to the pool once the message is
+  handled (#105). The rented array, up to the frame ceiling (and rounded up by the pool), is charged to the
+  session budget only while its bytes are a message, and it was kept for the life of the session.
+- WebSocket keep-alive and stuck-write tidy-ups (#156, #168, #147). The ping bound starts the `overloaded` close
+  before it cancels the write, so a transport cancellation callback that throws cannot keep the close from
+  running. The ping timer stops at its first tick after the session closed instead of taking the write lock on
+  every tick until dispose. `WebSocketDuplex.ForServer` takes `TimeSpan?` and null is the one way to say no ping.
+  The stuck-frame bound carries the frame it was armed for and does nothing when that frame already completed
+  (a dispatched callback is not stopped by `ITimer.Dispose`), and `DisposeAsync` disarms a live bound. Tests: the
+  raw ping must be exactly `89 00`, and the stuck-bound waits match that timer by its state, not by its 30 s due
+  time alone, which the receive-side started-frame deadline shares.
+- The WebTransport design doc says why a full accept channel waits there and closes `overloaded` only on the
+  WebSocket (#109): OT-SES-930 is the WebSocket's rule, where one receive loop also reads the control stream;
+  on WebTransport the waiting loop only accepts streams and QUIC stream credit holds the rest, and the
+  in-memory transport waits in the opener.
+- A record hub that opens another record than the one asked for is refused (#175): the open ends with 500
+  `internal-error` (OT-SES-410), and what was held for the asked id while the hub ran is dropped instead of being
+  sent on the stream of the other record.
+- Record hub tidy-ups (#174). A patch read after the record already ended (a deletion, a fault or an oversize
+  reset whose `END` is still queued for a slow reader) is no longer applied. The oversize reset claims the stream's
+  one ending, so a re-judge 403 cannot race it. A deletion whose response union declares no deletion case passes
+  an empty payload to `PublishRecordGone` or `RecordApplyResult.Gone` and the stream ends with `END` alone
+  (OT-SES-704); before, it wrote an empty `MESSAGE`. Tests: the WebTransport stale-patch and validation scenarios
+  observe the server's `STOP_SENDING` on the client stream, and the WebSocket and WebTransport deletion scenarios
+  check that a later patch is not applied.
+- A token provider that returns null is refused (#171): `SessionClient` throws `InvalidOperationException` at
+  the handshake or the refresh instead of quietly opening an anonymous session and scheduling refreshes with no
+  credential. `docs/adoption.md` states what `AllowAnonymous` costs (a place under the session cap for an hour)
+  and says not to set it before the catalog can mark an anonymous operation (P58).
+- The WebTransport host caps its sessions (#163) (OT-SES-005), as the WebSocket host does since #92:
+  `WebTransportSessionHost.ListenAsync` and `Start` take a required `maxSessions` (at least 1, no default). A
+  CONNECT over the cap is answered 503 before a session is built; the place is released once, when the session's
+  transport closed, when it is disposed, or when its accept or start fails. The accept queue's own 503 stays.
+- Handler-throw leftovers (#119 items 1, 2 and 6). The record path's 500 after a hub `OpenAsync` fault is bounded
+  by the session token instead of none, so a peer that stopped reading cannot hold the operation slot. A handler
+  whose own terminal frame was started (its finish failed after it) gets no second terminal `PROBLEM`. Test
+  messages print the status with the title.
+- The OpenAPI emit runs again when `OpenTransportOpenApiServers` or `OpenTransportOpenApiOutput` change with no
+  catalog change (#114). Its arguments file is written by its own target only when it differs and is an input of
+  the emit, so a new value is newer than the stamp; an unchanged build stays incremental.
+- The OpenAPI emitter writes no component for a generic over the open parameters of the template it emits (#115):
+  `Derived<T> : Box<T>` and a member `Page<T>` of `Foo<T>` wrote `Box_T` and `Page_T` components whose member was
+  a `$ref` to `#/components/schemas/T`, which does not exist. The template schema already refers to `Box` and
+  `Page` themselves. A test walks the whole document and checks that every `$ref` resolves.
+- The WebSocket stream fails loudly when it would release more queued bytes than it held, instead of clamping the
+  count at zero, which hid the double release #111 fixed (#125 items 3 to 5). `Charged.Refused` says it covers a
+  closed stream and a refused queue write; the budget release test is named after the step it holds and asserts
+  that the receive loop goes on.
+- A pending `RefreshAuthenticationAsync` fails with the session's close code when the session ends (#176). The
+  server answers a refresh of another subject with `PROBLEM` 403 `subject-changed` and closes the session
+  `subject-changed` (OT-SES-252 to OT-SES-254). On WebTransport the close can reach the client before that
+  `PROBLEM` is read; the control loop then ended and the refresh waited for ever (2 of 4 full WebTransport runs).
+  When the control loop ends, a refresh waiting for its answer, a refresh waiting for the refresh gate on
+  `CloseAsync` or `DisposeAsync`, and a refresh started afterwards now fail with the new
+  `SessionClosedException` (an `InvalidOperationException`) whose `CloseCode` is the session's close code. The
+  loop also reads past a close it already saw, so a `PROBLEM` written before the close is still handled. The
+  WebTransport test accepts the refusal or the close arriving first and asserts the `subject-changed` close code
+  on both sides either way.
+  `DisposeAsync` leaves the refresh gate and the control write gate undisposed: a refresh it ended still takes
+  and releases them. A refresh that comes out of the token provider after the session ended fails with
+  `SessionClosedException` without writing, and every path, `CloseAsync` included, names the same close code.
+  One place ends the session for the client: `DisposeAsync`, `CloseAsync` and the end of the control loop all run
+  the same step, exactly once, which stops the refresh timer, marks the session ended and fails the refresh waiting
+  for its answer (observed at once). It no longer depends on the control loop's cleanup having run: the loops start
+  without a cancellation token, so a dispose right after the handshake cannot cancel the loop before it runs. The
+  lifecycle tests of the PR #181 review run each refresh, close and dispose race 50 times and fail on any
+  unobserved task exception, hang or wrong exception. The automatic refresh classifies and keeps its failure before
+  it lets the refresh gate go. A REFRESH whose write fails because the session ended fails with
+  `SessionClosedException`, with the transport's exception as its inner exception, also while the client is
+  stopping; only the cancellation the caller asked for stays a cancellation.
 - WebTransport stops a handler on a client `cancel` at once (#173) (OT-SES-501). The session saw a peer
   `RESET_STREAM` only at its next read of the stream, so a handler that was not reading (a record hub's
   `ApplyAsync`, a unary, server-stream or duplex handler awaiting other work) ran to its end first. The
@@ -180,6 +306,27 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Added
 
+- A C# `decimal` member is the `decimal128` slot (#180), as design lock D11 has it: money is decimal128 and no
+  new kind is added. The generator core maps `System.Decimal` (and `decimal?`, lists and maps of it) to
+  `decimal128` in the catalog and the codecs instead of refusing it with OTS0013, and converts at the edge: the
+  new `WriteSystemDecimal` writes the decimal128 form exactly (the 96-bit coefficient and the scale up to 28 fit
+  its 34 digits; 1.50 stays 1.50, OT-WIRE-303), and `ReadSystemDecimal` refuses a decimal128 that no `decimal`
+  holds (an exponent above 0 or below -28, or a coefficient past 96 bits) with `range` (OT-WIRE-700, the `fixed96` conversion), never
+  rounding or clamping. The wire form is the decimal128 form, byte for byte. OTS0013 stays for every other type
+  without a slot. `System.Decimal` as a second C# type of `decimal128` rests on the spec amendment of
+  `spec/slots.json`, OT-WIRE-700 and P81 (merged on OpenTransport main as ac15fd8), which adds the
+  `fixed96` vectors this conversion passes. The AOT smoke reads and writes decimal members.
+- The gate script (`Scripts/BannedTerms.cs`) fails on a banned package: no commercial or community-licensed test
+  dependency in any Objective-Holdings repository; the list holds `FluentAssertions`. The package scan runs first
+  and needs no secret: it reads the whole text of every tracked `*.csproj`, `*.props`, `*.targets`, `*.fsproj`,
+  `*.vbproj` and `packages.lock.json`, and the `#:package` lines of tracked `*.cs`. An id equal to a banned id or
+  starting with one (`FluentAssertions.Json`), case-insensitive, is a hit in the `Include` or `Update` of a
+  `PackageReference`, `PackageVersion` or `GlobalPackageReference`, in either quote style, in any attribute order,
+  with the element over several lines, and in a `;` list; it is also a hit as a lock-file key or after
+  `#:package`. Each hit is printed as `file:line`. A missing `OT_BANNED_TERMS` does not skip the scan (a hit
+  still exits 1), and a failed `git ls-files` is an error (exit 2). `--packages-only` runs the scan alone, and CI
+  runs it in an unconditional step. `Scripts/banned-packages-selftest.sh` checks each form, a clean repository,
+  the missing pattern and a failed `git ls-files`.
 - The five record-hub scenarios and hub state per session (#83). `stale-patch-conflict`,
   `refused-patch-kept-open`, `patch-validation`, `deleted-by-another-writer` and `stop-watching` of
   `record-hub.json`, and `hub-state-per-session` of `hubs.json`, are in slice, with a test per scenario on the
@@ -390,5 +537,8 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Changed
 
+- `WebSocketClientSession.Socket` and `WebSocketServerSession.Socket` are no longer public (#90). The socket
+  takes one send at a time; the session mux guards that with its write lock and charges each send to the session
+  budget, so an adopter that sent on it beside the mux broke both.
 - `OpenTransport.Serialization.JsonNode` implements `IEquatable<JsonNode>` (structural equality, new public API). The S2
   generator is unchanged.

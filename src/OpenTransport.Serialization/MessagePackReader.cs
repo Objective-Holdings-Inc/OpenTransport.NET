@@ -286,6 +286,20 @@ public ref partial struct MessagePackReader
         return reason;
     }
 
+    /// <summary>
+    /// Reads a <c>decimal128</c> into a <see cref="decimal"/> (#180). A value no <see cref="decimal"/> holds (an
+    /// exponent above 0 or below -28, or a coefficient past 96 bits) is refused with <see cref="WireReason.Range"/>
+    /// (OT-WIRE-700, the fixed96 conversion): it is never rounded or clamped.
+    /// </summary>
+    /// <param name="value">The value; 0 when the read is refused.</param>
+    /// <returns><see cref="WireReason.None"/>, or the reason the value is refused.</returns>
+    public WireReason ReadSystemDecimal(out decimal value)
+    {
+        value = 0;
+        var reason = ReadDecimal128(out Decimal128 wide);
+        return reason == WireReason.None ? OtDecimal.ToSystemDecimal(wide, out value) : reason;
+    }
+
     /// <summary>Reads a decimal128 (fixext 16, code 0x12) in the BID layout; every non-canonical pattern is refused.</summary>
     /// <param name="value">The value when the read succeeds.</param>
     /// <returns><see cref="WireReason.None"/> or the reason the bytes are refused.</returns>

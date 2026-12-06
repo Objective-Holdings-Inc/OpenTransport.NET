@@ -3,7 +3,10 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
 using OpenTransport.Session;
 using TUnit.Core;
 
@@ -212,29 +215,81 @@ internal sealed class SessionCapTests
         Expect.That(loop.LiveSessions == 1, $"{loop.LiveSessions} live sessions");
     }
 
+    /// <summary>
+    /// #165: with a cap above the 16 places of the accept channel and nobody accepting, the 17th session blocks
+    /// writing into the full channel. When every session closes (none sends HELLO), the blocked one stops waiting
+    /// and every session, queued or blocked, is disposed by the host and frees its place.
+    /// </summary>
+    [Test]
+    public async Task OtSes005_ASessionThatClosesWhileBlockedOnAFullAcceptChannelFreesItsPlace()
+    {
+        const int Clients = 17;
+        await using var loop = await Loopback.StartAsync(maxSessions: 32).ConfigureAwait(false);
+        var silent = new List<Rfc6455Client>();
+        try
+        {
+            var armed = loop.Time.WhenTimerArmed(
+                TimeSpan.FromSeconds(SessionLimits.HandshakeTimeoutSeconds)
+            );
+            for (var i = 0; i < Clients; i++)
+            {
+                var (client, status) = await Rfc6455Client
+                    .TryConnectUpgradedAsync(loop.Port, "/desk-ws")
+                    .ConfigureAwait(false);
+                Expect.That(status == 101 && client is not null, $"client {i}: {status}");
+                silent.Add(client!);
+            }
+
+            await BudgetTests
+                .WaitUntil(() => loop.LiveSessions == Clients, "every session started")
+                .ConfigureAwait(false);
+            Expect.That(loop.ActiveSessions == Clients, $"{loop.ActiveSessions} places held");
+            await armed.Within("handshake deadline armed").ConfigureAwait(false);
+            loop.Time.Advance(TimeSpan.FromSeconds(SessionLimits.HandshakeTimeoutSeconds));
+
+            await BudgetTests
+                .WaitUntil(
+                    () => loop.ActiveSessions == 0 && loop.LiveSessions == 0,
+                    "every closed session disposed and its place freed"
+                )
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            foreach (var client in silent)
+            {
+                await client.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+    }
+
     [Test]
     public async Task OtSes005_ACapBelowOneIsRefusedWhenTheRouteIsMapped()
     {
+        await using var app = WebApplication.CreateBuilder().Build();
+        ArgumentOutOfRangeException? refused = null;
         try
         {
-            await using var host = WebSocketSessionHost.Create(
+            _ = app.MapOpenTransportWebSocket(
                 "desk",
                 [],
                 new SessionOptions(),
                 new FixtureValidator(),
                 new DeskCatalog(),
-                handler: null,
-                recordHubs: null,
                 maxSessions: 0
             );
         }
         catch (ArgumentOutOfRangeException ex)
         {
-            Expect.That(ex.ParamName == "maxSessions", $"param {ex.ParamName}");
-            return;
+            refused = ex;
         }
 
-        throw new InvalidOperationException("a cap of 0 was accepted");
+        Expect.That(refused is not null, "a cap of 0 was accepted");
+        Expect.That(refused!.ParamName == "maxSessions", $"param {refused.ParamName}");
+        Expect.That(
+            app.Services.GetRequiredService<EndpointDataSource>().Endpoints.Count == 0,
+            "the route was mapped"
+        );
     }
 
     /// <summary>With a cap of 1 and no session alive, one upgrade is taken and the next is refused.</summary>

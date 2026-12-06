@@ -106,6 +106,59 @@ internal sealed class KeepAliveTests
     }
 
     /// <summary>
+    /// #154: a ping that ticks while a large frame is on the transport waits for the write lock: the frame arrives
+    /// whole and the ping (exactly <c>89 00</c>) follows it, never inside it.
+    /// </summary>
+    [Test]
+    public async Task OtSes940_APingThatTicksDuringAFrameWriteFollowsTheWholeFrame(
+        CancellationToken cancellationToken
+    )
+    {
+        var ping = TimeSpan.FromSeconds(SessionLimits.WebSocketPingIntervalMinimumSeconds);
+        var paced = new PacedHandler();
+        var gate = new TransportGate();
+        await using var loop = await Loopback
+            .StartAsync(paced, pingInterval: ping, gate: gate)
+            .ConfigureAwait(false);
+        var (raw, server) = await ConnectRawAsync(loop, cancellationToken).ConfigureAwait(false);
+        await using var rawClient = raw;
+        await using var serverSession = server;
+        try
+        {
+            await raw.SendBinaryAsync(Frames.SocketMessage(1, Frames.Board()), cancellationToken)
+                .ConfigureAwait(false);
+            await paced.Started.Bound().ConfigureAwait(false);
+            gate.Arm();
+            paced.Next();
+            await gate.Holding.Within("the frame reaches the transport").ConfigureAwait(false);
+
+            // The tick runs on this thread and parks on the write lock the frame holds.
+            loop.Silence.Advance(ping);
+            gate.Release();
+
+            var message = await raw.ReceiveBinaryAsync(cancellationToken)
+                .Within("the whole frame")
+                .ConfigureAwait(false);
+            Expect.That(
+                message.Length > PacedHandler.PayloadBytes,
+                $"the frame arrived with {message.Length} bytes"
+            );
+            var payload = await raw.ReceivePingAsync(cancellationToken)
+                .Within("the ping after the frame")
+                .ConfigureAwait(false);
+            Expect.That(payload.Length == 0, $"ping payload {payload.Length}");
+            Expect.That(
+                server.Transport.CloseCode is null,
+                $"server closed {server.Transport.CloseCode}"
+            );
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>
     /// The transport does not honour the cancel of the ping write, so the ping stays parked past its
     /// bound and the session is disposed after the bound claimed overloaded. The close must still
     /// complete: <see cref="IDuplexSession.WhenClosed"/> finishes and the host's closed callback runs

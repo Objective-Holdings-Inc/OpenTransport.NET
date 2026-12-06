@@ -196,7 +196,16 @@ public ref partial struct MessagePackWriter
         return WireReason.None;
     }
 
-    /// <summary>Writes a decimal128 as fixext 16 with code 0x12, keeping its exponent; a negative zero is written as zero.</summary>
+    /// <summary>
+    /// Writes a <see cref="decimal"/> in the <c>decimal128</c> form (#180). The conversion is exact: the 96-bit
+    /// coefficient and the scale (at most 28) are kept, so 1.50 stays 1.50 (OT-WIRE-303).
+    /// </summary>
+    /// <param name="value">The value.</param>
+    /// <returns><see cref="WireReason.None"/>; a <see cref="decimal"/> is always a datum.</returns>
+    public WireReason WriteSystemDecimal(decimal value) =>
+        WriteDecimal128(OtDecimal.FromSystemDecimal(value));
+
+    /// <summary>Writes a decimal128 (fixext 16, code 0x12) in the BID layout.</summary>
     /// <param name="value">The value.</param>
     /// <returns><see cref="WireReason.None"/>, or <see cref="WireReason.NonFinite"/> for NaN and the infinities, or <see cref="WireReason.Range"/> for bits that are no datum.</returns>
     public WireReason WriteDecimal128(Decimal128 value)

@@ -17,9 +17,7 @@
     <ProjectReference Include="../../src/OpenTransport.Serialization/OpenTransport.Serialization.csproj" />
     <ProjectReference Include="../../src/OpenTransport.Session/OpenTransport.Session.csproj" />
     <ProjectReference Include="../../src/OpenTransport.Serialization.Generator/OpenTransport.Serialization.Generator.csproj" />
-    <ProjectReference
-      Include="$(OpenTransportSpecRoot)\src\OpenTransport.Validation.Testing\OpenTransport.Validation.Testing.csproj"
-    />
+    <ProjectReference Include="$(OpenTransportSpecRoot)\src\OpenTransport.Validation.Testing\OpenTransport.Validation.Testing.csproj" />
     <Compile Include="../OpenTransport.Serialization.Tests/SpecLocator.cs" Link="SpecLocator.cs" />
     <Compile Include="../OpenTransport.Serialization.Tests/Expect.cs" Link="Expect.cs" />
     <Compile

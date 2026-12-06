@@ -49,7 +49,10 @@ vectors. The QUIC layer lives in `OpenTransport.Quic`.
    they emit is not, and `tests/AotSmoke` runs it published.
 9. **No product, tenant or personal names** in files, tests or commit messages
    (`dotnet Scripts/BannedTerms.cs`; the pattern comes from `OT_BANNED_TERMS`).
-10. **No secrets** in the repository, ever. Registry keys live in repository secrets that the owner
+10. **No commercial or community-licensed test dependencies** in any Objective-Holdings repository
+    (for example `FluentAssertions`); `dotnet Scripts/BannedTerms.cs` enforces it, first and with no
+    secret needed (`--packages-only` runs that scan alone).
+11. **No secrets** in the repository, ever. Registry keys live in repository secrets that the owner
     adds; agents never create registry accounts or keys.
 
 ## Git identity (before the first commit in any new clone)
@@ -75,8 +78,9 @@ than one heavy job per agent.
 
 Internal and agent-driven: a quality review (`ot-review-quality`) and a security review
 (`ot-review-security`, on a different and stronger model) per PR; ledgers are posted as COMMENT
-reviews. No GitHub review bot, no Copilot review. A change merges after green local gates and an
-APPROVE ledger.
+reviews. No GitHub review bot, no Copilot review. Round 1 is a full review, round 2 re-checks the
+fixes, after that only blockers hold a merge and everything else becomes an issue. A change merges
+after green local gates and an APPROVE ledger.
 
 ## Process hygiene
 

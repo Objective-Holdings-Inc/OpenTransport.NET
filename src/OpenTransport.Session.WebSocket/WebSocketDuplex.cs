@@ -17,6 +17,8 @@ namespace OpenTransport.Session.WebSocket;
 internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
 {
     private const int ReceiveStart = 16 * 1024;
+
+    private int _receiveBufferBytes;
     internal static readonly TimeSpan CloseSendTimeout = TimeSpan.FromSeconds(2);
     private readonly WebSocketWire _wire;
     private readonly NetWebSocket _socket;
@@ -41,6 +43,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
     private Action? _onClosed;
     private bool _closeSignaled;
     private ITimer? _stuckFrameBound;
+    private long _stuckFrame;
     private int _disposed;
     private int _pinging;
 
@@ -102,7 +105,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
         TimeProvider deadlines,
         TimeSpan resetDisposeTimeout,
         TimeProvider silenceClock,
-        TimeSpan pingInterval
+        TimeSpan? pingInterval
     ) =>
         new(
             wire,
@@ -176,6 +179,9 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
     }
 
     public Task WhenClosed => _whenClosed.Task;
+
+    /// <summary>The length of the array the receive loop holds now.</summary>
+    internal int ReceiveBufferBytes => Volatile.Read(ref _receiveBufferBytes);
 
 #pragma warning disable CS0067 // Datagrams are not a WebSocket session message (OT-SES-020).
     public event Action<ReadOnlyMemory<byte>>? DatagramReceived;
@@ -275,6 +281,8 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
         }
 
         await Join(_receive).ConfigureAwait(false);
+        // A write that ignored the abort may still have the bound armed; it must not fire on a disposed duplex.
+        DisarmStuckFrameBound();
         _wire.ControlActivity -= ResetSilence;
         _wire.ApplicationMessage -= ResetSilence;
         await _silence.DisposeAsync().ConfigureAwait(false);
@@ -316,15 +324,17 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
         CancellationTokenSource? timeout = null;
         CancellationTokenSource? linked = null;
         var lockToken = cancellationToken;
-        // A frame on the wire is finished, never cut: a half-written WebSocket frame cannot be resumed and a
-        // cancelled transport write aborts the connection. The caller's token stops the wait for the write
-        // lock only; a frame already on the wire takes the stream's cancel at its boundary (OT-SES-920).
-        // That token then only arms the session's bound (ArmStuckFrameBound).
+        // A call's cancel never cuts a frame on the wire: a half-written WebSocket frame cannot be resumed,
+        // and the wire ends the transport after a write that did not finish (#151). The caller's token stops
+        // the wait for the write lock only; a frame already on the wire takes the stream's cancel at its
+        // boundary (OT-SES-920). That token then only arms the session's bound (ArmStuckFrameBound). A bounded
+        // write (the answer to a peer RESET, an overloaded reset) waits for the frame of any other stream on the
+        // wire too, up to CloseSendTimeout, and never cancels it: a reset ends its own stream only (OT-SES-253,
+        // #142). Past the bound the transport is aborted and the session closes overloaded.
         try
         {
             if (bound)
             {
-                _wire.CancelInflight();
                 timeout = new CancellationTokenSource(CloseSendTimeout);
                 linked = CancellationTokenSource.CreateLinkedTokenSource(
                     cancellationToken,
@@ -413,13 +423,38 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
         var clock = _limits.Deadlines ?? _limits.Clock;
         lock (_stuckGate)
         {
-            _stuckFrameBound ??= clock.CreateTimer(
-                static state => _ = ((WebSocketDuplex)state!).FailStuckWriteAsync(),
-                this,
+            if (_stuckFrameBound is not null)
+            {
+                return;
+            }
+
+            // The callback carries the frame it was armed for: a timer that fires as that frame completes
+            // (ITimer.Dispose does not stop a callback already dispatched) finds it disarmed (#147).
+            var armed = ++_stuckFrame;
+            _stuckFrameBound = clock.CreateTimer(
+                static state =>
+                {
+                    var (duplex, frame) = ((WebSocketDuplex, long))state!;
+                    duplex.OnStuckFrameBound(frame);
+                },
+                (this, armed),
                 TimeSpan.FromSeconds(SessionLimits.StartedFrameSeconds),
                 Timeout.InfiniteTimeSpan
             );
         }
+    }
+
+    private void OnStuckFrameBound(long frame)
+    {
+        lock (_stuckGate)
+        {
+            if (_stuckFrameBound is null || frame != _stuckFrame)
+            {
+                return;
+            }
+        }
+
+        _ = FailStuckWriteAsync();
     }
 
     private void DisarmStuckFrameBound()
@@ -429,6 +464,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
         {
             timer = _stuckFrameBound;
             _stuckFrameBound = null;
+            _stuckFrame++;
         }
 
         timer?.Dispose();
@@ -507,6 +543,14 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
         CancellationToken cancellationToken
     )
     {
+        if (stream.Id == 0)
+        {
+            // OT-SES-202: the control stream is never reset alone; a fault on it closes the session (#112).
+            throw new InvalidOperationException(
+                "The control stream is never reset alone (OT-SES-202); close the session instead."
+            );
+        }
+
         if (stream.Id is null)
         {
             stream.Abandon();
@@ -537,6 +581,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
     private async Task ReceiveLoopAsync(CancellationToken cancellationToken)
     {
         var buffer = ArrayPool<byte>.Shared.Rent(ReceiveStart);
+        Volatile.Write(ref _receiveBufferBytes, buffer.Length);
         var count = 0;
         var scratchHeld = 0;
         CancellationTokenSource? frameDeadline = null;
@@ -562,6 +607,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
                     Buffer.BlockCopy(buffer, 0, grown, 0, count);
                     ArrayPool<byte>.Shared.Return(buffer);
                     buffer = grown;
+                    Volatile.Write(ref _receiveBufferBytes, buffer.Length);
                 }
 
                 ValueWebSocketReceiveResult result;
@@ -662,6 +708,17 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
                 {
                     return;
                 }
+
+                // The message is handled (every queue keeps a copy): a buffer grown for a large message goes
+                // back to the pool, so an array of up to the frame ceiling, which the session budget charges only
+                // while its bytes are a message, is not kept for the life of the session (#105).
+                if (buffer.Length > ReceiveStart)
+                {
+                    var small = ArrayPool<byte>.Shared.Rent(ReceiveStart);
+                    ArrayPool<byte>.Shared.Return(buffer);
+                    buffer = small;
+                    Volatile.Write(ref _receiveBufferBytes, buffer.Length);
+                }
             }
         }
         finally
@@ -745,15 +802,22 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
             await _write.WaitAsync(_run.Token).ConfigureAwait(false);
             try
             {
-                if (CloseCode is null)
+                if (CloseCode is not null)
+                {
+                    // No ping follows a close (#156): the timer stops at the first tick after it.
+                    _ping?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+                }
+                else
                 {
                     using var write = CancellationTokenSource.CreateLinkedTokenSource(_run.Token);
                     using var bound = new CancellationTokenSource(CloseSendTimeout);
                     var expired = bound.Token.Register(() =>
                     {
+                        // The close is started before the cancel, so a cancellation callback of the
+                        // transport that throws cannot keep it from running (#168).
                         ClaimOverloaded();
-                        write.Cancel();
                         _ = FailStuckWriteAsync();
+                        write.Cancel();
                     });
                     try
                     {
@@ -855,10 +919,18 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
 
             if (reset)
             {
+                // The call learns of the reset first, so it stops while the answer waits for a frame of
+                // another stream on the wire (#142); a stopping call writes nothing, so no second RESET.
+                var kept = await existing
+                    .EnqueueAsync(encoded, isReset: true, resetCode)
+                    .ConfigureAwait(false);
                 await AnswerResetAsync(existing).ConfigureAwait(false);
+                return kept;
             }
 
-            return await existing.EnqueueAsync(encoded, reset, resetCode).ConfigureAwait(false);
+            return await existing
+                .EnqueueAsync(encoded, isReset: false, resetCode: null)
+                .ConfigureAwait(false);
         }
 
         if (!_server)
@@ -991,6 +1063,11 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
         catch (ObjectDisposedException)
         {
             // The socket is already released.
+        }
+        catch (IOException)
+        {
+            // The wire ended after a write that did not finish (#151): no close frame may follow it.
+            _wire.Abort();
         }
         catch (OperationCanceledException)
         {
@@ -1251,12 +1328,16 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
                 {
                     if (!_budgetReleased)
                     {
-                        _queuedBytes -= frame.Length;
-                        if (_queuedBytes < 0)
+                        // A frame is counted once when queued and released once here: an underflow is the
+                        // double release #111 fixed, and it fails loudly rather than being clamped (#125).
+                        if (frame.Length > _queuedBytes)
                         {
-                            _queuedBytes = 0;
+                            throw new InvalidOperationException(
+                                "The stream released more queued bytes than it held."
+                            );
                         }
 
+                        _queuedBytes -= frame.Length;
                         _budget.Release(frame.Length);
                     }
                 }
@@ -1406,9 +1487,19 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
 
         private enum Charged
         {
+            /// <summary>The frame is queued and its bytes are held.</summary>
             Queued,
+
+            /// <summary>The stream's own cap refused the frame; the stream resets <c>overloaded</c>.</summary>
             StreamCap,
+
+            /// <summary>The session budget refused the frame; the session closes <c>overloaded</c>.</summary>
             SessionCap,
+
+            /// <summary>
+            /// The stream takes no more frames: it was abandoned (closed by a reset or the session end) or its
+            /// queue refused the write. Nothing is held (#125).
+            /// </summary>
             Refused,
         }
 

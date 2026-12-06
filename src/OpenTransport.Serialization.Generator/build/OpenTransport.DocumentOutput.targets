@@ -65,13 +65,14 @@
     />
   </Target>
 
+  <!--
+    The arguments file holds every input of the emit that is not a file: the output path and the servers.
+    It is rewritten only when it changes, so a new value makes it newer than the stamp and the emit runs
+    again (#114), and an unchanged build stays incremental.
+  -->
   <Target
-    Name="OpenTransportEmitOpenApi"
-    AfterTargets="OpenTransportExtractCatalog"
-    DependsOnTargets="OpenTransportOpenApiStale"
+    Name="OpenTransportOpenApiArguments"
     Condition="'$(OpenTransportOpenApiWrites)' == 'true'"
-    Inputs="$(OpenTransportCatalogOutput);@(IntermediateAssembly)"
-    Outputs="$(IntermediateOutputPath)opentransport-openapi.stamp"
   >
     <ItemGroup>
       <_OpenTransportOpenApiArgument Include="emit-openapi" />
@@ -90,7 +91,18 @@
       File="$(IntermediateOutputPath)opentransport-openapi.rsp"
       Lines="@(_OpenTransportOpenApiArgument)"
       Overwrite="true"
+      WriteOnlyWhenDifferent="true"
     />
+  </Target>
+
+  <Target
+    Name="OpenTransportEmitOpenApi"
+    AfterTargets="OpenTransportExtractCatalog"
+    DependsOnTargets="OpenTransportOpenApiStale;OpenTransportOpenApiArguments"
+    Condition="'$(OpenTransportOpenApiWrites)' == 'true'"
+    Inputs="$(OpenTransportCatalogOutput);@(IntermediateAssembly);$(IntermediateOutputPath)opentransport-openapi.rsp"
+    Outputs="$(IntermediateOutputPath)opentransport-openapi.stamp"
+  >
     <Exec
       Command="$(OpenTransportGenCommand) &quot;@$(IntermediateOutputPath)opentransport-openapi.rsp&quot;"
       WorkingDirectory="$(MSBuildProjectDirectory)"

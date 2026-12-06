@@ -479,7 +479,10 @@ internal sealed class SessionHardeningTests
             )
             .ConfigureAwait(false);
         var problem = await ReadProblemAsync(harness, stream).ConfigureAwait(false);
-        Expect.That(problem.Status == 500 && problem.Title == "internal-error", problem.Title);
+        Expect.That(
+            problem.Status == 500 && problem.Title == "internal-error",
+            $"{problem.Status} {problem.Title}"
+        );
         Expect.That(problem.Detail is null, problem.Detail ?? "null");
         await WaitIdleAsync(harness).ConfigureAwait(false);
         Expect.That(harness.Server.QueuedBytes == 0, $"queued {harness.Server.QueuedBytes}");
@@ -689,7 +692,10 @@ internal sealed class SessionHardeningTests
             .WaitAsync(Bound)
             .ConfigureAwait(false);
         var problem = await ReadProblemAsync(harness, stream).ConfigureAwait(false);
-        Expect.That(problem.Status == 500 && problem.Title == "internal-error", problem.Title);
+        Expect.That(
+            problem.Status == 500 && problem.Title == "internal-error",
+            $"{problem.Status} {problem.Title}"
+        );
         Expect.That(problem.Detail is null, problem.Detail ?? "null");
         await WaitIdleAsync(harness).ConfigureAwait(false);
         Expect.That(harness.Server.QueuedBytes == 0, $"queued {harness.Server.QueuedBytes}");

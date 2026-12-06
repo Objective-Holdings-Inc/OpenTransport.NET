@@ -9,9 +9,11 @@
     tests/AotSmoke.SessionWebTransport. The core session project does not import it.
   -->
   <PropertyGroup>
-    <OpenTransportQuicRoot Condition="'$(OpenTransportQuicRoot)' == ''">$(OPENTRANSPORT_QUIC)</OpenTransportQuicRoot>
+    <OpenTransportQuicRoot Condition="'$(OpenTransportQuicRoot)' == ''"
+      >$(OPENTRANSPORT_QUIC)</OpenTransportQuicRoot>
     <_QuicExplicit Condition="'$(OpenTransportQuicRoot)' != ''">true</_QuicExplicit>
-    <OpenTransportQuicRoot Condition="'$(_QuicExplicit)' == 'true'">$([System.IO.Path]::GetFullPath('$(OpenTransportQuicRoot)'))</OpenTransportQuicRoot>
+    <OpenTransportQuicRoot Condition="'$(_QuicExplicit)' == 'true'"
+      >$([System.IO.Path]::GetFullPath('$(OpenTransportQuicRoot)'))</OpenTransportQuicRoot>
   </PropertyGroup>
   <PropertyGroup Condition="'$(_QuicExplicit)' != 'true'">
     <_QuicTry0>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/OpenTransport.Quic'))</_QuicTry0>
@@ -23,18 +25,38 @@
     <_QuicTry6>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/../../../../../../OpenTransport.Quic'))</_QuicTry6>
     <_QuicTry7>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/../../../../../../../OpenTransport.Quic'))</_QuicTry7>
     <_QuicTry8>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/../../../../../../../../OpenTransport.Quic'))</_QuicTry8>
-    <OpenTransportQuicRoot Condition="'$(OpenTransportQuicRoot)' == '' And Exists('$(_QuicTry0)/OpenTransport.Quic.slnx') And Exists('$(_QuicTry0)/src/OpenTransport.WebTransport/OpenTransport.WebTransport.csproj')">$(_QuicTry0)</OpenTransportQuicRoot>
-    <OpenTransportQuicRoot Condition="'$(OpenTransportQuicRoot)' == '' And Exists('$(_QuicTry1)/OpenTransport.Quic.slnx') And Exists('$(_QuicTry1)/src/OpenTransport.WebTransport/OpenTransport.WebTransport.csproj')">$(_QuicTry1)</OpenTransportQuicRoot>
-    <OpenTransportQuicRoot Condition="'$(OpenTransportQuicRoot)' == '' And Exists('$(_QuicTry2)/OpenTransport.Quic.slnx') And Exists('$(_QuicTry2)/src/OpenTransport.WebTransport/OpenTransport.WebTransport.csproj')">$(_QuicTry2)</OpenTransportQuicRoot>
-    <OpenTransportQuicRoot Condition="'$(OpenTransportQuicRoot)' == '' And Exists('$(_QuicTry3)/OpenTransport.Quic.slnx') And Exists('$(_QuicTry3)/src/OpenTransport.WebTransport/OpenTransport.WebTransport.csproj')">$(_QuicTry3)</OpenTransportQuicRoot>
-    <OpenTransportQuicRoot Condition="'$(OpenTransportQuicRoot)' == '' And Exists('$(_QuicTry4)/OpenTransport.Quic.slnx') And Exists('$(_QuicTry4)/src/OpenTransport.WebTransport/OpenTransport.WebTransport.csproj')">$(_QuicTry4)</OpenTransportQuicRoot>
-    <OpenTransportQuicRoot Condition="'$(OpenTransportQuicRoot)' == '' And Exists('$(_QuicTry5)/OpenTransport.Quic.slnx') And Exists('$(_QuicTry5)/src/OpenTransport.WebTransport/OpenTransport.WebTransport.csproj')">$(_QuicTry5)</OpenTransportQuicRoot>
-    <OpenTransportQuicRoot Condition="'$(OpenTransportQuicRoot)' == '' And Exists('$(_QuicTry6)/OpenTransport.Quic.slnx') And Exists('$(_QuicTry6)/src/OpenTransport.WebTransport/OpenTransport.WebTransport.csproj')">$(_QuicTry6)</OpenTransportQuicRoot>
-    <OpenTransportQuicRoot Condition="'$(OpenTransportQuicRoot)' == '' And Exists('$(_QuicTry7)/OpenTransport.Quic.slnx') And Exists('$(_QuicTry7)/src/OpenTransport.WebTransport/OpenTransport.WebTransport.csproj')">$(_QuicTry7)</OpenTransportQuicRoot>
-    <OpenTransportQuicRoot Condition="'$(OpenTransportQuicRoot)' == '' And Exists('$(_QuicTry8)/OpenTransport.Quic.slnx') And Exists('$(_QuicTry8)/src/OpenTransport.WebTransport/OpenTransport.WebTransport.csproj')">$(_QuicTry8)</OpenTransportQuicRoot>
+    <OpenTransportQuicRoot
+      Condition="'$(OpenTransportQuicRoot)' == '' And Exists('$(_QuicTry0)/OpenTransport.Quic.slnx') And Exists('$(_QuicTry0)/src/OpenTransport.WebTransport/OpenTransport.WebTransport.csproj')"
+      >$(_QuicTry0)</OpenTransportQuicRoot>
+    <OpenTransportQuicRoot
+      Condition="'$(OpenTransportQuicRoot)' == '' And Exists('$(_QuicTry1)/OpenTransport.Quic.slnx') And Exists('$(_QuicTry1)/src/OpenTransport.WebTransport/OpenTransport.WebTransport.csproj')"
+      >$(_QuicTry1)</OpenTransportQuicRoot>
+    <OpenTransportQuicRoot
+      Condition="'$(OpenTransportQuicRoot)' == '' And Exists('$(_QuicTry2)/OpenTransport.Quic.slnx') And Exists('$(_QuicTry2)/src/OpenTransport.WebTransport/OpenTransport.WebTransport.csproj')"
+      >$(_QuicTry2)</OpenTransportQuicRoot>
+    <OpenTransportQuicRoot
+      Condition="'$(OpenTransportQuicRoot)' == '' And Exists('$(_QuicTry3)/OpenTransport.Quic.slnx') And Exists('$(_QuicTry3)/src/OpenTransport.WebTransport/OpenTransport.WebTransport.csproj')"
+      >$(_QuicTry3)</OpenTransportQuicRoot>
+    <OpenTransportQuicRoot
+      Condition="'$(OpenTransportQuicRoot)' == '' And Exists('$(_QuicTry4)/OpenTransport.Quic.slnx') And Exists('$(_QuicTry4)/src/OpenTransport.WebTransport/OpenTransport.WebTransport.csproj')"
+      >$(_QuicTry4)</OpenTransportQuicRoot>
+    <OpenTransportQuicRoot
+      Condition="'$(OpenTransportQuicRoot)' == '' And Exists('$(_QuicTry5)/OpenTransport.Quic.slnx') And Exists('$(_QuicTry5)/src/OpenTransport.WebTransport/OpenTransport.WebTransport.csproj')"
+      >$(_QuicTry5)</OpenTransportQuicRoot>
+    <OpenTransportQuicRoot
+      Condition="'$(OpenTransportQuicRoot)' == '' And Exists('$(_QuicTry6)/OpenTransport.Quic.slnx') And Exists('$(_QuicTry6)/src/OpenTransport.WebTransport/OpenTransport.WebTransport.csproj')"
+      >$(_QuicTry6)</OpenTransportQuicRoot>
+    <OpenTransportQuicRoot
+      Condition="'$(OpenTransportQuicRoot)' == '' And Exists('$(_QuicTry7)/OpenTransport.Quic.slnx') And Exists('$(_QuicTry7)/src/OpenTransport.WebTransport/OpenTransport.WebTransport.csproj')"
+      >$(_QuicTry7)</OpenTransportQuicRoot>
+    <OpenTransportQuicRoot
+      Condition="'$(OpenTransportQuicRoot)' == '' And Exists('$(_QuicTry8)/OpenTransport.Quic.slnx') And Exists('$(_QuicTry8)/src/OpenTransport.WebTransport/OpenTransport.WebTransport.csproj')"
+      >$(_QuicTry8)</OpenTransportQuicRoot>
   </PropertyGroup>
   <PropertyGroup>
-    <_QuicFound Condition="Exists('$(OpenTransportQuicRoot)/OpenTransport.Quic.slnx') And Exists('$(OpenTransportQuicRoot)/src/OpenTransport.WebTransport/OpenTransport.WebTransport.csproj')">true</_QuicFound>
+    <_QuicFound
+      Condition="Exists('$(OpenTransportQuicRoot)/OpenTransport.Quic.slnx') And Exists('$(OpenTransportQuicRoot)/src/OpenTransport.WebTransport/OpenTransport.WebTransport.csproj')"
+      >true</_QuicFound>
   </PropertyGroup>
   <ItemGroup Condition="'$(_QuicFound)' == 'true'">
     <ProjectReference Include="$(OpenTransportQuicRoot)/src/OpenTransport.WebTransport/OpenTransport.WebTransport.csproj" />
@@ -45,10 +67,12 @@
   </ItemGroup>
   <Target Name="RequireOpenTransportQuic" BeforeTargets="ResolveProjectReferences">
     <PropertyGroup>
-      <_QuicWhy Condition="'$(_QuicExplicit)' == 'true'">OPENTRANSPORT_QUIC is set but is not an OpenTransport.Quic checkout</_QuicWhy>
+      <_QuicWhy Condition="'$(_QuicExplicit)' == 'true'"
+        >OPENTRANSPORT_QUIC is set but is not an OpenTransport.Quic checkout</_QuicWhy>
       <_QuicWhy Condition="'$(_QuicExplicit)' != 'true'">OPENTRANSPORT_QUIC is not set</_QuicWhy>
       <_QuicTried Condition="'$(_QuicExplicit)' == 'true'">$(OpenTransportQuicRoot)</_QuicTried>
-      <_QuicTried Condition="'$(_QuicExplicit)' != 'true'">$(_QuicTry0), $(_QuicTry1), $(_QuicTry2), $(_QuicTry3), $(_QuicTry4), $(_QuicTry5), $(_QuicTry6), $(_QuicTry7), $(_QuicTry8)</_QuicTried>
+      <_QuicTried Condition="'$(_QuicExplicit)' != 'true'"
+        >$(_QuicTry0), $(_QuicTry1), $(_QuicTry2), $(_QuicTry3), $(_QuicTry4), $(_QuicTry5), $(_QuicTry6), $(_QuicTry7), $(_QuicTry8)</_QuicTried>
     </PropertyGroup>
     <Error
       Condition="'$(_QuicFound)' != 'true'"

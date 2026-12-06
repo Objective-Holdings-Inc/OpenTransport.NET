@@ -286,7 +286,7 @@ internal sealed class WebSocketWire : IAsyncDisposable
         private int _payloadLength;
         private int _opcode;
         private bool _fin;
-        private bool _aborted;
+        private volatile bool _aborted;
 
         internal ConnectionStream(Stream inner, bool isServer, TcpClient? owner)
         {
@@ -366,12 +366,38 @@ internal sealed class WebSocketWire : IAsyncDisposable
             await _send.WaitAsync(bound.Token).ConfigureAwait(false);
             try
             {
-                await _inner.WriteAsync(frame, bound.Token).ConfigureAwait(false);
-                await _inner.FlushAsync(bound.Token).ConfigureAwait(false);
+                await WriteWholeAsync(frame, bound.Token).ConfigureAwait(false);
             }
             finally
             {
                 _send.Release();
+            }
+        }
+
+        /// <summary>
+        /// Writes bytes the send lock covers. A write that does not finish may have put part of a frame on the
+        /// wire, and nothing may follow a cut frame (RFC 6455 framing, and a cut TLS record): the transport is
+        /// aborted, so the peer sees the connection end instead of bytes it would parse as payload (#151).
+        /// </summary>
+        private async ValueTask WriteWholeAsync(
+            ReadOnlyMemory<byte> bytes,
+            CancellationToken cancellationToken
+        )
+        {
+            if (_aborted)
+            {
+                throw new IOException("The WebSocket send was aborted.");
+            }
+
+            try
+            {
+                await _inner.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+                await _inner.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                Abort();
+                throw;
             }
         }
 
@@ -392,8 +418,7 @@ internal sealed class WebSocketWire : IAsyncDisposable
             await _send.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                await _inner.WriteAsync(PingFrame, cancellationToken).ConfigureAwait(false);
-                await _inner.FlushAsync(cancellationToken).ConfigureAwait(false);
+                await WriteWholeAsync(PingFrame, cancellationToken).ConfigureAwait(false);
             }
             finally
             {
@@ -450,11 +475,25 @@ internal sealed class WebSocketWire : IAsyncDisposable
             await _send.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
+                if (_aborted)
+                {
+                    throw new IOException("The WebSocket send was aborted.");
+                }
+
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(
                     cancellationToken,
                     _inflight.Token
                 );
-                await _inner.WriteAsync(buffer, linked.Token).ConfigureAwait(false);
+                try
+                {
+                    await _inner.WriteAsync(buffer, linked.Token).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Part of the frame may be on the wire; nothing may follow it (#151).
+                    Abort();
+                    throw;
+                }
             }
             finally
             {

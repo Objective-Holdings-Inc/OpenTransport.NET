@@ -46,6 +46,9 @@ internal sealed class TypeWalker
         ["System.Numerics.Decimal32"] = WireKind.Decimal32,
         ["System.Numerics.Decimal64"] = WireKind.Decimal64,
         ["System.Numerics.Decimal128"] = WireKind.Decimal128,
+        // D11: money is decimal128, and a C# decimal is that slot. The runtime converts at the edge: a write is
+        // exact, and a read of a value no decimal holds is refused with range (OT-WIRE-700 fixed96, #180).
+        ["System.Decimal"] = WireKind.Decimal128,
         ["System.String"] = WireKind.Text,
         ["System.Guid"] = WireKind.Uuid,
         ["System.DateTimeOffset"] = WireKind.DateTime,
@@ -58,7 +61,6 @@ internal sealed class TypeWalker
     private static readonly Dictionary<string, string> _banned = new(StringComparer.Ordinal)
     {
         ["System.DateTime"] = "use DateTimeOffset, or DateOnly for a date",
-        ["System.Decimal"] = "use System.Numerics.Decimal128",
         ["System.Char"] = "use string",
         ["System.Numerics.BigInteger"] = "use Int128 or UInt128, or Decimal128 for wider values",
         ["System.Object"] = "use JsonNode, or a union",

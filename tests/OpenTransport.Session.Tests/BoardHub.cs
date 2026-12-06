@@ -28,6 +28,9 @@ internal sealed class BoardHub : IRecordHub
 
     internal bool DenyRead { get; set; }
 
+    /// <summary>The open of an existing record answers with this id instead of the one asked for (a broken hub).</summary>
+    internal Guid? OpenAs { get; set; }
+
     internal byte[]? InBand { get; set; }
 
     internal int SignalAfter { get; set; }
@@ -130,7 +133,8 @@ internal sealed class BoardHub : IRecordHub
             await readGate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        return RecordOpenResult.Opened(id.Value, EncodeBoard(id.Value, title, votes));
+        var answered = OpenAs ?? id.Value;
+        return RecordOpenResult.Opened(answered, EncodeBoard(answered, title, votes));
     }
 
     /// <summary>Another writer deletes the record. Returns the deletion case the app publishes (OT-SES-704).</summary>

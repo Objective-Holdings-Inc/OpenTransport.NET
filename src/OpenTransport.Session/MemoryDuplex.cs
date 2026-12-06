@@ -67,6 +67,7 @@ public sealed class MemoryDuplexPair
 
     private sealed class MemorySession : IDuplexSession
     {
+        private readonly MemoryStream _control;
         private readonly Channel<IDuplexStream> _incoming;
         private readonly Channel<IDuplexStream> _peerIncoming;
         private readonly object _gate = new();
@@ -79,7 +80,7 @@ public sealed class MemoryDuplexPair
         internal MemorySession(
             SessionTransportKind transport,
             SessionCodecKind codec,
-            IDuplexStream control,
+            MemoryStream control,
             Channel<IDuplexStream> incoming,
             Channel<IDuplexStream> peerIncoming
         )
@@ -87,6 +88,7 @@ public sealed class MemoryDuplexPair
             Transport = transport;
             Codec = codec;
             Control = control;
+            _control = control;
             _incoming = incoming;
             _peerIncoming = peerIncoming;
         }
@@ -170,7 +172,8 @@ public sealed class MemoryDuplexPair
             Peer?.ObservePeerClose(code);
             _incoming.Writer.TryComplete();
             _peerIncoming.Writer.TryComplete();
-            await Control.FinishAsync(CancellationToken.None).ConfigureAwait(false);
+            // A closed session ends both directions of its control stream.
+            _control.EndBothDirections();
         }
 
         internal void ReceiveDatagram(ReadOnlyMemory<byte> payload) =>
@@ -234,12 +237,18 @@ public sealed class MemoryDuplexPair
             return ReadOnlyMemory<byte>.Empty;
         }
 
+        // Ends this side's direction only: the peer reads the end, and this side still reads what the peer sends.
         public ValueTask FinishAsync(CancellationToken cancellationToken)
         {
             _ = cancellationToken;
-            _inbound.Writer.TryComplete();
             _peer?._inbound.Writer.TryComplete();
             return ValueTask.CompletedTask;
+        }
+
+        internal void EndBothDirections()
+        {
+            _inbound.Writer.TryComplete();
+            _peer?._inbound.Writer.TryComplete();
         }
 
         public ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken)

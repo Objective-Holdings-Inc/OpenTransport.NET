@@ -46,7 +46,7 @@ internal sealed class RecordScenarioTests
         hub.Fault = BoardClosed;
         await Live.WriteMessageAsync(first, Live.Patch(null, 1)).ConfigureAwait(false);
         ExpectSame(await ReadProblemAsync(first).ConfigureAwait(false), BoardClosed);
-        await ExpectStoppedAsync(connected, released).ConfigureAwait(false);
+        await ExpectStoppedAsync(connected, released, first).ConfigureAwait(false);
 
         var second = await Live.OpenBoardAsync(connected.Client.Client, BoardHub.PlanId)
             .ConfigureAwait(false);
@@ -95,7 +95,7 @@ internal sealed class RecordScenarioTests
         hub.Fault = NegativeVotes;
         await Live.WriteMessageAsync(stream, Live.Patch(null, -1)).ConfigureAwait(false);
         ExpectSame(await ReadProblemAsync(stream).ConfigureAwait(false), NegativeVotes);
-        await ExpectStoppedAsync(connected, released).ConfigureAwait(false);
+        await ExpectStoppedAsync(connected, released, stream).ConfigureAwait(false);
 
         hub.Fault = null;
         var again = await Live.OpenBoardAsync(connected.Client.Client, BoardHub.PlanId)
@@ -123,6 +123,19 @@ internal sealed class RecordScenarioTests
         await ExpectDeletedThenEndAsync(stream).ConfigureAwait(false);
         await released.Task.Bound().ConfigureAwait(false);
         Expect.That(connected.Server.Server.LiveCount == 0, "the record stream is released");
+
+        // A later patch is refused: the server stopped reading the record, so the write fails or is dropped.
+        try
+        {
+            await Live.WriteMessageAsync(stream, Live.Patch("Late", null)).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // The server's STOP_SENDING already reached the client.
+        }
+
+        await LoopbackTests.RoundTripAsync(connected.Client).ConfigureAwait(false);
+        Expect.That(hub.Applied == 0, $"applied {hub.Applied}");
         ExpectOpen(connected);
     }
 
@@ -397,10 +410,23 @@ internal sealed class RecordScenarioTests
     /// On WebTransport the server stops reading with <c>STOP_SENDING</c> <c>cancel</c> before it releases the
     /// stream (OT-SES-332). The client sees it only on a later write, so the release is the observation.
     /// </summary>
-    private static async Task ExpectStoppedAsync(Connected connected, TaskCompletionSource released)
+    // OT-SES-332: the server stops the client's sending after the PROBLEM. The client stream sees the peer's
+    // STOP_SENDING as a reset with its code (#174): the watch starts with the subscription and reports a side that
+    // already closed at once.
+    private static async Task ExpectStoppedAsync(
+        Connected connected,
+        TaskCompletionSource released,
+        IDuplexStream stream
+    )
     {
         await released.Task.Bound().ConfigureAwait(false);
         Expect.That(connected.Server.Server.LiveCount == 0, "the record stream is released");
+        var stopped = new TaskCompletionSource<StreamResetCode>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        ((IResetObservable)stream).ResetObserved += code => stopped.TrySetResult(code);
+        var code = await stopped.Task.Bound().ConfigureAwait(false);
+        Expect.That(code == StreamResetCode.Cancel, $"STOP_SENDING {code}");
     }
 
     private static async Task ExpectDeletedThenEndAsync(IDuplexStream stream)

@@ -133,7 +133,6 @@ internal sealed class DiagnosticTests
             """
         );
         yield return ("OTS0013", "DateTime", Member("DateTime"));
-        yield return ("OTS0013", "decimal", Member("decimal"));
         yield return ("OTS0013", "char", Member("char"));
         yield return ("OTS0013", "object", Member("object"));
         yield return ("OTS0013", "tuple", Member("(int, int)"));

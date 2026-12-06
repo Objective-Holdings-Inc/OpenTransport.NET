@@ -263,7 +263,13 @@ internal sealed class CancelLoopbackTests
                 .WaitForSlotsAsync(connected.Server.Server, 0)
                 .Bound()
                 .ConfigureAwait(false);
+            // #178: the call object is new for each run of the handler, so its own count cannot see a second
+            // run; the handler counts its runs, one per call.
             Expect.That(call.Ends == 1, $"call {i} ended {call.Ends} times");
+            Expect.That(
+                handler.Invocations == i + 1,
+                $"the handler ran {handler.Invocations} times for {i + 1} calls"
+            );
         }
 
         Expect.That(connected.Server.Server.LiveCount == 0, "the streams are released");

@@ -149,6 +149,26 @@ internal sealed class RecordScenarioTests
     }
 
     /// <summary>
+    /// A deletion whose response union declares no case for it ends the stream with <c>END</c> alone (OT-SES-704
+    /// "if it declares one", #174): an empty payload, which no encoded value is.
+    /// </summary>
+    [Test]
+    public async Task OtSes704_ADeletionWithNoUnionCaseEndsWithEndAlone()
+    {
+        var hub = SeededHub();
+        await using var harness = SessionHarness.StartReady(recordHubs: [hub]);
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        var stream = await LongLivedTests
+            .OpenBoardAsync(harness, BoardHub.PlanId)
+            .ConfigureAwait(false);
+        await ExpectPlanAsync(harness, stream).ConfigureAwait(false);
+        _ = hub.Remove(BoardHub.PlanId);
+        harness.Server.PublishRecordGone(BoardHub.Key, BoardHub.PlanId, ReadOnlyMemory<byte>.Empty);
+        var end = await harness.ReadStreamAsync(stream).WaitAsync(Wait).ConfigureAwait(false);
+        Expect.That(end is { Type: FrameType.End }, $"got {end?.Type}");
+    }
+
+    /// <summary>
     /// Scenario <c>record-hub.json::stop-watching</c>: a client <c>cancel</c> drops the watch, and a later change is
     /// neither sent nor charged (OT-SES-705, OT-SES-501).
     /// </summary>
@@ -465,6 +485,50 @@ internal sealed class RecordScenarioTests
                 .ExpectBoardAsync(harness, stream, BoardHub.PlanId, "Plan", 5)
                 .WaitAsync(Wait)
                 .ConfigureAwait(false);
+        }
+        finally
+        {
+            hub.OpenReadGate.TrySetResult();
+        }
+    }
+
+    /// <summary>
+    /// #175: a hub that opens another record than the one asked for broke its contract: the open ends with 500
+    /// <c>internal-error</c> (OT-SES-410), and a change published for the asked id while the open ran is dropped.
+    /// </summary>
+    [Test]
+    public async Task OtSes410_AHubThatOpensAnotherRecordIsAnInternalError()
+    {
+        var hub = SeededHub();
+        hub.OpenAs = BoardHub.CreatedId;
+        hub.OpenRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        hub.OpenReadGate = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        await using var harness = SessionHarness.StartReady(recordHubs: [hub]);
+        try
+        {
+            await harness.HandshakeAsync().ConfigureAwait(false);
+            var stream = await LongLivedTests
+                .OpenBoardAsync(harness, BoardHub.PlanId)
+                .ConfigureAwait(false);
+            await hub.OpenRead.Task.WaitAsync(Wait).ConfigureAwait(false);
+            harness.Server.PublishRecord(
+                BoardHub.Key,
+                BoardHub.PlanId,
+                LongLivedTests.Board(BoardHub.PlanId, "Plan", 5)
+            );
+            hub.OpenReadGate.TrySetResult();
+            var first = await harness.ReadStreamAsync(stream).WaitAsync(Wait).ConfigureAwait(false);
+            Expect.That(first is { Type: FrameType.Problem }, $"got {first?.Type}");
+            var problem = harness.ReadProblem(first!);
+            Expect.That(
+                problem.Status == 500 && problem.Title == "internal-error",
+                $"{problem.Status} {problem.Title}"
+            );
+            var next = await harness.ReadStreamAsync(stream).WaitAsync(Wait).ConfigureAwait(false);
+            Expect.That(next is null, $"a frame followed the problem: {next?.Type}");
+            Expect.That(harness.Server.QueuedBytes == 0, $"queued {harness.Server.QueuedBytes}");
         }
         finally
         {

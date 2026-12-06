@@ -223,7 +223,8 @@ internal sealed class KeepAliveTests
                     ["https://app.example"],
                     options,
                     new FixtureValidator(),
-                    new DeskCatalog()
+                    new DeskCatalog(),
+                    maxSessions: 64
                 )
                 .Within("refused listen")
                 .ConfigureAwait(false);

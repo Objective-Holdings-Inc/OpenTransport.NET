@@ -1403,7 +1403,13 @@ public sealed partial class SessionServer : IAsyncDisposable
                 // OT-SES-410: a handler that fails is 500 internal-error, including a cancellation
                 // exception the call token did not cause. A re-judge, deadline, peer reset or session
                 // close that cancelled the call writes nothing here, and the owner writes the one ending
-                // (OT-SES-259, OT-SES-501).
+                // (OT-SES-259, OT-SES-501). A handler that already started its own terminal frame (its
+                // finish failed after it) gets no second one (OT-SES-330, #119).
+                if (call.ServerEnded)
+                {
+                    return;
+                }
+
                 await WriteInternalErrorOnceAsync(stream, live, cancellationToken)
                     .ConfigureAwait(false);
                 return;
@@ -1692,6 +1698,15 @@ public sealed partial class SessionServer : IAsyncDisposable
 
         internal bool ServerEnded { get; set; }
 
+        /// <summary>True once a read of the call stream returned the client's <c>END</c> or its FIN.</summary>
+        internal bool ClientEnded
+        {
+            get => Volatile.Read(ref _clientEnded);
+            set => Volatile.Write(ref _clientEnded, value);
+        }
+
+        private bool _clientEnded;
+
         internal bool Stopping { get; private set; }
 
         internal IRecordHub? RecordHub { get; set; }
@@ -1912,6 +1927,10 @@ public sealed partial class SessionServer : IAsyncDisposable
 
         internal sealed class GatedStream : IDuplexStream, ITerminalStream
         {
+            private static readonly ReadOnlyMemory<byte> EndFrame = FrameBytes.Encode(
+                SessionFrame.End
+            );
+
             private readonly LiveStream _live;
 
             internal GatedStream(LiveStream live) => _live = live;
@@ -1984,8 +2003,18 @@ public sealed partial class SessionServer : IAsyncDisposable
                 return _live.Inner.WriteAsync(frame, cancellationToken);
             }
 
-            public ValueTask<ReadOnlyMemory<byte>> ReadAsync(CancellationToken cancellationToken) =>
-                _live.Inner.ReadAsync(cancellationToken);
+            public async ValueTask<ReadOnlyMemory<byte>> ReadAsync(
+                CancellationToken cancellationToken
+            )
+            {
+                var raw = await _live.Inner.ReadAsync(cancellationToken).ConfigureAwait(false);
+                if (raw.Length == 0 || raw.Span.SequenceEqual(EndFrame.Span))
+                {
+                    _live.ClientEnded = true;
+                }
+
+                return raw;
+            }
 
             public async ValueTask FinishAsync(CancellationToken cancellationToken)
             {
@@ -2055,8 +2084,19 @@ public sealed partial class SessionServer : IAsyncDisposable
                 }
             }
 
-            public async ValueTask WriteTerminalAsync(
+            public ValueTask WriteTerminalAsync(
                 ReadOnlyMemory<byte> frame,
+                CancellationToken cancellationToken
+            ) => WriteTerminalCoreAsync(frame, problem: false, cancellationToken);
+
+            public ValueTask WriteProblemTerminalAsync(
+                ReadOnlyMemory<byte> frame,
+                CancellationToken cancellationToken
+            ) => WriteTerminalCoreAsync(frame, problem: true, cancellationToken);
+
+            private async ValueTask WriteTerminalCoreAsync(
+                ReadOnlyMemory<byte> frame,
+                bool problem,
                 CancellationToken cancellationToken
             )
             {
@@ -2074,6 +2114,13 @@ public sealed partial class SessionServer : IAsyncDisposable
                     await _live.Inner.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
                     await _live.Inner.FinishAsync(cancellationToken).ConfigureAwait(false);
                     _live.ServerEnded = true;
+                    if (problem && !_live.ClientEnded)
+                    {
+                        // OT-SES-332: a PROBLEM sent before the client's END stops the client's sending.
+                        await _live
+                            .Inner.StopSendingAsync(StreamResetCode.Cancel, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
                 }
                 finally
                 {

@@ -43,11 +43,16 @@ internal sealed class SchemaBuilder
 
         foreach (var type in _catalog.Types)
         {
+            // A member of a generic template names the template's own parameters (Page<T> in Foo<T>): those
+            // are open there, not closed uses (#115).
+            _openParameters = new HashSet<string>(type.Parameters, StringComparer.Ordinal);
             foreach (var member in type.Members)
             {
                 Reach(member.Type);
             }
         }
+
+        _openParameters = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var service in _catalog.Services)
         {
@@ -97,6 +102,11 @@ internal sealed class SchemaBuilder
     {
         switch (expression)
         {
+            // A generic over the open parameters of the template being emitted (Box<T> as the parent of
+            // Derived<T>, Page<T> as a member of Foo<T>) is no closed type: Inline refers to the template
+            // schema, and a component for it would hold a $ref to "T" (#115).
+            case NamedExpr named when named.Args.Count > 0 && IsOpen(named):
+                break;
             case NamedExpr named when named.Args.Count > 0:
                 var id = SchemaNamer.Of(named);
                 if (_closed.Add(id))
@@ -123,6 +133,12 @@ internal sealed class SchemaBuilder
                 break;
         }
     }
+
+    // The same test as Inline's: every argument is a bare open parameter, so the schema is the template's.
+    private bool IsOpen(NamedExpr named) =>
+        named.Args.All(a =>
+            a is NamedExpr n && n.Args.Count == 0 && _openParameters.Contains(n.Name)
+        );
 
     private void EmitDeclared(CatalogType type)
     {

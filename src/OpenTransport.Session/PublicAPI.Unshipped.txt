@@ -503,3 +503,7 @@ static OpenTransport.Session.StreamResetCodeExtensions.ToReason(this OpenTranspo
 static OpenTransport.Session.WebsocketMessage.TryRead(System.ReadOnlySpan<byte> input, int messageLimit, out ulong streamId, out OpenTransport.Session.SessionFrame? frame) -> OpenTransport.Session.FrameReason
 static OpenTransport.Session.WebsocketMessage.Write(System.Buffers.IBufferWriter<byte>! output, ulong streamId, OpenTransport.Session.SessionFrame! frame) -> void
 virtual OpenTransport.Session.AccessTokenProvider.Invoke(bool forceRefresh, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<string!>
+OpenTransport.Session.SessionClosedException
+OpenTransport.Session.SessionClosedException.CloseCode.get -> OpenTransport.Session.SessionCloseCode?
+OpenTransport.Session.SessionClosedException.SessionClosedException(OpenTransport.Session.SessionCloseCode? closeCode) -> void
+OpenTransport.Session.SessionClosedException.SessionClosedException(OpenTransport.Session.SessionCloseCode? closeCode, System.Exception? innerException) -> void

@@ -109,7 +109,10 @@ public sealed class RecordApplyResult
     }
 
     /// <summary>The deletion case, then the session writes <c>END</c>. The bytes are copied.</summary>
-    /// <param name="payload">The encoded deletion case.</param>
+    /// <param name="payload">
+    /// The encoded deletion case. When the response union declares no deletion case, an empty payload ends the
+    /// stream with <c>END</c> alone (OT-SES-704).
+    /// </param>
     /// <returns>The result.</returns>
     public static RecordApplyResult Gone(ReadOnlyMemory<byte> payload) =>
         new(RecordApplyKind.Gone, payload.ToArray(), null);

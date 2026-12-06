@@ -19,6 +19,8 @@ namespace OpenTransport.Session.WebSocket.Tests;
 /// </summary>
 internal sealed class Rfc6455Client : IAsyncDisposable
 {
+    private byte[] _lastHead = [];
+
     private readonly TcpClient _tcp;
     private readonly NetworkStream _stream;
     private readonly SemaphoreSlim _write = new(1, 1);
@@ -167,6 +169,14 @@ internal sealed class Rfc6455Client : IAsyncDisposable
             var (opcode, payload) = await ReadFrameAsync(cancellationToken).ConfigureAwait(false);
             if (opcode == 0x9)
             {
+                // The keep-alive ping is exactly 89 00: FIN, opcode 9, unmasked, no payload (OT-SES-940).
+                if (_lastHead is not [0x89, 0x00])
+                {
+                    throw new IOException(
+                        $"The ping frame starts {_lastHead[0]:x2} {_lastHead[1]:x2}, not 89 00."
+                    );
+                }
+
                 return payload;
             }
 
@@ -372,6 +382,7 @@ internal sealed class Rfc6455Client : IAsyncDisposable
     )
     {
         var head = await ReadExactAsync(2, cancellationToken).ConfigureAwait(false);
+        _lastHead = head;
         var opcode = head[0] & 0x0f;
         var masked = (head[1] & 0x80) != 0;
         var length = head[1] & 0x7f;

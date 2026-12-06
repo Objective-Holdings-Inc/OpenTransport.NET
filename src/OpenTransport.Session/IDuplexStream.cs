@@ -57,4 +57,15 @@ internal interface ITerminalStream
     /// <param name="frame">The encoded <c>END</c> or <c>PROBLEM</c>.</param>
     /// <param name="cancellationToken">Cancels the write.</param>
     ValueTask WriteTerminalAsync(ReadOnlyMemory<byte> frame, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Writes a terminal <c>PROBLEM</c> and finishes this direction under the stream's write gate, then stops the
+    /// peer's sending when its direction has not ended yet (OT-SES-332).
+    /// </summary>
+    /// <param name="frame">The encoded <c>PROBLEM</c>.</param>
+    /// <param name="cancellationToken">Cancels the write.</param>
+    ValueTask WriteProblemTerminalAsync(
+        ReadOnlyMemory<byte> frame,
+        CancellationToken cancellationToken
+    );
 }

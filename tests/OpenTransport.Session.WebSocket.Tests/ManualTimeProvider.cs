@@ -10,7 +10,11 @@ internal sealed class ManualTimeProvider : TimeProvider
 {
     private readonly object _gate = new();
     private readonly List<ManualTimer> _timers = [];
-    private readonly List<(DateTimeOffset Due, TaskCompletionSource Armed)> _waiters = [];
+    private readonly List<(
+        DateTimeOffset Due,
+        Func<object?, bool>? State,
+        TaskCompletionSource Armed
+    )> _waiters = [];
     private DateTimeOffset _utcNow;
 
     internal ManualTimeProvider(DateTimeOffset utcNow) => _utcNow = utcNow;
@@ -27,16 +31,16 @@ internal sealed class ManualTimeProvider : TimeProvider
     /// current time. Call it before the action that arms the timer: the clock cannot reach the due time
     /// until <see cref="Advance"/> runs, so a test that advances after this task completes advances onto
     /// an armed timer and never past a timer the code under test has not created yet. The match is on the
-    /// due time alone: a test uses it only where no other timer on this clock can have that due time
-    /// before the one it waits for. A second timer with the same due time would complete the wait early
-    /// and bring the race back as a flaky failure, not as a vacuous pass.
+    /// due time and, when <paramref name="state"/> is given, on the timer's state: without it a test uses it
+    /// only where no other timer on this clock can have that due time before the one it waits for, since a
+    /// second timer with the same due time would complete the wait early.
     /// </summary>
-    internal Task WhenTimerArmed(TimeSpan dueTime)
+    internal Task WhenTimerArmed(TimeSpan dueTime, Func<object?, bool>? state = null)
     {
         var armed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (_gate)
         {
-            _waiters.Add((_utcNow + dueTime, armed));
+            _waiters.Add((_utcNow + dueTime, state, armed));
         }
 
         return armed.Task;
@@ -92,11 +96,11 @@ internal sealed class ManualTimeProvider : TimeProvider
     }
 
     /// <summary>Completes the waiters for <paramref name="due"/>. The caller holds <c>_gate</c>.</summary>
-    private void CompleteWaiters(DateTimeOffset due)
+    private void CompleteWaiters(DateTimeOffset due, object? state)
     {
         for (var i = _waiters.Count - 1; i >= 0; i--)
         {
-            if (_waiters[i].Due == due)
+            if (_waiters[i].Due == due && (_waiters[i].State?.Invoke(state) ?? true))
             {
                 _waiters[i].Armed.TrySetResult();
                 _waiters.RemoveAt(i);
@@ -145,7 +149,7 @@ internal sealed class ManualTimeProvider : TimeProvider
 
             var due = _provider._utcNow + dueTime;
             _due = due;
-            _provider.CompleteWaiters(due);
+            _provider.CompleteWaiters(due, _state);
             return true;
         }
 

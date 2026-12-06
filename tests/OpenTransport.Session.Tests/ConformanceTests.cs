@@ -264,22 +264,41 @@ internal sealed class ConformanceTests
             ExpectBoard(harness, message!, LaterBoardId, "Later", 0);
             await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
             rejudge = ArmRejudge(harness);
+            handler.ReturnGate = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
             harness.Time.Advance(TimeSpan.FromSeconds(5));
             await harness.WriteRefreshAsync("member-demoted").ConfigureAwait(false);
             var demoted = await harness.ReadControlAsync().ConfigureAwait(false);
             Expect.That(demoted is { Type: FrameType.Refreshed }, $"got {demoted?.Type}");
+
+            // #101: the read starts while the cancelled handler is still out; the PROBLEM waits for its return.
+            await handler.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            await rejudge.Waiting.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            var pending = harness.ReadStreamAsync(live);
+            Expect.That(
+                !pending.IsCompleted,
+                "a frame arrived before the cancelled handler returned"
+            );
+            handler.ReturnGate.TrySetResult();
             await handler.Returned.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
             await rejudge.Finished.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
-            var problem = await harness.ReadStreamAsync(live).ConfigureAwait(false);
+            var problem = await pending.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
             Expect.That(problem is { Type: FrameType.Problem }, $"got {problem?.Type}");
             var body = harness.ReadProblem(problem!);
             Expect.That(body.Status == 403 && body.Title == "forbidden", body.Title);
             Expect.That(body.Detail is null, body.Detail ?? "null");
+            var after = await harness
+                .ReadStreamAsync(live)
+                .WaitAsync(TimeSpan.FromSeconds(2))
+                .ConfigureAwait(false);
+            Expect.That(after is null, $"a frame followed the PROBLEM: {after?.Type}");
             Expect.That(harness.Server.CloseCode is null, "session closed");
         }
         finally
         {
             handler.ReleaseStall();
+            handler.ReturnGate?.TrySetResult();
         }
     }
 
@@ -379,6 +398,13 @@ internal sealed class RecordOpenHandler : IOperationHandler
         TaskCreationOptions.RunContinuationsAsynchronously
     );
 
+    internal readonly TaskCompletionSource Cancelled = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+
+    /// <summary>When set, the cancelled handler waits for it before it returns.</summary>
+    internal TaskCompletionSource? ReturnGate { get; set; }
+
     private readonly TaskCompletionSource _stallHold = new(
         TaskCreationOptions.RunContinuationsAsynchronously
     );
@@ -419,6 +445,12 @@ internal sealed class RecordOpenHandler : IOperationHandler
         }
         catch (OperationCanceledException)
         {
+            Cancelled.TrySetResult();
+            if (ReturnGate is { } gate)
+            {
+                await gate.Task.ConfigureAwait(false);
+            }
+
             Returned.TrySetResult();
         }
     }

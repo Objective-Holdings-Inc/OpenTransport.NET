@@ -173,7 +173,7 @@ the file pins the code names and the catalogs, not message texts, so each messag
 | OTS0010 | enum-member-value | `[EnumMember(Value = ...)]` (enums are integers) | |
 | OTS0011 | collection-contract | `[CollectionDataContract]` | |
 | OTS0012 | foreign-attribute | `System.Text.Json`, `MessagePack`, `[JsonConverter]`, `[Serializable]` attributes on a contract type or member | |
-| OTS0013 | no-slot | a type with no slot, with the replacement named (`DateTime`, `decimal`, `char`, `BigInteger`, `object`, `dynamic`, tuples, `Memory<T>`, `Stream`, sets, structs, interfaces) | |
+| OTS0013 | no-slot | a type with no slot, with the replacement named (`DateTime`, `char`, `BigInteger`, `object`, `dynamic`, tuples, `Memory<T>`, `Stream`, sets, structs, interfaces) | |
 | OTS0014 | duplicate-type-name | two contract types of the walk with one simple name | |
 | OTS0015 | not-sealed | a contract record that is neither `sealed` nor an abstract union base | |
 | OTS0016 | duplicate-order | two members of one level with the same `Order` | `duplicate-order.*` (2) |

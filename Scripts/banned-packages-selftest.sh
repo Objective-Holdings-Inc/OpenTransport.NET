@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Self-check of the banned-package scan of Scripts/BannedTerms.cs. It builds throwaway git repositories under a
+# temporary folder, one per form, runs the gate in each and checks its exit code and its file:line output:
+#   each reference form is a hit (exit 1), a clean repository passes, and a missing OT_BANNED_TERMS neither skips
+#   the package scan (a hit still exits 1) nor passes a clean run (exit 2); --packages-only needs no pattern.
+# Usage: Scripts/banned-packages-selftest.sh     exit 0 when every case holds.
+set -u
+script="$(cd "$(dirname "$0")" && pwd)/BannedTerms.cs"
+root=$(mktemp -d)
+trap 'rm -rf "$root"' EXIT
+failures=0
+
+# new_repo <name>: an empty git repository holding a copy of the gate. Project files of a case go in their own
+# folders: `dotnet <file>.cs` refuses to run in a folder that holds two project files.
+new_repo() {
+  local dir="$root/$1"
+  mkdir -p "$dir/Scripts"
+  cp "$script" "$dir/Scripts/BannedTerms.cs"
+  git -C "$dir" init -q
+  echo "$dir"
+}
+
+# expect <name> <dir> <exit> <output-grep> <args...>
+expect() {
+  local name=$1 dir=$2 want=$3 match=$4
+  shift 4
+  local out got
+  out=$(cd "$dir" && git add -A && dotnet Scripts/BannedTerms.cs "$@" 2>&1)
+  got=$?
+  if [ "$got" != "$want" ] || ! grep -q -- "$match" <<<"$out"; then
+    echo "FAIL $name: exit $got (want $want), output: $out"
+    failures=$((failures + 1))
+  else
+    echo "ok   $name"
+  fi
+}
+
+export OT_BANNED_TERMS='no-such-term-in-the-selftest'
+
+d=$(new_repo multiline)
+printf '<Project>\n  <ItemGroup>\n    <PackageReference\n      Version="8.0.0"\n      Include="FluentAssertions" />\n  </ItemGroup>\n</Project>\n' > "$d/A.csproj"
+expect "element over lines, Include after Version" "$d" 1 "A.csproj:5: banned package FluentAssertions"
+
+d=$(new_repo list)
+printf "<Project><ItemGroup><PackageReference Include='xunit;FluentAssertions' /></ItemGroup></Project>\n" > "$d/A.csproj"
+expect "a ; list in single quotes" "$d" 1 "banned package FluentAssertions"
+
+d=$(new_repo prefix)
+printf '<Project><ItemGroup><PackageVersion Include="FluentAssertions.Json" Version="8" /></ItemGroup></Project>\n' > "$d/Directory.Packages.props"
+expect "an id that starts with the banned id" "$d" 1 "banned package FluentAssertions.Json"
+
+d=$(new_repo update)
+printf '<Project><ItemGroup><GlobalPackageReference Update="fluentassertions" /></ItemGroup></Project>\n' > "$d/A.targets"
+expect "Update, lower case, GlobalPackageReference" "$d" 1 "A.targets:1: banned package fluentassertions"
+
+d=$(new_repo fsproj)
+mkdir -p "$d/fs" "$d/vb"
+printf '<Project><ItemGroup><PackageReference Include="FluentAssertions" /></ItemGroup></Project>\n' > "$d/fs/A.fsproj"
+printf '<Project><ItemGroup><PackageReference Include="FluentAssertions" /></ItemGroup></Project>\n' > "$d/vb/B.vbproj"
+expect "fsproj and vbproj" "$d" 1 "banned-packages: 2 hit(s)"
+
+d=$(new_repo lock)
+printf '{\n  "dependencies": {\n    "net11.0": {\n      "FluentAssertions": { "type": "Direct" }\n    }\n  }\n}\n' > "$d/packages.lock.json"
+expect "a lock file key" "$d" 1 "packages.lock.json:4: banned package FluentAssertions"
+
+d=$(new_repo directive)
+printf '#:package FluentAssertions@8.0.0\nConsole.WriteLine(1);\n' > "$d/app.cs"
+expect "a #:package directive" "$d" 1 "app.cs:1: banned package FluentAssertions"
+
+d=$(new_repo clean)
+printf '<Project><ItemGroup><PackageReference Include="TUnit" Version="1" /></ItemGroup></Project>\n' > "$d/A.csproj"
+expect "a clean repository" "$d" 0 "banned-packages: ok"
+expect "a clean repository, packages only" "$d" 0 "banned-packages: ok" --packages-only
+
+unset OT_BANNED_TERMS
+expect "no pattern, clean: the package scan runs, then usage" "$d" 2 "banned-packages: ok"
+d=$(new_repo nopattern)
+printf '<Project><ItemGroup><PackageReference Include="FluentAssertions" /></ItemGroup></Project>\n' > "$d/A.csproj"
+expect "no pattern does not skip the package scan" "$d" 1 "A.csproj:1: banned package FluentAssertions"
+expect "packages only needs no pattern" "$d" 1 "banned package FluentAssertions" --packages-only
+
+d="$root/notgit"
+mkdir -p "$d/Scripts" && cp "$script" "$d/Scripts/BannedTerms.cs"
+out=$(cd "$d" && GIT_CEILING_DIRECTORIES="$root" dotnet Scripts/BannedTerms.cs --packages-only 2>&1)
+got=$?
+if [ "$got" = 2 ] && grep -q "git ls-files failed" <<<"$out"; then echo "ok   git ls-files failing is an error"; else echo "FAIL git ls-files: exit $got, output: $out"; failures=$((failures + 1)); fi
+
+echo "selftest: $failures failure(s)"
+[ "$failures" = 0 ]

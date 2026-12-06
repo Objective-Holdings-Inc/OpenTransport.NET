@@ -28,7 +28,9 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
     private readonly Channel<WebTransportServerSession> _accepted;
     private readonly List<WebTransportServerSession> _tracked = [];
     private readonly Task _loop;
+    private readonly int _maxSessions;
     private volatile bool _takingSessions = true;
+    private int _sessions;
     private int _disposed;
 
     private WebTransportSessionHost(
@@ -39,10 +41,12 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
         ICredentialValidator validator,
         IOperationCatalog catalog,
         IOperationHandler? handler,
-        IReadOnlyList<IRecordHub>? recordHubs
+        IReadOnlyList<IRecordHub>? recordHubs,
+        int maxSessions
     )
     {
         _listener = listener;
+        _maxSessions = maxSessions;
         _mount = mount;
         _allowedOrigins = allowedOrigins;
         _options = options;
@@ -77,6 +81,9 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
         set => _takingSessions = value;
     }
 
+    /// <summary>Places taken under the session cap: sessions accepted and not yet closed.</summary>
+    internal int ActiveSessions => Volatile.Read(ref _sessions);
+
     /// <summary>Sessions still referenced because they have not ended. Tests assert a long-lived host drops them.</summary>
     internal int TrackedSessions
     {
@@ -100,6 +107,10 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
     /// <param name="options">The session options. The transport clock is not this clock.</param>
     /// <param name="validator">The credential validator.</param>
     /// <param name="catalog">The operations of this service.</param>
+    /// <param name="maxSessions">
+    /// The session cap: accepted sessions alive at once, until their transport closed. A CONNECT over it is refused
+    /// with 503 before a session is built (OT-SES-005). At least 1.
+    /// </param>
     /// <param name="handler">The application handler. Omit when the caller only handshakes.</param>
     /// <param name="recordHubs">Record operations this host drives. Omit when none are registered.</param>
     /// <param name="cancellationToken">Cancels the listen.</param>
@@ -116,12 +127,14 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
         SessionOptions options,
         ICredentialValidator validator,
         IOperationCatalog catalog,
+        int maxSessions,
         IOperationHandler? handler = null,
         IReadOnlyList<IRecordHub>? recordHubs = null,
         CancellationToken cancellationToken = default
     )
     {
         ArgumentNullException.ThrowIfNull(listenerOptions);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxSessions, 1);
         ArgumentNullException.ThrowIfNull(mount);
         ArgumentNullException.ThrowIfNull(allowedOrigins);
         ArgumentNullException.ThrowIfNull(options);
@@ -142,6 +155,7 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
                 options,
                 validator,
                 catalog,
+                maxSessions,
                 handler,
                 recordHubs
             );
@@ -160,6 +174,10 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
     /// <param name="options">The session options. The transport clock is not this clock.</param>
     /// <param name="validator">The credential validator.</param>
     /// <param name="catalog">The operations of this service.</param>
+    /// <param name="maxSessions">
+    /// The session cap: accepted sessions alive at once, until their transport closed. A CONNECT over it is refused
+    /// with 503 before a session is built (OT-SES-005). At least 1.
+    /// </param>
     /// <param name="handler">The application handler. Omit when the caller only handshakes.</param>
     /// <param name="recordHubs">Record operations this host drives. Omit when none are registered.</param>
     /// <returns>The host.</returns>
@@ -170,11 +188,13 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
         SessionOptions options,
         ICredentialValidator validator,
         IOperationCatalog catalog,
+        int maxSessions,
         IOperationHandler? handler = null,
         IReadOnlyList<IRecordHub>? recordHubs = null
     )
     {
         ArgumentNullException.ThrowIfNull(listener);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxSessions, 1);
         ArgumentNullException.ThrowIfNull(mount);
         ArgumentNullException.ThrowIfNull(allowedOrigins);
         ArgumentNullException.ThrowIfNull(options);
@@ -195,7 +215,8 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
             validator,
             catalog,
             handler,
-            recordHubs
+            recordHubs,
+            maxSessions
         );
     }
 
@@ -311,7 +332,10 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
             return;
         }
 
-        if (_accepted.Reader.Count >= AcceptQueueCapacity)
+        // OT-SES-005: past the cap, or with the accept queue full, the CONNECT is 503 and no session is built.
+        // The place is taken with a compare-and-swap before the accept, and released once, when the session's
+        // transport closed or when it never started.
+        if (_accepted.Reader.Count >= AcceptQueueCapacity || !TryReserveSlot())
         {
             try
             {
@@ -341,10 +365,17 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
         catch (WebTransportException)
         {
             // The client left while the session was accepted.
+            ReleaseSlot();
             return;
+        }
+        catch (OperationCanceledException)
+        {
+            ReleaseSlot();
+            throw;
         }
         catch (ArgumentException)
         {
+            ReleaseSlot();
             try
             {
                 await request
@@ -371,6 +402,7 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
         catch (ArgumentException)
         {
             // StartServer disposed the duplex, which disposed this session. The listener keeps reading.
+            ReleaseSlot();
             return;
         }
 
@@ -442,13 +474,40 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
         }
     }
 
+    // Runs when the session's transport closed and when the session is disposed; the place is released once.
     private void Forget(WebTransportServerSession session)
     {
+        bool removed;
         lock (_tracked)
         {
-            _tracked.Remove(session);
+            removed = _tracked.Remove(session);
+        }
+
+        if (removed)
+        {
+            ReleaseSlot();
         }
     }
+
+    /// <summary>Takes a place under the cap, or false when every place is held. No check-then-add race.</summary>
+    private bool TryReserveSlot()
+    {
+        var held = Volatile.Read(ref _sessions);
+        while (held < _maxSessions)
+        {
+            var seen = Interlocked.CompareExchange(ref _sessions, held + 1, held);
+            if (seen == held)
+            {
+                return true;
+            }
+
+            held = seen;
+        }
+
+        return false;
+    }
+
+    private void ReleaseSlot() => Interlocked.Decrement(ref _sessions);
 
     private static bool HasAuthorization(IReadOnlyList<KeyValuePair<string, string>> headers)
     {

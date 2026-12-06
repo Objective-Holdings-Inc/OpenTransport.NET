@@ -26,6 +26,9 @@ internal static class NotesHost
     /// <summary>The origin the sample client sends. A request with no Origin is not refused for it.</summary>
     public const string Origin = "https://app.example";
 
+    /// <summary>The session cap: a CONNECT past it is answered 503 before a session is built (OT-SES-005).</summary>
+    public const int MaxSessions = 64;
+
     /// <summary>
     /// Listens on loopback port 0. The caller disposes <see cref="WebTransportSessionHost.Listener"/>
     /// after the host. The per-session byte budget is <see cref="SessionLimits.SessionBufferedBytes"/>
@@ -87,6 +90,7 @@ internal static class NotesHost
             options,
             new PlaceholderCredentialValidator(),
             bound.Catalog,
+            MaxSessions,
             bound.Handler,
             bound.Records,
             cancellationToken

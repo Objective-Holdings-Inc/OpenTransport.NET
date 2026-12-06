@@ -10,7 +10,15 @@ var options = new SessionClientOptions { CatalogVersion = "2.1", EnableAutoRefre
 
 try
 {
-    _ = WebTransportSessionHost.Start(null!, "desk", [], new SessionOptions(), null!, null!);
+    _ = WebTransportSessionHost.Start(
+        null!,
+        "desk",
+        [],
+        new SessionOptions(),
+        null!,
+        null!,
+        maxSessions: 1
+    );
     return 1;
 }
 catch (ArgumentNullException)
@@ -27,7 +35,8 @@ try
             [],
             new SessionOptions(),
             null!,
-            null!
+            null!,
+            maxSessions: 1
         )
         .ConfigureAwait(false);
     return 1;

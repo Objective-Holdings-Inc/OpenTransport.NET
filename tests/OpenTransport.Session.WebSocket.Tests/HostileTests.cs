@@ -183,16 +183,16 @@ internal sealed class HostileTests
             .Bound()
             .ConfigureAwait(false);
         await hold.Cancelled.Bound().ConfigureAwait(false);
-        await BudgetTests
-            .WaitUntil(
-                () => stream.PeerReset is StreamResetCode.Cancel or StreamResetCode.InternalError,
-                "peer reset"
-            )
-            .ConfigureAwait(false);
+        // #100: the server reads the unknown byte 0x63 as internal-error (OT-SES-921), and answers with cancel
+        // (OT-SES-920): each side's code is asserted on its own.
         Expect.That(
-            stream.PeerReset is StreamResetCode.Cancel or StreamResetCode.InternalError,
-            $"reset {stream.PeerReset}"
+            hold.PeerReset == StreamResetCode.InternalError,
+            $"the server read the reset as {hold.PeerReset}"
         );
+        await BudgetTests
+            .WaitUntil(() => stream.PeerReset is not null, "reset answer")
+            .ConfigureAwait(false);
+        Expect.That(stream.PeerReset == StreamResetCode.Cancel, $"answer {stream.PeerReset}");
         Expect.That(connected.Client.Client.CloseCode is null, "client closed");
         Expect.That(connected.Server.Server.CloseCode is null, "server closed");
     }

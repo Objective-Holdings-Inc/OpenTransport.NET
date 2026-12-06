@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using OpenTransport.Serialization;
@@ -16,11 +17,61 @@ public sealed class SessionClient : IAsyncDisposable
     private readonly IDuplexSession _transport;
     private readonly SessionClientOptions _options;
     private readonly AccessTokenProvider? _tokens;
+
+    // Never disposed: CloseAsync and DisposeAsync may run together or twice, and a late refresh links to its token;
+    // it has no timer, so nothing is freed by a dispose (#88).
+    [SuppressMessage(
+        "Usage",
+        "CA2213:Disposable fields should be disposed",
+        Justification = "A close concurrent with a dispose, and a refresh after it, still read or cancel it; it owns no timer."
+    )]
     private readonly CancellationTokenSource _runCts = new();
+
+    // Set once by the first CloseAsync or DisposeAsync; a later call of either does nothing (#88).
+    private int _closed;
+    private int _disposed;
+
+    // Never disposed, as the refresh gate: a refresh still in the token provider or in WriteControlAsync when
+    // DisposeAsync runs takes and releases it after the dispose, and it owns no handle (#176).
+    [SuppressMessage(
+        "Usage",
+        "CA2213:Disposable fields should be disposed",
+        Justification = "A refresh ended by DisposeAsync may still take and release the write gate; the gate owns no handle."
+    )]
     private readonly SemaphoreSlim _controlWrite = new(1, 1);
+
+    // Never disposed: a refresh that DisposeAsync ends still releases it in its finally, and a SemaphoreSlim whose
+    // wait handle is never asked for holds nothing a dispose would free (#176).
+    [SuppressMessage(
+        "Usage",
+        "CA2213:Disposable fields should be disposed",
+        Justification = "A refresh ended by DisposeAsync releases the gate after the dispose; the gate owns no handle."
+    )]
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
     private string? _lastToken;
+
+    // The longest due time a TimeProvider timer takes: 0xFFFFFFFE milliseconds.
+    private static readonly TimeSpan LongestTimerWait = TimeSpan.FromMilliseconds(
+        uint.MaxValue - 1
+    );
+    private readonly object _scheduleGate = new();
     private ITimer? _refreshTimer;
+    private DateTimeOffset _refreshDue;
+
+    // Guarded by _scheduleGate: no timer is armed and no auto refresh starts once the client stops (#88).
+    private bool _refreshStopped;
+    private Task? _autoRefresh;
+
+    // The first exception a refresh callback threw that nobody has been given yet (#88).
+    private ExceptionDispatchInfo? _callbackFault;
+
+    // 1 once EndSession ran: the one place that ends every pending wait (#176).
+    private int _ended;
+
+    // The code of a local CloseAsync, before the transport reports it, so every path names the same code (#176).
+    private SessionCloseCode? _localClose;
+
+    private SessionCloseCode? EndedCode => _transport.CloseCode ?? _localClose;
     private int _refusalCount;
     private bool _forceNext;
     private TaskCompletionSource<TimeSpan>? _refreshWait;
@@ -85,7 +136,8 @@ public sealed class SessionClient : IAsyncDisposable
     public async ValueTask HandshakeAsync(CancellationToken cancellationToken)
     {
         _transport.DatagramReceived += OnDatagram;
-        _loop = Task.Run(() => AcceptPeerStreamsAsync(_runCts.Token), _runCts.Token);
+        // No token on Task.Run: a loop always runs, sees the stop itself and runs its own cleanup (#176).
+        _loop = Task.Run(() => AcceptPeerStreamsAsync(_runCts.Token), CancellationToken.None);
 
         var hello = FrameBytes.Encode(
             FrameType.Hello,
@@ -97,7 +149,7 @@ public sealed class SessionClient : IAsyncDisposable
 
         var token = _tokens is null
             ? null
-            : await _tokens(false, cancellationToken).ConfigureAwait(false);
+            : await ProvideAsync(_tokens, false, cancellationToken).ConfigureAwait(false);
         _lastToken = token;
         var authenticate = FrameBytes.Encode(
             FrameType.Authenticate,
@@ -162,7 +214,10 @@ public sealed class SessionClient : IAsyncDisposable
         }
 
         ApplyLifetime(lifetime);
-        _loop = Task.WhenAll(_loop, Task.Run(() => ControlLoopAsync(_runCts.Token), _runCts.Token));
+        _loop = Task.WhenAll(
+            _loop,
+            Task.Run(() => ControlLoopAsync(_runCts.Token), CancellationToken.None)
+        );
     }
 
     /// <summary>
@@ -171,7 +226,28 @@ public sealed class SessionClient : IAsyncDisposable
     /// <param name="cancellationToken">Cancels the refresh.</param>
     /// <returns>The new remaining lifetime.</returns>
     /// <exception cref="InvalidOperationException">The session is anonymous (OT-SES-226): it cannot be refreshed.</exception>
-    public async ValueTask<TimeSpan> RefreshAuthenticationAsync(CancellationToken cancellationToken)
+    /// <remarks>
+    /// A subscriber of <see cref="AuthenticationRefreshed"/> or <see cref="AuthenticationRefreshFailed"/> that threw
+    /// does not stop the session: its exception is kept, as is a failure of the token provider or of the transport
+    /// in an automatic refresh. Only the first is kept until it is taken; a later one before then is not. The next
+    /// call of this method fails with it (sending
+    /// nothing) or, when none comes, <see cref="DisposeAsync"/> raises it.
+    /// </remarks>
+    public ValueTask<TimeSpan> RefreshAuthenticationAsync(CancellationToken cancellationToken)
+    {
+        var fault = Interlocked.Exchange(ref _callbackFault, null);
+        if (fault is not null)
+        {
+            return ValueTask.FromException<TimeSpan>(fault.SourceException);
+        }
+
+        return RefreshCoreAsync(automatic: false, cancellationToken);
+    }
+
+    private async ValueTask<TimeSpan> RefreshCoreAsync(
+        bool automatic,
+        CancellationToken cancellationToken
+    )
     {
         if (_tokens is null)
         {
@@ -180,32 +256,75 @@ public sealed class SessionClient : IAsyncDisposable
             );
         }
 
-        await _refreshGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        // A close or a dispose ends the wait for the gate too, with the session's close code (#176).
+        using (
+            var gateWait = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken,
+                _runCts.Token
+            )
+        )
+        {
+            try
+            {
+                await _refreshGate.WaitAsync(gateWait.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new SessionClosedException(EndedCode);
+            }
+        }
+
+        var wait = new TaskCompletionSource<TimeSpan>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         try
         {
-            var wait = new TaskCompletionSource<TimeSpan>(
-                TaskCreationOptions.RunContinuationsAsynchronously
-            );
-            _refreshWait = wait;
+            // Published with a full fence, then the end is read: EndSession sets the end with a full fence, then
+            // reads the wait, so at least one side sees the other and the wait cannot be left pending (#176).
+            Interlocked.Exchange(ref _refreshWait, wait);
+            if (Volatile.Read(ref _ended) != 0)
+            {
+                // The session already ended: no answer can come.
+                throw new SessionClosedException(EndedCode);
+            }
+
             await SendRefreshAsync(_tokens, cancellationToken).ConfigureAwait(false);
             using var linked = cancellationToken.Register(() =>
                 wait.TrySetCanceled(cancellationToken)
             );
             return await wait.Task.ConfigureAwait(false);
         }
+        catch (Exception ex) when (automatic)
+        {
+            // The automatic refresh classifies its failure before it lets the gate go, so a refresh that takes the
+            // gate next, or a DisposeAsync after that, sees the failure kept (#88).
+            KeepAutomaticFailure(ex);
+            return TimeSpan.Zero;
+        }
         finally
         {
-            _refreshWait = null;
+            Interlocked.CompareExchange(ref _refreshWait, null, wait);
             _refreshGate.Release();
+
+            // The end of the session may have failed the wait while this call left before awaiting it (the
+            // provider was still running): reading the exception observes it, so it never reaches the finalizer.
+            _ = wait.Task.Exception;
         }
     }
 
     /// <summary>Closes the session with <c>done</c> and stops local reads (OT-SES-240, OT-SES-241).</summary>
     /// <param name="cancellationToken">Cancels the close write.</param>
+    /// <remarks>A second call, or a call after <see cref="DisposeAsync"/>, does nothing.</remarks>
     public async ValueTask CloseAsync(CancellationToken cancellationToken = default)
     {
+        if (Volatile.Read(ref _disposed) != 0 || Interlocked.Exchange(ref _closed, 1) != 0)
+        {
+            return;
+        }
+
+        _localClose = SessionCloseCode.Done;
+        EndSession();
         await _runCts.CancelAsync().ConfigureAwait(false);
-        _refreshTimer?.Dispose();
         await _transport.CloseAsync(SessionCloseCode.Done, cancellationToken).ConfigureAwait(false);
     }
 
@@ -246,9 +365,21 @@ public sealed class SessionClient : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(pushOperations);
         var stream = await OpenCallAsync(new Open(operationKey, []), cancellationToken)
             .ConfigureAwait(false);
-        await stream
-            .WriteAsync(FrameBytes.Encode(SessionFrame.End), cancellationToken)
-            .ConfigureAwait(false);
+        try
+        {
+            // OT-SES-330: END, then the direction finishes right after it.
+            await stream
+                .WriteAsync(FrameBytes.Encode(SessionFrame.End), cancellationToken)
+                .ConfigureAwait(false);
+            await stream.FinishAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // The server refused the OPEN and stopped reading (OT-SES-332): its PROBLEM is the answer.
+            await RaiseRefusalAsync(stream, cancellationToken).ConfigureAwait(false);
+            throw;
+        }
+
         return new SessionClientChannel(
             stream,
             _transport.Codec,
@@ -257,12 +388,51 @@ public sealed class SessionClient : IAsyncDisposable
         );
     }
 
+    // Raises the PROBLEM the server answered a refused OPEN with; on anything else the caller rethrows the write fault.
+    private async ValueTask RaiseRefusalAsync(
+        IDuplexStream stream,
+        CancellationToken cancellationToken
+    )
+    {
+        var raw = await stream.ReadAsync(cancellationToken).ConfigureAwait(false);
+        if (
+            FrameCodec.TryRead(
+                raw.Span,
+                _transport.Transport,
+                SessionLimits.MessagePayload,
+                out var frame,
+                out var consumed
+            ) == FrameReason.None
+            && frame is { Type: FrameType.Problem }
+            && consumed == raw.Length
+            && ProtocolCodec.ReadProblem(_transport.Codec, frame.Payload.Span, out var problem)
+                == WireReason.None
+            && problem is { HasAllowedStatus: true }
+        )
+        {
+            throw new RemoteProblemException(problem);
+        }
+    }
+
     /// <inheritdoc />
+    /// <remarks>Raises the exception a refresh callback threw when no <see cref="RefreshAuthenticationAsync"/> took it.</remarks>
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        EndSession();
+        var autoRefresh = StopRefresh();
         await _runCts.CancelAsync().ConfigureAwait(false);
-        _refreshTimer?.Dispose();
         _transport.DatagramReceived -= OnDatagram;
+        if (autoRefresh is not null)
+        {
+            // It ends with the cancel above and never faults: it keeps what it cannot report.
+            await autoRefresh.ConfigureAwait(false);
+        }
+
         if (_loop is not null)
         {
             try
@@ -275,14 +445,61 @@ public sealed class SessionClient : IAsyncDisposable
             }
         }
 
-        _controlWrite.Dispose();
-        _refreshGate.Dispose();
-        _runCts.Dispose();
+        Interlocked.Exchange(ref _callbackFault, null)?.Throw();
+    }
+
+    /// <summary>
+    /// The one place that ends every pending wait, run exactly once by DisposeAsync, CloseAsync or the end of the
+    /// control loop, whichever comes first (#176). It stops the refresh timer, sets the end with a full fence, and
+    /// fails the refresh waiting for its answer with the session's close code; the failed wait is observed at once.
+    /// A refresh waiting for the gate ends on the cancel of the run token or, once it holds the gate, on the end.
+    /// </summary>
+    private void EndSession()
+    {
+        if (Interlocked.Exchange(ref _ended, 1) != 0)
+        {
+            return;
+        }
+
+        _ = StopRefresh();
+        FailWait(Volatile.Read(ref _refreshWait), new SessionClosedException(EndedCode));
+    }
+
+    // Stops the refresh timer for good and returns the auto refresh still running, if any.
+    private Task? StopRefresh()
+    {
+        ITimer? timer;
+        Task? running;
+        lock (_scheduleGate)
+        {
+            _refreshStopped = true;
+            timer = _refreshTimer;
+            _refreshTimer = null;
+            running = _autoRefresh;
+        }
+
+        timer?.Dispose();
+        return running;
     }
 
     private async Task ControlLoopAsync(CancellationToken cancellationToken)
     {
-        while (!cancellationToken.IsCancellationRequested && _transport.CloseCode is null)
+        try
+        {
+            await ReadControlFramesAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            // A refresh waiting for REFRESHED or PROBLEM gets no answer now (#176).
+            EndSession();
+        }
+    }
+
+    private async Task ReadControlFramesAsync(CancellationToken cancellationToken)
+    {
+        // The loop reads until the stream ends, past a close it already saw, so a PROBLEM the server wrote before
+        // its close is still handled (#176).
+        while (!cancellationToken.IsCancellationRequested)
         {
             SessionFrame? frame;
             try
@@ -305,29 +522,22 @@ public sealed class SessionClient : IAsyncDisposable
                 return;
             }
 
-            try
+            // A legal frame never closes the session here: a subscriber of the refresh events that throws
+            // is the application's fault, not the peer's (#88); its exception is kept and the loop goes on.
+            switch (frame.Type)
             {
-                switch (frame.Type)
-                {
-                    case FrameType.Refreshed:
-                        HandleRefreshed(frame);
-                        break;
-                    case FrameType.Problem:
-                        HandleRefreshProblem(frame);
-                        break;
-                    case FrameType.Drain:
-                        break;
-                    default:
-                        await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
-                            .ConfigureAwait(false);
-                        return;
-                }
-            }
-            catch (Exception ex) when (ex is OverflowException or ArgumentOutOfRangeException)
-            {
-                await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
-                    .ConfigureAwait(false);
-                return;
+                case FrameType.Refreshed:
+                    HandleRefreshed(frame);
+                    break;
+                case FrameType.Problem:
+                    HandleRefreshProblem(frame);
+                    break;
+                case FrameType.Drain:
+                    break;
+                default:
+                    await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    return;
             }
         }
     }
@@ -365,7 +575,8 @@ public sealed class SessionClient : IAsyncDisposable
         _refusalCount = 0;
         _forceNext = false;
         ApplyLifetime(lifetime);
-        AuthenticationRefreshed?.Invoke(lifetime);
+        // The event runs first, as before. A subscriber that throws does not end the control loop (#88).
+        RaiseCallback(() => AuthenticationRefreshed?.Invoke(lifetime));
         _refreshWait?.TrySetResult(lifetime);
     }
 
@@ -396,10 +607,8 @@ public sealed class SessionClient : IAsyncDisposable
             }
         }
 
-        AuthenticationRefreshFailed?.Invoke(problem);
-        _refreshWait?.TrySetException(
-            new InvalidOperationException($"REFRESH refused: {problem.Title}")
-        );
+        RaiseCallback(() => AuthenticationRefreshFailed?.Invoke(problem));
+        FailWait(_refreshWait, new RefreshRefusedException($"REFRESH refused: {problem.Title}"));
     }
 
     private void ApplyLifetime(TimeSpan lifetime)
@@ -411,40 +620,143 @@ public sealed class SessionClient : IAsyncDisposable
         }
     }
 
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "A refresh callback is application code: its exception is kept and raised by the next RefreshAuthenticationAsync or by DisposeAsync, so the control loop goes on reading (#88)."
+    )]
+    private void RaiseCallback(Action raise)
+    {
+        try
+        {
+            raise();
+        }
+        catch (Exception ex)
+        {
+            Keep(ex);
+        }
+    }
+
+    // Fails a refresh wait and observes it at once: the refresh may have left before awaiting it (its provider was
+    // still running when the session ended), and a call that does await it still gets the exception (#176).
+    private static void FailWait(TaskCompletionSource<TimeSpan>? wait, Exception fault)
+    {
+        if (wait is not null && wait.TrySetException(fault))
+        {
+            _ = wait.Task.Exception;
+        }
+    }
+
+    // Keeps the first fault nobody has taken yet; a later one before it is taken is not kept.
+    private void Keep(Exception fault) =>
+        Interlocked.CompareExchange(ref _callbackFault, ExceptionDispatchInfo.Capture(fault), null);
+
     private void Schedule(TimeSpan delay)
     {
-        _refreshTimer?.Dispose();
         if (delay < TimeSpan.Zero)
         {
             delay = TimeSpan.Zero;
         }
 
-        _refreshTimer = _options.TimeProvider.CreateTimer(
-            static state =>
+        // A legal lifetime can put the refresh past the longest wait a timer takes (about 49 days): the
+        // timer waits that long and re-arms for the rest (#88).
+        var due = _options.TimeProvider.GetUtcNow() + delay;
+        lock (_scheduleGate)
+        {
+            if (_refreshStopped)
             {
-                var client = (SessionClient)state!;
-                _ = client.AutoRefreshAsync();
-            },
-            this,
-            delay,
-            Timeout.InfiniteTimeSpan
-        );
+                return;
+            }
+
+            _refreshTimer?.Dispose();
+            _refreshDue = due;
+            _refreshTimer = _options.TimeProvider.CreateTimer(
+                static state => ((SessionClient)state!).OnRefreshTimer(),
+                this,
+                delay > LongestTimerWait ? LongestTimerWait : delay,
+                Timeout.InfiniteTimeSpan
+            );
+        }
     }
 
-    private async Task AutoRefreshAsync()
+    private void OnRefreshTimer()
     {
+        DateTimeOffset due;
+        lock (_scheduleGate)
+        {
+            due = _refreshDue;
+        }
+
+        var rest = due - _options.TimeProvider.GetUtcNow();
+        if (rest > TimeSpan.Zero)
+        {
+            Schedule(rest);
+            return;
+        }
+
+        lock (_scheduleGate)
+        {
+            // A stopped client starts no refresh; DisposeAsync waits for the one it finds running.
+            if (_refreshStopped)
+            {
+                return;
+            }
+
+            _autoRefresh = AutoRefreshAsync(_runCts.Token);
+        }
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "Nobody awaits the automatic refresh but DisposeAsync: a provider or transport failure is kept and raised by the next RefreshAuthenticationAsync or by DisposeAsync, never lost and never thrown past the loop (#88)."
+    )]
+    private async Task AutoRefreshAsync(CancellationToken cancellationToken)
+    {
+        // Yields first, so the task is stored before it runs and the timer thread never runs the refresh.
+        await Task.Yield();
         try
         {
-            await RefreshAuthenticationAsync(_runCts.Token).ConfigureAwait(false);
+            // The core: a refresh callback's exception stays for the application's own call or DisposeAsync.
+            await RefreshCoreAsync(automatic: true, cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (Exception ex)
         {
-            // The client is disposing.
+            // A failure before the gate was taken (the wait for it, an anonymous session).
+            KeepAutomaticFailure(ex);
         }
-        catch (InvalidOperationException)
+    }
+
+    // The automatic refresh drops its own stop (a cancellation while the client is stopping), a refusal (reported by
+    // AuthenticationRefreshFailed) and the end of the session (reported by every later call); any other failure of
+    // the token provider or the transport is kept, as nobody awaits this refresh (#88).
+    private void KeepAutomaticFailure(Exception failure)
+    {
+        if (
+            (failure is OperationCanceledException && _runCts.IsCancellationRequested)
+            || failure is RefreshRefusedException
+            || failure is SessionClosedException
+        )
         {
-            // A refused refresh is reported on AuthenticationRefreshFailed.
+            return;
         }
+
+        Keep(failure);
+    }
+
+    // A provider that returns null (a nullable-oblivious caller, or null!) would quietly make an anonymous session
+    // and schedule refreshes with no credential; an anonymous client passes no provider at all (#171).
+    private static async ValueTask<string> ProvideAsync(
+        AccessTokenProvider tokens,
+        bool forceRefresh,
+        CancellationToken cancellationToken
+    )
+    {
+        var token = await tokens(forceRefresh, cancellationToken).ConfigureAwait(false);
+        return token
+            ?? throw new InvalidOperationException(
+                "The access token provider returned null; an anonymous session passes no provider."
+            );
     }
 
     private async ValueTask SendRefreshAsync(
@@ -452,19 +764,40 @@ public sealed class SessionClient : IAsyncDisposable
         CancellationToken cancellationToken
     )
     {
-        var token = await tokens(_forceNext, cancellationToken).ConfigureAwait(false);
+        var token = await ProvideAsync(tokens, _forceNext, cancellationToken).ConfigureAwait(false);
         if (string.Equals(token, _lastToken, StringComparison.Ordinal))
         {
-            token = await tokens(true, cancellationToken).ConfigureAwait(false);
+            token = await ProvideAsync(tokens, true, cancellationToken).ConfigureAwait(false);
         }
 
         _lastToken = token;
+
+        // The session may have ended while the provider ran: no REFRESH goes out (#176).
+        if (_runCts.IsCancellationRequested || Volatile.Read(ref _ended) != 0)
+        {
+            throw new SessionClosedException(EndedCode);
+        }
+
         var refresh = FrameBytes.Encode(
             FrameType.Refresh,
             _transport.Codec,
             (codec, output) => ProtocolCodec.WriteRefresh(codec, output, new Refresh(token))
         );
-        await WriteControlAsync(refresh, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await WriteControlAsync(refresh, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+            when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                && (Volatile.Read(ref _ended) != 0 || _transport.CloseCode is not null)
+            )
+        {
+            // The session ended while the REFRESH was written: the transport's failure is that end (#176), also
+            // when the client is stopping and the transport fails with something other than its cancellation, so an
+            // automatic refresh drops it instead of keeping it for DisposeAsync. Only the cancellation the caller
+            // asked for stays a cancellation.
+            throw new SessionClosedException(EndedCode ?? _transport.CloseCode, ex);
+        }
     }
 
     private async ValueTask WriteControlAsync(
@@ -523,3 +856,11 @@ public sealed class SessionClient : IAsyncDisposable
         return _transport.CloseAsync(code, cancellationToken);
     }
 }
+
+/// <summary>The server refused a <c>REFRESH</c> with a <c>PROBLEM</c>; <c>AuthenticationRefreshFailed</c> reported it.</summary>
+[SuppressMessage(
+    "Design",
+    "CA1032:Implement standard exception constructors",
+    Justification = "Internal: only the client raises it, with the refusal text."
+)]
+internal sealed class RefreshRefusedException(string message) : InvalidOperationException(message);

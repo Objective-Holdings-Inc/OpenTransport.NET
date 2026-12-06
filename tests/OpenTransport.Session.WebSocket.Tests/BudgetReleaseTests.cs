@@ -24,7 +24,7 @@ internal sealed class BudgetReleaseTests
     private const int Cap = 1024 * 1024;
 
     [Test]
-    public async Task OtSes950_CloseAfterTheCountAndBeforeTheHoldReleasesOnlyWhatWasHeld()
+    public async Task OtSes950_CloseBeforeTheHoldReleasesOnlyWhatWasHeld()
     {
         await AssertSettledAsync(Step.BeforeHold).ConfigureAwait(false);
     }
@@ -72,10 +72,12 @@ internal sealed class BudgetReleaseTests
         budget.Close = stream.Abandon;
         var frame = new byte[FrameLength];
 
-        _ = await stream
+        // The closed stream refuses the frame and the receive loop goes on (#125): no session close.
+        var goesOn = await stream
             .EnqueueAsync(frame, isReset: false, resetCode: null)
             .Bound()
             .ConfigureAwait(false);
+        Expect.That(goesOn, "a frame refused by a closed stream ended the receive loop");
 
         Expect.That(budget.ClosedAt is not null, "the close never ran at the named step");
         Expect.That(budget.Held == 0, $"held {budget.Held} after the close");

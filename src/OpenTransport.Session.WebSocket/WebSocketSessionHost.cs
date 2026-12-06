@@ -447,8 +447,12 @@ public sealed class WebSocketServerSession : IAsyncDisposable
     /// <summary>The abstract duplex session.</summary>
     public IDuplexSession Transport => _transport;
 
-    /// <summary>The WebSocket.</summary>
-    public System.Net.WebSockets.WebSocket Socket => _transport.Socket;
+    /// <summary>
+    /// The WebSocket. Not public (#90): it takes one send at a time, and the session mux guards that with its
+    /// write lock and charges each send to the session budget, so any send beside the mux breaks both. Tests
+    /// that play a hostile peer send on it while the mux is idle.
+    /// </summary>
+    internal System.Net.WebSockets.WebSocket Socket => _transport.Socket;
 
     internal int BufferedBytes => _transport.BufferedBytes;
 

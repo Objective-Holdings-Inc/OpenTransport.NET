@@ -103,7 +103,7 @@ Fix: Remove the attribute.
 
 ## OTS0013
 
-`no-slot`. A type that has no wire kind. The message names the replacement: `DateTime` (use `DateTimeOffset`, or `DateOnly`), `decimal` (use `Decimal128`), `char` (use `string`), `BigInteger`, `object` and `dynamic` (use `JsonNode` or a union), tuples, `Memory<T>`, `Stream`, sets (`IReadOnlySet<T>` has no wire kind, point P30), a struct, an interface.
+`no-slot`. A type that has no wire kind. The message names the replacement: `DateTime` (use `DateTimeOffset`, or `DateOnly`), `char` (use `string`), `BigInteger`, `object` and `dynamic` (use `JsonNode` or a union), tuples, `Memory<T>`, `Stream`, sets (`IReadOnlySet<T>` has no wire kind, point P30), a struct, an interface.
 
 Fix: Use the replacement the message names.
 

@@ -2,12 +2,10 @@
 OpenTransport.Session.WebSocket.WebSocketClientSession
 OpenTransport.Session.WebSocket.WebSocketClientSession.Client.get -> OpenTransport.Session.SessionClient!
 OpenTransport.Session.WebSocket.WebSocketClientSession.DisposeAsync() -> System.Threading.Tasks.ValueTask
-OpenTransport.Session.WebSocket.WebSocketClientSession.Socket.get -> System.Net.WebSockets.WebSocket!
 OpenTransport.Session.WebSocket.WebSocketClientSession.Transport.get -> OpenTransport.Session.IDuplexSession!
 OpenTransport.Session.WebSocket.WebSocketServerSession
 OpenTransport.Session.WebSocket.WebSocketServerSession.DisposeAsync() -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.WebSocket.WebSocketServerSession.Server.get -> OpenTransport.Session.SessionServer!
-OpenTransport.Session.WebSocket.WebSocketServerSession.Socket.get -> System.Net.WebSockets.WebSocket!
 OpenTransport.Session.WebSocket.WebSocketServerSession.Transport.get -> OpenTransport.Session.IDuplexSession!
 OpenTransport.Session.WebSocket.WebSocketSessionConnector
 OpenTransport.Session.WebSocket.WebSocketSessionEndpointRouteBuilderExtensions

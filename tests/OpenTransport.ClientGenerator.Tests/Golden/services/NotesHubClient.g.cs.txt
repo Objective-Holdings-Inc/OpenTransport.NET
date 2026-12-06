@@ -21,12 +21,12 @@ public sealed class NotesHubClient
         var snapshot = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);
         if (snapshot.Type != global::OpenTransport.Session.FrameType.Message)
         {
-            throw new global::System.InvalidOperationException(snapshot.Type.ToString());
+            throw await RefusedAsync(stream, snapshot.Type.ToString()).ConfigureAwait(false);
         }
         Note? record;
         if (ReadRecord(_session.Codec, snapshot.Payload.Span, out record) != global::OpenTransport.Serialization.WireReason.None || record is null)
         {
-            throw new global::System.InvalidOperationException("invalid-data");
+            throw await RefusedAsync(stream, "invalid-data").ConfigureAwait(false);
         }
         return new NotesRecordHandle(stream, _session.Codec, _session.Transport, record);
     }
@@ -98,7 +98,7 @@ public sealed class NotesHubClient
                 _write.Release();
             }
         }
-        /// <summary>Completes when <see cref="Snapshot"/> is a newer object than <paramref name="previous"/> (OT-SES-701).</summary>
+        /// <summary>Completes when <see cref="Snapshot"/> is a newer object than <paramref name="previous"/> (OT-SES-701). Once the record stream ended, raises why: the server's problem, a reset with its reason, the refusal of a frame (OT-SES-342), or <c>End</c> when the record ceased to exist (OT-SES-704).</summary>
         public async global::System.Threading.Tasks.Task<Note> WaitSnapshotAsync(Note previous, global::System.Threading.CancellationToken cancellationToken)
         {
             global::System.ArgumentNullException.ThrowIfNull(previous);
@@ -120,6 +120,15 @@ public sealed class NotesHubClient
                 await seen.WaitAsync(cancellationToken).ConfigureAwait(false);
             }
         }
+        /// <summary>Ends the reader: a later or a pending <see cref="WaitSnapshotAsync"/> raises the failure.</summary>
+        private void Fail(global::System.Exception fault)
+        {
+            lock (_gate)
+            {
+                _fault ??= fault;
+                _changed.TrySetResult();
+            }
+        }
         private async global::System.Threading.Tasks.Task ReadLoopAsync()
         {
             try
@@ -129,25 +138,42 @@ public sealed class NotesHubClient
                     var raw = await _stream.ReadAsync(_readStop.Token).ConfigureAwait(false);
                     if (raw.Length == 0)
                     {
+                        if (_stream.PeerReset is { } peerReset)
+                        {
+                            Fail(new global::System.InvalidOperationException(global::OpenTransport.Session.StreamResetCodeExtensions.ToReason(peerReset)));
+                            return;
+                        }
+                        // OT-SES-331: a direction that finishes with no terminal frame is a truncated stream.
+                        Fail(await RefusedAsync(_stream, "missing-end").ConfigureAwait(false));
                         return;
                     }
                     var reason = global::OpenTransport.Session.FrameCodec.TryRead(raw.Span, _transport, global::OpenTransport.Session.SessionLimits.MessagePayload, out var next, out var consumed);
-                    if (reason == global::OpenTransport.Session.FrameReason.None && next is { Type: global::OpenTransport.Session.FrameType.Problem } && consumed == raw.Length)
+                    if (reason != global::OpenTransport.Session.FrameReason.None || next is null || consumed != raw.Length)
                     {
-                        lock (_gate)
-                        {
-                            _fault = ProblemFault(_codec, next);
-                            _changed.TrySetResult();
-                        }
+                        Fail(await RefusedAsync(_stream, reason.ToString(), reason).ConfigureAwait(false));
                         return;
                     }
-                    if (reason != global::OpenTransport.Session.FrameReason.None || next is null || consumed != raw.Length || next.Type != global::OpenTransport.Session.FrameType.Message)
+                    if (next.Type == global::OpenTransport.Session.FrameType.Problem)
                     {
+                        var fault = ProblemFault(_codec, next);
+                        Fail(fault is global::OpenTransport.Session.RemoteProblemException ? fault : await RefusedAsync(_stream, fault.Message).ConfigureAwait(false));
+                        return;
+                    }
+                    if (next.Type == global::OpenTransport.Session.FrameType.End)
+                    {
+                        // OT-SES-704: the record ceased to exist; no snapshot follows.
+                        Fail(new global::System.InvalidOperationException(next.Type.ToString()));
+                        return;
+                    }
+                    if (next.Type != global::OpenTransport.Session.FrameType.Message)
+                    {
+                        Fail(await RefusedAsync(_stream, next.Type.ToString()).ConfigureAwait(false));
                         return;
                     }
                     Note? record;
                     if (ReadRecord(_codec, next.Payload.Span, out record) != global::OpenTransport.Serialization.WireReason.None || record is null)
                     {
+                        Fail(await RefusedAsync(_stream, "invalid-data").ConfigureAwait(false));
                         return;
                     }
                     lock (_gate)
@@ -190,11 +216,13 @@ public sealed class NotesHubClient
         global::OpenTransport.Session.FrameCodec.Write(frame, new global::OpenTransport.Session.SessionFrame(global::OpenTransport.Session.FrameType.Message, payload));
         await stream.WriteAsync(frame.WrittenMemory, cancellationToken).ConfigureAwait(false);
     }
+    /// <summary>Writes <c>END</c> and finishes the request direction right after it (OT-SES-330).</summary>
     private static async global::System.Threading.Tasks.ValueTask WriteEndAsync(global::OpenTransport.Session.IDuplexStream stream, global::System.Threading.CancellationToken cancellationToken)
     {
         var frame = new global::System.Buffers.ArrayBufferWriter<byte>();
         global::OpenTransport.Session.FrameCodec.Write(frame, global::OpenTransport.Session.SessionFrame.End);
         await stream.WriteAsync(frame.WrittenMemory, cancellationToken).ConfigureAwait(false);
+        await stream.FinishAsync(cancellationToken).ConfigureAwait(false);
     }
     private async global::System.Threading.Tasks.Task<global::OpenTransport.Session.SessionFrame> ReadFrameAsync(global::OpenTransport.Session.IDuplexStream stream, global::System.Threading.CancellationToken cancellationToken)
     {
@@ -202,13 +230,25 @@ public sealed class NotesHubClient
         var reason = global::OpenTransport.Session.FrameCodec.TryRead(raw.Span, _session.Transport, global::OpenTransport.Session.SessionLimits.MessagePayload, out var frame, out var consumed);
         if (reason != global::OpenTransport.Session.FrameReason.None || frame is null || consumed != raw.Length)
         {
-            throw new global::System.InvalidOperationException(reason.ToString());
+            throw await RefusedAsync(stream, reason.ToString(), reason).ConfigureAwait(false);
         }
         if (frame.Type == global::OpenTransport.Session.FrameType.Problem)
         {
-            throw ProblemFault(_session.Codec, frame);
+            var fault = ProblemFault(_session.Codec, frame);
+            if (fault is not global::OpenTransport.Session.RemoteProblemException)
+            {
+                throw await RefusedAsync(stream, fault.Message).ConfigureAwait(false);
+            }
+            throw fault;
         }
         return frame;
+    }
+    /// <summary>Refuses a frame or a value from the server: resets the stream with <c>frame-error</c> (<c>too-large</c> for a frame over its limit) and returns the failure to raise (OT-SES-342).</summary>
+    private static async global::System.Threading.Tasks.Task<global::System.InvalidOperationException> RefusedAsync(global::OpenTransport.Session.IDuplexStream stream, string reason, global::OpenTransport.Session.FrameReason frameReason = global::OpenTransport.Session.FrameReason.None)
+    {
+        var code = frameReason == global::OpenTransport.Session.FrameReason.FrameTooLarge ? global::OpenTransport.Session.StreamResetCode.TooLarge : global::OpenTransport.Session.StreamResetCode.FrameError;
+        await stream.ResetAsync(code, global::System.Threading.CancellationToken.None).ConfigureAwait(false);
+        return new global::System.InvalidOperationException(reason);
     }
     /// <summary>The exception of a <c>PROBLEM</c> frame: the problem the server sent, or the refusal of a problem that is not one (OT-SES-401).</summary>
     private static global::System.Exception ProblemFault(global::OpenTransport.Session.SessionCodecKind codec, global::OpenTransport.Session.SessionFrame frame)

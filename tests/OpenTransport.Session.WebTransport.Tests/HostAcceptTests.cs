@@ -80,6 +80,47 @@ internal sealed class HostAcceptTests
         }
     }
 
+    // #163, OT-SES-005: a CONNECT past the session cap is 503 and builds no session; a session whose transport
+    // closed gives its place back.
+    [Test]
+    public async Task OtSes005_AConnectPastTheSessionCapIs503AndBuildsNoSession()
+    {
+        await using var loop = await Loopback.StartAsync(maxSessions: 2).ConfigureAwait(false);
+        // Disposing a session twice is a no-op, so the early dispose below and the using's are both safe.
+        await using var first = await loop.OpenAsync().ConfigureAwait(false);
+        await using var second = await loop.OpenAsync().ConfigureAwait(false);
+        var refused = await loop.StatusOfAsync("/desk").ConfigureAwait(false);
+        Expect.That(refused == 503, $"status past the cap {refused}");
+        Expect.That(loop.ActiveSessions == 2, $"places {loop.ActiveSessions}");
+        Expect.That(loop.TrackedSessions == 2, $"sessions built {loop.TrackedSessions}");
+
+        var closed = first.Server.Transport.WhenClosed;
+        await first.DisposeAsync().ConfigureAwait(false);
+        await closed.Bound().ConfigureAwait(false);
+        await using var third = await loop.OpenAsync().ConfigureAwait(false);
+        Expect.That(
+            third.Server.Server.IsReady,
+            "the place of the closed session was not given back"
+        );
+        Expect.That(loop.ActiveSessions == 2, $"places {loop.ActiveSessions}");
+    }
+
+    [Test]
+    public async Task OtSes005_TheSessionCapIsAtLeastOne()
+    {
+        var caught = false;
+        try
+        {
+            await using var loop = await Loopback.StartAsync(maxSessions: 0).ConfigureAwait(false);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            caught = true;
+        }
+
+        Expect.That(caught, "a cap of 0 was taken");
+    }
+
     private sealed class FlakyKeyHub : IRecordHub
     {
         private int _reads;

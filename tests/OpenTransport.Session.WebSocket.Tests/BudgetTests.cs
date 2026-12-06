@@ -21,6 +21,43 @@ internal sealed class BudgetTests
 
     private const int Margin = 64 * 1024;
 
+    // #105: a receive buffer grown for a large message goes back to the pool once the message is handled.
+    [Test]
+    public async Task OtSes950_ALargeMessageDoesNotKeepAGrownReceiveBuffer()
+    {
+        var hold = new HoldHandler();
+        await using var loop = await Loopback.StartAsync(hold).ConfigureAwait(false);
+        await using var connected = await loop.OpenAsync().ConfigureAwait(false);
+        var duplex = (WebSocketDuplex)connected.Server.Transport;
+        var start = duplex.ReceiveBufferBytes;
+        var stream = await connected
+            .Client.Client.OpenCallAsync(
+                new Open(
+                    "v1/items/chat/{id}",
+                    [new OpenParameter("id", new SlotValue.UuidValue(Frames.ItemId))]
+                ),
+                CancellationToken.None
+            )
+            .Bound()
+            .ConfigureAwait(false);
+        await hold.Started.Bound().ConfigureAwait(false);
+        await stream
+            .WriteAsync(
+                FrameBytes.Encode(new SessionFrame(FrameType.Message, new byte[ScratchBytes])),
+                CancellationToken.None
+            )
+            .Bound()
+            .ConfigureAwait(false);
+
+        // The next message is read after the large one was handled.
+        await LoopbackTests.RoundTripAsync(connected.Client).ConfigureAwait(false);
+        Expect.That(
+            duplex.ReceiveBufferBytes == start,
+            $"the receive buffer holds {duplex.ReceiveBufferBytes} bytes after a {ScratchBytes} byte message (start {start})"
+        );
+        Expect.That(connected.Server.Server.CloseCode is null, "server closed");
+    }
+
     [Test]
     public async Task OtSes950_ResetReleasesQueuedBudget()
     {

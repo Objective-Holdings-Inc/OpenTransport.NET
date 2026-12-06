@@ -61,6 +61,8 @@ internal sealed class Loopback : IAsyncDisposable
     /// <summary>Sessions the host still references.</summary>
     internal int TrackedSessions => _host.TrackedSessions;
 
+    internal int ActiveSessions => _host.ActiveSessions;
+
     /// <summary>Every session the host accepts. This is the host's one reader.</summary>
     internal IAsyncEnumerable<WebTransportServerSession> AcceptAll() => _host.AcceptAsync();
 
@@ -70,7 +72,8 @@ internal sealed class Loopback : IAsyncDisposable
         TimeSpan? idleTimeout = null,
         TimeSpan? keepAliveInterval = null,
         IReadOnlyList<IRecordHub>? recordHubs = null,
-        bool allowAnonymous = false
+        bool allowAnonymous = false,
+        int maxSessions = 64
     )
     {
         var certificate = LoopbackCertificate.Create();
@@ -101,6 +104,7 @@ internal sealed class Loopback : IAsyncDisposable
                     },
                     new FixtureValidator(),
                     new DeskCatalog(),
+                    maxSessions,
                     handler ?? new ItemHandler(),
                     recordHubs
                 )

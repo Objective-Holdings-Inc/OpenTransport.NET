@@ -98,7 +98,8 @@ stream opened, or when a frame it started reading has not finished 30 s after it
 A client channel is the hub's `client` operation ([OT-SES-610](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)
 to [OT-SES-613](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
 The queue holds 1,024 calls or 4 MiB of `PUSH` payload, whichever comes first.
-`OpenClientChannelAsync` returns after the client writes `END`. The server accepts the channel
+`OpenClientChannelAsync` returns after the client writes `END` and finishes its direction (OT-SES-330); a
+refused `OPEN` raises the server's `PROBLEM` as `RemoteProblemException`. The server accepts the channel
 only after it reads that frame, and there is no public signal for that accept. A push in the same
 turn can be `ClientPushResult.Closed`. The plain sample opens the channel and does not push. The
 loopback test waits on the session's channel-ready task, then asserts the push.
@@ -170,7 +171,13 @@ The exception is raised by:
 
 A `PROBLEM` the client refuses is not a problem: a status outside the set of OT-SES-401 raises
 `InvalidOperationException` with the reason `Range`, and a payload that does not read raises it with
-the reason of the reader. A write of the request that fails because the server already ended the call
+the reason of the reader. Every frame or value the client refuses (a `PROBLEM` as above, a frame that
+does not read, a frame out of order, a `MESSAGE` whose value does not read) also resets the stream with
+`frame-error` (`too-large` for a frame over its limit), as
+[OT-SES-342](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md) asks.
+`WaitSnapshotAsync` of an open record raises each ending of its stream: a refused frame as above, a peer
+reset with its reason, a FIN with no terminal frame as `missing-end` (OT-SES-331), and `End` when the
+record ceased to exist (OT-SES-704). A write of the request that fails because the server already ended the call
 (it answered a `PROBLEM` and stopped reading) raises that `PROBLEM`; a cancellation the caller asked
 for stays a cancellation.
 
@@ -398,8 +405,9 @@ must not echo it (OT-SES-221).
 `PlaceholderCredentialValidator` accepts one test spelling (`ot-test1|...|signed`). It does not
 check a signature. Replace it.
 
-The library runs `ValidateAsync` on the thread pool, off the control loop, and bounds it by the 10 s
-handshake budget (the validation of a `REFRESH` by `refreshValidationDeadline`, below). If the budget
+The library runs `ValidateAsync` on the thread pool, off the control loop, and bounds it by what is
+left of the handshake budget, counted from the start of the session (`SessionOptions.HandshakeTimeout`,
+10 s by default; the validation of a `REFRESH` by `refreshValidationDeadline`, below). If the budget
 passes, or `ValidateAsync` throws (before or after it returns a task), the session closes
 `internal-error` with the code name only and a late result is dropped. The library ends the wait
 even when the validator ignores its cancellation token or blocks its calling thread, but it cannot
@@ -422,6 +430,28 @@ token, with or without the option. Each `OPEN` of an operation that the catalog 
 anonymous is 401 `unauthenticated`, and the session stays up. Catalog format 1.0 marks none, so for
 now an anonymous session can open no operation. A `REFRESH` on it closes the session
 `protocol-violation`. It ends `auth-expired` at its expiry plus the grace.
+
+The cost of the option (#171): an anonymous session holds a place under the host's session cap
+(`maxSessions`) for `MaximumCredentialLifetime` plus the grace, one hour by default, not for the
+handshake budget. A peer with no credential that opens N sessions with `HELLO` and a null
+`AUTHENTICATE` fills a cap of N for that hour, and since catalog 1.0 marks no operation anonymous the
+option buys nothing yet. Do not set `AllowAnonymous` before the catalog can mark an anonymous operation
+(spec point P58, OpenTransport#80). A provider that returns null is not an anonymous client: the
+client throws `InvalidOperationException`; pass no provider for an anonymous session.
+
+### Refresh callbacks
+
+A subscriber of `AuthenticationRefreshed` or `AuthenticationRefreshFailed` that throws does not stop the client
+(#88): the control loop keeps reading and the refresh it observed still completes. The exception is kept, and so is a failure of the token provider or the transport in an automatic refresh. Only
+the first is kept until it is taken; a later one before then is not. The next `RefreshAuthenticationAsync` fails
+with it at once and sends nothing; when no call takes it, `DisposeAsync` raises it. The automatic refresh does not
+take it. It keeps every failure of its token provider (a null token, an exception, a timeout of the provider's own)
+and of the transport; it drops only its own stop (a cancellation while the client is stopping), a refusal (reported by `AuthenticationRefreshFailed`) and the end
+of the session (reported by every later call). `CloseAsync` and `DisposeAsync` do nothing after the first of them.
+
+A refresh that is pending when the session ends fails with `SessionClosedException`, whose `CloseCode` is the
+session's close code (#176). A refresh of another subject can end that way instead of with the `PROBLEM` 403
+`subject-changed`, when the close reaches the client first; the close code is `subject-changed` either way.
 
 ### Logging
 

@@ -65,10 +65,47 @@ internal sealed class LoopbackTests
         await using var connected = await loop.OpenAsync().ConfigureAwait(false);
         loop.Time.Advance(TimeSpan.FromSeconds(150));
         loop.Tokens.Next = "admin";
-        var problem = await ExpectRefused(connected.Client, "subject-changed")
-            .Bound()
-            .ConfigureAwait(false);
-        Expect.That(problem.Status == 403, $"{problem.Status}");
+
+        // The server answers PROBLEM 403 subject-changed and closes the session subject-changed (OT-SES-252 to
+        // OT-SES-254). On WebTransport the close can reach the client before the PROBLEM is read (#176), so the
+        // refresh ends either with the refusal or with the close; the close code is asserted either way.
+        var refused = new List<Problem>(1);
+        connected.Client.Client.AuthenticationRefreshFailed += refused.Add;
+        InvalidOperationException? ended = null;
+        try
+        {
+            _ = await connected
+                .Client.Client.RefreshAuthenticationAsync(CancellationToken.None)
+                .Bound()
+                .ConfigureAwait(false);
+        }
+        catch (InvalidOperationException ex)
+        {
+            ended = ex;
+        }
+
+        Expect.That(ended is not null, "the refresh of another subject was accepted");
+        if (ended is SessionClosedException closed)
+        {
+            Expect.That(
+                closed.CloseCode == SessionCloseCode.SubjectChanged,
+                $"the refresh ended with the close {closed.CloseCode?.ToReason() ?? "null"}"
+            );
+        }
+        else
+        {
+            Expect.That(
+                ended!.Message.Contains("subject-changed", StringComparison.Ordinal),
+                ended.Message
+            );
+            Expect.That(
+                refused.Count == 1
+                    && refused[0].Status == 403
+                    && refused[0].Title == "subject-changed",
+                $"{refused.Count} problems"
+            );
+        }
+
         await WaitForClose(connected.Server.Transport, SessionCloseCode.SubjectChanged, "server")
             .ConfigureAwait(false);
         await WaitForClose(connected.Client.Transport, SessionCloseCode.SubjectChanged, "client")
@@ -881,7 +918,7 @@ internal sealed class LoopbackTests
         return buffer.WrittenSpan.ToArray();
     }
 
-    private static async Task RoundTripAsync(WebTransportClientSession client)
+    internal static async Task RoundTripAsync(WebTransportClientSession client)
     {
         var stream = await client
             .Transport.OpenStreamAsync(CancellationToken.None)

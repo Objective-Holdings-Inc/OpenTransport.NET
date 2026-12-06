@@ -464,6 +464,10 @@ internal sealed class CodecEmitter
             case WireKind.Unsigned128:
                 Line($"writer.Write{node.Kind.RuntimeName()}({expr});");
                 break;
+            case WireKind.Decimal128 when IsSystemDecimal(node):
+                // A C# decimal is the decimal128 slot, converted exactly at the edge (#180).
+                CheckCall($"writer.WriteSystemDecimal({expr})");
+                break;
             case WireKind.Binary16:
             case WireKind.Binary32:
             case WireKind.Binary64:
@@ -540,6 +544,10 @@ internal sealed class CodecEmitter
     {
         switch (node.Kind)
         {
+            case WireKind.Decimal128 when IsSystemDecimal(node):
+                // A decimal128 no C# decimal holds is refused with range (OT-WIRE-700 fixed96, #180).
+                CheckCall($"reader.ReadSystemDecimal(out {target})");
+                break;
             case WireKind.Boolean:
             case WireKind.Uuid:
             case WireKind.DateTime:
@@ -1006,4 +1014,7 @@ internal sealed class CodecEmitter
                 throw new InvalidOperationException("Not an enum underlying kind: " + kind);
         }
     }
+
+    private static bool IsSystemDecimal(WireNode node) =>
+        node.Type.SpecialType == SpecialType.System_Decimal;
 }

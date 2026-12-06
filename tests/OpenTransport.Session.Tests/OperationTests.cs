@@ -76,4 +76,38 @@ internal sealed class OperationTests
         var message = await harness.ReadStreamAsync(stream).ConfigureAwait(false);
         Expect.That(message is { Type: FrameType.Message }, $"got {message?.Type}");
     }
+
+    [Test]
+    public async Task OtSes332_AHandlerProblemBeforeTheClientsEndStopsTheClientsSending()
+    {
+        await using var harness = SessionHarness.StartReady();
+        harness.Handler.EchoProblem = ProblemCodes.InternalError;
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        var stream = await harness.OpenOperationAsync("v1/echo").ConfigureAwait(false);
+        var problem = await harness.ReadStreamAsync(stream).ConfigureAwait(false);
+        Expect.That(problem is { Type: FrameType.Problem }, $"got {problem?.Type}");
+        await harness.Handler.HandleReturned.Task.ConfigureAwait(false);
+        Expect.That(
+            stream.PeerReset == StreamResetCode.Cancel,
+            $"the server sent no STOP_SENDING cancel: {stream.PeerReset}"
+        );
+    }
+
+    [Test]
+    public async Task OtSes332_AHandlerProblemAfterTheClientsEndSendsNoStopSending()
+    {
+        await using var harness = SessionHarness.StartReady();
+        harness.Handler.EchoProblem = ProblemCodes.InternalError;
+        harness.Handler.EchoProblemAfterEnd = true;
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        var stream = await harness.OpenOperationAsync("v1/echo").ConfigureAwait(false);
+        await harness.WriteEndAsync(stream).ConfigureAwait(false);
+        var problem = await harness.ReadStreamAsync(stream).ConfigureAwait(false);
+        Expect.That(problem is { Type: FrameType.Problem }, $"got {problem?.Type}");
+        await harness.Handler.HandleReturned.Task.ConfigureAwait(false);
+        Expect.That(
+            stream.PeerReset is null,
+            $"the server stopped a finished direction: {stream.PeerReset}"
+        );
+    }
 }

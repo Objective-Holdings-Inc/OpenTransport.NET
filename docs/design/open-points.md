@@ -693,7 +693,7 @@ that can reuse an instance is not what a record DTO offers; the allocation is th
 - Refusals are returned (`WireReason`), not thrown (S2-Q1).
 - The diagnostics file pins code names, not message texts; the ids and texts are this repository's (`docs/diagnostics.md`).
 - The `OTS` analyzer is the generator's own diagnostics, not a second analyzer project (one walk).
-- `TimeSpan` is the `duration` kind (point P21), not banned; `DateTime`, `decimal` and the rest of the owner's list are `OTS0013`.
+- `TimeSpan` is the `duration` kind (point P21), not banned; `DateTime` and the rest of the owner's list are `OTS0013`; a C# `decimal` is the `decimal128` slot (#180).
 - The vector `ref.write-refuse.null-in-non-nullable` states a null in an `int32` member, which C# cannot hold; the test runs the
   typed equivalent, a null in a non-nullable `string` member, and the interpreter runs the vector as written.
 - The hand-written shapes of S1c moved to the namespace `OpenTransport.Serialization.Tests.HandWritten` (`HandWrittenShapes.cs`): they

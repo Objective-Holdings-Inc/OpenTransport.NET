@@ -38,7 +38,10 @@ public sealed partial class SessionServer
     /// </summary>
     /// <param name="operationKey">The record <c>Open</c> key.</param>
     /// <param name="id">The record.</param>
-    /// <param name="payload">The encoded deletion case of the response union. It is copied.</param>
+    /// <param name="payload">
+    /// The encoded deletion case of the response union. It is copied. When the union declares no deletion
+    /// case, pass an empty payload: <c>END</c> alone ends each stream (OT-SES-704 "if it declares one").
+    /// </param>
     public void PublishRecordGone(string operationKey, Guid id, ReadOnlyMemory<byte> payload)
     {
         ArgumentException.ThrowIfNullOrEmpty(operationKey);
@@ -135,8 +138,9 @@ public sealed partial class SessionServer
         }
         catch (Exception)
         {
-            // Nothing else writes before hub.OpenAsync returns, so the write is not bounded by a token here.
-            await WriteInternalErrorOnceAsync(stream, live, CancellationToken.None)
+            // Nothing else writes before hub.OpenAsync returns. The session token bounds the write, so a peer
+            // that stopped reading cannot hold the operation slot past the session (#119).
+            await WriteInternalErrorOnceAsync(stream, live, cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
@@ -167,6 +171,21 @@ public sealed partial class SessionServer
         if (opened.Kind != RecordOpenKind.Opened)
         {
             await WriteStreamProblemAsync(stream, ProblemCodes.InvalidData, callStop.Token)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (requested is Guid asked && opened.Id != asked)
+        {
+            // #175: IRecordHub.OpenAsync opens the record with the id asked for. A hub that opened another one
+            // broke that contract: a fault of the hub (OT-SES-410). What was held for the asked id while the
+            // hub ran belongs to no stream now and is dropped.
+            lock (_gate)
+            {
+                ReleaseLiveQueueLocked(live);
+            }
+
+            await WriteInternalErrorOnceAsync(stream, live, cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
@@ -332,6 +351,16 @@ public sealed partial class SessionServer
                 return;
             }
 
+            // A deletion, a fault or an oversize reset already ended the record: a later patch is not
+            // applied, even while the END that ends the stream is still queued for a slow reader (#174).
+            lock (_gate)
+            {
+                if (live.Mailbox is { Closed: true })
+                {
+                    return;
+                }
+            }
+
             RecordApplyResult applied;
             try
             {
@@ -441,13 +470,20 @@ public sealed partial class SessionServer
                 var payload =
                     note.Payload
                     ?? throw new InvalidOperationException("A queued record has no payload.");
-                await live
-                    .Gated.WriteChargedAsync(
-                        FrameBytes.Encode(new SessionFrame(FrameType.Message, payload)),
-                        charge,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
+
+                // An ending with no payload is a deletion whose response union declares no case for it:
+                // END alone ends the stream (OT-SES-704). No encoded value is empty, so nothing else is lost.
+                if (!note.Ends || payload.Length > 0)
+                {
+                    await live
+                        .Gated.WriteChargedAsync(
+                            FrameBytes.Encode(new SessionFrame(FrameType.Message, payload)),
+                            charge,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                }
+
                 if (!note.Ends)
                 {
                     continue;
@@ -647,6 +683,13 @@ public sealed partial class SessionServer
                 box.OversizedWhileOpening = true;
                 return;
             }
+        }
+
+        // The reset is the stream's one ending: a re-judge or a deadline that already owns the stream ends it
+        // instead, and one that comes later finds the ending claimed (OT-SES-259, OT-SES-501, #174).
+        if (!live.TryClaimIdleTerminal())
+        {
+            return;
         }
 
         _ = live.Inner.ResetAsync(StreamResetCode.TooLarge, CancellationToken.None).AsTask();

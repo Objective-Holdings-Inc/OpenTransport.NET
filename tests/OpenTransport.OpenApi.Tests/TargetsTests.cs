@@ -25,58 +25,7 @@ internal sealed class TargetsTests
         var folder = Workspace.TempFolder("openapi-e2e");
         try
         {
-            var root = Workspace.Root();
-            File.WriteAllText(
-                Path.Combine(folder, "Probe.csproj"),
-                $"""
-                <Project Sdk="Microsoft.NET.Sdk">
-                  <PropertyGroup>
-                    <TargetFramework>net11.0</TargetFramework>
-                    <GenerateDocumentationFile>false</GenerateDocumentationFile>
-                    <OpenTransportCatalogTitle>Probe</OpenTransportCatalogTitle>
-                    <OpenTransportCatalogVersion>1.0</OpenTransportCatalogVersion>
-                    <OpenTransportCatalogOutput>wwwroot/help/v1/spec.json</OpenTransportCatalogOutput>
-                    <OpenTransportOpenApiOutput>wwwroot/help/v1/openapi.json</OpenTransportOpenApiOutput>
-                    <OpenTransportOpenApiServers>/</OpenTransportOpenApiServers>
-                    <OpenTransportGenCommand>dotnet "{Workspace.ToolDll()}"</OpenTransportGenCommand>
-                  </PropertyGroup>
-                  <ItemGroup>
-                    <ProjectReference Include="{Path.Combine(
-                    root,
-                    "src",
-                    "OpenTransport.Serialization",
-                    "OpenTransport.Serialization.csproj"
-                )}" />
-                    <ProjectReference
-                      Include="{Path.Combine(
-                    root,
-                    "src",
-                    "OpenTransport.Serialization.Generator",
-                    "OpenTransport.Serialization.Generator.csproj"
-                )}"
-                      OutputItemType="Analyzer"
-                      ReferenceOutputAssembly="false"
-                    />
-                  </ItemGroup>
-                  <Import Project="{Targets}" />
-                </Project>
-                """
-            );
-            File.WriteAllText(
-                Path.Combine(folder, "Probe.cs"),
-                """
-                using System.Runtime.Serialization;
-
-                namespace Probe;
-
-                [DataContract]
-                public sealed record Thing
-                {
-                    [DataMember]
-                    public required int Value { get; init; }
-                }
-                """
-            );
+            WriteProbe(folder);
             var result = Proc.Run(
                 folder,
                 "dotnet",
@@ -183,6 +132,115 @@ internal sealed class TargetsTests
             Expect.That(
                 !File.Exists(Path.GetFullPath(Path.Combine(folder, "../outside.json"))),
                 "wrote outside"
+            );
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    private static void WriteProbe(string folder)
+    {
+        var root = Workspace.Root();
+        File.WriteAllText(
+            Path.Combine(folder, "Probe.csproj"),
+            $"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net11.0</TargetFramework>
+                <GenerateDocumentationFile>false</GenerateDocumentationFile>
+                <OpenTransportCatalogTitle>Probe</OpenTransportCatalogTitle>
+                <OpenTransportCatalogVersion>1.0</OpenTransportCatalogVersion>
+                <OpenTransportCatalogOutput>wwwroot/help/v1/spec.json</OpenTransportCatalogOutput>
+                <OpenTransportOpenApiOutput>wwwroot/help/v1/openapi.json</OpenTransportOpenApiOutput>
+                <OpenTransportOpenApiServers>/</OpenTransportOpenApiServers>
+                <OpenTransportGenCommand>dotnet "{Workspace.ToolDll()}"</OpenTransportGenCommand>
+              </PropertyGroup>
+              <ItemGroup>
+                <ProjectReference Include="{Path.Combine(
+                root,
+                "src",
+                "OpenTransport.Serialization",
+                "OpenTransport.Serialization.csproj"
+            )}" />
+                <ProjectReference
+                  Include="{Path.Combine(
+                root,
+                "src",
+                "OpenTransport.Serialization.Generator",
+                "OpenTransport.Serialization.Generator.csproj"
+            )}"
+                  OutputItemType="Analyzer"
+                  ReferenceOutputAssembly="false"
+                />
+              </ItemGroup>
+              <Import Project="{Targets}" />
+            </Project>
+            """
+        );
+        File.WriteAllText(
+            Path.Combine(folder, "Probe.cs"),
+            """
+            using System.Runtime.Serialization;
+
+            namespace Probe;
+
+            [DataContract]
+            public sealed record Thing
+            {
+                [DataMember]
+                public required int Value { get; init; }
+            }
+            """
+        );
+    }
+
+    private static (int Exit, string Output) Build(string folder, params string[] properties)
+    {
+        string[] arguments =
+        [
+            "build",
+            Path.Combine(folder, "Probe.csproj"),
+            "-v:n",
+            "--nologo",
+            .. properties,
+        ];
+        var result = Proc.Run(folder, "dotnet", arguments);
+        return (result.Exit, result.Output);
+    }
+
+    // #114: the servers and the output path are inputs of the emit: changing either with no catalog change
+    // runs the emit again, and the document matches.
+    [Test]
+    public void ChangingTheServersOrTheOutputPathRewritesTheDocument()
+    {
+        var folder = Workspace.TempFolder("openapi-inputs");
+        try
+        {
+            WriteProbe(folder);
+            var first = Build(folder);
+            Expect.That(first.Exit == 0, first.Output);
+            var openapi = Path.Combine(folder, "wwwroot/help/v1/openapi.json");
+            Expect.That(
+                !File.ReadAllText(openapi)
+                    .Contains("https://api.example/", System.StringComparison.Ordinal),
+                "the first document already names the new server"
+            );
+
+            var servers = Build(folder, "-p:OpenTransportOpenApiServers=https://api.example/");
+            Expect.That(servers.Exit == 0, servers.Output);
+            Expect.That(
+                File.ReadAllText(openapi)
+                    .Contains("https://api.example/", System.StringComparison.Ordinal),
+                "a new servers value left the document stale: " + servers.Output
+            );
+
+            var moved = Build(folder, "-p:OpenTransportOpenApiOutput=wwwroot/help/v2/openapi.json");
+            Expect.That(moved.Exit == 0, moved.Output);
+            Expect.That(
+                File.Exists(Path.Combine(folder, "wwwroot/help/v2/openapi.json")),
+                "a new output path wrote nothing: " + moved.Output
             );
         }
         finally

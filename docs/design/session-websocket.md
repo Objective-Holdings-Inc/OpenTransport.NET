@@ -68,6 +68,17 @@ session closes `overloaded`.
 The client assigns a stream id at the first write, under the write lock, so concurrent
 `OpenCallAsync` calls get ids in `OPEN` order (OT-SES-901).
 
+A peer `RESET` reaches the session's reset subscriber on the receive loop, before the answer is
+written (#178): the subscriber must not throw and must not block, or it stalls every stream.
+
+A frame on the transport is never cut for another stream. The answer to a peer `RESET` and an
+`overloaded` reset of a stream past its cap wait for the write lock behind the frame of any other
+stream, up to 2 seconds (the bound of a close frame we send); past that the transport is aborted and
+the session closes `overloaded` (#142). The reset call is cancelled before its answer is written, so
+a handler stops while the answer waits. A transport write that does not finish (cancelled by a close
+path or by a bound) may have put part of a frame on the wire: the wire aborts the transport at once,
+and no byte, not even a close frame, follows a cut frame; the peer sees the connection end (#151).
+
 ## Keep-alive
 
 OT-SES-940. `SessionOptions.WebSocketPingInterval` defaults to 15 seconds, minimum 1 second,

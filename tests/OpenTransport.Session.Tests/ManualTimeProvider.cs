@@ -62,6 +62,7 @@ internal sealed class ManualTimeProvider : TimeProvider
 
     private sealed class ManualTimer : ITimer
     {
+        private static readonly TimeSpan LongestWait = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
         private readonly ManualTimeProvider _provider;
         private readonly TimerCallback _callback;
         private readonly object? _state;
@@ -83,6 +84,16 @@ internal sealed class ManualTimeProvider : TimeProvider
                 if (_disposed)
                 {
                     return false;
+                }
+
+                // The limits of the system timer: a test clock that took a longer wait would hide a fault the
+                // product meets in production (#88).
+                if (
+                    dueTime != Timeout.InfiniteTimeSpan
+                    && (dueTime < TimeSpan.Zero || dueTime > LongestWait)
+                )
+                {
+                    throw new ArgumentOutOfRangeException(nameof(dueTime));
                 }
 
                 _period = period;

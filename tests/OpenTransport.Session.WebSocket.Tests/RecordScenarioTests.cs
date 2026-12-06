@@ -121,6 +121,19 @@ internal sealed class RecordScenarioTests
         await ExpectDeletedThenEndAsync(stream).ConfigureAwait(false);
         await released.Task.Bound().ConfigureAwait(false);
         Expect.That(connected.Server.Server.LiveCount == 0, "the record stream is released");
+
+        // A later patch is refused: the server stopped reading the record, so the write fails or is dropped.
+        try
+        {
+            await Live.WriteMessageAsync(stream, Live.Patch("Late", null)).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // The server's STOP_SENDING already reached the client.
+        }
+
+        await LoopbackTests.RoundTripAsync(connected.Client).ConfigureAwait(false);
+        Expect.That(hub.Applied == 0, $"applied {hub.Applied}");
         ExpectOpen(connected);
     }
 

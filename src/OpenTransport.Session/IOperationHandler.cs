@@ -87,7 +87,10 @@ public sealed class OperationCall
             Codec,
             (codec, output) => ProtocolCodec.WriteProblem(codec, output, problem)
         );
-        return WriteTerminalAsync(bytes, cancellationToken);
+        ServerEnded = true;
+        return Stream is ITerminalStream terminal
+            ? terminal.WriteProblemTerminalAsync(bytes, cancellationToken)
+            : WriteTerminalAsync(bytes, cancellationToken);
     }
 
     private async ValueTask WriteTerminalAsync(

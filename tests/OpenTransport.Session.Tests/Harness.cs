@@ -69,6 +69,12 @@ internal sealed class ScriptableHandler : IOperationHandler
 
     internal string ItemText { get; set; } = "first";
 
+    /// <summary>The echo handler answers with this problem: before it reads anything, or after the client's END.</summary>
+    internal Problem? EchoProblem { get; set; }
+
+    /// <summary>The echo handler reads the client's direction to its END before it writes <see cref="EchoProblem"/>.</summary>
+    internal bool EchoProblemAfterEnd { get; set; }
+
     internal SessionPrincipal? LastPrincipal { get; private set; }
 
     public async ValueTask HandleAsync(OperationCall operation, CancellationToken cancellationToken)
@@ -169,6 +175,37 @@ internal sealed class ScriptableHandler : IOperationHandler
 
             await operation.WriteEndAsync(cancellationToken).ConfigureAwait(false);
             Interlocked.Increment(ref CompletedCalls);
+            return;
+        }
+
+        if (operation.Operation.Key == "v1/echo" && EchoProblem is not null)
+        {
+            if (EchoProblemAfterEnd)
+            {
+                while (true)
+                {
+                    var request = await operation
+                        .Stream.ReadAsync(cancellationToken)
+                        .ConfigureAwait(false);
+                    var reason = FrameCodec.TryRead(
+                        request.Span,
+                        operation.Transport,
+                        SessionLimits.MessagePayload,
+                        out var read,
+                        out _
+                    );
+                    Expect.That(
+                        reason == FrameReason.None && read is not null,
+                        $"echo read {reason}"
+                    );
+                    if (read!.Type == FrameType.End)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            await operation.WriteProblemAsync(EchoProblem, cancellationToken).ConfigureAwait(false);
             return;
         }
 
@@ -524,8 +561,14 @@ internal sealed class SessionHarness : IAsyncDisposable
             new OpenParameter("id", new SlotValue.UuidValue(ItemId))
         );
 
-    internal Task WriteEndAsync(IDuplexStream stream) =>
-        stream.WriteAsync(FrameBytes.Encode(SessionFrame.End), CancellationToken.None).AsTask();
+    // OT-SES-330: END, then the direction finishes right after it.
+    internal async Task WriteEndAsync(IDuplexStream stream)
+    {
+        await stream
+            .WriteAsync(FrameBytes.Encode(SessionFrame.End), CancellationToken.None)
+            .ConfigureAwait(false);
+        await stream.FinishAsync(CancellationToken.None).ConfigureAwait(false);
+    }
 
     internal async Task<SessionFrame?> ReadStreamAsync(IDuplexStream stream)
     {

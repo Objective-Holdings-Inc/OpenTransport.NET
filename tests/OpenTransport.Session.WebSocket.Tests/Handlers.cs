@@ -48,6 +48,9 @@ internal sealed class HoldHandler : IOperationHandler
 
     internal int Holds => Volatile.Read(ref _holds);
 
+    /// <summary>The peer's reset code the held call saw when it was cancelled.</summary>
+    internal StreamResetCode? PeerReset { get; private set; }
+
     public async ValueTask HandleAsync(OperationCall operation, CancellationToken cancellationToken)
     {
         if (operation.Operation.Key != "v1/items/chat/{id}")
@@ -64,6 +67,7 @@ internal sealed class HoldHandler : IOperationHandler
         }
         catch (OperationCanceledException)
         {
+            PeerReset = operation.Stream.PeerReset;
             _cancelled.TrySetResult();
             throw;
         }

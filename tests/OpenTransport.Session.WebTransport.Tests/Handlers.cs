@@ -202,11 +202,16 @@ internal sealed class GateHandler : IOperationHandler
 internal sealed class RaceHandler : IOperationHandler
 {
     private readonly Channel<RaceCall> _calls = Channel.CreateUnbounded<RaceCall>();
+    private int _invocations;
 
     internal ChannelReader<RaceCall> Calls => _calls.Reader;
 
+    /// <summary>How many times the session ran the handler: once per call, never twice for one stream.</summary>
+    internal int Invocations => Volatile.Read(ref _invocations);
+
     public async ValueTask HandleAsync(OperationCall operation, CancellationToken cancellationToken)
     {
+        Interlocked.Increment(ref _invocations);
         var call = new RaceCall();
         _calls.Writer.TryWrite(call);
         try

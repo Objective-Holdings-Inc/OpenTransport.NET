@@ -19,6 +19,11 @@ internal sealed class CancelUnderWriteTests
         SessionLimits.StartedFrameSeconds
     );
 
+    // The receive side arms its own 30 s started-frame deadline on the same clock; only the send-side bound
+    // carries the duplex and its frame as the timer state (#147).
+    private static bool IsStuckFrameBound(object? state) =>
+        state is ValueTuple<WebSocketDuplex, long>;
+
     [Test]
     public async Task OtSes920_PeerResetUnderAnInFlightFrameIsAnsweredAndTheSessionGoesOn()
     {
@@ -186,7 +191,7 @@ internal sealed class CancelUnderWriteTests
         try
         {
             var stream = await HoldBoardFrameAsync(connected, paced, gate).ConfigureAwait(false);
-            var armed = loop.Time.WhenTimerArmed(StuckFrameBound);
+            var armed = loop.Time.WhenTimerArmed(StuckFrameBound, IsStuckFrameBound);
             await stream
                 .ResetAsync(StreamResetCode.Cancel, CancellationToken.None)
                 .Bound()
@@ -275,7 +280,7 @@ internal sealed class CancelUnderWriteTests
             Volatile.Write(ref holdOnRefresh, true);
             loop.Time.Advance(TimeSpan.FromSeconds(10));
             loop.Tokens.Next = "member-demoted";
-            var armed = loop.Time.WhenTimerArmed(StuckFrameBound);
+            var armed = loop.Time.WhenTimerArmed(StuckFrameBound, IsStuckFrameBound);
             await connected
                 .Client.Client.RefreshAuthenticationAsync(CancellationToken.None)
                 .Bound()
@@ -335,7 +340,7 @@ internal sealed class CancelUnderWriteTests
         try
         {
             var stream = await HoldBoardFrameAsync(connected, paced, gate).ConfigureAwait(false);
-            var armed = loop.Time.WhenTimerArmed(StuckFrameBound);
+            var armed = loop.Time.WhenTimerArmed(StuckFrameBound, IsStuckFrameBound);
 
             // The peer cancels and then never takes the held frame: the stream cancel does not cut the
             // frame, and the session's own bound ends the stuck connection.

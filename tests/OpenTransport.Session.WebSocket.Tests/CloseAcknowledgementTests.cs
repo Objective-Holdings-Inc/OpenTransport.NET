@@ -36,8 +36,8 @@ internal sealed class CloseAcknowledgementTests
             $"client close {pair.Client.CloseCode}"
         );
 
-        await pair.Held.CloseWritten.Bound().ConfigureAwait(false);
         await ExpectCancelledAsync(write).ConfigureAwait(false);
+        await ExpectNothingAfterTheCutAsync(pair).ConfigureAwait(false);
         await pair.Client.DisposeAsync().Bound().ConfigureAwait(false);
         await pair.Server.DisposeAsync().Bound().ConfigureAwait(false);
     }
@@ -54,9 +54,21 @@ internal sealed class CloseAcknowledgementTests
             pair.Client.CloseCode == SessionCloseCode.GoingAway,
             $"client close {pair.Client.CloseCode}"
         );
-        await pair.Held.CloseWritten.Bound().ConfigureAwait(false);
         await ExpectCancelledAsync(write).ConfigureAwait(false);
+        await ExpectNothingAfterTheCutAsync(pair).ConfigureAwait(false);
         await pair.Server.DisposeAsync().Bound().ConfigureAwait(false);
+    }
+
+    // #151: the cut frame is half on the wire, so no byte may follow it (a close frame would be read as its
+    // payload). The transport ends instead, and the peer sees the connection end.
+    private static async Task ExpectNothingAfterTheCutAsync(DuplexPair pair)
+    {
+        await pair.Held.Ended.Bound().ConfigureAwait(false);
+        Expect.That(
+            pair.Held.WrittenAfterCut == 0,
+            $"{pair.Held.WrittenAfterCut} bytes followed the cut frame"
+        );
+        await pair.Server.WhenClosed.Bound().ConfigureAwait(false);
     }
 
     private static async Task ExpectCancelledAsync(Task write)
@@ -131,7 +143,7 @@ internal sealed class CloseAcknowledgementTests
                 time,
                 TimeSpan.FromSeconds(SessionOptions.DefaultStreamResetDisposeSeconds),
                 time,
-                Timeout.InfiniteTimeSpan
+                pingInterval: null
             );
             var client = WebSocketDuplex.ForClient(
                 WebSocketWire.Create(held, isServer: false, ProtocolTokens.MessagePack, clientTcp),
@@ -163,32 +175,35 @@ internal sealed class CloseAcknowledgementTests
     }
 
     /// <summary>
-    /// A client transport that holds its first binary frame write (opcode 2 with FIN, byte
-    /// <c>0x82</c>) until the write's token is cancelled or the stream is disposed, as a TCP send to
-    /// a peer that reads nothing does. Other writes pass; a close frame (byte <c>0x88</c>) that
-    /// passes after the hold is signalled.
+    /// A client transport that writes half of its first binary frame (opcode 2 with FIN, byte
+    /// <c>0x82</c>) and holds the rest until the write's token is cancelled or the stream is disposed,
+    /// as a TCP send to a peer that reads nothing does once the kernel took part of it. Other writes
+    /// pass; it counts the bytes written after the cut and signals when it is disposed.
     /// </summary>
     private sealed class HeldStream : Stream
     {
         private const byte BinaryFinal = 0x82;
-        private const byte CloseFinal = 0x88;
         private readonly Stream _inner;
         private readonly TaskCompletionSource _holding = new(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        private readonly TaskCompletionSource _closeWritten = new(
+        private readonly TaskCompletionSource _ended = new(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         private readonly TaskCompletionSource _released = new(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         private int _held;
+        private int _cut;
+        private int _writtenAfterCut;
 
         internal HeldStream(Stream inner) => _inner = inner;
 
         internal Task Holding => _holding.Task;
 
-        internal Task CloseWritten => _closeWritten.Task;
+        internal Task Ended => _ended.Task;
+
+        internal int WrittenAfterCut => Volatile.Read(ref _writtenAfterCut);
 
         public override bool CanRead => true;
 
@@ -209,21 +224,37 @@ internal sealed class CloseAcknowledgementTests
             CancellationToken cancellationToken = default
         )
         {
+            if (Volatile.Read(ref _cut) == 1)
+            {
+                Interlocked.Add(ref _writtenAfterCut, buffer.Length);
+            }
+
             if (
                 buffer.Length > 0
                 && buffer.Span[0] == BinaryFinal
                 && Interlocked.Exchange(ref _held, 1) == 0
             )
             {
+                var half = buffer.Length / 2;
+                await _inner
+                    .WriteAsync(buffer[..half], CancellationToken.None)
+                    .ConfigureAwait(false);
                 _holding.TrySetResult();
-                await _released.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await _released.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    Volatile.Write(ref _cut, 1);
+                    throw;
+                }
+
+                await _inner.WriteAsync(buffer[half..], cancellationToken).ConfigureAwait(false);
+                return;
             }
 
             await _inner.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
-            if (Volatile.Read(ref _held) == 1 && buffer.Length > 0 && buffer.Span[0] == CloseFinal)
-            {
-                _closeWritten.TrySetResult();
-            }
         }
 
         public override ValueTask<int> ReadAsync(
@@ -254,6 +285,7 @@ internal sealed class CloseAcknowledgementTests
                 // A write still held ends as cancelled; a fault nobody awaits would go unobserved.
                 _released.TrySetCanceled();
                 _inner.Dispose();
+                _ended.TrySetResult();
             }
 
             base.Dispose(disposing);

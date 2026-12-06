@@ -37,6 +37,17 @@ binding tests run `git merge-base --is-ancestor` of that commit against `HEAD` o
 checkout. A checkout behind the pin fails the test. A missing checkout fails the build, and the
 test does not skip.
 
+## Session cap
+
+`WebTransportSessionHost.ListenAsync` and `Start` take `maxSessions`, the session cap of OT-SES-005,
+as the WebSocket host does (#163, PR #162): a required argument of at least 1, with no default.
+After the CONNECT checks and before `AcceptAsync` builds a session, the host takes a place with a
+compare-and-swap; a CONNECT over the cap, like one that finds the accept queue full, is answered
+503 and builds no session. The place is released once: when the session's transport closed, when
+it is disposed, or when the accept or the start fails. The accept path needs no other shape than
+the WebSocket's: the WebTransport CONNECT is answered by the listener before any session exists,
+so the 503 comes from `RejectAsync` where the WebSocket writes the status on the HTTP response.
+
 ## Session behavior on this transport
 
 The session clock (`SessionOptions.TimeProvider` and `SessionClientOptions.TimeProvider`) is not
@@ -90,6 +101,14 @@ OT-SES-202) and does not reset that stream alone. An operation stream still rese
 (OT-SES-510).
 There is no unbounded write queue in front of QUIC.
 
+The accept channel of incoming operation streams holds 100 streams (`OperationStreams` + 2) and
+its writer waits when it is full (#109). That wait is not the stall OT-SES-930 forbids: that rule
+is the WebSocket's, where one receive loop reads every stream and the control stream, so the
+WebSocket closes `overloaded` on a full channel. Here the waiting loop only accepts streams. The
+control stream is read on its own, and a stream the loop has not accepted waits under QUIC stream
+credit (`MAX_STREAMS`, OT-SES-351), the backpressure the transport provides. The in-memory
+transport waits the same way, in the opener's `OpenStreamAsync`.
+
 ## A peer reset stops the call
 
 A client `cancel` stops the handler at once (OT-SES-501), even when the handler neither reads nor
@@ -102,6 +121,11 @@ The first of these paths raises the reset once. A FIN is not a reset: it complet
 side only after the data is read and without an error. A local abort, a dispose and a session that
 ended are not a reset either. A code the table does not hold, including an abort whose HTTP/3
 code has no WebTransport code, is `internal-error` (OT-SES-500).
+
+The reset subscriber runs on a thread-pool continuation of the side's watch (run synchronously
+on the thread that completed the side), or inline on the caller's thread when a read or a write
+fails on the abort (#178). On the WebSocket binding it runs on the receive loop. Either way it
+must not throw and must not block.
 
 `WT_MAX_DATA` and `WT_MAX_STREAMS` capsules (open points Q2 through Q20) are not implemented in
 the QUIC library. Drafts 15 and 17 stay opt-in there for that reason. This binding does not

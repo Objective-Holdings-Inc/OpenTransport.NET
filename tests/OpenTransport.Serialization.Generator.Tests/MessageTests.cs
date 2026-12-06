@@ -45,8 +45,6 @@ internal sealed class MessageTests
             "foreign-attribute: [JsonPropertyName] on 'A.X' is refused; nothing but the contract attributes may change a wire form",
         ["OTS0013|DateTime"] =
             "no-slot: 'DateTime' at A.X has no wire kind; use DateTimeOffset, or DateOnly for a date",
-        ["OTS0013|decimal"] =
-            "no-slot: 'decimal' at A.X has no wire kind; use System.Numerics.Decimal128",
         ["OTS0013|char"] = "no-slot: 'char' at A.X has no wire kind; use string",
         ["OTS0013|object"] = "no-slot: 'object' at A.X has no wire kind; use JsonNode, or a union",
         ["OTS0013|tuple"] =

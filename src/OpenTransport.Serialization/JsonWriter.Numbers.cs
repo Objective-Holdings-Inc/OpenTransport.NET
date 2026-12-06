@@ -181,7 +181,16 @@ public ref partial struct JsonWriter
         return WireReason.None;
     }
 
-    /// <summary>Writes a <c>decimal128</c> as its canonical number text.</summary>
+    /// <summary>
+    /// Writes a <see cref="decimal"/> in the <c>decimal128</c> form (#180). The conversion is exact: the 96-bit
+    /// coefficient and the scale (at most 28) are kept, so 1.50 stays 1.50 (OT-WIRE-303).
+    /// </summary>
+    /// <param name="value">The value.</param>
+    /// <returns><see cref="WireReason.None"/>; a <see cref="decimal"/> is always a datum.</returns>
+    public WireReason WriteSystemDecimal(decimal value) =>
+        WriteDecimal128(OtDecimal.FromSystemDecimal(value));
+
+    /// <summary>Writes a <c>decimal128</c> as its shortest number token, keeping its exponent.</summary>
     /// <param name="value">The value.</param>
     /// <returns><see cref="WireReason.None"/>, or the refusal of the formatter (<see cref="WireReason.NonFinite"/>, <see cref="WireReason.Range"/>) with nothing written.</returns>
     public WireReason WriteDecimal128(Decimal128 value)

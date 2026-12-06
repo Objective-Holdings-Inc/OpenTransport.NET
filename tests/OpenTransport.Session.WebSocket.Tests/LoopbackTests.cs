@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Net;
+using System.Net.Http;
 using System.Net.WebSockets;
 using System.Threading;
 using System.Threading.Tasks;
@@ -20,6 +22,61 @@ internal sealed class LoopbackTests
         await RoundTripAsync(connected.Client).Bound().ConfigureAwait(false);
         Expect.That(connected.Client.Client.CloseCode is null, "client closed");
         Expect.That(connected.Server.Server.CloseCode is null, "server closed");
+    }
+
+    // #112: the control stream is never reset alone (OT-SES-202). A local reset or STOP_SENDING of it is refused
+    // and puts no RESET on stream 0, which the peer would answer by closing protocol-violation.
+    [Test]
+    public async Task OtSes202_ALocalResetOfTheControlStreamIsRefusedAndSendsNothing()
+    {
+        await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
+        await using var connected = await loop.OpenAsync().ConfigureAwait(false);
+        var control = connected.Client.Transport.Control;
+        Exception? reset = null;
+        Exception? stop = null;
+        try
+        {
+            await control
+                .ResetAsync(StreamResetCode.Cancel, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        catch (InvalidOperationException ex)
+        {
+            reset = ex;
+        }
+
+        try
+        {
+            await control
+                .StopSendingAsync(StreamResetCode.Cancel, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        catch (InvalidOperationException ex)
+        {
+            stop = ex;
+        }
+
+        Expect.That(reset is not null, "the control reset was not refused");
+        Expect.That(stop is not null, "the control STOP_SENDING was not refused");
+        await RoundTripAsync(connected.Client).Bound().ConfigureAwait(false);
+        Expect.That(connected.Client.Client.CloseCode is null, "client closed");
+        Expect.That(connected.Server.Server.CloseCode is null, "server closed");
+    }
+
+    // #100: a request on the route that is not a WebSocket upgrade is 400 (OT-SES-005).
+    [Test]
+    public async Task OtSes005_APlainGetOnTheRouteIs400()
+    {
+        await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
+        using var http = new HttpClient();
+        using var response = await http.GetAsync(new Uri($"http://127.0.0.1:{loop.Port}/desk-ws"))
+            .Bound()
+            .ConfigureAwait(false);
+        Expect.That(
+            response.StatusCode == HttpStatusCode.BadRequest,
+            $"plain GET answered {(int)response.StatusCode}"
+        );
+        Expect.That(loop.LiveSessions == 0, $"{loop.LiveSessions} sessions built");
     }
 
     [Test]

@@ -18,6 +18,9 @@ namespace OpenTransport.ClientGenerator.Tests;
 /// in-memory session transport, with the generated stubs, bindings and clients. A probe decorates the session where a
 /// test needs what the real transports do and the in-memory one does not: a write after the peer stopped reading fails
 /// with a cancellation, and a server can send a frame the real server never writes.
+/// The scenario is compiled with Roslyn while the test runs, so the test finds its <c>RunAsync</c> by reflection, as
+/// <see cref="HubRound1Tests"/> does (#131). That is a harness calling code it just built, which has no compile-time
+/// reference; it is not the reflection into runtime internals that the repository contract forbids.
 /// </summary>
 internal sealed class ClientProblemTests
 {
@@ -141,6 +144,7 @@ internal sealed class ClientProblemTests
         using System;
         using System.Buffers;
         using System.Collections.Generic;
+        using System.Linq;
         using System.Runtime.CompilerServices;
         using System.Threading;
         using System.Threading.Tasks;
@@ -213,6 +217,12 @@ internal sealed class ClientProblemTests
                                 break;
                             case "RefusedProblems":
                                 await RefusedProblemsAsync(codec, failures, cancellationToken).ConfigureAwait(false);
+                                break;
+                            case "DuplexEarlyEnd":
+                                await DuplexEarlyEndAsync(codec, failures, cancellationToken).ConfigureAwait(false);
+                                break;
+                            case "FinishAfterEnd":
+                                await FinishAfterEndAsync(codec, failures, cancellationToken).ConfigureAwait(false);
                                 break;
                             default:
                                 throw new ArgumentException(name, nameof(name));
@@ -580,6 +590,29 @@ internal sealed class ClientProblemTests
                             .ConfigureAwait(false);
                     }
 
+                    // The client channel: the END after the OPEN fails once the server refused the open (#135).
+                    await using (
+                        var guest = await ConnectAsync(
+                                codec,
+                                "guest",
+                                new Calls(),
+                                new Notes(),
+                                cancellationToken,
+                                new Probe { GateAfterWrites = 1 }
+                            )
+                            .ConfigureAwait(false)
+                    )
+                    {
+                        var hub = new CallsHubClient(guest.Client);
+                        await Expects(
+                                failures,
+                                label + "client channel refused at the open",
+                                ProblemCodes.Forbidden,
+                                () => hub.OpenClientChannelAsync(cancellationToken).AsTask()
+                            )
+                            .ConfigureAwait(false);
+                    }
+
                     // A long upload: the first item is written before the call is found over, the second is not.
                     await using (
                         var guest = await ConnectAsync(
@@ -626,6 +659,125 @@ internal sealed class ClientProblemTests
                         if (caught is not OperationCanceledException)
                         {
                             failures.Add(label + "caller cancel: " + (caught?.GetType().Name ?? "no exception"));
+                        }
+                    }
+                }
+
+                // #158: leaving the duplex enumeration early (a break, or the caller's cancel) stops the send and
+                // disposes the caller's request sequence before the enumeration returns.
+                private static async Task DuplexEarlyEndAsync(
+                    SessionCodecKind codec,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    await using (
+                        var user = await ConnectAsync(codec, "user", new Calls(), new Notes(), cancellationToken)
+                            .ConfigureAwait(false)
+                    )
+                    {
+                        var hub = new CallsHubClient(user.Client);
+                        var request = new EndlessNotes();
+                        await foreach (var _ in hub.ChatAsync(_id, request.Run(), cancellationToken).ConfigureAwait(false))
+                        {
+                            break;
+                        }
+
+                        if (!request.Disposed)
+                        {
+                            failures.Add(codec + " break: the request sequence was not disposed when the loop returned");
+                        }
+                    }
+
+                    await using (
+                        var user = await ConnectAsync(codec, "user", new Calls(), new Notes(), cancellationToken)
+                            .ConfigureAwait(false)
+                    )
+                    {
+                        var hub = new CallsHubClient(user.Client);
+                        var request = new EndlessNotes();
+                        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                        var caught = await Caught(async () =>
+                            {
+                                await foreach (var _ in hub.ChatAsync(_id, request.Run(), cancel.Token).ConfigureAwait(false))
+                                {
+                                    await cancel.CancelAsync().ConfigureAwait(false);
+                                }
+                            })
+                            .ConfigureAwait(false);
+                        if (caught is not OperationCanceledException)
+                        {
+                            failures.Add(codec + " cancel: " + (caught?.GetType().Name ?? "no exception"));
+                        }
+
+                        if (!request.Disposed)
+                        {
+                            failures.Add(codec + " cancel: the request sequence was not disposed when the call returned");
+                        }
+                    }
+                }
+
+                /// <summary>A request sequence that yields notes until its token is cancelled, and notes its disposal.</summary>
+                private sealed class EndlessNotes
+                {
+                    private int _disposed;
+
+                    internal bool Disposed => Volatile.Read(ref _disposed) == 1;
+
+                    internal async IAsyncEnumerable<Note> Run([EnumeratorCancellation] CancellationToken cancellationToken = default)
+                    {
+                        try
+                        {
+                            while (true)
+                            {
+                                cancellationToken.ThrowIfCancellationRequested();
+                                yield return new Note { Id = _id, Text = "again" };
+                                await Task.Yield();
+                            }
+                        }
+                        finally
+                        {
+                            Volatile.Write(ref _disposed, 1);
+                        }
+                    }
+                }
+
+                // OT-SES-330: the client ends its direction with END and finishes it right after, on every shape that
+                // sends END. The probe records what the client does on each call stream.
+                private static async Task FinishAfterEndAsync(
+                    SessionCodecKind codec,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    var probe = new Probe();
+                    await using (
+                        var user = await ConnectAsync(codec, "user", new Calls(), new Notes(), cancellationToken, probe)
+                            .ConfigureAwait(false)
+                    )
+                    {
+                        var hub = new CallsHubClient(user.Client);
+                        _ = await hub.GetAsync(_id, cancellationToken).ConfigureAwait(false);
+                        await Drain(hub.WatchAsync(_id, new Empty(), cancellationToken)).ConfigureAwait(false);
+                        _ = await hub.UploadAsync(Notes3(), cancellationToken).ConfigureAwait(false);
+                        await Drain(hub.ChatAsync(_id, Notes3(), cancellationToken)).ConfigureAwait(false);
+                        _ = await hub.OpenClientChannelAsync(cancellationToken).ConfigureAwait(false);
+                    }
+
+                    string[] shapes = ["unary", "server stream", "client stream", "duplex", "client channel"];
+                    var logs = probe.ClientLogs();
+                    if (logs.Count != shapes.Length)
+                    {
+                        failures.Add(codec + ": " + logs.Count + " client streams, expected " + shapes.Length);
+                        return;
+                    }
+
+                    for (var i = 0; i < shapes.Length; i++)
+                    {
+                        var log = string.Join(" ", logs[i]);
+                        if (!log.EndsWith("End Finish", StringComparison.Ordinal) || log.IndexOf("Finish", StringComparison.Ordinal) != log.Length - "Finish".Length)
+                        {
+                            failures.Add(codec + " " + shapes[i] + ": the client did " + log);
                         }
                     }
                 }
@@ -809,6 +961,65 @@ internal sealed class ClientProblemTests
                         {
                             failures.Add(label + ": the payload reads");
                         }
+
+                        ExpectFrameErrorReset(failures, label, probe);
+                    }
+
+                    // OT-SES-342: a MESSAGE whose value does not read is refused the same way, on a call and on an
+                    // open record, whose reader reports the refusal instead of ending in silence.
+                    var unreadable = codec == SessionCodecKind.Json ? new byte[] { (byte)'{' } : new byte[] { 0xC1 };
+                    var callProbe = new Probe { ReplaceMessage = unreadable };
+                    await using (
+                        var user = await ConnectAsync(codec, "user", new Calls(), new Notes(), cancellationToken, callProbe)
+                            .ConfigureAwait(false)
+                    )
+                    {
+                        var label = codec + " refused message";
+                        var caught = await Caught(() => new CallsHubClient(user.Client).GetAsync(_id, cancellationToken))
+                            .ConfigureAwait(false);
+                        if (caught is not InvalidOperationException { Message: "invalid-data" })
+                        {
+                            failures.Add(label + ": " + (caught?.GetType().Name + " " + caught?.Message));
+                        }
+
+                        ExpectFrameErrorReset(failures, label, callProbe);
+                    }
+
+                    var recordProbe = new Probe { ReplaceMessage = unreadable, ReplaceMessagesFrom = 2 };
+                    await using (
+                        var user = await ConnectAsync(codec, "user", new Calls(), new Notes(), cancellationToken, recordProbe)
+                            .ConfigureAwait(false)
+                    )
+                    {
+                        var label = codec + " refused record snapshot";
+                        await using var handle = await new NotesHubClient(user.Client)
+                            .OpenAsync(_id, cancellationToken)
+                            .ConfigureAwait(false);
+                        var first = handle.Snapshot;
+                        await handle.ApplyAsync(new NotePatch { Text = "next" }, cancellationToken).ConfigureAwait(false);
+                        // A reader that ends in silence leaves this wait open; the bound turns that into a failure.
+                        using var bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                        bound.CancelAfter(TimeSpan.FromSeconds(10));
+                        var caught = await Caught(() => handle.WaitSnapshotAsync(first, bound.Token))
+                            .ConfigureAwait(false);
+                        if (caught is not InvalidOperationException { Message: "invalid-data" })
+                        {
+                            failures.Add(label + ": " + (caught?.GetType().Name + " " + caught?.Message));
+                        }
+
+                        ExpectFrameErrorReset(failures, label, recordProbe);
+                    }
+                }
+
+                private static void ExpectFrameErrorReset(List<string> failures, string label, Probe probe)
+                {
+                    var logs = probe.ClientLogs();
+                    if (logs.Count != 1 || !logs[0].Contains("Reset:FrameError"))
+                    {
+                        failures.Add(
+                            label + ": the client did not reset frame-error: "
+                                + string.Join(" | ", logs.Select(log => string.Join(" ", log)))
+                        );
                     }
                 }
 
@@ -1186,11 +1397,44 @@ internal sealed class ClientProblemTests
                     /// <summary>Replaces the payload of every PROBLEM frame the client reads.</summary>
                     internal byte[]? ReplaceProblem { get; init; }
 
+                    /// <summary>Replaces the payload of the MESSAGE frames the client reads from the one numbered <see cref="ReplaceMessagesFrom"/> (1 is the first) on.</summary>
+                    internal byte[]? ReplaceMessage { get; init; }
+
+                    internal int ReplaceMessagesFrom { get; init; } = 1;
+
                     internal TaskCompletionSource Ended { get; } = NewSignal();
 
                     internal TaskCompletionSource GateReached { get; } = NewSignal();
 
                     internal TaskCompletionSource ProblemDelivered { get; } = NewSignal();
+
+                    private readonly List<List<string>> _clientLogs = [];
+
+                    /// <summary>A new log of what the client does on one call stream, in the order of the opens.</summary>
+                    internal List<string> NewClientLog()
+                    {
+                        var log = new List<string>();
+                        lock (_clientLogs)
+                        {
+                            _clientLogs.Add(log);
+                        }
+
+                        return log;
+                    }
+
+                    internal IReadOnlyList<IReadOnlyList<string>> ClientLogs()
+                    {
+                        lock (_clientLogs)
+                        {
+                            return _clientLogs.ConvertAll(log =>
+                            {
+                                lock (log)
+                                {
+                                    return (IReadOnlyList<string>)log.ToArray();
+                                }
+                            });
+                        }
+                    }
 
                     private static TaskCompletionSource NewSignal() =>
                         new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1246,12 +1490,35 @@ internal sealed class ClientProblemTests
                     bool server
                 ) : IDuplexStream
                 {
+                    private readonly List<string>? _log = server ? null : probe.NewClientLog();
+
                     private int _writes;
+
+                    private int _messages;
 
                     public StreamResetCode? PeerReset => inner.PeerReset;
 
+                    private void Note(string step)
+                    {
+                        if (_log is not null)
+                        {
+                            lock (_log)
+                            {
+                                _log.Add(step);
+                            }
+                        }
+                    }
+
                     public async ValueTask WriteAsync(ReadOnlyMemory<byte> frame, CancellationToken cancellationToken)
                     {
+                        var written = FrameCodec.TryRead(
+                            frame.Span,
+                            session.Transport,
+                            SessionLimits.MessagePayload,
+                            out var sent,
+                            out _
+                        );
+                        Note(written == FrameReason.None && sent is not null ? sent.Type.ToString() : "Invalid");
                         var number = Interlocked.Increment(ref _writes);
                         if (!server && probe.GateAfterWrites >= 0 && number > probe.GateAfterWrites)
                         {
@@ -1278,6 +1545,18 @@ internal sealed class ClientProblemTests
                             out var frame,
                             out _
                         );
+                        if (
+                            reason == FrameReason.None
+                            && frame is { Type: FrameType.Message }
+                            && probe.ReplaceMessage is { } message
+                            && Interlocked.Increment(ref _messages) >= probe.ReplaceMessagesFrom
+                        )
+                        {
+                            var garbled = new ArrayBufferWriter<byte>();
+                            FrameCodec.Write(garbled, new SessionFrame(FrameType.Message, message));
+                            return garbled.WrittenMemory.ToArray();
+                        }
+
                         if (reason != FrameReason.None || frame is not { Type: FrameType.Problem })
                         {
                             return raw;
@@ -1298,6 +1577,7 @@ internal sealed class ClientProblemTests
                     // handler has stopped reading too (OT-SES-332).
                     public async ValueTask FinishAsync(CancellationToken cancellationToken)
                     {
+                        Note("Finish");
                         await inner.FinishAsync(cancellationToken).ConfigureAwait(false);
                         if (server)
                         {
@@ -1305,8 +1585,11 @@ internal sealed class ClientProblemTests
                         }
                     }
 
-                    public ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken) =>
-                        inner.ResetAsync(code, cancellationToken);
+                    public ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken)
+                    {
+                        Note("Reset:" + code);
+                        return inner.ResetAsync(code, cancellationToken);
+                    }
 
                     public ValueTask StopSendingAsync(StreamResetCode code, CancellationToken cancellationToken) =>
                         inner.StopSendingAsync(code, cancellationToken);
@@ -1341,6 +1624,14 @@ internal sealed class ClientProblemTests
     [Test]
     public Task AnExceptionOfTheCallersOwnRequestSequenceSurfacesUnchangedAndAtOnce() =>
         Run("CallerEnumerableFaults");
+
+    [Test]
+    public Task ADuplexEnumerationLeftEarlyStopsTheSendAndDisposesTheRequest() =>
+        Run("DuplexEarlyEnd");
+
+    [Test]
+    public Task OtSes330_TheClientFinishesItsDirectionRightAfterEndOnEveryShape() =>
+        Run("FinishAfterEnd");
 
     private static async Task Run(string name)
     {

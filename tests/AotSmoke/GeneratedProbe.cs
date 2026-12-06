@@ -186,6 +186,8 @@ internal static class GeneratedProbe
                 "1250.50",
                 System.Globalization.CultureInfo.InvariantCulture
             ),
+            Cost = 1250.50m,
+            Costs = [decimal.MaxValue, null, 0.0000000000000000000000000001m],
         };
         foreach (var useJson in new[] { true, false })
         {
@@ -210,6 +212,11 @@ internal static class GeneratedProbe
                     && again.Elapsed == grid.Elapsed
                     && again.ById.Count == 2
                     && again.ById[Guid.Empty] == "first"
+                    && decimal.GetBits(again.Cost).AsSpan().SequenceEqual(decimal.GetBits(1250.50m))
+                    && again.Costs.Count == 3
+                    && again.Costs[0] == decimal.MaxValue
+                    && again.Costs[1] is null
+                    && again.Costs[2] == 0.0000000000000000000000000001m
             );
             var rewritten = new ArrayBufferWriter<byte>();
             _ = useJson
