@@ -15,6 +15,8 @@ namespace OpenTransport.Session.WebTransport.Tests;
 [NotInParallel("session-webtransport")]
 internal sealed class LongLivedLoopbackTests
 {
+    private const string ItemsHub = "v1/items";
+
     private const string ItemsClient = "v1/items/client";
 
     private const string ItemsNotify = "v1/items/notify";
@@ -323,13 +325,14 @@ internal sealed class LongLivedLoopbackTests
 
     internal static async Task<SessionClientChannel> OpenItemsChannelAsync(Connected connected)
     {
-        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        connected.Server.Server.ChannelReady = ready;
+        var ready = connected
+            .Server.Server.WhenClientChannelReadyAsync(ItemsHub, CancellationToken.None)
+            .AsTask();
         var channel = await connected
             .Client.Client.OpenClientChannelAsync(ItemsClient, ItemPushes, CancellationToken.None)
             .Bound()
             .ConfigureAwait(false);
-        await ready.Task.Bound().ConfigureAwait(false);
+        Expect.That(await ready.Bound().ConfigureAwait(false), "the channel is not ready");
         return channel;
     }
 
