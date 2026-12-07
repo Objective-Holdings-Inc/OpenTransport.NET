@@ -32,14 +32,13 @@ internal sealed class NotesSampleTests
                     certificate,
                     time,
                     tokens,
-                    server =>
-                    {
-                        var ready = new TaskCompletionSource(
-                            TaskCreationOptions.RunContinuationsAsynchronously
-                        );
-                        server.ChannelReady = ready;
-                        return ready.Task;
-                    },
+                    static async server =>
+                        Expect.That(
+                            await NotesBindings
+                                .WhenClientReady_NotesAsync(server, CancellationToken.None)
+                                .ConfigureAwait(false),
+                            "the notes client channel is not ready"
+                        ),
                     CancellationToken.None
                 )
                 .Bound()

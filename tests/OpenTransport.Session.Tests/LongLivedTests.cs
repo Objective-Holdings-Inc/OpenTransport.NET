@@ -707,11 +707,12 @@ internal sealed class LongLivedTests
         string key
     )
     {
-        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        harness.Server.ChannelReady = ready;
+        var ready = harness
+            .Server.WhenClientChannelReadyAsync(key[..^"/client".Length], CancellationToken.None)
+            .AsTask();
         var stream = await harness.OpenOperationAsync(key).ConfigureAwait(false);
         await harness.WriteEndAsync(stream).ConfigureAwait(false);
-        await ready.Task.WaitAsync(Wait).ConfigureAwait(false);
+        Expect.That(await ready.WaitAsync(Wait).ConfigureAwait(false), "the channel is not ready");
         return stream;
     }
 

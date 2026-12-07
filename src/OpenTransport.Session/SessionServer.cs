@@ -20,6 +20,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     private readonly IOperationHandler? _handler;
     private readonly Dictionary<string, IRecordHub> _recordHubs;
     private readonly Dictionary<string, LiveStream> _channels = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TaskCompletionSource<bool>> _channelWaits = new(
+        StringComparer.Ordinal
+    );
     private readonly SemaphoreSlim _controlWrite = new(1, 1);
     private readonly object _gate = new();
     private readonly List<DateTimeOffset> _refreshReceipts = [];
@@ -32,6 +35,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private bool _draining;
     private bool _anonymous;
     private bool _closing;
+    private bool _channelWaitsEnded;
     private int _openOperations;
     private ISessionBuffer _buffer = new LocalSessionBuffer(SessionLimits.SessionBufferedBytes);
     private int _disposed;
@@ -181,9 +185,6 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     internal Action? OnTerminalWriteWaiting;
 
-    /// <summary>Tests wait until a client channel has read <c>END</c> and can take calls. Production leaves it null.</summary>
-    internal TaskCompletionSource? ChannelReady;
-
     /// <summary>Tests wait until a client channel's operation task has left the session. Production leaves it null.</summary>
     internal TaskCompletionSource? ChannelEnded;
 
@@ -266,6 +267,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         finally
         {
             _transport.DatagramReceived -= OnDatagram;
+            EndChannelWaits();
             await linked.CancelAsync().ConfigureAwait(false);
             try
             {
@@ -329,6 +331,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         lock (_gate)
         {
             _draining = true;
+            EndChannelWaitsLocked();
             if (_openOperations == 0)
             {
                 idle = Task.CompletedTask;
@@ -379,6 +382,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             return;
         }
 
+        EndChannelWaits();
         await _runCts.CancelAsync().ConfigureAwait(false);
         _handshakeTimer?.Dispose();
         _expiryTimer?.Dispose();
@@ -1606,6 +1610,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             if (commit)
             {
                 _closing = true;
+                EndChannelWaitsLocked();
             }
         }
 
@@ -1622,6 +1627,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     {
         lock (_gate)
         {
+            EndChannelWaitsLocked();
             if (_closing && _transport.CloseCode is not null)
             {
                 return;

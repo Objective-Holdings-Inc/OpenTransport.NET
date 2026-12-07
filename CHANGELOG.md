@@ -19,6 +19,13 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Fixed
 
+- The package-consumer smoke of `Scripts/PackAll.cs` (Objective-Holdings-Inc/OpenTransport.NET#93) builds the
+  Notes sample from the packed packages only. It generates the hub types from `samples/Notes/catalog.json` with the
+  packed `opentransport-gen` (a local tool), references the packed `OpenTransport.Serialization.Generator`, and its
+  `nuget.config` names the folder the run packed into, so `--output` works. `Scripts/packall-selftest.sh` runs the
+  script with `--output` outside the repository and with the default folder. The sample no longer compiles against
+  internals: `--serve` waits on the generated `NotesBindings.WhenClientReady_NotesAsync`, and the
+  `InternalsVisibleTo` grant of `OpenTransport.Session` to the sample is gone.
 - The client finishes its direction right after its `END` (OpenTransport.NET-archive#179, OpenTransport.NET-archive#57, OpenTransport.NET-archive#134 item 3) (OT-SES-330). The generated
   client's END helper and `SessionClient.OpenClientChannelAsync` wrote `END` and returned, so on WebTransport the
   request direction was never FIN'd. Both now call `FinishAsync` right after `END`, on every shape that sends one
@@ -320,6 +327,14 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Added
 
+- `SessionServer.WhenClientChannelReadyAsync(hubKey, cancellationToken)`: true once the server has read the client
+  channel's `END` (OT-SES-610), from which `PushAsync` queues (OT-SES-613); at once for a channel already ready; a
+  channel that ended, or whose hub ended, does not answer, and a later wait waits for the next channel (OT-SES-612).
+  False when the session closes, drains or is disposed first (also while a ready channel is still registered),
+  or the hub ends first. True is a snapshot: the channel can end before the caller resumes. `opentransport-gen` writes
+  `WhenClientReady_<Hub>Async` into the bindings of every hub that has an on-session `push` operation (the hubs
+  whose catalog gets a client channel). The internal `ChannelReady`
+  test hook is gone.
 - The anonymous operation marker `security.anonymous` (OpenTransport.NET-archive#189, spec OpenTransport-archive#80, OT-CAT-120, OT-CAT-121, OT-SES-316), at
   spec `abfab39`. The catalog reader accepts the one form of the marker (`{ "anonymous": true }` on an
   operation; every other value, an empty `security`, another key, and a marker on a hub or a service are

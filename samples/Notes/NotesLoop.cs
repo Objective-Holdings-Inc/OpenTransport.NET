@@ -60,7 +60,7 @@ internal sealed class NotesLoop : IAsyncDisposable
     /// <summary>The client. Auto-refresh uses its clock (OT-SES-258).</summary>
     public SessionClient Client => _client.Client;
 
-    /// <summary>The server session, for a test that arms the channel-ready signal.</summary>
+    /// <summary>The server session, for a test that waits until the client channel is ready.</summary>
     public SessionServer Server => _server.Server;
 
     /// <summary>Set when <c>OnCredentialRefreshed</c> runs.</summary>
@@ -69,11 +69,10 @@ internal sealed class NotesLoop : IAsyncDisposable
     /// <summary>
     /// Runs the flow. <paramref name="armChannel"/> is invoked after the session is up and before the
     /// client channel opens. Its task is awaited after the client has written <c>END</c> and before
-    /// the push. The in-process test returns the session's channel-ready task from here. A plain run
-    /// passes null and does not push: <see cref="SessionClient.OpenClientChannelAsync"/> returns after
-    /// writing <c>END</c>, and the server accepts the channel only after it reads that frame. There is
-    /// no public signal for that accept, so a push in the same turn can be
-    /// <see cref="ClientPushResult.Closed"/>. The test covers the push.
+    /// the push. The in-process test returns a wait on <c>NotesBindings.WhenClientReady_NotesAsync</c>
+    /// from here: <see cref="SessionClient.OpenClientChannelAsync"/> returns after writing <c>END</c>,
+    /// and the server accepts the channel only after it reads that frame, so a push before that is
+    /// <see cref="ClientPushResult.Closed"/>. A plain run passes null and does not push.
     /// </summary>
     /// <param name="certificate">The server certificate.</param>
     /// <param name="time">The session clock for both sides.</param>

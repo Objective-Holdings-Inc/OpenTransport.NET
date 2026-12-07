@@ -100,9 +100,12 @@ to [OT-SES-613](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/mai
 The queue holds 1,024 calls or 4 MiB of `PUSH` payload, whichever comes first.
 `OpenClientChannelAsync` returns after the client writes `END` and finishes its direction (OT-SES-330); a
 refused `OPEN` raises the server's `PROBLEM` as `RemoteProblemException`. The server accepts the channel
-only after it reads that frame, and there is no public signal for that accept. A push in the same
-turn can be `ClientPushResult.Closed`. The plain sample opens the channel and does not push. The
-loopback test waits on the session's channel-ready task, then asserts the push.
+only after it reads that frame; until then a push returns `ClientPushResult.Closed`. To push once the
+channel is open, wait on the generated `WhenClientReady_<Hub>Async(server, cancellationToken)`, which
+calls `SessionServer.WhenClientChannelReadyAsync(hubKey, cancellationToken)`. True means the server has
+read the channel's `END`, so a push from then on is queued (OT-SES-610, OT-SES-613). False means the
+session or the hub ended first. True is a snapshot: the channel can end before the caller resumes, so
+a later push can still return `Closed`. The `--serve` host and the loopback test wait on it, then push.
 
 ### Record hub writes
 
@@ -522,7 +525,7 @@ runtime this repo has run. `win-x64`, `win-arm64`, and `osx-arm64` are untested 
 | | What the adopter does | Consequence |
 | --- | --- | --- |
 | 1. Sibling checkout | Leave the `ProjectReference` from `build/QuicReference.props`. Set `OPENTRANSPORT_QUIC` when the checkout is not a parent of the project. | Works for this repo's own build. A solution whose worktrees and CI agents do not share that parent cannot use the search. |
-| 2. Local folder | Run `dotnet Scripts/PackAll.cs` on the pinned commits. Point `nuget.config` at `.artifacts/packages` and at nuget.org, with `<clear />` first. | No registry token. The folder is the bytes of those commits. Rebuild it when the pin or this repo's `HEAD` changes. |
+| 2. Local folder | Run `dotnet Scripts/PackAll.cs` on the pinned commits. Point `nuget.config` at `.artifacts/packages` and at nuget.org, with `<clear />` first and a `packageSourceMapping` of `OpenTransport.*` to the folder only. | No registry token. The folder is the bytes of those commits. Rebuild it when the pin or this repo's `HEAD` changes. |
 | 3. Private feed | The owner publishes. Not done by this change. | One feed for every build agent. Needs the owner's registry and an explicit publish decision. |
 
 Use option 2 for the first adoption. Option 1 fails as soon as the solution root is not a parent
@@ -555,9 +558,14 @@ Consumers add that source. They still add nuget.org for packages this set does n
 package dependency. The recorded run is the `pack-evidence` block below, from
 `.artifacts/pack-evidence.txt` after `dotnet Scripts/PackAll.cs` on a clean tree. The consumer
 project lives in `.artifacts/consumer` (gitignored). Its `nuget.config` clears every other source,
-then adds the local folder and nuget.org. It compiles `samples/Notes` against the packages and
-runs the plain loop: handshake, unary, record create and edit, and one explicit refresh. It does
-not push. The in-repo test covers the push.
+then adds the folder the run packed into (`--output` when given) and nuget.org, with a
+`packageSourceMapping` that restores every `OpenTransport.*` package from that folder only. It installs the
+packed `opentransport-gen` as a local tool and generates the hub types from
+`samples/Notes/catalog.json`. It compiles `samples/Notes` and those types against the packages
+and runs the plain loop: handshake, unary, record create and edit, and one explicit refresh. It
+does not push. The in-repo test covers the push. `Scripts/packall-selftest.sh` runs the script
+with `--output` outside the repository and with the default folder, and checks that the consumer
+passed both times.
 
 Recorded from `dotnet Scripts/PackAll.cs` at `0468e41` (OpenTransport.Quic
 `cade135075ccf96ffd1b3aa081f87c2ab5c701c7`). A later docs commit does not change those packages.

@@ -1148,6 +1148,21 @@ internal static partial class ServiceEmitter
         var pushTypes = new HashSet<string>(StringComparer.Ordinal);
         foreach (var hub in hubs)
         {
+            if (HubHasPush(hub))
+            {
+                code.Line(
+                    $"/// <summary>Waits until the client channel of <c>{hub.Id}</c> takes calls (OT-SES-610); false when the session or the hub ends first.</summary>"
+                );
+                code.Open(
+                    $"{access} static {Tasks}.ValueTask<bool> {ClientReadyMethodName(hub.Id)}({S}.SessionServer server, {Threading}.CancellationToken cancellationToken)"
+                );
+                code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(server);");
+                code.Line(
+                    $"return server.WhenClientChannelReadyAsync({catalogName}.{HubPathConst(hub.Id)}, cancellationToken);"
+                );
+                code.Close();
+            }
+
             foreach (var op in hub.Operations.Where(o => o.Shape == "push" && o.OnSession))
             {
                 var constant = ConstName(hub.Id, op.Name);

@@ -5,12 +5,15 @@
 //   dotnet Scripts/PackAll.cs [--output <dir>] [--quic <checkout>] [--spec <checkout>] [--no-smoke]
 // The version is 0.0.0-local.<12 hex chars of this repo's HEAD>.
 // The Quic checkout must be clean and its HEAD must be build/quic-pin.txt.
+// .artifacts/pack-evidence.txt is written with \n line ends on every host. An output folder whose path holds '%'
+// is refused: the consumer's nuget.config names it, and NuGet expands %NAME% there with no escape.
 // Exit codes: 0 packed (and the smoke passed, unless --no-smoke), 1 a check failed, 2 usage.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
+using System.Security;
 using System.Text;
 
 var smoke = true;
@@ -132,6 +135,15 @@ if (quicDirty.Length != 0)
 
 var version = "0.0.0-local." + netSha[..12];
 var output = Path.GetFullPath(outputOverride ?? Path.Combine(root, ".artifacts", "packages"));
+if (output.Contains('%', StringComparison.Ordinal))
+{
+    // The consumer's nuget.config names this folder, and NuGet expands %NAME% in a config value with no escape.
+    Console.Error.WriteLine(
+        $"The output folder {output} holds '%', which NuGet would expand in the consumer's nuget.config. Choose a folder without it."
+    );
+    return 2;
+}
+
 Directory.CreateDirectory(output);
 foreach (var old in Directory.EnumerateFiles(output, "*.nupkg"))
 {
@@ -286,12 +298,12 @@ if (smoke)
 {
     if (RunSmoke(root, output, version, evidence) != 0)
     {
-        File.WriteAllText(evidencePath, evidence.ToString());
+        File.WriteAllText(evidencePath, evidence.ToString().ReplaceLineEndings("\n"));
         return 1;
     }
 }
 
-File.WriteAllText(evidencePath, evidence.ToString());
+File.WriteAllText(evidencePath, evidence.ToString().ReplaceLineEndings("\n"));
 Console.WriteLine($"Packed {version} into {output}");
 return 0;
 
@@ -304,9 +316,11 @@ static int RunSmoke(string root, string packages, string version, StringBuilder 
     }
 
     Directory.CreateDirectory(dir);
+    // The local source is the folder this run packed into (--output included), as an absolute path. The mapping
+    // restores every OpenTransport.* package from that folder only, never from nuget.org.
     File.WriteAllText(
         Path.Combine(dir, "nuget.config"),
-        """
+        $"""
         <?xml version="1.0" encoding="utf-8"?>
         <configuration>
           <config>
@@ -314,12 +328,58 @@ static int RunSmoke(string root, string packages, string version, StringBuilder 
           </config>
           <packageSources>
             <clear />
-            <add key="local" value="../packages" />
+            <add key="local" value="{SecurityElement.Escape(packages)}" />
             <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
           </packageSources>
+          <packageSourceMapping>
+            <packageSource key="local">
+              <package pattern="OpenTransport.*" />
+            </packageSource>
+            <packageSource key="nuget.org">
+              <package pattern="*" />
+            </packageSource>
+          </packageSourceMapping>
         </configuration>
         """
     );
+
+    // The hub types of the sample come from its catalog through the packed opentransport-gen tool, run the way
+    // src/OpenTransport.ClientGenerator/README.md tells a consumer to (a local tool, before the build), with the
+    // options samples/Notes passes through tests/GenerateContracts.targets.
+    var contracts = Path.Combine(dir, "Contracts");
+    if (
+        Run("dotnet", ["new", "tool-manifest"], dir) != 0
+        || Run(
+            "dotnet",
+            ["tool", "install", "OpenTransport.ClientGenerator", "--version", version],
+            dir
+        ) != 0
+        || Run(
+            "dotnet",
+            [
+                "tool",
+                "run",
+                "opentransport-gen",
+                "generate",
+                "--catalog",
+                Path.Combine(root, "samples", "Notes", "catalog.json"),
+                "--output",
+                contracts,
+                "--namespace",
+                "OpenTransport.Samples.Notes",
+                "--visibility",
+                "internal",
+            ],
+            dir
+        ) != 0
+    )
+    {
+        Console.Error.WriteLine(
+            "The package consumer could not generate the Notes contracts with the packed opentransport-gen."
+        );
+        return 1;
+    }
+
     File.WriteAllText(
         Path.Combine(dir, "NotesPackConsumer.csproj"),
         $"""
@@ -332,12 +392,15 @@ static int RunSmoke(string root, string packages, string version, StringBuilder 
             <GenerateDocumentationFile>false</GenerateDocumentationFile>
             <AssemblyName>NotesPackConsumer</AssemblyName>
             <RootNamespace>OpenTransport.Samples.Notes</RootNamespace>
+            <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
           </PropertyGroup>
           <ItemGroup>
             <Compile Include="..\..\samples\Notes\*.cs" />
+            <Compile Include="Contracts\*.g.cs" />
             <PackageReference Include="OpenTransport.Session.WebTransport" Version="{version}" />
             <PackageReference Include="OpenTransport.Session" Version="{version}" />
             <PackageReference Include="OpenTransport.Serialization" Version="{version}" />
+            <PackageReference Include="OpenTransport.Serialization.Generator" Version="{version}" PrivateAssets="all" />
           </ItemGroup>
         </Project>
         """

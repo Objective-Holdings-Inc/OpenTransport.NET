@@ -52,16 +52,16 @@ internal static class NotesServe
                 return 0;
             }
 
-            // Before any further await, so the handshake cannot open the channel first.
-            var channelReady = new TaskCompletionSource(
-                TaskCreationOptions.RunContinuationsAsynchronously
-            );
-            session.Server.ChannelReady = channelReady;
+            // True once the server has read the client channel's END (OT-SES-610), so the push is queued
+            // (OT-SES-613); false when the session ends first.
+            var channelReady = NotesBindings
+                .WhenClientReady_NotesAsync(session.Server, CancellationToken.None)
+                .AsTask();
 
             var closed = session.Transport.WhenClosed;
-            var winner = await Task.WhenAny(channelReady.Task, closed, stdinClosed)
+            var winner = await Task.WhenAny(channelReady, closed, stdinClosed)
                 .ConfigureAwait(false);
-            if (ReferenceEquals(winner, channelReady.Task))
+            if (ReferenceEquals(winner, channelReady) && await channelReady.ConfigureAwait(false))
             {
                 var pushed = await NotesHost
                     .PushChangedAsync(session.Server, "ping", CancellationToken.None)
