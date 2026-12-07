@@ -205,6 +205,10 @@ internal static partial class ServiceEmitter
     private static string PushMethodName(string hubId, string operation) =>
         "Push_" + ServiceModel.Pascal(hubId) + "_" + Ident(operation) + "Async";
 
+    /// <summary>Unique when <see cref="HubClientConst"/> is, which the findings check.</summary>
+    private static string ClientReadyMethodName(string hubId) =>
+        "WhenClientReady_" + ServiceModel.Pascal(hubId) + "Async";
+
     private static bool CanWire(string? expression)
     {
         if (expression is null)

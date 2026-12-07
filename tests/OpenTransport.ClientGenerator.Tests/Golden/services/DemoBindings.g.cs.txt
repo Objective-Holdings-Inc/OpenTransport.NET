@@ -13,6 +13,12 @@ public static class DemoBindings
         global::System.ArgumentNullException.ThrowIfNull(notesRecord);
         return (new DemoCatalog(), new DemoDispatcher(callsHub), [notesRecord]);
     }
+    /// <summary>Waits until the client channel of <c>calls</c> takes calls (OT-SES-610); false when the session or the hub ends first.</summary>
+    public static global::System.Threading.Tasks.ValueTask<bool> WhenClientReady_CallsAsync(global::OpenTransport.Session.SessionServer server, global::System.Threading.CancellationToken cancellationToken)
+    {
+        global::System.ArgumentNullException.ThrowIfNull(server);
+        return server.WhenClientChannelReadyAsync(DemoCatalog.HubPath_Calls, cancellationToken);
+    }
     /// <summary>Queues the <c>Notify</c> push (OT-SES-611).</summary>
     public static global::System.Threading.Tasks.ValueTask<global::OpenTransport.Session.ClientPushResult> Push_Calls_NotifyAsync(global::OpenTransport.Session.SessionServer server, string value, global::System.Threading.CancellationToken cancellationToken)
     {
