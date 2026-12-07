@@ -54,24 +54,47 @@ internal sealed class ClientChannelReadyTests
     }
 
     [Test]
-    public async Task ManyConcurrentWaitersAllCompleteTrue()
+    public async Task AThousandWaitersRegisteredBeforeEndAllCompleteTrue()
     {
         await using var harness = SessionHarness.StartReady();
         await harness.HandshakeAsync().ConfigureAwait(false);
-        var waits = Enumerable
-            .Range(0, 32)
-            .Select(_ =>
-                Task.Run(() =>
-                    harness
-                        .Server.WhenClientChannelReadyAsync(ItemsHub, CancellationToken.None)
-                        .AsTask()
-                )
-            )
-            .ToArray();
+        var waits = new Task<bool>[1000];
+
+        // Registered from many threads; Parallel.For returns only when every wait is registered.
+        Parallel.For(
+            0,
+            waits.Length,
+            i =>
+                waits[i] = harness
+                    .Server.WhenClientChannelReadyAsync(ItemsHub, CancellationToken.None)
+                    .AsTask()
+        );
+        Expect.That(waits.All(w => !w.IsCompleted), "a wait completed before the channel opened");
         var stream = await harness.OpenOperationAsync(ItemsClient).ConfigureAwait(false);
         await harness.WriteEndAsync(stream).ConfigureAwait(false);
         var results = await Task.WhenAll(waits).WaitAsync(Wait).ConfigureAwait(false);
         Expect.That(results.All(r => r), "a waiter completed false");
+    }
+
+    [Test]
+    public async Task OtSes230_AReadyChannelDoesNotAnswerAWaitOnceTheSessionDrains()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        var stream = await OpenReadyAsync(harness).ConfigureAwait(false);
+
+        // The open channel keeps the drain waiting, so the channel is still registered and ready.
+        var drain = harness.Server.DrainAsync(CancellationToken.None).AsTask();
+        var drainFrame = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(drainFrame is { Type: FrameType.Drain }, $"got {drainFrame?.Type}");
+        var late = harness.Server.WhenClientChannelReadyAsync(ItemsHub, CancellationToken.None);
+        Expect.That(late.IsCompletedSuccessfully, "a wait while draining did not complete at once");
+        Expect.That(!await late.ConfigureAwait(false), "ready while draining");
+        Expect.That(!drain.IsCompleted, "the drain did not wait for the open channel");
+        await stream
+            .ResetAsync(StreamResetCode.Cancel, CancellationToken.None)
+            .ConfigureAwait(false);
+        await drain.WaitAsync(Wait).ConfigureAwait(false);
     }
 
     [Test]
@@ -230,19 +253,20 @@ internal sealed class ClientChannelReadyTests
     }
 
     [Test]
+    [Arguments(null)]
     [Arguments("")]
     [Arguments("v1/nothing")]
     [Arguments("v1/items/client")]
     [Arguments("v1/boards")]
     [Arguments("v1/items/notify")]
-    public async Task AKeyThatIsNotAClientChannelHubIsRefused(string hubKey)
+    public async Task AKeyThatIsNotAClientChannelHubIsRefused(string? hubKey)
     {
         await using var harness = SessionHarness.StartReady();
         var thrown = false;
         try
         {
             await harness
-                .Server.WhenClientChannelReadyAsync(hubKey, CancellationToken.None)
+                .Server.WhenClientChannelReadyAsync(hubKey!, CancellationToken.None)
                 .ConfigureAwait(false);
         }
         catch (ArgumentException)
