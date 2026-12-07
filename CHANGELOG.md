@@ -310,7 +310,7 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   defaults to 10 seconds (minimum 1 second, maximum 10 seconds). Values outside those bounds are
   refused before the listener binds or the client connects. The QUIC stack sends the keep-alive.
   A transport end with no session close code is reported as `going-away` (OT-SES-242). The QUIC
-  pin is `2efd5fee3d861ca8c601ac4b0a7b346b261026a3`.
+  pin is `cade135075ccf96ffd1b3aa081f87c2ab5c701c7`.
 - Session re-judge deadline (`rejudgeDeadline`) is refused unless it is greater than zero and at
   most 30 seconds, before a session is served (OT-SES-259). A huge due time no longer reaches
   `CreateTimer` (OpenTransport.NET-archive#39).
@@ -321,7 +321,7 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 ### Added
 
 - The anonymous operation marker `security.anonymous` (OpenTransport.NET-archive#189, spec OpenTransport-archive#80, OT-CAT-120, OT-CAT-121, OT-SES-316), at
-  spec `4e2fc8f`. The catalog reader accepts the one form of the marker (`{ "anonymous": true }` on an
+  spec `abfab39`. The catalog reader accepts the one form of the marker (`{ "anonymous": true }` on an
   operation; every other value, an empty `security`, another key, and a marker on a hub or a service are
   `schema`) and refuses `anonymous-on-push`, `anonymous-on-record` and `anonymous-with-roles` at the pointers of
   `conformance/catalog/refusals.json` (345 cases now). The generated catalog builds the descriptor of a marked
@@ -342,7 +342,7 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   holds (an exponent above 0 or below -28, or a coefficient past 96 bits) with `range` (OT-WIRE-700, the `fixed96` conversion), never
   rounding or clamping. The wire form is the decimal128 form, byte for byte. OTS0013 stays for every other type
   without a slot. `System.Decimal` as a second C# type of `decimal128` rests on the spec amendment of
-  `spec/slots.json`, OT-WIRE-700 and P81 (merged on OpenTransport main as ac15fd8), which adds the
+  `spec/slots.json`, OT-WIRE-700 and P81 (merged on OpenTransport main as e01caee), which adds the
   `fixed96` vectors this conversion passes. The AOT smoke reads and writes decimal members.
 - The gate script (`Scripts/BannedTerms.cs`) fails on a banned package: no commercial or community-licensed test
   dependency in any Objective-Holdings repository; the list holds `FluentAssertions`. The package scan runs first
@@ -554,7 +554,7 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 - A catalog with services is refused unless `"services": "ignored"`, and every output then says services were not validated.
 - Output hardening: manifest-based cleanup, no links, drift-checking `check`, device names, nesting depth 64, an output size limit.
 
-### Round 3 (spec `8d0c55b`)
+### Round 3 (spec `4a4a000`)
 
 - The catalog reader implements the new rules of the format: free text (OT-CAT-011, exactly), nesting (053), no collection as a type
   argument (054), no `nullable` of a type parameter (055), `closedUses` (004, given to the serialization generator as roots), the

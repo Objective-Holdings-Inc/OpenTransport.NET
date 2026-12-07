@@ -130,7 +130,7 @@ internal sealed class VectorRunnerTests
             // 117 with the System.Decimal amendment (P81): three fixed96 conversion cases.
             ["decimal-arith.json"] = 117,
             ["wire.json"] = 314,
-            // 295 at spec 5d4fdcb (work package V1: 109 flags cases, 3 new fixture types); 192 at spec ab49061.
+            // 295 at spec 5d4fdcb (work package V1: 109 flags cases, 3 new fixture types); 192 at spec 2d81d3a.
             ["objects.json"] = 295,
         };
         foreach (var (name, count) in expected)

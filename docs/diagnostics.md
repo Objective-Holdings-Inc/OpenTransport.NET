@@ -409,7 +409,7 @@ Fix: Give the marked member a constant default of an eligible slot on a request-
 The C# contract-type generator (`src/OpenTransport.ClientGenerator`) reports **catalog faults** with the codes of
 `spec/catalog.md` section 12 (`invalid-position`, `unknown-type`, `invalid-text`, `type-nesting-too-deep`,
 `generic-argument-is-collection`, `nullable-type-parameter`, `redundant-closed-use` and the rest; the format owns them since
-spec `8d0c55b`) and the JSON pointer of the faulty element, as `<catalog>#<pointer>: error <code>: <message>`. Faults that are not catalog faults carry the ids below, in the same line format. The ids are never reused: OTG0004 and OTG0006
+spec `4a4a000`) and the JSON pointer of the faulty element, as `<catalog>#<pointer>: error <code>: <message>`. Faults that are not catalog faults carry the ids below, in the same line format. The ids are never reused: OTG0004 and OTG0006
 are retired (the format refuses invalid text, and an `ArgumentException` is an internal error). Exit codes: 0 ok, 1 the catalog
 or its output is refused, 2 usage or config fault, 3 a file could not be read or written.
 

@@ -560,7 +560,7 @@ runs the plain loop: handshake, unary, record create and edit, and one explicit 
 not push. The in-repo test covers the push.
 
 Recorded from `dotnet Scripts/PackAll.cs` at `0468e41` (OpenTransport.Quic
-`2efd5fee3d861ca8c601ac4b0a7b346b261026a3`). A later docs commit does not change those packages.
+`cade135075ccf96ffd1b3aa081f87c2ab5c701c7`). A later docs commit does not change those packages.
 Re-running the script on a newer `HEAD` writes a new `0.0.0-local.<sha>`.
 
 ```text

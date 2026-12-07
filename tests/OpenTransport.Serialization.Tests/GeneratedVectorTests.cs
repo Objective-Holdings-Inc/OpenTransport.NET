@@ -10,7 +10,7 @@ using TUnit.Core;
 namespace OpenTransport.Serialization.Tests;
 
 /// <summary>
-/// The proof of slice S2: every case of <c>objects.json</c> (295 at spec <c>5d4fdcb</c>, 192 at <c>ab49061</c>) runs on both wires against the
+/// The proof of slice S2: every case of <c>objects.json</c> (295 at spec <c>5d4fdcb</c>, 192 at <c>2d81d3a</c>) runs on both wires against the
 /// codecs the generator wrote for the C# contracts of <c>Contracts/FixtureContracts.cs</c>, and the catalog-driven
 /// interpreter of this project, which is the independent oracle, gives the same outcome for every case.
 /// </summary>

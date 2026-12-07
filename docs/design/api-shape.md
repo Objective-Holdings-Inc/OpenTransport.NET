@@ -46,7 +46,7 @@ The decimal values are the BCL types `Decimal32`, `Decimal64` and `Decimal128`. 
 `decimal128` slot (OpenTransport.NET-archive#180): `WriteSystemDecimal` and `ReadSystemDecimal` convert at the edge with
 `OtDecimal.FromSystemDecimal` (exact) and `ToSystemDecimal` (a value no `decimal` holds is `range`,
 OT-WIRE-700). `System.Decimal` is a second C# type of `decimal128` under the `fixed96` conversion by the spec
-amendment of `spec/slots.json`, OT-WIRE-700 and P81 (OpenTransport ac15fd8). `duration` is an `int64`
+amendment of `spec/slots.json`, OT-WIRE-700 and P81 (OpenTransport e01caee). `duration` is an `int64`
 count of microseconds on both wires: it is read and written with `ReadInt64`, `WriteInt64`, `JsonNumbers.FormatInt64`
 and `ParseInt64`, and `WireDuration` bridges the host duration types.
 
