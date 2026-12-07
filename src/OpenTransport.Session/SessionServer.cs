@@ -113,7 +113,8 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <summary>
     /// The principal after a successful <c>AUTHENTICATE</c> or <c>REFRESH</c>; <see langword="null"/> before readiness
-    /// and for an anonymous session (OT-SES-226).
+    /// and for an anonymous session (OT-SES-226). An accepted <c>REFRESH</c> stores the new principal here before
+    /// <c>REFRESHED</c> is written and before <see cref="SessionOptions.OnCredentialRefreshed"/> runs.
     /// </summary>
     public SessionPrincipal? Principal
     {

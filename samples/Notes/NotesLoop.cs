@@ -63,7 +63,7 @@ internal sealed class NotesLoop : IAsyncDisposable
     /// <summary>The server session, for a test that waits until the client channel is ready.</summary>
     public SessionServer Server => _server.Server;
 
-    /// <summary>Set when <c>OnCredentialRefreshed</c> runs.</summary>
+    /// <summary>Completes when <c>OnCredentialRefreshed</c> first runs.</summary>
     public RefreshSeen Refreshed { get; }
 
     /// <summary>
@@ -78,6 +78,11 @@ internal sealed class NotesLoop : IAsyncDisposable
     /// <param name="time">The session clock for both sides.</param>
     /// <param name="tokens">The token provider.</param>
     /// <param name="armChannel">Optional wait that completes when the server has accepted the channel.</param>
+    /// <param name="beforeRefreshSeen">
+    /// Optional; runs inside <c>OnCredentialRefreshed</c> before <see cref="Refreshed"/> records the
+    /// principal. A test blocks it to hold the hook after <c>REFRESHED</c> is on the wire, so the
+    /// client event comes first.
+    /// </param>
     /// <param name="cancellationToken">Cancels the run.</param>
     /// <returns>The open loop. The caller disposes it.</returns>
     public static async Task<NotesLoop> RunAsync(
@@ -85,6 +90,7 @@ internal sealed class NotesLoop : IAsyncDisposable
         TimeProvider time,
         NotesTokens tokens,
         Func<SessionServer, Task>? armChannel,
+        Action? beforeRefreshSeen,
         CancellationToken cancellationToken
     )
     {
@@ -102,7 +108,11 @@ internal sealed class NotesLoop : IAsyncDisposable
                 .ListenAsync(
                     certificate,
                     time,
-                    principal => refreshed.Principal = principal,
+                    principal =>
+                    {
+                        beforeRefreshSeen?.Invoke();
+                        refreshed.Report(principal);
+                    },
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -219,9 +229,21 @@ internal sealed class NotesLoop : IAsyncDisposable
     }
 }
 
-/// <summary>The principal <c>OnCredentialRefreshed</c> last reported.</summary>
+/// <summary>
+/// The principal the first <c>OnCredentialRefreshed</c> reported. The server runs that hook after it has
+/// written <c>REFRESHED</c> (OT-SES-260), so the client can raise
+/// <see cref="SessionClient.AuthenticationRefreshed"/> before the hook has run: await <see cref="First"/>.
+/// </summary>
 internal sealed class RefreshSeen
 {
-    /// <summary>The principal, or null before a refresh.</summary>
-    public SessionPrincipal? Principal { get; set; }
+    private readonly TaskCompletionSource<SessionPrincipal> _first = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+
+    /// <summary>Completes when the hook first runs, with the principal it reported.</summary>
+    public Task<SessionPrincipal> First => _first.Task;
+
+    /// <summary>Called from the hook. A later refresh does not replace the first principal.</summary>
+    /// <param name="principal">The principal the hook reported.</param>
+    public void Report(SessionPrincipal principal) => _first.TrySetResult(principal);
 }

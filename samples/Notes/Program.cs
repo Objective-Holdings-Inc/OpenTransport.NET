@@ -15,6 +15,8 @@ namespace OpenTransport.Samples.Notes;
 /// </summary>
 internal static class Program
 {
+    private static readonly TimeSpan HookWait = TimeSpan.FromSeconds(10);
+
     /// <summary>Runs the loop once.</summary>
     /// <param name="args"><c>--serve</c> listens until stdin closes. Anything else is refused.</param>
     /// <returns>0 when the flow completed, or 2 when <paramref name="args"/> is not understood.</returns>
@@ -40,7 +42,14 @@ internal static class Program
         {
             var tokens = new NotesTokens(TimeProvider.System, TimeSpan.FromSeconds(300));
             var loop = await NotesLoop
-                .RunAsync(certificate, TimeProvider.System, tokens, null, CancellationToken.None)
+                .RunAsync(
+                    certificate,
+                    TimeProvider.System,
+                    tokens,
+                    null,
+                    null,
+                    CancellationToken.None
+                )
                 .ConfigureAwait(false);
             await using (loop.ConfigureAwait(false))
             {
@@ -64,13 +73,17 @@ internal static class Program
                 var lifetime = await loop
                     .Client.RefreshAuthenticationAsync(CancellationToken.None)
                     .ConfigureAwait(false);
+                // The server runs OnCredentialRefreshed after it has written REFRESHED, so wait for it.
+                var principal = await loop
+                    .Refreshed.First.WaitAsync(HookWait)
+                    .ConfigureAwait(false);
                 Console.WriteLine(
                     string.Create(
                         CultureInfo.InvariantCulture,
-                        $"notes: refreshed, {lifetime.TotalSeconds:0} s left, subject {loop.Refreshed.Principal?.Subject}"
+                        $"notes: refreshed, {lifetime.TotalSeconds:0} s left, subject {principal.Subject}"
                     )
                 );
-                if (loop.Refreshed.Principal?.Subject != PlaceholderCredentialValidator.Subject)
+                if (principal.Subject != PlaceholderCredentialValidator.Subject)
                 {
                     return 1;
                 }
