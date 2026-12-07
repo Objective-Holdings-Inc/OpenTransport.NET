@@ -525,7 +525,7 @@ runtime this repo has run. `win-x64`, `win-arm64`, and `osx-arm64` are untested 
 | | What the adopter does | Consequence |
 | --- | --- | --- |
 | 1. Sibling checkout | Leave the `ProjectReference` from `build/QuicReference.props`. Set `OPENTRANSPORT_QUIC` when the checkout is not a parent of the project. | Works for this repo's own build. A solution whose worktrees and CI agents do not share that parent cannot use the search. |
-| 2. Local folder | Run `dotnet Scripts/PackAll.cs` on the pinned commits. Point `nuget.config` at `.artifacts/packages` and at nuget.org, with `<clear />` first. | No registry token. The folder is the bytes of those commits. Rebuild it when the pin or this repo's `HEAD` changes. |
+| 2. Local folder | Run `dotnet Scripts/PackAll.cs` on the pinned commits. Point `nuget.config` at `.artifacts/packages` and at nuget.org, with `<clear />` first and a `packageSourceMapping` of `OpenTransport.*` to the folder only. | No registry token. The folder is the bytes of those commits. Rebuild it when the pin or this repo's `HEAD` changes. |
 | 3. Private feed | The owner publishes. Not done by this change. | One feed for every build agent. Needs the owner's registry and an explicit publish decision. |
 
 Use option 2 for the first adoption. Option 1 fails as soon as the solution root is not a parent
@@ -558,7 +558,8 @@ Consumers add that source. They still add nuget.org for packages this set does n
 package dependency. The recorded run is the `pack-evidence` block below, from
 `.artifacts/pack-evidence.txt` after `dotnet Scripts/PackAll.cs` on a clean tree. The consumer
 project lives in `.artifacts/consumer` (gitignored). Its `nuget.config` clears every other source,
-then adds the folder the run packed into (`--output` when given) and nuget.org. It installs the
+then adds the folder the run packed into (`--output` when given) and nuget.org, with a
+`packageSourceMapping` that restores every `OpenTransport.*` package from that folder only. It installs the
 packed `opentransport-gen` as a local tool and generates the hub types from
 `samples/Notes/catalog.json`. It compiles `samples/Notes` and those types against the packages
 and runs the plain loop: handshake, unary, record create and edit, and one explicit refresh. It
