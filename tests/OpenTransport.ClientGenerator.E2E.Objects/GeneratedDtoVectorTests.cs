@@ -10,7 +10,7 @@ using TUnit.Core;
 namespace OpenTransport.Serialization.Tests;
 
 /// <summary>
-/// The proof of slice S7: every case of <c>objects.json</c> (295 at spec <c>5d4fdcb</c>, 192 at <c>ab49061</c>) runs on both wires against the codecs the S2 generator
+/// The proof of slice S7: every case of <c>objects.json</c> (295 at spec <c>5d4fdcb</c>, 192 at <c>2d81d3a</c>) runs on both wires against the codecs the S2 generator
 /// wrote for the contract types that <c>opentransport-gen</c> generated from <c>objects.catalog.json</c> during this build,
 /// and the catalog-driven interpreter, which is the independent oracle, gives the same outcome for every case.
 /// </summary>

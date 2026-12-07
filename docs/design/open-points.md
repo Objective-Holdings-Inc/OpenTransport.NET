@@ -612,7 +612,7 @@ edit named in the point.
 
 ## S2: what was built and measured
 
-Spec `OpenTransport` at `ab49061` (lock 11; the S7 work runs against spec `8d0c55b`); runtime of `OpenTransport.NET` at `4375a13` (ST1) merged.
+Spec `OpenTransport` at `2d81d3a` (lock 11; the S7 work runs against spec `4a4a000`); runtime of `OpenTransport.NET` at `d093071` (ST1) merged.
 
 ### Proof counts
 
@@ -741,7 +741,7 @@ edit named in the point.
   needs no package for it, and a YAML reader would be the only dependency of the tool.
 - **If flipped.** A YAML reader adds a package and a second reader that must refuse duplicate keys.
 
-### S7-Q2. Every member is `required`, a nullable one included (settled by the spec: `generator-requirements.md`, spec `8d0c55b`)
+### S7-Q2. Every member is `required`, a nullable one included (settled by the spec: `generator-requirements.md`, spec `4a4a000`)
 
 - **Question.** The generator requirements said "a member the catalog requires is `required`"; the catalog has no
   optional member (OT-WIRE-551, 552), only nullable ones. The spec now says every member is `required`, a nullable one included.
@@ -754,7 +754,7 @@ edit named in the point.
 - **Question.** `Box<T>` with a member `nullable<T>` has no C# form that keeps the null for a value-type argument: `T?`
   of an unconstrained `T` is `int` in `Box<int>`. The base catalog of `refusals.json` declares `Slot<T> { value: nullable<T> }`.
 - **Decision (the owner, round 1), landed in the spec.** The format refuses it (`nullable-type-parameter`, OT-CAT-055 of spec
-  `8d0c55b`, with its vectors; the base catalogs of `refusals.json` no longer have it). The catalog reader reports it at the
+  `4a4a000`, with its vectors; the base catalogs of `refusals.json` no longer have it). The catalog reader reports it at the
   pointer of the type expression, and the message says to declare the member as `T` and close the
   template with `nullable<...>` (`Box<nullable<int32>>` is `Box<int?>`). `nullable<list<T>>` and `nullable<Chain<T>>` stay valid.
 - **Test.** `GenericArgumentTests` for every place it can occur; a base catalog of `refusals.json` now generates and passes S2.
@@ -764,7 +764,7 @@ edit named in the point.
 - **Question.** A generic record cannot know that its `T` is a list or a map, so it could neither own nor compare by items a
   `Page<list<uuid>>`.
 - **Decision (the owner, round 1), landed in the spec.** The format refuses it (`generic-argument-is-collection`, OT-CAT-054 of
-  spec `8d0c55b`): a list, a map, `bytes` or a nullable of one, in a member type, a `parent` and every other place a closed use is
+  spec `4a4a000`): a list, a map, `bytes` or a nullable of one, in a member type, a `parent` and every other place a closed use is
   written. The by-reference limit of the first design no longer exists. The rich catalog of the spec was changed to wrap the list
   (`Page<IdList>`), and the E2E project builds it directly (no copy).
 
@@ -811,7 +811,7 @@ edit named in the point.
 - **Default (built).** None. A union case's wire id is its type name with the first letter lowered (OT-CAT-040) and S2 derives
   it from the C# name, so a prefix would change a wire form. A `namespace` alters no wire form and is a key.
 
-### S7-Q9. An `obsolete` message is documentation, not `[Obsolete]` (settled by the spec: `generator-requirements.md`, spec `8d0c55b`)
+### S7-Q9. An `obsolete` message is documentation, not `[Obsolete]` (settled by the spec: `generator-requirements.md`, spec `4a4a000`)
 
 - **Question.** `obsolete` in the catalog names the replacement of a member or type. The spec now says: a `<remarks>` element
   that names the replacement, XML-escaped, and no `[Obsolete]` attribute.
@@ -820,7 +820,7 @@ edit named in the point.
   warnings are errors, and a `#pragma` is forbidden in generated code (`EmittedSourceTests` pins that for S2; the same rule
   holds for this generator).
 
-### S7-Q10. Spec gaps found while building S7 (round 3: most are fixed in spec `8d0c55b`)
+### S7-Q10. Spec gaps found while building S7 (round 3: most are fixed in spec `4a4a000`)
 
 - **Fixed by the spec:** the C# type names of `binary128` and `json` in `slots.json`; `Null` and `Never` in the list of OT-CAT-091
   (and the other names it added); the sentence that said a member is `required` "where the catalog requires it" (every member is);
@@ -928,7 +928,7 @@ Design note: `docs/design/catalog-writer.md`. Each question has a recommended de
 
 | Proof | Result |
 | --- | --- |
-| `tools/CatalogCheck` (spec `8d0c55b`, built from a `git archive` into `artifacts/catalogcheck/<sha>`) accepts | the objects mirror, the rich round trip, the objects round trip, the kitchen sink, the minimal catalog, the AotSmoke contracts: `catalog-check: ok` for each; the strict reader of S7 accepts the same six |
+| `tools/CatalogCheck` (spec `4a4a000`, built from a `git archive` into `artifacts/catalogcheck/<sha>`) accepts | the objects mirror, the rich round trip, the objects round trip, the kitchen sink, the minimal catalog, the AotSmoke contracts: `catalog-check: ok` for each; the strict reader of S7 accepts the same six |
 | Parity, objects | the hand-written mirror (`FixtureContracts.cs`) writes `objects.catalog.json`: same types, members, positions, orders, ids, tags, enum values, `closedUses`; compared as documents after canonical ordering, 0 differences |
 | Parity, rich | the S7 types of `rich.catalog.json` write back its 37 types and its two `closedUses`; `services` are out of scope; the 25 descriptions are the one difference (S7 writes a summary, the writer reads `[Description]`: S2b-Q2); no `obsolete` exists in the fixture |
 | Round trip | contracts, catalog (a file written at build time), contract types (S7), codecs (S2): `objects.json` 192 of 192 on both wires (enum 7, flags 6, generic 7, json 79, nullable 8, ref 59, union 26), failed 0 |

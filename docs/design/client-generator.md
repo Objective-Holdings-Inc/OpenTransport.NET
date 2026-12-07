@@ -62,7 +62,7 @@ the process with `OTG0005 internal-error` (type and message, stack only in a `--
 (`Emit/FreeText.cs`): every C# line terminator splits a comment, control and invisible format characters are refused, and
 terminal output renders them as `\uXXXX`.
 
-### The catalog rules of the format (spec `8d0c55b`)
+### The catalog rules of the format (spec `4a4a000`)
 
 The reader implements every rule of the format that concerns types and the shape of services: free text (OT-CAT-011,
 `Catalog/TextRules.cs`: the generator is never looser than the format), nesting counted on the text (OT-CAT-053, also when closing a
