@@ -100,9 +100,12 @@ to [OT-SES-613](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/mai
 The queue holds 1,024 calls or 4 MiB of `PUSH` payload, whichever comes first.
 `OpenClientChannelAsync` returns after the client writes `END` and finishes its direction (OT-SES-330); a
 refused `OPEN` raises the server's `PROBLEM` as `RemoteProblemException`. The server accepts the channel
-only after it reads that frame, and there is no public signal for that accept. A push in the same
-turn can be `ClientPushResult.Closed`. The plain sample opens the channel and does not push. The
-loopback test waits on the session's channel-ready task, then asserts the push.
+only after it reads that frame; until then a push returns `ClientPushResult.Closed`. To push once the
+channel is open, wait on the generated `WhenClientReady_<Hub>Async(server, cancellationToken)`, which
+calls `SessionServer.WhenClientChannelReadyAsync(hubKey, cancellationToken)`. True means the server has
+read the channel's `END`, so a push from then on is queued (OT-SES-610, OT-SES-613). False means the
+session or the hub ended first. True is a snapshot: the channel can end before the caller resumes, so
+a later push can still return `Closed`. The `--serve` host and the loopback test wait on it, then push.
 
 ### Record hub writes
 

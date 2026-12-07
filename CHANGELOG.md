@@ -330,8 +330,10 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 - `SessionServer.WhenClientChannelReadyAsync(hubKey, cancellationToken)`: true once the server has read the client
   channel's `END` (OT-SES-610), from which `PushAsync` queues (OT-SES-613); at once for a channel already ready; a
   channel that ended, or whose hub ended, does not answer, and a later wait waits for the next channel (OT-SES-612).
-  False when the session closes, drains or is disposed first, or the hub ends first. `opentransport-gen` writes
-  `WhenClientReady_<Hub>Async` into the bindings of every hub with a client channel. The internal `ChannelReady`
+  False when the session closes, drains or is disposed first (also while a ready channel is still registered),
+  or the hub ends first. True is a snapshot: the channel can end before the caller resumes. `opentransport-gen` writes
+  `WhenClientReady_<Hub>Async` into the bindings of every hub that has an on-session `push` operation (the hubs
+  whose catalog gets a client channel). The internal `ChannelReady`
   test hook is gone.
 - The anonymous operation marker `security.anonymous` (OpenTransport.NET-archive#189, spec OpenTransport-archive#80, OT-CAT-120, OT-CAT-121, OT-SES-316), at
   spec `abfab39`. The catalog reader accepts the one form of the marker (`{ "anonymous": true }` on an
