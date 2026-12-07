@@ -88,6 +88,44 @@ internal sealed class AnonymousSessionTests
     }
 
     /// <summary>
+    /// Scenario <c>session.json::anonymous-expiry-from-authenticated</c>, step by step: the clock moves two seconds between
+    /// the arrival of <c>AUTHENTICATE</c> and the answer, <c>expiresIn</c> is still the cap exactly, and the session's
+    /// expiry is the cap from the send.
+    /// </summary>
+    [Test]
+    [Arguments(SessionTransportKind.WebTransport)]
+    [Arguments(SessionTransportKind.WebSocket)]
+    public async Task AnonymousExpiryIsMeasuredFromTheSendOfAuthenticated_OtSes226(
+        SessionTransportKind transport
+    )
+    {
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var harness = SessionHarness.Create(
+            transport: transport,
+            holdAuthentication: hold.Task,
+            allowAnonymous: true
+        );
+        harness.Server.Start();
+        await harness.WriteHelloAsync().ConfigureAwait(false);
+        await harness.WriteAuthenticateAsync(null).ConfigureAwait(false);
+        var hello = await harness.ReadControlAsync().WaitAsync(Bound).ConfigureAwait(false);
+        Expect.That(hello is { Type: FrameType.Hello }, $"got {hello?.Type}");
+        harness.Time.Advance(TimeSpan.FromMilliseconds(2000));
+        hold.SetResult();
+        var authenticated = await harness.ReadControlAsync().WaitAsync(Bound).ConfigureAwait(false);
+        Expect.That(
+            authenticated is { Type: FrameType.Authenticated },
+            $"got {authenticated?.Type}"
+        );
+        var body = harness.ReadAuthenticated(authenticated!);
+        Expect.That(body.ExpiresInMicroseconds == 3_600_000_000, $"{body.ExpiresInMicroseconds}");
+        Expect.That(
+            harness.Server.Expiry == SessionHarness.Start.AddSeconds(2).AddHours(1),
+            $"expiry {harness.Server.Expiry}"
+        );
+    }
+
+    /// <summary>
     /// Anonymous is off by default: a null token is refused as a bad token (OT-SES-226, OT-SES-221), a
     /// <c>PROBLEM</c> 401 <c>unauthenticated</c> then the close <c>unauthenticated</c>, and the validator is not asked.
     /// </summary>

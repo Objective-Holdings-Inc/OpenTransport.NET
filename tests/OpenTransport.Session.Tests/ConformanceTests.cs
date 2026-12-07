@@ -48,6 +48,7 @@ internal sealed class ConformanceTests
         "anonymous-session",
         "anonymous-operation",
         "anonymous-operation-on-authenticated-session",
+        "anonymous-expiry-from-authenticated",
     };
 
     private static readonly HashSet<string> SessionLaterSlice = new(System.StringComparer.Ordinal)
@@ -94,6 +95,12 @@ internal sealed class ConformanceTests
         "refresh-zero-lifetime",
         "authenticate-expired-in-tolerance",
         "authenticate-zero-lifetime",
+        // OT-SES-262, Objective-Holdings-Inc/OpenTransport.NET#105: the client does not refuse an unsolicited REFRESHED or control PROBLEM yet.
+        "client-unsolicited-refreshed",
+        "client-unsolicited-control-problem",
+        "client-refreshed-on-anonymous-session",
+        "client-second-refreshed-after-the-answer",
+        "client-refreshed-after-a-refused-refresh",
     };
 
     private static readonly HashSet<string> HubsInSlice = new(System.StringComparer.Ordinal)
@@ -109,6 +116,10 @@ internal sealed class ConformanceTests
         "client-channel-too-slow",
         "push-of-another-operation",
         "hub-state-per-session",
+        "hub-session-only-unary",
+        "hub-session-only-server-stream",
+        "hub-session-only-client-stream",
+        "hub-session-only-needs-a-principal",
     };
 
     private static readonly HashSet<string> HubsLaterSlice = new(System.StringComparer.Ordinal);

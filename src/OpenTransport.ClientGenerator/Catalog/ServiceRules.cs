@@ -619,12 +619,12 @@ internal sealed partial class ServiceRules
                 );
             }
         }
-        else if (!rest)
+        else if (!rest && !inHub)
         {
             Add(
                 "invalid-transports",
                 path + "/transports",
-                $"'{name}' is a {shape} operation: every client-initiated non-duplex operation is also exposed as REST (design lock D1), it lists {text} (OT-CAT-061)"
+                $"'{name}' is a {shape} operation outside a hub: every client-initiated non-duplex operation outside a hub is also exposed as REST (design lock D1), it lists {text} (OT-CAT-061)"
             );
         }
 

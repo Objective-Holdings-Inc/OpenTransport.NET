@@ -107,6 +107,40 @@ read the channel's `END`, so a push from then on is queued (OT-SES-610, OT-SES-6
 session or the hub ended first. True is a snapshot: the channel can end before the caller resumes, so
 a later push can still return `Closed`. The `--serve` host and the loopback test wait on it, then push.
 
+### Session-only hub operations
+
+A `unary`, `server-stream` or `client-stream` operation of a hub may be served on the session only
+([OT-CAT-061](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/catalog.md)).
+Declare it in the catalog with `"transports": ["websocket", "webtransport"]`, with no `rest`, inside a hub:
+
+```json
+{
+  "name": "Latest",
+  "pattern": "latest",
+  "shape": "unary",
+  "method": "GET",
+  "transports": ["websocket", "webtransport"],
+  "parameters": [],
+  "response": "Reading",
+  "problems": []
+}
+```
+
+The same shapes outside a hub still list `rest` (`invalid-transports`; the message says "outside a hub"), and
+the list stays `[websocket, webtransport]`, never `[websocket]` alone. A `duplex` and a `push` are unchanged.
+
+The generator writes it like an operation that also lists `rest`: a descriptor in the generated catalog, an
+abstract method on the hub stub, a branch of the dispatcher, and a call on the generated hub client. Its
+session key is the composed path (`v1/readings/latest`), and the session judges its `OPEN` as for any other
+operation (OT-SES-310 to 316): an anonymous session needs the operation to be marked anonymous, and a role gate
+is the hub's. The session layer is the same code for every shape, so the application writes no extra wiring.
+
+The operation has no REST route. A host that serves REST answers a request for its path with 405 `not-allowed`,
+before the credentials are judged (OT-SES-800, OT-SES-803), and not with 404; this repository serves no REST,
+the host that does is OpenEndpoints. The OpenAPI document (`opentransport-gen emit-openapi`) does not name the
+operation, because it describes the REST surface; a `duplex` or a `push` keeps its `x-opentransport` entry.
+Leaving it out of the document hides nothing: the key is in every client generated from the catalog.
+
 ### Record hub writes
 
 `IRecordHub.ApplyAsync` answers each client message with one `RecordApplyResult`

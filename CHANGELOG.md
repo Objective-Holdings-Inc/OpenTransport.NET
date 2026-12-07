@@ -4,6 +4,27 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Session-only hub operations (spec `b0c1f42`; Objective-Holdings-Inc/OpenTransport.NET#106)
+
+- A `unary`, `server-stream` or `client-stream` operation of a hub may list the session pair only (OT-CAT-061, OpenTransport design
+  lock D1 amended). The catalog reader no longer refuses it with `invalid-transports`; the same shapes outside a hub
+  still do, with the message of the shared validator ("outside a hub"). The generator, which keys everything on the
+  session transports, already wrote the descriptor, the hub stub method, the dispatcher branch and the client call for
+  it, and the session layer already served the shape: no generator or runtime shape was missing.
+- The OpenAPI document does not name such an operation (`session.md` 10.7), and lists no tag for a hub with nothing
+  else written; a `duplex` and a `push` keep their `x-opentransport` entry.
+- The four `hubs.json` scenarios `hub-session-only-unary`, `-server-stream`, `-client-stream` and
+  `-needs-a-principal` are classified in the slice and run, on the server side, on both session transports and both codecs against the new
+  hub `local` of `session.catalog.json`; the generated client call is compiled by the generator tests, not driven. `rest.json::rest-session-only-hub-operation` is not run: this repository
+  serves no REST (the 405 `not-allowed` of OT-SES-800 is the REST host's, OpenEndpoints).
+- The pin moves to spec `b0c1f42`, and the case count of `refusals.json` to 365. The move also brings the scenarios of
+  spec `e785e9e`: `session.json::anonymous-expiry-from-authenticated` (OT-SES-226, met since #103) is classified in the
+  slice and has a step-by-step test; the five `refresh.json` scenarios of OT-SES-262 (`client-unsolicited-refreshed`,
+  `client-unsolicited-control-problem`, `client-refreshed-on-anonymous-session`,
+  `client-second-refreshed-after-the-answer`, `client-refreshed-after-a-refused-refresh`) are classified as later slice
+  until #105 makes the client refuse an unsolicited `REFRESHED` or control `PROBLEM`.
+- `docs/adoption.md` shows how an application declares a session-only hub operation.
+
 ### Spec catch-up (spec `ef8cf4e`; Objective-Holdings-Inc/OpenTransport.NET#94, #87, #90, #91)
 
 - The scenario `hubs.json::client-channel-push-before-ready` (OT-SES-613) is classified in the slice and runs on all

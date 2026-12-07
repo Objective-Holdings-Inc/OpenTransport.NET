@@ -71,6 +71,9 @@ internal sealed class DeskCatalog : IOperationCatalog
                 "v1/boards",
                 recordHub: true
             ),
+            ["v1/local/collect"] = Op("v1/local/collect", CallShape.ClientStream, [], []),
+            ["v1/local/follow"] = Op("v1/local/follow", CallShape.ServerStream, [], []),
+            ["v1/local/latest"] = Op("v1/local/latest", CallShape.Unary, [], []),
             ["v1/echo"] = Op("v1/echo", CallShape.Unary, [], ["member"]),
             ["v1/public/welcome"] = Op(
                 "v1/public/welcome",

@@ -53,7 +53,10 @@ internal sealed class PathBuilder
 
             foreach (var hub in service.Hubs)
             {
-                names.Add(hub.Id);
+                if (hub.Operations.Any(op => IsWritten(hub, op)))
+                {
+                    names.Add(hub.Id);
+                }
             }
         }
 
@@ -66,8 +69,24 @@ internal sealed class PathBuilder
         return tags;
     }
 
+    /// <summary>
+    /// A unary, server-stream or client-stream operation of a hub that lists the session pair only has no REST route and is
+    /// not in the document (OT-CAT-061, session.md 10.7); every other operation is, a duplex and a push as an extension.
+    /// </summary>
+    private static bool IsWritten(CatalogHub? hub, CatalogOperation op) =>
+        hub is null
+        || op.Shape is "duplex" or "push"
+        || op.Transports.Contains("rest", StringComparer.Ordinal);
+
     private void Add(JsonObject paths, CatalogService service, CatalogHub? hub, CatalogOperation op)
     {
+        if (!IsWritten(hub, op))
+        {
+            return;
+        }
+
+        var projected = op.Transports.Contains("rest", StringComparer.Ordinal);
+
         var composed = CatalogPaths.Join(service.Pattern, hub?.Pattern, op.Pattern);
         var path = "/" + composed;
         var item = paths[path] as JsonObject ?? new JsonObject();
@@ -77,7 +96,6 @@ internal sealed class PathBuilder
             item["parameters"] = parameters;
         }
 
-        var projected = op.Transports.Contains("rest", StringComparer.Ordinal);
         if (projected)
         {
             item[HttpMethod(op.Method)] = Operation(service, hub, op, composed);

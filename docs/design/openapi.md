@@ -83,9 +83,11 @@ schema. Named DTO schemas stay `Name_Arg_Arg` so merge can de-dupe them.
 | `client-stream` listing `rest` | POST or PATCH | request is frames; response is the item (JSON/MessagePack) |
 | `duplex` | not projected (405) | path item, no HTTP method, `x-opentransport.sessionKey` |
 | `push` | not projected (405) | path item, no HTTP method, `x-opentransport.sessionKey` |
+| `unary`, `server-stream` or `client-stream` of a hub listing the session pair only (OT-CAT-061) | not projected (405) | omitted: no path item, and no tag for a hub with nothing else written (`session.md` 10.7) |
 | client channel `<hub>/client` | protocol, not an operation | omitted |
 
-Unprojected path items exist so a reader of the document sees every catalog operation.
+Unprojected path items exist so a reader of the document sees every duplex and push operation of the catalog; a
+session-only operation of a hub is the exception, since it is not part of the REST surface the document describes.
 405 is implied and never listed as a method or a response (OT-CAT-063, OT-SES-800).
 The session key is the operation key: the composed path
 `join(service.pattern, hub.pattern, operation.pattern)`.
@@ -146,6 +148,7 @@ is the tool the target runs.
 
 ## What is unprojected
 
-Duplex operations, push operations, and the client channel. They are in the catalog
-and, for duplex and push, in the OpenAPI document as path items without methods.
-The client channel is protocol and is not an OpenAPI path.
+Duplex operations, push operations, the client channel, and the unary, server-stream and
+client-stream operations of a hub that list the session pair only. They are in the catalog
+and, for duplex and push, in the OpenAPI document as path items without methods; a session-only
+operation is not in the document. The client channel is protocol and is not an OpenAPI path.
