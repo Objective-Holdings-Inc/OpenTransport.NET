@@ -12,6 +12,7 @@
     <ProjectReference Include="../../src/OpenTransport.Serialization.Generator/OpenTransport.Serialization.Generator.csproj" />
     <!-- The vector runner of the other test project finds the spec repository; the same locator is used here. -->
     <Compile Include="../OpenTransport.Serialization.Tests/SpecLocator.cs" Link="SpecLocator.cs" />
+    <Compile Include="../OpenTransport.Serialization.Tests/SpecPin.cs" Link="SpecPin.cs" />
     <Compile Include="../OpenTransport.Serialization.Tests/Expect.cs" Link="Expect.cs" />
     <!-- The fixture contracts are the source of the emitted-code tests. -->
     <None

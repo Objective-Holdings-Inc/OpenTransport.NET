@@ -56,6 +56,7 @@
       Include="../OpenTransport.Serialization.Tests/SpecLocator.cs"
       Link="Shared/SpecLocator.cs"
     />
+    <Compile Include="../OpenTransport.Serialization.Tests/SpecPin.cs" Link="Shared/SpecPin.cs" />
     <Compile
       Include="../OpenTransport.Serialization.Tests/VectorFile.cs"
       Link="Shared/VectorFile.cs"

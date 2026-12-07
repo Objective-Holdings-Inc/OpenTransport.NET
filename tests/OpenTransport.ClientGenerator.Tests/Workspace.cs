@@ -158,5 +158,94 @@ internal static class Workspace
         return folder;
     }
 
+    /// <summary>The folder every <see cref="TempFolder"/> is made under.</summary>
+    internal static string TempRoot() =>
+        Path.GetFullPath(Path.Combine(Root(), "artifacts", "s7-tests"));
+
+    /// <summary>
+    /// Deletes a folder made by <see cref="TempFolder"/>, including read-only files such as the loose objects git writes
+    /// (a recursive delete cannot remove them on Windows). Only a folder under <see cref="TempRoot"/> is accepted; the
+    /// read-only flag is cleared on the files and folders found there, and a link or junction is neither followed nor
+    /// touched. A file that still cannot be deleted throws.
+    /// </summary>
+    internal static void DeleteTempFolder(string folder)
+    {
+        var full = Path.GetFullPath(folder);
+        var prefix = TempRoot() + Path.DirectorySeparatorChar;
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        if (full.Length <= prefix.Length || !full.StartsWith(prefix, comparison))
+        {
+            throw new ArgumentException(
+                $"'{full}' is not a folder under the test temp root '{prefix}'.",
+                nameof(folder)
+            );
+        }
+
+        if (new DirectoryInfo(full).Attributes.HasFlag(FileAttributes.ReparsePoint))
+        {
+            throw new ArgumentException($"'{full}' is a link, not a folder.", nameof(folder));
+        }
+
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+            IgnoreInaccessible = false,
+        };
+        foreach (var entry in new DirectoryInfo(full).EnumerateFileSystemInfos("*", options))
+        {
+            if (entry.Attributes.HasFlag(FileAttributes.ReadOnly))
+            {
+                entry.Attributes &= ~FileAttributes.ReadOnly;
+            }
+        }
+
+        Directory.Delete(full, recursive: true);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="body"/> in a new temp folder and deletes the folder afterwards. A failed body and a failed
+    /// delete are both reported: the delete's failure never hides the body's.
+    /// </summary>
+    internal static void WithTempFolder(string purpose, Action<string> body)
+    {
+        var folder = TempFolder(purpose);
+        try
+        {
+            body(folder);
+        }
+        catch (Exception failure)
+        {
+            try
+            {
+                DeleteTempFolder(folder);
+            }
+            catch (Exception cleanup)
+            {
+                throw new AggregateException(
+                    $"The test failed, and deleting its folder '{folder}' failed as well.",
+                    failure,
+                    cleanup
+                );
+            }
+
+            throw;
+        }
+
+        try
+        {
+            DeleteTempFolder(folder);
+        }
+        catch (Exception cleanup)
+        {
+            throw new InvalidOperationException(
+                $"The test body passed; deleting its folder '{folder}' failed: {cleanup.Message}",
+                cleanup
+            );
+        }
+    }
+
     internal static string Text(byte[] utf8) => Encoding.UTF8.GetString(utf8);
 }

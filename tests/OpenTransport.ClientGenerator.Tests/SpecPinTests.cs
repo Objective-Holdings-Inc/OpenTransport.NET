@@ -6,8 +6,8 @@ using TUnit.Core;
 namespace OpenTransport.ClientGenerator.Tests;
 
 /// <summary>
-/// <see cref="SpecPin"/> on a throwaway repository of three commits: the pinned commit passes, an older checkout and a
-/// newer one each fail and name the pinned commit.
+/// <see cref="SpecPin"/> on a throwaway repository: the pinned commit passes; an older, a newer and a diverged
+/// checkout and a modified tree at the pinned commit each fail and say which.
 /// </summary>
 internal sealed class SpecPinTests
 {
@@ -19,31 +19,105 @@ internal sealed class SpecPinTests
     }
 
     [Test]
-    public void ACheckoutAtThePinPassesAndAnOlderOrNewerOneNamesThePin()
+    public void ACheckoutAtThePinPasses()
     {
-        var folder = Workspace.TempFolder("specpin");
-        try
-        {
-            Git(folder, "init", "-q");
-            var older = Commit(folder, "first");
-            var pin = Commit(folder, "second");
-            var newer = Commit(folder, "third");
+        Workspace.WithTempFolder(
+            "specpin",
+            folder =>
+            {
+                Git(folder, "init", "-q");
+                var pin = Commit(folder, "pin");
+                SpecPin.AssertCheckout(folder, pin);
+            }
+        );
+    }
 
-            Git(folder, "checkout", "-q", pin);
-            SpecPin.AssertCheckout(folder, pin);
+    [Test]
+    public void AnOlderCheckoutIsRefusedAsOlder()
+    {
+        Workspace.WithTempFolder(
+            "specpin",
+            folder =>
+            {
+                Git(folder, "init", "-q");
+                var older = Commit(folder, "older");
+                var pin = Commit(folder, "pin");
+                Git(folder, "checkout", "-q", older);
+                var refusal = Refusal(folder, pin);
+                Expect.That(
+                    refusal.Contains($"older than {pin}", StringComparison.Ordinal),
+                    refusal
+                );
+            }
+        );
+    }
 
-            Git(folder, "checkout", "-q", older);
-            var behind = Refusal(folder, pin);
-            Expect.That(behind.Contains($"older than {pin}", StringComparison.Ordinal), behind);
+    [Test]
+    public void ANewerCheckoutIsRefusedAsNewer()
+    {
+        Workspace.WithTempFolder(
+            "specpin",
+            folder =>
+            {
+                Git(folder, "init", "-q");
+                var pin = Commit(folder, "pin");
+                _ = Commit(folder, "newer");
+                var refusal = Refusal(folder, pin);
+                Expect.That(
+                    refusal.Contains($"newer than {pin}", StringComparison.Ordinal),
+                    refusal
+                );
+            }
+        );
+    }
 
-            Git(folder, "checkout", "-q", newer);
-            var ahead = Refusal(folder, pin);
-            Expect.That(ahead.Contains($"newer than {pin}", StringComparison.Ordinal), ahead);
-        }
-        finally
-        {
-            Directory.Delete(folder, recursive: true);
-        }
+    [Test]
+    public void ADivergedCheckoutIsRefusedAsDiverged()
+    {
+        Workspace.WithTempFolder(
+            "specpin",
+            folder =>
+            {
+                Git(folder, "init", "-q");
+                var shared = Commit(folder, "shared");
+                var pin = Commit(folder, "pin");
+                Git(folder, "checkout", "-q", shared);
+                Git(folder, "checkout", "-q", "-b", "side");
+                _ = Commit(folder, "side");
+                var refusal = Refusal(folder, pin);
+                Expect.That(
+                    refusal.Contains($"diverged from {pin}", StringComparison.Ordinal),
+                    refusal
+                );
+            }
+        );
+    }
+
+    [Test]
+    public void AModifiedTreeAtThePinIsRefusedWithTheFileCount()
+    {
+        Workspace.WithTempFolder(
+            "specpin",
+            folder =>
+            {
+                Git(folder, "init", "-q");
+                File.WriteAllText(Path.Combine(folder, "tracked.txt"), "one");
+                Git(folder, "add", "tracked.txt");
+                var pin = Commit(folder, "pin");
+                SpecPin.AssertCheckout(folder, pin);
+
+                File.WriteAllText(Path.Combine(folder, "tracked.txt"), "two");
+                File.WriteAllText(Path.Combine(folder, "untracked.txt"), "new");
+                var refusal = Refusal(folder, pin);
+                Expect.That(
+                    refusal.Contains(
+                        "2 file(s) are modified or untracked",
+                        StringComparison.Ordinal
+                    ),
+                    refusal
+                );
+            }
+        );
     }
 
     private static string Refusal(string folder, string pin)

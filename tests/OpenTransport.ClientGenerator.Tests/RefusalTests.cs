@@ -63,7 +63,6 @@ internal sealed class RefusalTests
     [Test]
     public void EveryRefusedCatalogIsRefusedWithItsFindings()
     {
-        SpecPin.AssertCheckout(SpecLocator.Find());
         var cases = Load(out var document);
         using (document)
         {
