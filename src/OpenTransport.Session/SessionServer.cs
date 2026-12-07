@@ -557,11 +557,12 @@ public sealed partial class SessionServer : IAsyncDisposable
 
             var now = _options.TimeProvider.GetUtcNow();
             SessionPrincipal? principal;
-            DateTimeOffset expiry;
+            DateTimeOffset expiry = default;
             if (token is null)
             {
                 // OT-SES-226: an anonymous session only when the server opted in. It has no principal, the
-                // validator is not asked (nothing it returns may become the principal), and its expiry is the cap.
+                // validator is not asked (nothing it returns may become the principal), and its expiry is the cap
+                // from the moment of the send (below), so that expiresIn is the cap itself.
                 if (!_options.AllowAnonymous)
                 {
                     await RefuseAuthenticateAsync().ConfigureAwait(false);
@@ -569,7 +570,6 @@ public sealed partial class SessionServer : IAsyncDisposable
                 }
 
                 principal = null;
-                expiry = CredentialExpiry.Cap(now, null, _options.MaximumCredentialLifetime);
             }
             else
             {
@@ -641,6 +641,11 @@ public sealed partial class SessionServer : IAsyncDisposable
             }
 
             now = _options.TimeProvider.GetUtcNow();
+            if (principal is null)
+            {
+                expiry = CredentialExpiry.Cap(now, null, _options.MaximumCredentialLifetime);
+            }
+
             if (!CredentialExpiry.IsLaterThan(expiry, now))
             {
                 await RefuseAuthenticateAsync().ConfigureAwait(false);

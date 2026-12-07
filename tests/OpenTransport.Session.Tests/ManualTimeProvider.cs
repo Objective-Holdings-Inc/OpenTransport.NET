@@ -14,11 +14,20 @@ internal sealed class ManualTimeProvider : TimeProvider
 
     internal ManualTimeProvider(DateTimeOffset utcNow) => _utcNow = utcNow;
 
+    /// <summary>
+    /// How far the clock moves after each read of it, so that two reads of one code path differ the way they do on a
+    /// real clock. Zero (the default) leaves the clock where a test put it. No timer fires on this movement: only
+    /// <see cref="Advance"/> fires timers.
+    /// </summary>
+    internal TimeSpan ReadStep { get; set; }
+
     public override DateTimeOffset GetUtcNow()
     {
         lock (_gate)
         {
-            return _utcNow;
+            var now = _utcNow;
+            _utcNow += ReadStep;
+            return now;
         }
     }
 

@@ -61,6 +61,33 @@ internal sealed class AnonymousSessionTests
     }
 
     /// <summary>
+    /// OT-SES-226 says <c>AUTHENTICATED</c> carries the maximum credential lifetime as <c>expiresIn</c>: exactly the cap,
+    /// not the cap less what the handshake took. The clock moves one millisecond at every read (as a real one does between
+    /// the first read and the send), and the value is still the cap; the session's expiry is the cap from the moment of the
+    /// send, so the client's reading of <c>expiresIn</c> and the server's end of the session agree (GitHub issue #103).
+    /// </summary>
+    [Test]
+    [Arguments(SessionTransportKind.WebTransport)]
+    [Arguments(SessionTransportKind.WebSocket)]
+    public async Task AnonymousExpiresInIsExactlyTheCapWhenTheClockMoves_OtSes226(
+        SessionTransportKind transport
+    )
+    {
+        await using var harness = SessionHarness.StartReady(
+            transport: transport,
+            allowAnonymous: true
+        );
+        harness.Time.ReadStep = TimeSpan.FromMilliseconds(1);
+        var authenticated = await harness.HandshakeAsync(null).ConfigureAwait(false);
+        var body = harness.ReadAuthenticated(authenticated);
+        Expect.That(body.ExpiresInMicroseconds == 3_600_000_000, $"{body.ExpiresInMicroseconds}");
+        Expect.That(
+            harness.Server.Expiry > SessionHarness.Start.AddHours(1),
+            $"expiry {harness.Server.Expiry} is not the cap from the moment of the send"
+        );
+    }
+
+    /// <summary>
     /// Anonymous is off by default: a null token is refused as a bad token (OT-SES-226, OT-SES-221), a
     /// <c>PROBLEM</c> 401 <c>unauthenticated</c> then the close <c>unauthenticated</c>, and the validator is not asked.
     /// </summary>

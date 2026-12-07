@@ -429,8 +429,12 @@ gets a token later opens a new session.
 The server refuses a null token unless the host sets `SessionOptions.AllowAnonymous = true`. Without
 it the client reads a `PROBLEM` 401 `unauthenticated` and the session closes `unauthenticated`, as
 for a bad token. With it the session is ready with no principal (`SessionServer.Principal` is null),
-and its lifetime is `MaximumCredentialLifetime`. The credential validator is never called for a null
-token, with or without the option. An anonymous session opens only an operation the catalog marks
+and its lifetime is `MaximumCredentialLifetime`: `AUTHENTICATED.expiresIn` is exactly that value, and
+the session's expiry is that long after the moment the server sends it. (The `expiresIn` of a token
+is its remaining lifetime, OT-SES-221 and 224: for a token without an expiry it is the cap less the
+time the server took between accepting the token and sending the frame, so it can be a little under
+the cap.) The credential validator is never called for a null token, with or without the option. An
+anonymous session opens only an operation the catalog marks
 anonymous (`security.anonymous` on the operation, OT-CAT-120; the generated catalog builds its
 descriptor with `anonymous: true`, `OperationDescriptor.IsAnonymous`): it runs with no principal
 (`OperationCall.Principal` is null) and no role gate. Each `OPEN` of any other operation, and of the

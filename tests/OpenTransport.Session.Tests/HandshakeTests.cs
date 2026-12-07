@@ -103,6 +103,27 @@ internal sealed class HandshakeTests
         Expect.That(body.ExpiresInMicroseconds == 3_600_000_000, $"{body.ExpiresInMicroseconds}");
     }
 
+    /// <summary>
+    /// A token's <c>expiresIn</c> is the remaining lifetime of its credential (OT-SES-221, OT-SES-224), so for a token
+    /// without an expiry it is the cap less the time between the server's acceptance and the send, never more than the
+    /// cap. Only the anonymous session carries exactly the cap (OT-SES-226, <c>AnonymousSessionTests</c>). The validator
+    /// moves the clock five seconds, after the server read it and before it sends.
+    /// </summary>
+    [Test]
+    public async Task OtSes224_TokenWithoutExpiryExpiresInIsTheRemainingTimeOfTheCap()
+    {
+        var validator = new ClockMovingValidator(TimeSpan.FromSeconds(5));
+        await using var harness = SessionHarness.StartReady(validator: validator);
+        validator.Clock = harness.Time;
+        var authenticated = await harness.HandshakeAsync("member-no-expiry").ConfigureAwait(false);
+        var body = harness.ReadAuthenticated(authenticated);
+        Expect.That(body.ExpiresInMicroseconds == 3_595_000_000, $"{body.ExpiresInMicroseconds}");
+        Expect.That(
+            harness.Server.Expiry == SessionHarness.Start.AddHours(1),
+            $"expiry {harness.Server.Expiry}"
+        );
+    }
+
     [Test]
     public void OtSes225_ExpiryGraceAboveThirtySecondsThrows()
     {
@@ -419,5 +440,23 @@ internal sealed class HandshakeTests
         Expect.That(drainFrame is { Type: FrameType.Drain }, $"got {drainFrame?.Type}");
         await drain.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
         await harness.WaitClosedAsync(SessionCloseCode.GoingAway).ConfigureAwait(false);
+    }
+
+    /// <summary>The fixture validator, which moves the clock the server reads after it was asked and before it answers.</summary>
+    private sealed class ClockMovingValidator(TimeSpan step) : ICredentialValidator
+    {
+        private readonly FixtureValidator _inner = new();
+
+        internal ManualTimeProvider? Clock { get; set; }
+
+        public ValueTask<CredentialValidation> ValidateAsync(
+            string token,
+            DateTimeOffset now,
+            CancellationToken cancellationToken
+        )
+        {
+            Clock!.Advance(step);
+            return _inner.ValidateAsync(token, now, cancellationToken);
+        }
     }
 }
