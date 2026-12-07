@@ -216,7 +216,7 @@ internal sealed class SessionCapTests
     }
 
     /// <summary>
-    /// #165: with a cap above the 16 places of the accept channel and nobody accepting, the 17th session blocks
+    /// OpenTransport.NET-archive#165: with a cap above the 16 places of the accept channel and nobody accepting, the 17th session blocks
     /// writing into the full channel. When every session closes (none sends HELLO), the blocked one stops waiting
     /// and every session, queued or blocked, is disposed by the host and frees its place.
     /// </summary>

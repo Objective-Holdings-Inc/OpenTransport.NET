@@ -12,7 +12,7 @@ internal sealed partial class ClientRefreshFaultTests
 {
     // An automatic REFRESH whose write is still in the transport when CloseAsync runs, and which the transport then
     // fails with an exception that is not a cancellation, is the end of the session, not a failure to keep: the
-    // DisposeAsync that follows raises nothing (review of PR #181, round 5).
+    // DisposeAsync that follows raises nothing (review of PR OpenTransport.NET-archive#181, round 5).
     [Test]
     [SuppressMessage(
         "Design",

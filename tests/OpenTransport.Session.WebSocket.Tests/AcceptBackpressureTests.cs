@@ -82,7 +82,7 @@ internal sealed class AcceptBackpressureTests
     /// <c>overloaded</c> and sends no <c>RESET</c> on stream 0. OT-SES-202: a control-stream fault
     /// closes the session and the control stream is never reset alone. OT-SES-930: the caps that
     /// close <c>overloaded</c>. The spec does not yet state the control-queue cap or its close code;
-    /// that is tracked in https://github.com/Objective-Holdings-Inc/OpenTransport/issues/58.
+    /// that is tracked in https://github.com/Objective-Holdings-Inc/OpenTransport-archive/issues/58.
     /// </summary>
     [Test]
     public async Task ControlByteCap_ClosesOverloadedWithoutResetOnStreamZero()

@@ -94,7 +94,7 @@ internal sealed record Grid
     [DataMember]
     public required System.Numerics.Decimal128 Price { get; init; }
 
-    /// <summary>A C# decimal is the decimal128 slot (#180).</summary>
+    /// <summary>A C# decimal is the decimal128 slot (OpenTransport.NET-archive#180).</summary>
     [DataMember]
     public required decimal Cost { get; init; }
 

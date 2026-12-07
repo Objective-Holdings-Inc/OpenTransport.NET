@@ -1421,7 +1421,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                 // exception the call token did not cause. A re-judge, deadline, peer reset or session
                 // close that cancelled the call writes nothing here, and the owner writes the one ending
                 // (OT-SES-259, OT-SES-501). A handler that already started its own terminal frame (its
-                // finish failed after it) gets no second one (OT-SES-330, #119).
+                // finish failed after it) gets no second one (OT-SES-330, OpenTransport.NET-archive#119).
                 if (call.ServerEnded)
                 {
                     return;

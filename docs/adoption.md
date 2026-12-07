@@ -437,7 +437,7 @@ anonymous session closes it `protocol-violation`. It ends `auth-expired` at its 
 grace. Every limit of section 12 applies to an anonymous session and an anonymous operation as to
 any other (OT-SES-226).
 
-The cost of the option (#171): an anonymous session holds a place under the host's session cap
+The cost of the option (OpenTransport.NET-archive#171): an anonymous session holds a place under the host's session cap
 (`maxSessions`) for `MaximumCredentialLifetime` plus the grace, one hour by default, not for the
 handshake budget. A peer with no credential that opens N sessions with `HELLO` and a null
 `AUTHENTICATE` fills a cap of N for that hour. Set `AllowAnonymous` only for a host whose catalog marks
@@ -449,7 +449,7 @@ client throws `InvalidOperationException`; pass no provider for an anonymous ses
 ### Refresh callbacks
 
 A subscriber of `AuthenticationRefreshed` or `AuthenticationRefreshFailed` that throws does not stop the client
-(#88): the control loop keeps reading and the refresh it observed still completes. The exception is kept, and so is a failure of the token provider or the transport in an automatic refresh. Only
+(OpenTransport.NET-archive#88): the control loop keeps reading and the refresh it observed still completes. The exception is kept, and so is a failure of the token provider or the transport in an automatic refresh. Only
 the first is kept until it is taken; a later one before then is not. The next `RefreshAuthenticationAsync` fails
 with it at once and sends nothing; when no call takes it, `DisposeAsync` raises it. The automatic refresh does not
 take it. It keeps every failure of its token provider (a null token, an exception, a timeout of the provider's own)
@@ -457,7 +457,7 @@ and of the transport; it drops only its own stop (a cancellation while the clien
 of the session (reported by every later call). `CloseAsync` and `DisposeAsync` do nothing after the first of them.
 
 A refresh that is pending when the session ends fails with `SessionClosedException`, whose `CloseCode` is the
-session's close code (#176). A refresh of another subject can end that way instead of with the `PROBLEM` 403
+session's close code (OpenTransport.NET-archive#176). A refresh of another subject can end that way instead of with the `PROBLEM` 403
 `subject-changed`, when the close reaches the client first; the close code is `subject-changed` either way.
 
 ### Logging

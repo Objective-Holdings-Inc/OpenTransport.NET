@@ -67,7 +67,7 @@ internal sealed class LoopbackTests
         loop.Tokens.Next = "admin";
 
         // The server answers PROBLEM 403 subject-changed and closes the session subject-changed (OT-SES-252 to
-        // OT-SES-254). On WebTransport the close can reach the client before the PROBLEM is read (#176), so the
+        // OT-SES-254). On WebTransport the close can reach the client before the PROBLEM is read (OpenTransport.NET-archive#176), so the
         // refresh ends either with the refusal or with the close; the close code is asserted either way.
         var refused = new List<Problem>(1);
         connected.Client.Client.AuthenticationRefreshFailed += refused.Add;

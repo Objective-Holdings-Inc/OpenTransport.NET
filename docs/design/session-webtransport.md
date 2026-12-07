@@ -40,7 +40,7 @@ test does not skip.
 ## Session cap
 
 `WebTransportSessionHost.ListenAsync` and `Start` take `maxSessions`, the session cap of OT-SES-005,
-as the WebSocket host does (#163, PR #162): a required argument of at least 1, with no default.
+as the WebSocket host does (OpenTransport.NET-archive#163, PR OpenTransport.NET-archive#162): a required argument of at least 1, with no default.
 After the CONNECT checks and before `AcceptAsync` builds a session, the host takes a place with a
 compare-and-swap; a CONNECT over the cap, like one that finds the accept queue full, is answered
 503 and builds no session. The place is released once: when the session's transport closed, when
@@ -102,7 +102,7 @@ OT-SES-202) and does not reset that stream alone. An operation stream still rese
 There is no unbounded write queue in front of QUIC.
 
 The accept channel of incoming operation streams holds 100 streams (`OperationStreams` + 2) and
-its writer waits when it is full (#109). That wait is not the stall OT-SES-930 forbids: that rule
+its writer waits when it is full (OpenTransport.NET-archive#109). That wait is not the stall OT-SES-930 forbids: that rule
 is the WebSocket's, where one receive loop reads every stream and the control stream, so the
 WebSocket closes `overloaded` on a full channel. Here the waiting loop only accepts streams. The
 control stream is read on its own, and a stream the loop has not accepted waits under QUIC stream
@@ -124,7 +124,7 @@ code has no WebTransport code, is `internal-error` (OT-SES-500).
 
 The reset subscriber runs on a thread-pool continuation of the side's watch (run synchronously
 on the thread that completed the side), or inline on the caller's thread when a read or a write
-fails on the abort (#178). On the WebSocket binding it runs on the receive loop. Either way it
+fails on the abort (OpenTransport.NET-archive#178). On the WebSocket binding it runs on the receive loop. Either way it
 must not throw and must not block.
 
 `WT_MAX_DATA` and `WT_MAX_STREAMS` capsules (open points Q2 through Q20) are not implemented in

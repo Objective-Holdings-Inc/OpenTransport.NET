@@ -12,7 +12,7 @@ namespace OpenTransport.Session.WebSocket.Tests;
 
 /// <summary>
 /// OT-SES-241, OT-SES-930. A peer close is acknowledged and the duplex disposes while one of our
-/// frame writes is stuck on the transport (#140). The client's transport is a
+/// frame writes is stuck on the transport (OpenTransport.NET-archive#140). The client's transport is a
 /// <see cref="HeldStream"/>: it holds the first binary frame write until that write is cancelled,
 /// the peer that stopped reading after it closed <c>overloaded</c>, without kernel buffer sizes.
 /// No step waits on time; every bound is a failure limit.
@@ -59,7 +59,7 @@ internal sealed class CloseAcknowledgementTests
         await pair.Server.DisposeAsync().Bound().ConfigureAwait(false);
     }
 
-    // #151: the cut frame is half on the wire, so no byte may follow it (a close frame would be read as its
+    // OpenTransport.NET-archive#151: the cut frame is half on the wire, so no byte may follow it (a close frame would be read as its
     // payload). The transport ends instead, and the peer sees the connection end.
     private static async Task ExpectNothingAfterTheCutAsync(DuplexPair pair)
     {

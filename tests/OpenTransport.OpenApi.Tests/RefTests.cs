@@ -7,7 +7,7 @@ using TUnit.Core;
 namespace OpenTransport.OpenApi.Tests;
 
 /// <summary>
-/// #115: every <c>$ref</c> of the document names a schema the document has, also for a generic template whose
+/// OpenTransport.NET-archive#115: every <c>$ref</c> of the document names a schema the document has, also for a generic template whose
 /// parent is generic and for one with a generic member.
 /// </summary>
 internal sealed class RefTests

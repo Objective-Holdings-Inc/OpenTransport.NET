@@ -87,7 +87,7 @@ internal sealed class ManualTimeProvider : TimeProvider
                 }
 
                 // The limits of the system timer: a test clock that took a longer wait would hide a fault the
-                // product meets in production (#88).
+                // product meets in production (OpenTransport.NET-archive#88).
                 if (
                     dueTime != Timeout.InfiniteTimeSpan
                     && (dueTime < TimeSpan.Zero || dueTime > LongestWait)

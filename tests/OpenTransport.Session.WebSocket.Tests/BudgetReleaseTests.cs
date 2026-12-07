@@ -72,7 +72,7 @@ internal sealed class BudgetReleaseTests
         budget.Close = stream.Abandon;
         var frame = new byte[FrameLength];
 
-        // The closed stream refuses the frame and the receive loop goes on (#125): no session close.
+        // The closed stream refuses the frame and the receive loop goes on (OpenTransport.NET-archive#125): no session close.
         var goesOn = await stream
             .EnqueueAsync(frame, isReset: false, resetCode: null)
             .Bound()

@@ -274,7 +274,7 @@ internal sealed class ConformanceTests
             var demoted = await harness.ReadControlAsync().ConfigureAwait(false);
             Expect.That(demoted is { Type: FrameType.Refreshed }, $"got {demoted?.Type}");
 
-            // #101: the read starts while the cancelled handler is still out; the PROBLEM waits for its return.
+            // OpenTransport.NET-archive#101: the read starts while the cancelled handler is still out; the PROBLEM waits for its return.
             await handler.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
             await rejudge.Waiting.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
             var pending = harness.ReadStreamAsync(live);

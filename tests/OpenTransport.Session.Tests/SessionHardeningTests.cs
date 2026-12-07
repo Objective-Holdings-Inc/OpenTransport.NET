@@ -11,9 +11,9 @@ using TUnit.Core;
 namespace OpenTransport.Session.Tests;
 
 /// <summary>
-/// Must-fix session hardening: credential faults stay inside the deadline (#30), a record re-judge
-/// cannot hold the control loop (#59), a hub throw is a problem and releases the writer (#58), and a
-/// client refuses a bad lifetime or problem status before the refresh schedule (#35).
+/// Must-fix session hardening: credential faults stay inside the deadline (OpenTransport.NET-archive#30), a record re-judge
+/// cannot hold the control loop (OpenTransport.NET-archive#59), a hub throw is a problem and releases the writer (OpenTransport.NET-archive#58), and a
+/// client refuses a bad lifetime or problem status before the refresh schedule (OpenTransport.NET-archive#35).
 /// </summary>
 internal sealed class SessionHardeningTests
 {

@@ -8,7 +8,7 @@ namespace OpenTransport.Session.Tests;
 
 /// <summary>
 /// The handshake credential validation leaves the control loop at the 10 s budget even when the application's
-/// <c>ValidateAsync</c> blocks its caller before it returns a task (#124). The validator is called off the control
+/// <c>ValidateAsync</c> blocks its caller before it returns a task (OpenTransport.NET-archive#124). The validator is called off the control
 /// loop, like the refresh validation of OT-SES-261, so its blocking holds a thread-pool thread and nothing else.
 /// </summary>
 internal sealed class HandshakeValidatorDeadlineTests

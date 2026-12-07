@@ -10,7 +10,7 @@ using TUnit.Core;
 namespace OpenTransport.Serialization.Generator.Tests;
 
 /// <summary>
-/// #180: a C# <see cref="decimal"/> member is the <c>decimal128</c> slot (design lock D11, no new kind). The codec
+/// OpenTransport.NET-archive#180: a C# <see cref="decimal"/> member is the <c>decimal128</c> slot (design lock D11, no new kind). The codec
 /// converts at the edge: a write is exact (a 96-bit coefficient and a scale up to 28 fit the 34 digits of decimal128,
 /// and the scale is kept, OT-WIRE-303), and a read refuses a decimal128 that no <see cref="decimal"/> holds with
 /// <c>range</c> (OT-WIRE-700, the fixed96 conversion), never rounding or clamping. The wire form is the decimal128 form on both wires.

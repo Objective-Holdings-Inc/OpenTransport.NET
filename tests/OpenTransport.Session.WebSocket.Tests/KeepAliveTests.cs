@@ -106,7 +106,7 @@ internal sealed class KeepAliveTests
     }
 
     /// <summary>
-    /// #154: a ping that ticks while a large frame is on the transport waits for the write lock: the frame arrives
+    /// OpenTransport.NET-archive#154: a ping that ticks while a large frame is on the transport waits for the write lock: the frame arrives
     /// whole and the ping (exactly <c>89 00</c>) follows it, never inside it.
     /// </summary>
     [Test]

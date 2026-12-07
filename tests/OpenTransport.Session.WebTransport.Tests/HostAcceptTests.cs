@@ -9,8 +9,8 @@ using TUnit.Core;
 namespace OpenTransport.Session.WebTransport.Tests;
 
 /// <summary>
-/// The accept loop survives one session that fails to start (#49) and refuses a CONNECT when the
-/// accept queue is full instead of stopping the listener (#50, OT-SES-005).
+/// The accept loop survives one session that fails to start (OpenTransport.NET-archive#49) and refuses a CONNECT when the
+/// accept queue is full instead of stopping the listener (OpenTransport.NET-archive#50, OT-SES-005).
 /// </summary>
 [NotInParallel("session-webtransport")]
 internal sealed class HostAcceptTests
@@ -80,7 +80,7 @@ internal sealed class HostAcceptTests
         }
     }
 
-    // #163, OT-SES-005: a CONNECT past the session cap is 503 and builds no session; a session whose transport
+    // OpenTransport.NET-archive#163, OT-SES-005: a CONNECT past the session cap is 503 and builds no session; a session whose transport
     // closed gives its place back.
     [Test]
     public async Task OtSes005_AConnectPastTheSessionCapIs503AndBuildsNoSession()

@@ -20,7 +20,7 @@ internal sealed class CancelUnderWriteTests
     );
 
     // The receive side arms its own 30 s started-frame deadline on the same clock; only the send-side bound
-    // carries the duplex and its frame as the timer state (#147).
+    // carries the duplex and its frame as the timer state (OpenTransport.NET-archive#147).
     private static bool IsStuckFrameBound(object? state) =>
         state is ValueTuple<WebSocketDuplex, long>;
 

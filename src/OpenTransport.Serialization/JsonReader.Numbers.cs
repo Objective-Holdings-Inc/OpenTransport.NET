@@ -166,7 +166,7 @@ public ref partial struct JsonReader
     }
 
     /// <summary>
-    /// Reads a <c>decimal128</c> into a <see cref="decimal"/> (#180). A value no <see cref="decimal"/> holds (an
+    /// Reads a <c>decimal128</c> into a <see cref="decimal"/> (OpenTransport.NET-archive#180). A value no <see cref="decimal"/> holds (an
     /// exponent above 0 or below -28, or a coefficient past 96 bits) is refused with <see cref="WireReason.Range"/>
     /// (OT-WIRE-700, the fixed96 conversion): it is never rounded or clamped.
     /// </summary>

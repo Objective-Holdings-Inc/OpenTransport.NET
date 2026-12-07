@@ -210,7 +210,7 @@ internal sealed class TargetsTests
         return (result.Exit, result.Output);
     }
 
-    // #114: the servers and the output path are inputs of the emit: changing either with no catalog change
+    // OpenTransport.NET-archive#114: the servers and the output path are inputs of the emit: changing either with no catalog change
     // runs the emit again, and the document matches.
     [Test]
     public void ChangingTheServersOrTheOutputPathRewritesTheDocument()

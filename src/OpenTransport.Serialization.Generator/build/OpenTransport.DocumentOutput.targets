@@ -68,7 +68,7 @@
   <!--
     The arguments file holds every input of the emit that is not a file: the output path and the servers.
     It is rewritten only when it changes, so a new value makes it newer than the stamp and the emit runs
-    again (#114), and an unchanged build stays incremental.
+    again (OpenTransport.NET-archive#114), and an unchanged build stays incremental.
   -->
   <Target
     Name="OpenTransportOpenApiArguments"

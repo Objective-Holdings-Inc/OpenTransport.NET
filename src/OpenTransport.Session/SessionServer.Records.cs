@@ -139,7 +139,7 @@ public sealed partial class SessionServer
         catch (Exception)
         {
             // Nothing else writes before hub.OpenAsync returns. The session token bounds the write, so a peer
-            // that stopped reading cannot hold the operation slot past the session (#119).
+            // that stopped reading cannot hold the operation slot past the session (OpenTransport.NET-archive#119).
             await WriteInternalErrorOnceAsync(stream, live, cancellationToken)
                 .ConfigureAwait(false);
             return;
@@ -177,7 +177,7 @@ public sealed partial class SessionServer
 
         if (requested is Guid asked && opened.Id != asked)
         {
-            // #175: IRecordHub.OpenAsync opens the record with the id asked for. A hub that opened another one
+            // OpenTransport.NET-archive#175: IRecordHub.OpenAsync opens the record with the id asked for. A hub that opened another one
             // broke that contract: a fault of the hub (OT-SES-410). What was held for the asked id while the
             // hub ran belongs to no stream now and is dropped.
             lock (_gate)
@@ -352,7 +352,7 @@ public sealed partial class SessionServer
             }
 
             // A deletion, a fault or an oversize reset already ended the record: a later patch is not
-            // applied, even while the END that ends the stream is still queued for a slow reader (#174).
+            // applied, even while the END that ends the stream is still queued for a slow reader (OpenTransport.NET-archive#174).
             lock (_gate)
             {
                 if (live.Mailbox is { Closed: true })
@@ -686,7 +686,7 @@ public sealed partial class SessionServer
         }
 
         // The reset is the stream's one ending: a re-judge or a deadline that already owns the stream ends it
-        // instead, and one that comes later finds the ending claimed (OT-SES-259, OT-SES-501, #174).
+        // instead, and one that comes later finds the ending claimed (OT-SES-259, OT-SES-501, OpenTransport.NET-archive#174).
         if (!live.TryClaimIdleTerminal())
         {
             return;

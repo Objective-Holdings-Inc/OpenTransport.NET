@@ -448,7 +448,7 @@ public sealed class WebSocketServerSession : IAsyncDisposable
     public IDuplexSession Transport => _transport;
 
     /// <summary>
-    /// The WebSocket. Not public (#90): it takes one send at a time, and the session mux guards that with its
+    /// The WebSocket. Not public (OpenTransport.NET-archive#90): it takes one send at a time, and the session mux guards that with its
     /// write lock and charges each send to the session budget, so any send beside the mux breaks both. Tests
     /// that play a hostile peer send on it while the mux is idle.
     /// </summary>

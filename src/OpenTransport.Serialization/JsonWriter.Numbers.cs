@@ -182,7 +182,7 @@ public ref partial struct JsonWriter
     }
 
     /// <summary>
-    /// Writes a <see cref="decimal"/> in the <c>decimal128</c> form (#180). The conversion is exact: the 96-bit
+    /// Writes a <see cref="decimal"/> in the <c>decimal128</c> form (OpenTransport.NET-archive#180). The conversion is exact: the 96-bit
     /// coefficient and the scale (at most 28) are kept, so 1.50 stays 1.50 (OT-WIRE-303).
     /// </summary>
     /// <param name="value">The value.</param>

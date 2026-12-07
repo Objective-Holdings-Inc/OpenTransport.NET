@@ -411,7 +411,7 @@ internal sealed class RecordScenarioTests
     /// stream (OT-SES-332). The client sees it only on a later write, so the release is the observation.
     /// </summary>
     // OT-SES-332: the server stops the client's sending after the PROBLEM. The client stream sees the peer's
-    // STOP_SENDING as a reset with its code (#174): the watch starts with the subscription and reports a side that
+    // STOP_SENDING as a reset with its code (OpenTransport.NET-archive#174): the watch starts with the subscription and reports a side that
     // already closed at once.
     private static async Task ExpectStoppedAsync(
         Connected connected,

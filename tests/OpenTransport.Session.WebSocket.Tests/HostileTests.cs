@@ -183,7 +183,7 @@ internal sealed class HostileTests
             .Bound()
             .ConfigureAwait(false);
         await hold.Cancelled.Bound().ConfigureAwait(false);
-        // #100: the server reads the unknown byte 0x63 as internal-error (OT-SES-921), and answers with cancel
+        // OpenTransport.NET-archive#100: the server reads the unknown byte 0x63 as internal-error (OT-SES-921), and answers with cancel
         // (OT-SES-920): each side's code is asserted on its own.
         Expect.That(
             hold.PeerReset == StreamResetCode.InternalError,

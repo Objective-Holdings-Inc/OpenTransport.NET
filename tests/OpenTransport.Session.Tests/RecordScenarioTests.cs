@@ -150,7 +150,7 @@ internal sealed class RecordScenarioTests
 
     /// <summary>
     /// A deletion whose response union declares no case for it ends the stream with <c>END</c> alone (OT-SES-704
-    /// "if it declares one", #174): an empty payload, which no encoded value is.
+    /// "if it declares one", OpenTransport.NET-archive#174): an empty payload, which no encoded value is.
     /// </summary>
     [Test]
     public async Task OtSes704_ADeletionWithNoUnionCaseEndsWithEndAlone()
@@ -493,7 +493,7 @@ internal sealed class RecordScenarioTests
     }
 
     /// <summary>
-    /// #175: a hub that opens another record than the one asked for broke its contract: the open ends with 500
+    /// OpenTransport.NET-archive#175: a hub that opens another record than the one asked for broke its contract: the open ends with 500
     /// <c>internal-error</c> (OT-SES-410), and a change published for the asked id while the open ran is dropped.
     /// </summary>
     [Test]

@@ -19,7 +19,7 @@ namespace OpenTransport.ClientGenerator.Tests;
 /// test needs what the real transports do and the in-memory one does not: a write after the peer stopped reading fails
 /// with a cancellation, and a server can send a frame the real server never writes.
 /// The scenario is compiled with Roslyn while the test runs, so the test finds its <c>RunAsync</c> by reflection, as
-/// <see cref="HubRound1Tests"/> does (#131). That is a harness calling code it just built, which has no compile-time
+/// <see cref="HubRound1Tests"/> does (OpenTransport.NET-archive#131). That is a harness calling code it just built, which has no compile-time
 /// reference; it is not the reflection into runtime internals that the repository contract forbids.
 /// </summary>
 internal sealed class ClientProblemTests
@@ -590,7 +590,7 @@ internal sealed class ClientProblemTests
                             .ConfigureAwait(false);
                     }
 
-                    // The client channel: the END after the OPEN fails once the server refused the open (#135).
+                    // The client channel: the END after the OPEN fails once the server refused the open (OpenTransport.NET-archive#135).
                     await using (
                         var guest = await ConnectAsync(
                                 codec,
@@ -663,7 +663,7 @@ internal sealed class ClientProblemTests
                     }
                 }
 
-                // #158: leaving the duplex enumeration early (a break, or the caller's cancel) stops the send and
+                // OpenTransport.NET-archive#158: leaving the duplex enumeration early (a break, or the caller's cancel) stops the send and
                 // disposes the caller's request sequence before the enumeration returns.
                 private static async Task DuplexEarlyEndAsync(
                     SessionCodecKind codec,

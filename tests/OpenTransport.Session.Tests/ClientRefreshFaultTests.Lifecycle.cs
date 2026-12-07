@@ -11,7 +11,7 @@ using TUnit.Core;
 namespace OpenTransport.Session.Tests;
 
 /// <summary>
-/// The lifecycle probes of the PR #181 review (#88, #176): each scenario of a refresh, a close and a dispose runs 50
+/// The lifecycle probes of the PR OpenTransport.NET-archive#181 review (OpenTransport.NET-archive#88, OpenTransport.NET-archive#176): each scenario of a refresh, a close and a dispose runs 50
 /// times on pool threads, with a forced full GC and the finalizers every 10 iterations, and fails on any unobserved
 /// task exception, a hang (each wait is bounded) or an exception other than the one the client promises.
 /// </summary>

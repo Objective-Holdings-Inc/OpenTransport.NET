@@ -8,7 +8,7 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 - The OpenAPI 3.2 document test validates with `Corvus.Text.Json.Validator` 5.8.14 (Apache-2.0, test-only,
   pinned exactly) instead of `JsonSchema.Net`, which carries the Open Source Maintenance Fee licence
-  (OpenTransport #87). The schema is compiled once per process, `format` is an annotation, and the dialect and
+  (OpenTransport-archive#87). The schema is compiled once per process, `format` is an annotation, and the dialect and
   meta documents come from `Vendor/`. The same two emitted documents are accepted; the old and the new library
   agree on 8,137 documents (the emitted ones, the official OpenAPI fixtures and 8,067 mutations). The gate
   script bans `JsonSchema.Net`, `JsonPointer.Net` and `Json.More.Net`; the self-check has a case for each.
@@ -19,46 +19,46 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Fixed
 
-- The client finishes its direction right after its `END` (#179, #57, #134 item 3) (OT-SES-330). The generated
+- The client finishes its direction right after its `END` (OpenTransport.NET-archive#179, OpenTransport.NET-archive#57, OpenTransport.NET-archive#134 item 3) (OT-SES-330). The generated
   client's END helper and `SessionClient.OpenClientChannelAsync` wrote `END` and returned, so on WebTransport the
   request direction was never FIN'd. Both now call `FinishAsync` right after `END`, on every shape that sends one
   (unary, server stream, client stream, duplex, client channel, record handle). The in-memory transport's
   `FinishAsync` ended both directions of the stream; it now ends only the sending one, as the real transports do,
   so a client that finished its direction still reads the answer.
-- `OpenClientChannelAsync` raises the server's `PROBLEM` when the server refused the `OPEN` (#135 item 2). The
+- `OpenClientChannelAsync` raises the server's `PROBLEM` when the server refused the `OPEN` (OpenTransport.NET-archive#135 item 2). The
   `END` after the `OPEN` was written unguarded, so on a transport whose writes fail once the server stopped
   reading, a refused channel (403 from the role gate) surfaced as a cancellation. A write that fails with a
   cancellation the caller did not ask for now reads the server's answer and raises `RemoteProblemException`.
-- A handler that answers with a `PROBLEM` before the client's `END` stops the client's sending (#135 item 1)
+- A handler that answers with a `PROBLEM` before the client's `END` stops the client's sending (OpenTransport.NET-archive#135 item 1)
   (OT-SES-332). `OperationCall.WriteProblemAsync` wrote the `PROBLEM` and FIN but no `STOP_SENDING`, so a client
   still writing its request kept writing into a call that was over. The call stream now notes when a read
   returned the client's `END` or its FIN; a handler `PROBLEM` written before that sends `STOP_SENDING` with
   `cancel` (a `RESET` with `cancel` on the WebSocket) right after its FIN, under the same write gate.
 - The generated client resets the stream with `frame-error` when it refuses a frame or a value from the server
-  (#134 items 1 and 4) (OT-SES-342): a frame that does not read, a frame out of order, a `MESSAGE` whose value
+  (OpenTransport.NET-archive#134 items 1 and 4) (OT-SES-342): a frame that does not read, a frame out of order, a `MESSAGE` whose value
   does not read, and a `PROBLEM` it refuses (a status outside OT-SES-401, `Range`, or a payload that does not
   read); `too-large` for a frame over its limit. It raised the failure and left the stream open. The open
   record's reader no longer ends in silence: a FIN with no terminal frame (`missing-end`, OT-SES-331), a refused
   frame, a peer reset and an `END` (the record ceased to exist, OT-SES-704) each fault `WaitSnapshotAsync`,
-  which waited for ever before. Item 2 (the duplex send after a problem) was fixed by #95; item 5 (the docs on
+  which waited for ever before. Item 2 (the duplex send after a problem) was fixed by OpenTransport.NET-archive#95; item 5 (the docs on
   `Read<Push>Async`) was already true on main.
-- A peer `RESET` of one WebSocket stream no longer cuts the frame of another stream on the wire (#142)
+- A peer `RESET` of one WebSocket stream no longer cuts the frame of another stream on the wire (OpenTransport.NET-archive#142)
   (OT-SES-253, OT-SES-920). The answer to a peer `RESET` and the `overloaded` reset of a stream past its cap
   cancelled whatever transport write was in flight first; the other stream's frame arrived truncated, or Kestrel
   aborted the connection. The bounded write now waits for the write lock behind that frame, up to the 2 s bound
   of a close frame we send, and only past it aborts the transport and closes `overloaded`. The reset call is
   cancelled before the answer is written, so its handler stops while the answer waits.
-- No byte follows a cut WebSocket frame (#151). A transport write that did not finish (the close
+- No byte follows a cut WebSocket frame (OpenTransport.NET-archive#151). A transport write that did not finish (the close
   acknowledgement, `SendCloseAsync`, the empty close and a bound cancelled it) may have put part of a frame,
   or part of a TLS record, on the wire, and the close frame written after it was read by the peer as payload.
   The wire now aborts the transport when a write does not finish, and refuses every later write, so the peer
   sees the connection end instead of a malformed frame sequence. The session outcome is unchanged (the code
   claimed first stands, OT-SES-241). The close acknowledgement tests now assert that nothing follows the cut
   frame and the transport ends, where they asserted the close frame that followed it.
-- A local `ResetAsync` or `StopSendingAsync` of the WebSocket control stream is refused (#112) (OT-SES-202). It put
+- A local `ResetAsync` or `StopSendingAsync` of the WebSocket control stream is refused (OpenTransport.NET-archive#112) (OT-SES-202). It put
   a `RESET` on stream 0, which the peer answers by closing `protocol-violation`; it now throws
   `InvalidOperationException` and writes nothing. A fault on the control stream closes the session.
-- The client no longer closes `protocol-violation` for its own faults (#88). The control loop mapped any
+- The client no longer closes `protocol-violation` for its own faults (OpenTransport.NET-archive#88). The control loop mapped any
   `OverflowException` or `ArgumentOutOfRangeException` to `protocol-violation`, so a refresh callback that threw
   one, or a legal lifetime past the longest wait of a timer (about 49.7 days), closed the session after a legal
   frame. The refresh timer now waits at most that long and re-arms for the rest. A subscriber of
@@ -76,9 +76,9 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   client arms no refresh timer and starts no refresh, and `DisposeAsync` waits for one already running. The test
   clock now refuses a wait the system timer refuses.
 - The WebSocket receive loop returns a buffer it grew for a large message to the pool once the message is
-  handled (#105). The rented array, up to the frame ceiling (and rounded up by the pool), is charged to the
+  handled (OpenTransport.NET-archive#105). The rented array, up to the frame ceiling (and rounded up by the pool), is charged to the
   session budget only while its bytes are a message, and it was kept for the life of the session.
-- WebSocket keep-alive and stuck-write tidy-ups (#156, #168, #147). The ping bound starts the `overloaded` close
+- WebSocket keep-alive and stuck-write tidy-ups (OpenTransport.NET-archive#156, OpenTransport.NET-archive#168, OpenTransport.NET-archive#147). The ping bound starts the `overloaded` close
   before it cancels the write, so a transport cancellation callback that throws cannot keep the close from
   running. The ping timer stops at its first tick after the session closed instead of taking the write lock on
   every tick until dispose. `WebSocketDuplex.ForServer` takes `TimeSpan?` and null is the one way to say no ping.
@@ -87,44 +87,44 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   raw ping must be exactly `89 00`, and the stuck-bound waits match that timer by its state, not by its 30 s due
   time alone, which the receive-side started-frame deadline shares.
 - The WebTransport design doc says why a full accept channel waits there and closes `overloaded` only on the
-  WebSocket (#109): OT-SES-930 is the WebSocket's rule, where one receive loop also reads the control stream;
+  WebSocket (OpenTransport.NET-archive#109): OT-SES-930 is the WebSocket's rule, where one receive loop also reads the control stream;
   on WebTransport the waiting loop only accepts streams and QUIC stream credit holds the rest, and the
   in-memory transport waits in the opener.
-- A record hub that opens another record than the one asked for is refused (#175): the open ends with 500
+- A record hub that opens another record than the one asked for is refused (OpenTransport.NET-archive#175): the open ends with 500
   `internal-error` (OT-SES-410), and what was held for the asked id while the hub ran is dropped instead of being
   sent on the stream of the other record.
-- Record hub tidy-ups (#174). A patch read after the record already ended (a deletion, a fault or an oversize
+- Record hub tidy-ups (OpenTransport.NET-archive#174). A patch read after the record already ended (a deletion, a fault or an oversize
   reset whose `END` is still queued for a slow reader) is no longer applied. The oversize reset claims the stream's
   one ending, so a re-judge 403 cannot race it. A deletion whose response union declares no deletion case passes
   an empty payload to `PublishRecordGone` or `RecordApplyResult.Gone` and the stream ends with `END` alone
   (OT-SES-704); before, it wrote an empty `MESSAGE`. Tests: the WebTransport stale-patch and validation scenarios
   observe the server's `STOP_SENDING` on the client stream, and the WebSocket and WebTransport deletion scenarios
   check that a later patch is not applied.
-- A token provider that returns null is refused (#171): `SessionClient` throws `InvalidOperationException` at
+- A token provider that returns null is refused (OpenTransport.NET-archive#171): `SessionClient` throws `InvalidOperationException` at
   the handshake or the refresh instead of quietly opening an anonymous session and scheduling refreshes with no
   credential. `docs/adoption.md` states what `AllowAnonymous` costs (a place under the session cap for an hour)
   and said not to set it before the catalog can mark an anonymous operation (P58); the catalog marks one since
-  #189 (below), and that advice now reads: set it only for a host whose catalog marks an operation anonymous.
-- The WebTransport host caps its sessions (#163) (OT-SES-005), as the WebSocket host does since #92:
+  OpenTransport.NET-archive#189 (below), and that advice now reads: set it only for a host whose catalog marks an operation anonymous.
+- The WebTransport host caps its sessions (OpenTransport.NET-archive#163) (OT-SES-005), as the WebSocket host does since OpenTransport.NET-archive#92:
   `WebTransportSessionHost.ListenAsync` and `Start` take a required `maxSessions` (at least 1, no default). A
   CONNECT over the cap is answered 503 before a session is built; the place is released once, when the session's
   transport closed, when it is disposed, or when its accept or start fails. The accept queue's own 503 stays.
-- Handler-throw leftovers (#119 items 1, 2 and 6). The record path's 500 after a hub `OpenAsync` fault is bounded
+- Handler-throw leftovers (OpenTransport.NET-archive#119 items 1, 2 and 6). The record path's 500 after a hub `OpenAsync` fault is bounded
   by the session token instead of none, so a peer that stopped reading cannot hold the operation slot. A handler
   whose own terminal frame was started (its finish failed after it) gets no second terminal `PROBLEM`. Test
   messages print the status with the title.
 - The OpenAPI emit runs again when `OpenTransportOpenApiServers` or `OpenTransportOpenApiOutput` change with no
-  catalog change (#114). Its arguments file is written by its own target only when it differs and is an input of
+  catalog change (OpenTransport.NET-archive#114). Its arguments file is written by its own target only when it differs and is an input of
   the emit, so a new value is newer than the stamp; an unchanged build stays incremental.
-- The OpenAPI emitter writes no component for a generic over the open parameters of the template it emits (#115):
+- The OpenAPI emitter writes no component for a generic over the open parameters of the template it emits (OpenTransport.NET-archive#115):
   `Derived<T> : Box<T>` and a member `Page<T>` of `Foo<T>` wrote `Box_T` and `Page_T` components whose member was
   a `$ref` to `#/components/schemas/T`, which does not exist. The template schema already refers to `Box` and
   `Page` themselves. A test walks the whole document and checks that every `$ref` resolves.
 - The WebSocket stream fails loudly when it would release more queued bytes than it held, instead of clamping the
-  count at zero, which hid the double release #111 fixed (#125 items 3 to 5). `Charged.Refused` says it covers a
+  count at zero, which hid the double release OpenTransport.NET-archive#111 fixed (OpenTransport.NET-archive#125 items 3 to 5). `Charged.Refused` says it covers a
   closed stream and a refused queue write; the budget release test is named after the step it holds and asserts
   that the receive loop goes on.
-- A pending `RefreshAuthenticationAsync` fails with the session's close code when the session ends (#176). The
+- A pending `RefreshAuthenticationAsync` fails with the session's close code when the session ends (OpenTransport.NET-archive#176). The
   server answers a refresh of another subject with `PROBLEM` 403 `subject-changed` and closes the session
   `subject-changed` (OT-SES-252 to OT-SES-254). On WebTransport the close can reach the client before that
   `PROBLEM` is read; the control loop then ended and the refresh waited for ever (2 of 4 full WebTransport runs).
@@ -141,12 +141,12 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   the same step, exactly once, which stops the refresh timer, marks the session ended and fails the refresh waiting
   for its answer (observed at once). It no longer depends on the control loop's cleanup having run: the loops start
   without a cancellation token, so a dispose right after the handshake cannot cancel the loop before it runs. The
-  lifecycle tests of the PR #181 review run each refresh, close and dispose race 50 times and fail on any
+  lifecycle tests of the PR OpenTransport.NET-archive#181 review run each refresh, close and dispose race 50 times and fail on any
   unobserved task exception, hang or wrong exception. The automatic refresh classifies and keeps its failure before
   it lets the refresh gate go. A REFRESH whose write fails because the session ended fails with
   `SessionClosedException`, with the transport's exception as its inner exception, also while the client is
   stopping; only the cancellation the caller asked for stays a cancellation.
-- WebTransport stops a handler on a client `cancel` at once (#173) (OT-SES-501). The session saw a peer
+- WebTransport stops a handler on a client `cancel` at once (OpenTransport.NET-archive#173) (OT-SES-501). The session saw a peer
   `RESET_STREAM` only at its next read of the stream, so a handler that was not reading (a record hub's
   `ApplyAsync`, a unary, server-stream or duplex handler awaiting other work) ran to its end first. The
   WebTransport stream now raises the reset, with the peer's code, as soon as the peer aborts either side of the
@@ -159,7 +159,7 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   whose HTTP/3 code has no WebTransport code, is `internal-error` (OT-SES-500); before, an abort with no
   WebTransport code was not a reset, and a reading handler waited for the session to end.
 
-- The WebSocket host caps its upgraded sessions before a session is built (#92) (OT-SES-005). Nothing
+- The WebSocket host caps its upgraded sessions before a session is built (OpenTransport.NET-archive#92) (OT-SES-005). Nothing
   capped them: the accept channel holds 16, but the session was built and started before the write to it.
   `MapOpenTransportWebSocket` now takes a required `maxSessions` (at least 1, no default). After the CONNECT
   checks and before the upgrade the host takes a place with a compare-and-swap; an upgrade over the cap is
@@ -169,14 +169,14 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   cannot pile up past the cap; one the application took holds its place until disposed. The docs tell the
   host to set Kestrel's `MaxConcurrentUpgradedConnections` to at least the cap; below it, Kestrel fails the
   upgrade with 500 instead of 503.
-- A ping the transport does not take ends the session `overloaded`, not `going-away` (#161). The ping's 2 s
+- A ping the transport does not take ends the session `overloaded`, not `going-away` (OpenTransport.NET-archive#161). The ping's 2 s
   bound cancelled the write first; Kestrel aborts the connection when a write is cancelled, and the receive
   loop read that abort as a silent peer and claimed `going-away` before the ping path claimed `overloaded`
   (6 of 6 full runs of the WebSocket session tests lost that race). The bound now claims `overloaded` first,
   then cancels the write, and ends the session itself, as the stuck frame bound does, without waiting for the
   write to return: a transport that does not honour the cancel, or a dispose meanwhile, no longer leaves the code
   claimed with `WhenClosed` never completed and the host's closed callback never run.
-- The generated duplex client cancels and awaits its send when the read throws (#95). The send of the request
+- The generated duplex client cancels and awaits its send when the read throws (OpenTransport.NET-archive#95). The send of the request
   sequence ran beside the read loop and was awaited only after the server's `END`, so a throw from the read (a
   problem of the server, a reset stream) or an early dispose of the response enumerator left it running and the
   caller's request sequence enumerated for ever. The send now runs on a token linked to the call's; a `finally`
@@ -184,7 +184,7 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   place of the exception of the read. The request sequence must honour its cancellation token, or the dispose of
   the call waits for it. The duplex hub fixture scenario proves the read-throws path on both codecs and runs in the
   Native AOT smoke.
-- The WebSocket host sends a real ping (#152) (OT-SES-940). The socket was created with `KeepAliveTimeout`
+- The WebSocket host sends a real ping (OpenTransport.NET-archive#152) (OT-SES-940). The socket was created with `KeepAliveTimeout`
   infinite, and then `System.Net.WebSockets` sends an unsolicited pong (opcode 0xA) every interval and never a
   ping (opcode 0x9); a finite timeout sends a ping with an 8-byte payload, which the spec does not allow. The
   socket's own heartbeat is now off and the host writes the empty ping itself, at `webSocketPingInterval`, on the
@@ -192,10 +192,10 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   a close frame: a ping the transport does not take in that time ends the session `overloaded` and aborts the
   transport, as a stuck frame write does. The client sends no unsolicited pong any more; it answers the
   server's ping. The keep-alive tests now observe the ping frame and the close frame on a raw RFC 6455 client
-  and no longer sleep (#93): the idle test advances the clock to the silence floor, reads the ping, answers it,
+  and no longer sleep (OpenTransport.NET-archive#93): the idle test advances the clock to the silence floor, reads the ping, answers it,
   and checks the session is still open past the floor; the client silence test checks the server received a
   close frame with no status.
-- The WebSocket close acknowledgement never waits on a stuck write (#140). A side that received the
+- The WebSocket close acknowledgement never waits on a stuck write (OpenTransport.NET-archive#140). A side that received the
   peer's close (for example the server's `overloaded` close of OT-SES-930) answered it only after
   taking the write lock, with no bound and no token. A frame of its own stuck in the transport because
   the peer no longer read held that lock, so the receive loop and `DisposeAsync` hung until the peer
@@ -204,10 +204,10 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   stream (OT-SES-241), and waits for the lock and sends with the 2 s bound a close this side sends
   already has; when that runs out the connection is aborted and the code already observed stands. The
   spec names no bound for this; the gap and proposed wording are spec issue
-  Objective-Holdings-Inc/OpenTransport#73. A seam test holds a client frame write in the transport
+  Objective-Holdings-Inc/OpenTransport-archive#73. A seam test holds a client frame write in the transport
   (no kernel buffer sizes) while the server closes `overloaded`.
 - A stream cancel no longer aborts the WebSocket connection for a frame in flight; a bounded reset of another
-  stream still can (#142) (OT-SES-253, OT-SES-501, OT-SES-920, #139). A frame write passed the call token to
+  stream still can (OpenTransport.NET-archive#142) (OT-SES-253, OT-SES-501, OT-SES-920, OpenTransport.NET-archive#139). A frame write passed the call token to
   the transport write, so a cancel that landed while a frame of the stream was on the wire (a demote
   re-judge, a peer `RESET`, a handler giving up) aborted the Kestrel connection and both sides ended
   `going-away`. The call token now stops only the wait for the write lock: a frame already on the wire is
@@ -217,18 +217,18 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   call was cancelled means the peer stopped taking frames: the session closes `overloaded` locally and the
   transport is aborted, so the peer sees the connection end (`going-away`), not the close code. The 30 s
   is this implementation's choice, the started-frame ceiling of OT-SES-510 and section 12, counted on the
-  session clock from the cancel, with no option; the spec question is OpenTransport#74. No timer exists
+  session clock from the cancel, with no option; the spec question is OpenTransport-archive#74. No timer exists
   until a call is cancelled. Tests hold the frame in the Kestrel transport with a connection-middleware
   seam (`TransportGate`) and drive the bound with the manual clock. The WebTransport form of the problem
-  is #143.
-- `WebSocketSessionConnector` refuses plain `ws` to a remote host (#138). It accepted `ws` for any
+  is OpenTransport.NET-archive#143.
+- `WebSocketSessionConnector` refuses plain `ws` to a remote host (OpenTransport.NET-archive#138). It accepted `ws` for any
   host and then opened a plain TCP connection, so the `AUTHENTICATE` token and every frame could
   travel in clear. `ws` is now accepted only for a loopback host (the rule `SessionBaseAddress.Resolve`
   already applied, now one internal helper both call); a remote host needs `wss`. The refusal is an
   `InvalidOperationException` thrown before any socket is opened; it names the host class and never
   the host or a credential. `wss`, `https`, and the query, fragment and user-info refusals are
   unchanged. No public API change.
-- The generated hub client raises the problem the server sent (#130). A call answered with a `PROBLEM`
+- The generated hub client raises the problem the server sent (OpenTransport.NET-archive#130). A call answered with a `PROBLEM`
   used to fail with `InvalidOperationException("Problem")` on every shape, so the caller saw neither
   the status nor the type nor the errors. It now raises the new `RemoteProblemException` (a sealed
   `Exception`, not a `ProblemException`) whose `Problem` is the one the server wrote, for a unary call, a
@@ -247,55 +247,55 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   client stream; it used to surface as the cancellation. An open record that ends with a `PROBLEM`
   raises it from `WaitSnapshotAsync` (the wait used to stay open); the fault is stored and signalled,
   so no task exception is left unobserved when nobody waits. The generated clients change, so
-  regenerate. The first-hub scenario of #129 asserts the 403 and the 401 through the generated client.
-  Left open in #134: the OT-SES-342 stream reset on a refused server frame, the send loop of a duplex
+  regenerate. The first-hub scenario of OpenTransport.NET-archive#129 asserts the 403 and the 401 through the generated client.
+  Left open in OpenTransport.NET-archive#134: the OT-SES-342 stream reset on a refused server frame, the send loop of a duplex
   call after a problem, no FIN after `END`, and a record loop that ends without a problem.
-- The handshake credential validator runs off the control loop (#124). `ValidateAsync` is called through
+- The handshake credential validator runs off the control loop (OpenTransport.NET-archive#124). `ValidateAsync` is called through
   `Task.Run`, like the refresh validation (OT-SES-261), so a validator that blocks its calling thread
   before it returns a task is bounded by the 10 s handshake budget and closes the session
   `internal-error` (code name only, no `PROBLEM`, no principal, a late result dropped). A validator
   that throws before it returns a task now closes `internal-error` too; it used to fault the session
   task. A synchronous `OperationCanceledException` the deadline did not cause is now `internal-error`
   where it used to close `handshake-timeout` from an outer catch; that follows the spec clause tracked
-  in OpenTransport#62. A blocking validator still occupies one thread-pool thread until it returns
+  in OpenTransport-archive#62. A blocking validator still occupies one thread-pool thread until it returns
   (`docs/adoption.md`).
-- A WebSocket stream releases its queued-byte budget exactly once (OT-SES-950, #111). A session close
+- A WebSocket stream releases its queued-byte budget exactly once (OT-SES-950, OpenTransport.NET-archive#111). A session close
   that landed between a frame's count and its hold, or between its hold and its write, released bytes
   that were never held or released the same frame twice; `SessionByteBudget.Release` subtracts before it
   throws `InvalidOperationException`, so `Held` went negative and the session cap weakened for the other
   streams. The stream now holds, queues and then counts a frame in one locked step that a close cannot
   split. One visible consequence: a frame that reaches an already abandoned stream while the session
   budget is full resets that stream, where it used to close the session `overloaded`.
-- A handler that throws is answered with 500 `internal-error` (OT-SES-410, #113). The session
+- A handler that throws is answered with 500 `internal-error` (OT-SES-410, OpenTransport.NET-archive#113). The session
   writes the one `PROBLEM` unless a re-judge or a deadline already owns the stream, and the throw no
   longer faults an unobserved task. A cancellation exception the call did not cause (a handler's own
   timeout) is a failure and gets the same 500; a cancel by a re-judge, a peer reset or the session
   closing writes nothing extra. After the 500 is claimed the stream refuses every later write, reset
   and finish from the handler, so no frame follows the terminal `PROBLEM`.
-- A full WebSocket accept channel no longer stalls the receive loop (OT-SES-930, #99). The loop does
+- A full WebSocket accept channel no longer stalls the receive loop (OT-SES-930, OpenTransport.NET-archive#99). The loop does
   not wait for the application to accept a stream: an `OPEN` that finds the channel full closes the
   session `overloaded`, so a control frame is never stuck behind a waiting accept write.
 - OpenAPI object schemas include ancestor members (a union's members are the first
   level of every case; a parent may be a closed generic). `Problem` and `ProblemError`
   are the protocol objects (`session.md` section 3.3). A frames media type carries the
   item schema only in `x-opentransport-frames.item`.
-- Credential validation on the handshake uses the 10 s HELLO/AUTHENTICATE budget (OT-SES-222, #30).
+- Credential validation on the handshake uses the 10 s HELLO/AUTHENTICATE budget (OT-SES-222, OpenTransport.NET-archive#30).
   When that budget expires during validation, or the validator throws, the session closes
   `internal-error` and a result that arrives later is not applied. A refresh validator or refresh
   policy that throws does the same and does not replace the principal. The deadline of a refresh is
-  `refreshValidationDeadline` (OT-SES-261, #84).
-- A record re-judge runs `MayRead` on the one `rejudgeDeadline` (OT-SES-259, #59). The control loop
+  `refreshValidationDeadline` (OT-SES-261, OpenTransport.NET-archive#84).
+- A record re-judge runs `MayRead` on the one `rejudgeDeadline` (OT-SES-259, OpenTransport.NET-archive#59). The control loop
   does not wait past that deadline. The deadline resets the stream `internal-error` and writes no
   `PROBLEM`.
-- One failed accept no longer completes the host (#49). The accept loop keeps reading. A full accept
-  queue refuses the new CONNECT with 503 and keeps the listener reading (OT-SES-005, #50).
+- One failed accept no longer completes the host (OpenTransport.NET-archive#49). The accept loop keeps reading. A full accept
+  queue refuses the new CONNECT with 503 and keeps the listener reading (OT-SES-005, OpenTransport.NET-archive#50).
 - A record hub that throws ends that stream with 500 `internal-error` and a null detail, and releases
-  the writer and the byte budget (OT-SES-410, #58).
+  the writer and the byte budget (OT-SES-410, OpenTransport.NET-archive#58).
 - A record `Open` that throws while a re-judge owns that stream does not write a second terminal.
   The demote writes one 403 after the handler returns. A deadline resets `internal-error` and writes
   no `PROBLEM`. A write that loses the race is observed, so the session does not fault without a
   close code (OT-SES-259, OT-SES-330, OT-SES-501).
-- Role lists are copied when a principal or an operation is built (#35). A non-positive or
+- Role lists are copied when a principal or an operation is built (OpenTransport.NET-archive#35). A non-positive or
   overflowing `expiresIn`, and a control `PROBLEM` whose status is outside the closed list, close the
   client `protocol-violation` before the refresh schedule runs (OT-SES-111, OT-SES-258, OT-SES-401).
 
@@ -305,7 +305,7 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 - A `uint32` `clientDefault` from 2147483648 through 4294967295 is a `U` suffix, so the generated
   C# compiles. Integer suffixes follow the slot for every integer kind.
 
-- A quiet WebTransport session is no longer closed by the QUIC idle timeout (OT-SES-021, #44).
+- A quiet WebTransport session is no longer closed by the QUIC idle timeout (OT-SES-021, OpenTransport.NET-archive#44).
   `idleTimeout` defaults to 30 seconds (floor 30 seconds, ceiling one hour) and `keepAliveInterval`
   defaults to 10 seconds (minimum 1 second, maximum 10 seconds). Values outside those bounds are
   refused before the listener binds or the client connects. The QUIC stack sends the keep-alive.
@@ -313,14 +313,14 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   pin is `2efd5fee3d861ca8c601ac4b0a7b346b261026a3`.
 - Session re-judge deadline (`rejudgeDeadline`) is refused unless it is greater than zero and at
   most 30 seconds, before a session is served (OT-SES-259). A huge due time no longer reaches
-  `CreateTimer` (#39).
+  `CreateTimer` (OpenTransport.NET-archive#39).
 - A throw from `OnCredentialRefreshed` after `REFRESHED` leaves the credential in place, still
   re-judges live streams, then closes the session `internal-error` with the code name only
   (OT-SES-260).
 
 ### Added
 
-- The anonymous operation marker `security.anonymous` (#189, spec #80, OT-CAT-120, OT-CAT-121, OT-SES-316), at
+- The anonymous operation marker `security.anonymous` (OpenTransport.NET-archive#189, spec OpenTransport-archive#80, OT-CAT-120, OT-CAT-121, OT-SES-316), at
   spec `4e2fc8f`. The catalog reader accepts the one form of the marker (`{ "anonymous": true }` on an
   operation; every other value, an empty `security`, another key, and a marker on a hub or a service are
   `schema`) and refuses `anonymous-on-push`, `anonymous-on-record` and `anonymous-with-roles` at the pointers of
@@ -334,7 +334,7 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   operation or operation with effective roles (`anonymous-on-push`, `anonymous-on-record`, `anonymous-with-roles`),
   rather than publish a role-gated operation as public. The REST projection (OT-SES-830) is not in this
   repository.
-- A C# `decimal` member is the `decimal128` slot (#180), as design lock D11 has it: money is decimal128 and no
+- A C# `decimal` member is the `decimal128` slot (OpenTransport.NET-archive#180), as design lock D11 has it: money is decimal128 and no
   new kind is added. The generator core maps `System.Decimal` (and `decimal?`, lists and maps of it) to
   `decimal128` in the catalog and the codecs instead of refusing it with OTS0013, and converts at the edge: the
   new `WriteSystemDecimal` writes the decimal128 form exactly (the 96-bit coefficient and the scale up to 28 fit
@@ -355,7 +355,7 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   still exits 1), and a failed `git ls-files` is an error (exit 2). `--packages-only` runs the scan alone, and CI
   runs it in an unconditional step. `Scripts/banned-packages-selftest.sh` checks each form, a clean repository,
   the missing pattern and a failed `git ls-files`.
-- The five record-hub scenarios and hub state per session (#83). `stale-patch-conflict`,
+- The five record-hub scenarios and hub state per session (OpenTransport.NET-archive#83). `stale-patch-conflict`,
   `refused-patch-kept-open`, `patch-validation`, `deleted-by-another-writer` and `stop-watching` of
   `record-hub.json`, and `hub-state-per-session` of `hubs.json`, are in slice, with a test per scenario on the
   memory transport, the WebSocket loopback and the WebTransport loopback, plus two writers on two sessions where
@@ -369,14 +369,14 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   `PROBLEM`) is queued, a change published later is neither charged nor sent, and a change above the message
   limit no longer replaces the queued ending with a `too-large` reset (OT-SES-330). The other four record
   scenarios and `hub-state-per-session` already passed on main; their tests stay as guards. On WebTransport a
-  client `cancel` during an apply in flight was seen only after the apply returned; #173 fixes that (above).
+  client `cancel` during an apply in flight was seen only after the apply returned; OpenTransport.NET-archive#173 fixes that (above).
 
-- Anonymous sessions (#82) (OT-SES-226). `SessionOptions.AllowAnonymous` (default false) is the server's
+- Anonymous sessions (OpenTransport.NET-archive#82) (OT-SES-226). `SessionOptions.AllowAnonymous` (default false) is the server's
   explicit opt-in. With it, an `AUTHENTICATE` with a null token makes the session ready with no principal and
   the credential cap (`MaximumCredentialLifetime`, one hour by default) as its expiry and its
   `AUTHENTICATED.expiresIn`. The credential validator is not called for it, so nothing a validator returns can
   become the principal of a session without a token. Every `OPEN` is 401 `unauthenticated` (OT-SES-316),
-  because catalog format 1.0 marked no operation anonymous then (spec point P58; since #189 only an operation
+  because catalog format 1.0 marked no operation anonymous then (spec point P58; since OpenTransport.NET-archive#189 only an operation
   the catalog marks is served, see below), and the session stays up. A
   `REFRESH` closes it `protocol-violation` (OT-SES-250), and it closes `auth-expired` at the cap plus the
   grace (OT-SES-225). Without the opt-in a null token is refused as a bad token, a `PROBLEM` 401 then the
@@ -387,14 +387,14 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   `ICredentialValidator.ValidateAsync` takes a non-null `string token`. The scenario
   `session.json::anonymous-session` runs in slice on both transports (WebTransport and WebSocket, the
   in-memory harness), with a loopback test on each real transport.
-- Documentation (#91): the WebSocket route is mapped allow-anonymous and the session layer authenticates.
+- Documentation (OpenTransport.NET-archive#91): the WebSocket route is mapped allow-anonymous and the session layer authenticates.
   `docs/adoption.md` says that `/{mount}-ws` must be reachable with no credential (a global authorization
   middleware or a fallback policy refuses the upgrade 401 before `AUTHENTICATE` runs), shows the wiring
   (`MapGroup(string.Empty).AllowAnonymous()`, because `MapOpenTransportWebSocket` returns the host, not a
   convention builder), what a host must not do, the `Origin` allow list (403) and a reverse proxy. A new
   test in `tests/OpenTransport.Session.WebSocket.Tests` shows the 401 of a fallback policy without the
   group and the working handshake with it.
-- The base address is injected, never defaulted (#74). `SessionBaseAddress.Resolve` in
+- The base address is injected, never defaulted (OpenTransport.NET-archive#74). `SessionBaseAddress.Resolve` in
   `OpenTransport.Session` resolves an explicit `Uri`, then `OT_BASE_ADDRESS`, then the
   `OpenTransport:BaseAddress` value the host read, and returns it as a `Uri`, trimmed of surrounding
   white space. With none set it throws `InvalidOperationException` naming all three sources; it
@@ -405,7 +405,7 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   instead of a literal host, and a wildcard-bound listener is refused instead of being given a
   loopback host. The generated client code and the OpenAPI document are unchanged and carry no host
   or port; tests now pin that.
-- `SessionOptions.RefreshValidationDeadline`, the `refreshValidationDeadline` of OT-SES-261 (#84).
+- `SessionOptions.RefreshValidationDeadline`, the `refreshValidationDeadline` of OT-SES-261 (OpenTransport.NET-archive#84).
   One deadline from the start of OT-SES-252 step 2 bounds the credential validation of one
   `REFRESH` and the `IRefreshPolicy.Accept` hook together, on every session transport. Unset it is
   10 s; a value that is not greater than zero and at most 30 s is refused before serving
@@ -416,7 +416,7 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   validator ignores its cancellation token or the hook blocks its thread. A refusal judged inside
   the deadline is still that step's `PROBLEM` and the session stays open (OT-SES-255).
 - The hub generators run on the spec fixture `conformance/catalog/duplex-hub.catalog.json`, the
-  first hub of a real application (#121, spec #40): one hub with the role `User`, one duplex
+  first hub of a real application (OpenTransport.NET-archive#121, spec OpenTransport-archive#40): one hub with the role `User`, one duplex
   operation of a six-case union, problems 401 and 403. The generator needed no change. The tests
   pin the output (goldens in `Golden/duplex-hub`, the stub, the client without a client channel, the
   catalog descriptor with its role and problems) and run the output end to end over the in-memory
@@ -430,17 +430,17 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   refused outside that range before serve. A close with no status is `going-away` (OT-SES-242,
   OT-SES-941). Design: `docs/design/session-websocket.md`.
 - Two in-process loopback WebTransport hosts and clients on port 0, SAN-aware loopback certificates,
-  and fail-closed `OpenTransport:BaseAddress` / `OT_BASE_ADDRESS` injection (#72, #77, #74). Each
+  and fail-closed `OpenTransport:BaseAddress` / `OT_BASE_ADDRESS` injection (OpenTransport.NET-archive#72, OpenTransport.NET-archive#77, OpenTransport.NET-archive#74). Each
   client connects only to the URI its host reported. Certificate helpers take caller DNS and IP
   SANs and mint in memory. PackAll's default output stays `<checkout>/.artifacts/packages`.
 - Session `OPEN` slots every OT-CAT-062 kind the session can carry (integers, boolean, time,
   datetime) plus `ProblemException` and `ProblemCodes.InternalError`. A stub that throws
   `ProblemException` with a status listed on the operation is that `PROBLEM`; any other throw is
   500 `internal-error` with a null detail (OT-SES-401 to 410). Record hubs take the session codec
-  on `OpenAsync` / `ApplyAsync`. PR #67's record-hub helper is on main; the dispatcher catch should
+  on `OpenAsync` / `ApplyAsync`. PR OpenTransport.NET-archive#67's record-hub helper is on main; the dispatcher catch should
   call the same helper (dedupe).
 - `opentransport-gen` writes typed session stubs and clients from catalog `services` (slice S7b,
-  issue #18). Default generation validates OT-CAT-060 to 080 and 091 to 094 and emits a catalog,
+  issue OpenTransport.NET-archive#18). Default generation validates OT-CAT-060 to 080 and 091 to 094 and emits a catalog,
   dispatcher, `Bind`, hub stubs, hub clients, record hubs and record handles. `"services": "ignored"`
   still generates only the types. The Notes sample is generated from `samples/Notes/catalog.json`.
   Goldens cover unary, server-stream, client-stream, duplex, push and record. `refusals.json` (327)
@@ -459,7 +459,7 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   stream and leaves an in-flight unary on the principal that started it (OT-SES-253). A client
   channel is `<hub>/client`, capped at 1,024 calls or 4 MiB of `PUSH` payload, whichever is
   reached first (OT-SES-610 to 613). Closing the session cancels every open call (OT-SES-240,
-  OT-SES-241). Anonymous sessions were a later slice (#82, #189). WebSocket fallback is
+  OT-SES-241). Anonymous sessions were a later slice (OpenTransport.NET-archive#82, OpenTransport.NET-archive#189). WebSocket fallback is
   `OpenTransport.Session.WebSocket`.
 - `ClientDefaultAttribute` (`OpenTransport.Serialization`, no arguments) marks a request member whose initializer is a
   client constructor constant (OT-CAT-110). The S2b catalog writer emits `clientDefault` in the member's slot JSON form
@@ -480,7 +480,7 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   QUIC varint length + payload, OT-SES-100 to 106), HELLO/AUTHENTICATE/AUTHENTICATED, REFRESH in the order of
   OT-SES-252, expiry at the token's `exp` plus grace (OT-SES-224, 225), the client refresh schedule of OT-SES-258
   (`AccessTokenProvider`, `TimeProvider`), CONNECT judgment (OT-SES-001, 005, 010, 012, 013), and OPEN of operations
-  (OT-SES-310 to 312). Record hubs and client channels are slice S7d-2. Anonymous sessions were a later slice (#82, #189).
+  (OT-SES-310 to 312). Record hubs and client channels are slice S7d-2. Anonymous sessions were a later slice (OpenTransport.NET-archive#82, OpenTransport.NET-archive#189).
   Tests replay `vectors/session.json` (81 cases) and the in-slice scenarios of `session.json` and `refresh.json`, and
   cover the SignalR parity checklist of appendix A.
 
@@ -566,7 +566,7 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Changed
 
-- `WebSocketClientSession.Socket` and `WebSocketServerSession.Socket` are no longer public (#90). The socket
+- `WebSocketClientSession.Socket` and `WebSocketServerSession.Socket` are no longer public (OpenTransport.NET-archive#90). The socket
   takes one send at a time; the session mux guards that with its write lock and charges each send to the session
   budget, so an adopter that sent on it beside the mux broke both.
 - `OpenTransport.Serialization.JsonNode` implements `IEquatable<JsonNode>` (structural equality, new public API). The S2

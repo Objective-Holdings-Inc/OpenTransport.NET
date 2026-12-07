@@ -465,7 +465,7 @@ internal sealed class CodecEmitter
                 Line($"writer.Write{node.Kind.RuntimeName()}({expr});");
                 break;
             case WireKind.Decimal128 when IsSystemDecimal(node):
-                // A C# decimal is the decimal128 slot, converted exactly at the edge (#180).
+                // A C# decimal is the decimal128 slot, converted exactly at the edge (OpenTransport.NET-archive#180).
                 CheckCall($"writer.WriteSystemDecimal({expr})");
                 break;
             case WireKind.Binary16:
@@ -545,7 +545,7 @@ internal sealed class CodecEmitter
         switch (node.Kind)
         {
             case WireKind.Decimal128 when IsSystemDecimal(node):
-                // A decimal128 no C# decimal holds is refused with range (OT-WIRE-700 fixed96, #180).
+                // A decimal128 no C# decimal holds is refused with range (OT-WIRE-700 fixed96, OpenTransport.NET-archive#180).
                 CheckCall($"reader.ReadSystemDecimal(out {target})");
                 break;
             case WireKind.Boolean:

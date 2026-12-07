@@ -3,6 +3,8 @@
 Issues and specs for this repo live as **GitHub issues** on `Objective-Holdings-Inc/OpenTransport.NET`. Use `gh` (and GitHub MCP
 when it authenticates). Do not write specs, tickets, or work orders under `**/.agents/plans/`.
 
+Issue and pull request numbers cited in this repository's files (as `OpenTransport.NET-archive#N`) refer to the repositories of the pre-publication history, archived as `OpenTransport.NET-archive`.
+
 ## Specs
 
 The GitHub issue **is** the spec. A PR that implements work must name that issue

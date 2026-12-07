@@ -21,7 +21,7 @@ internal sealed class BudgetTests
 
     private const int Margin = 64 * 1024;
 
-    // #105: a receive buffer grown for a large message goes back to the pool once the message is handled.
+    // OpenTransport.NET-archive#105: a receive buffer grown for a large message goes back to the pool once the message is handled.
     [Test]
     public async Task OtSes950_ALargeMessageDoesNotKeepAGrownReceiveBuffer()
     {

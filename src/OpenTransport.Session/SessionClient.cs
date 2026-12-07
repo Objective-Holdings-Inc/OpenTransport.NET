@@ -19,7 +19,7 @@ public sealed class SessionClient : IAsyncDisposable
     private readonly AccessTokenProvider? _tokens;
 
     // Never disposed: CloseAsync and DisposeAsync may run together or twice, and a late refresh links to its token;
-    // it has no timer, so nothing is freed by a dispose (#88).
+    // it has no timer, so nothing is freed by a dispose (OpenTransport.NET-archive#88).
     [SuppressMessage(
         "Usage",
         "CA2213:Disposable fields should be disposed",
@@ -27,12 +27,12 @@ public sealed class SessionClient : IAsyncDisposable
     )]
     private readonly CancellationTokenSource _runCts = new();
 
-    // Set once by the first CloseAsync or DisposeAsync; a later call of either does nothing (#88).
+    // Set once by the first CloseAsync or DisposeAsync; a later call of either does nothing (OpenTransport.NET-archive#88).
     private int _closed;
     private int _disposed;
 
     // Never disposed, as the refresh gate: a refresh still in the token provider or in WriteControlAsync when
-    // DisposeAsync runs takes and releases it after the dispose, and it owns no handle (#176).
+    // DisposeAsync runs takes and releases it after the dispose, and it owns no handle (OpenTransport.NET-archive#176).
     [SuppressMessage(
         "Usage",
         "CA2213:Disposable fields should be disposed",
@@ -41,7 +41,7 @@ public sealed class SessionClient : IAsyncDisposable
     private readonly SemaphoreSlim _controlWrite = new(1, 1);
 
     // Never disposed: a refresh that DisposeAsync ends still releases it in its finally, and a SemaphoreSlim whose
-    // wait handle is never asked for holds nothing a dispose would free (#176).
+    // wait handle is never asked for holds nothing a dispose would free (OpenTransport.NET-archive#176).
     [SuppressMessage(
         "Usage",
         "CA2213:Disposable fields should be disposed",
@@ -58,17 +58,17 @@ public sealed class SessionClient : IAsyncDisposable
     private ITimer? _refreshTimer;
     private DateTimeOffset _refreshDue;
 
-    // Guarded by _scheduleGate: no timer is armed and no auto refresh starts once the client stops (#88).
+    // Guarded by _scheduleGate: no timer is armed and no auto refresh starts once the client stops (OpenTransport.NET-archive#88).
     private bool _refreshStopped;
     private Task? _autoRefresh;
 
-    // The first exception a refresh callback threw that nobody has been given yet (#88).
+    // The first exception a refresh callback threw that nobody has been given yet (OpenTransport.NET-archive#88).
     private ExceptionDispatchInfo? _callbackFault;
 
-    // 1 once EndSession ran: the one place that ends every pending wait (#176).
+    // 1 once EndSession ran: the one place that ends every pending wait (OpenTransport.NET-archive#176).
     private int _ended;
 
-    // The code of a local CloseAsync, before the transport reports it, so every path names the same code (#176).
+    // The code of a local CloseAsync, before the transport reports it, so every path names the same code (OpenTransport.NET-archive#176).
     private SessionCloseCode? _localClose;
 
     private SessionCloseCode? EndedCode => _transport.CloseCode ?? _localClose;
@@ -136,7 +136,7 @@ public sealed class SessionClient : IAsyncDisposable
     public async ValueTask HandshakeAsync(CancellationToken cancellationToken)
     {
         _transport.DatagramReceived += OnDatagram;
-        // No token on Task.Run: a loop always runs, sees the stop itself and runs its own cleanup (#176).
+        // No token on Task.Run: a loop always runs, sees the stop itself and runs its own cleanup (OpenTransport.NET-archive#176).
         _loop = Task.Run(() => AcceptPeerStreamsAsync(_runCts.Token), CancellationToken.None);
 
         var hello = FrameBytes.Encode(
@@ -256,7 +256,7 @@ public sealed class SessionClient : IAsyncDisposable
             );
         }
 
-        // A close or a dispose ends the wait for the gate too, with the session's close code (#176).
+        // A close or a dispose ends the wait for the gate too, with the session's close code (OpenTransport.NET-archive#176).
         using (
             var gateWait = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken,
@@ -280,7 +280,7 @@ public sealed class SessionClient : IAsyncDisposable
         try
         {
             // Published with a full fence, then the end is read: EndSession sets the end with a full fence, then
-            // reads the wait, so at least one side sees the other and the wait cannot be left pending (#176).
+            // reads the wait, so at least one side sees the other and the wait cannot be left pending (OpenTransport.NET-archive#176).
             Interlocked.Exchange(ref _refreshWait, wait);
             if (Volatile.Read(ref _ended) != 0)
             {
@@ -297,7 +297,7 @@ public sealed class SessionClient : IAsyncDisposable
         catch (Exception ex) when (automatic)
         {
             // The automatic refresh classifies its failure before it lets the gate go, so a refresh that takes the
-            // gate next, or a DisposeAsync after that, sees the failure kept (#88).
+            // gate next, or a DisposeAsync after that, sees the failure kept (OpenTransport.NET-archive#88).
             KeepAutomaticFailure(ex);
             return TimeSpan.Zero;
         }
@@ -450,7 +450,7 @@ public sealed class SessionClient : IAsyncDisposable
 
     /// <summary>
     /// The one place that ends every pending wait, run exactly once by DisposeAsync, CloseAsync or the end of the
-    /// control loop, whichever comes first (#176). It stops the refresh timer, sets the end with a full fence, and
+    /// control loop, whichever comes first (OpenTransport.NET-archive#176). It stops the refresh timer, sets the end with a full fence, and
     /// fails the refresh waiting for its answer with the session's close code; the failed wait is observed at once.
     /// A refresh waiting for the gate ends on the cancel of the run token or, once it holds the gate, on the end.
     /// </summary>
@@ -490,7 +490,7 @@ public sealed class SessionClient : IAsyncDisposable
         }
         finally
         {
-            // A refresh waiting for REFRESHED or PROBLEM gets no answer now (#176).
+            // A refresh waiting for REFRESHED or PROBLEM gets no answer now (OpenTransport.NET-archive#176).
             EndSession();
         }
     }
@@ -498,7 +498,7 @@ public sealed class SessionClient : IAsyncDisposable
     private async Task ReadControlFramesAsync(CancellationToken cancellationToken)
     {
         // The loop reads until the stream ends, past a close it already saw, so a PROBLEM the server wrote before
-        // its close is still handled (#176).
+        // its close is still handled (OpenTransport.NET-archive#176).
         while (!cancellationToken.IsCancellationRequested)
         {
             SessionFrame? frame;
@@ -523,7 +523,7 @@ public sealed class SessionClient : IAsyncDisposable
             }
 
             // A legal frame never closes the session here: a subscriber of the refresh events that throws
-            // is the application's fault, not the peer's (#88); its exception is kept and the loop goes on.
+            // is the application's fault, not the peer's (OpenTransport.NET-archive#88); its exception is kept and the loop goes on.
             switch (frame.Type)
             {
                 case FrameType.Refreshed:
@@ -575,7 +575,7 @@ public sealed class SessionClient : IAsyncDisposable
         _refusalCount = 0;
         _forceNext = false;
         ApplyLifetime(lifetime);
-        // The event runs first, as before. A subscriber that throws does not end the control loop (#88).
+        // The event runs first, as before. A subscriber that throws does not end the control loop (OpenTransport.NET-archive#88).
         RaiseCallback(() => AuthenticationRefreshed?.Invoke(lifetime));
         _refreshWait?.TrySetResult(lifetime);
     }
@@ -623,7 +623,7 @@ public sealed class SessionClient : IAsyncDisposable
     [SuppressMessage(
         "Design",
         "CA1031:Do not catch general exception types",
-        Justification = "A refresh callback is application code: its exception is kept and raised by the next RefreshAuthenticationAsync or by DisposeAsync, so the control loop goes on reading (#88)."
+        Justification = "A refresh callback is application code: its exception is kept and raised by the next RefreshAuthenticationAsync or by DisposeAsync, so the control loop goes on reading (OpenTransport.NET-archive#88)."
     )]
     private void RaiseCallback(Action raise)
     {
@@ -638,7 +638,7 @@ public sealed class SessionClient : IAsyncDisposable
     }
 
     // Fails a refresh wait and observes it at once: the refresh may have left before awaiting it (its provider was
-    // still running when the session ended), and a call that does await it still gets the exception (#176).
+    // still running when the session ended), and a call that does await it still gets the exception (OpenTransport.NET-archive#176).
     private static void FailWait(TaskCompletionSource<TimeSpan>? wait, Exception fault)
     {
         if (wait is not null && wait.TrySetException(fault))
@@ -659,7 +659,7 @@ public sealed class SessionClient : IAsyncDisposable
         }
 
         // A legal lifetime can put the refresh past the longest wait a timer takes (about 49 days): the
-        // timer waits that long and re-arms for the rest (#88).
+        // timer waits that long and re-arms for the rest (OpenTransport.NET-archive#88).
         var due = _options.TimeProvider.GetUtcNow() + delay;
         lock (_scheduleGate)
         {
@@ -709,7 +709,7 @@ public sealed class SessionClient : IAsyncDisposable
     [SuppressMessage(
         "Design",
         "CA1031:Do not catch general exception types",
-        Justification = "Nobody awaits the automatic refresh but DisposeAsync: a provider or transport failure is kept and raised by the next RefreshAuthenticationAsync or by DisposeAsync, never lost and never thrown past the loop (#88)."
+        Justification = "Nobody awaits the automatic refresh but DisposeAsync: a provider or transport failure is kept and raised by the next RefreshAuthenticationAsync or by DisposeAsync, never lost and never thrown past the loop (OpenTransport.NET-archive#88)."
     )]
     private async Task AutoRefreshAsync(CancellationToken cancellationToken)
     {
@@ -729,7 +729,7 @@ public sealed class SessionClient : IAsyncDisposable
 
     // The automatic refresh drops its own stop (a cancellation while the client is stopping), a refusal (reported by
     // AuthenticationRefreshFailed) and the end of the session (reported by every later call); any other failure of
-    // the token provider or the transport is kept, as nobody awaits this refresh (#88).
+    // the token provider or the transport is kept, as nobody awaits this refresh (OpenTransport.NET-archive#88).
     private void KeepAutomaticFailure(Exception failure)
     {
         if (
@@ -745,7 +745,7 @@ public sealed class SessionClient : IAsyncDisposable
     }
 
     // A provider that returns null (a nullable-oblivious caller, or null!) would quietly make an anonymous session
-    // and schedule refreshes with no credential; an anonymous client passes no provider at all (#171).
+    // and schedule refreshes with no credential; an anonymous client passes no provider at all (OpenTransport.NET-archive#171).
     private static async ValueTask<string> ProvideAsync(
         AccessTokenProvider tokens,
         bool forceRefresh,
@@ -772,7 +772,7 @@ public sealed class SessionClient : IAsyncDisposable
 
         _lastToken = token;
 
-        // The session may have ended while the provider ran: no REFRESH goes out (#176).
+        // The session may have ended while the provider ran: no REFRESH goes out (OpenTransport.NET-archive#176).
         if (_runCts.IsCancellationRequested || Volatile.Read(ref _ended) != 0)
         {
             throw new SessionClosedException(EndedCode);
@@ -792,7 +792,7 @@ public sealed class SessionClient : IAsyncDisposable
                 && (Volatile.Read(ref _ended) != 0 || _transport.CloseCode is not null)
             )
         {
-            // The session ended while the REFRESH was written: the transport's failure is that end (#176), also
+            // The session ended while the REFRESH was written: the transport's failure is that end (OpenTransport.NET-archive#176), also
             // when the client is stopping and the transport fails with something other than its cancellation, so an
             // automatic refresh drops it instead of keeping it for DisposeAsync. Only the cancellation the caller
             // asked for stays a cancellation.

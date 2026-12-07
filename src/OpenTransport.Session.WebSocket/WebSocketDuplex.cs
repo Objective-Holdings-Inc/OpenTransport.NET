@@ -325,12 +325,12 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
         CancellationTokenSource? linked = null;
         var lockToken = cancellationToken;
         // A call's cancel never cuts a frame on the wire: a half-written WebSocket frame cannot be resumed,
-        // and the wire ends the transport after a write that did not finish (#151). The caller's token stops
+        // and the wire ends the transport after a write that did not finish (OpenTransport.NET-archive#151). The caller's token stops
         // the wait for the write lock only; a frame already on the wire takes the stream's cancel at its
         // boundary (OT-SES-920). That token then only arms the session's bound (ArmStuckFrameBound). A bounded
         // write (the answer to a peer RESET, an overloaded reset) waits for the frame of any other stream on the
         // wire too, up to CloseSendTimeout, and never cancels it: a reset ends its own stream only (OT-SES-253,
-        // #142). Past the bound the transport is aborted and the session closes overloaded.
+        // OpenTransport.NET-archive#142). Past the bound the transport is aborted and the session closes overloaded.
         try
         {
             if (bound)
@@ -416,7 +416,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
     /// frame at a time, so one timer per session is enough. The bound is the 30 s ceiling of a started frame
     /// (OT-SES-510, section 12), counted on the session clock from the cancel: a peer that reads every frame
     /// within that ceiling, as OT-SES-510 asks of a receiver, never trips it. The number is this
-    /// implementation's choice; the spec question is OpenTransport#74.
+    /// implementation's choice; the spec question is OpenTransport-archive#74.
     /// </summary>
     private void ArmStuckFrameBound()
     {
@@ -429,7 +429,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
             }
 
             // The callback carries the frame it was armed for: a timer that fires as that frame completes
-            // (ITimer.Dispose does not stop a callback already dispatched) finds it disarmed (#147).
+            // (ITimer.Dispose does not stop a callback already dispatched) finds it disarmed (OpenTransport.NET-archive#147).
             var armed = ++_stuckFrame;
             _stuckFrameBound = clock.CreateTimer(
                 static state =>
@@ -472,7 +472,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
 
     /// <summary>
     /// The bound passed with the frame still on the wire: the peer stopped taking frames. The session closes
-    /// overloaded and the transport is aborted on purpose (OpenTransport#74). The code is claimed first, so
+    /// overloaded and the transport is aborted on purpose (OpenTransport-archive#74). The code is claimed first, so
     /// the receive loop that sees the abort reads the session as closed with it; the close frame never
     /// reaches the peer, which sees the connection end. It runs on a task, like the silence close, so a
     /// fault surfaces as an unobserved task exception and never on the timer thread.
@@ -545,7 +545,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
     {
         if (stream.Id == 0)
         {
-            // OT-SES-202: the control stream is never reset alone; a fault on it closes the session (#112).
+            // OT-SES-202: the control stream is never reset alone; a fault on it closes the session (OpenTransport.NET-archive#112).
             throw new InvalidOperationException(
                 "The control stream is never reset alone (OT-SES-202); close the session instead."
             );
@@ -711,7 +711,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
 
                 // The message is handled (every queue keeps a copy): a buffer grown for a large message goes
                 // back to the pool, so an array of up to the frame ceiling, which the session budget charges only
-                // while its bytes are a message, is not kept for the life of the session (#105).
+                // while its bytes are a message, is not kept for the life of the session (OpenTransport.NET-archive#105).
                 if (buffer.Length > ReceiveStart)
                 {
                     var small = ArrayPool<byte>.Shared.Rent(ReceiveStart);
@@ -804,7 +804,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
             {
                 if (CloseCode is not null)
                 {
-                    // No ping follows a close (#156): the timer stops at the first tick after it.
+                    // No ping follows a close (OpenTransport.NET-archive#156): the timer stops at the first tick after it.
                     _ping?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
                 }
                 else
@@ -814,7 +814,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
                     var expired = bound.Token.Register(() =>
                     {
                         // The close is started before the cancel, so a cancellation callback of the
-                        // transport that throws cannot keep it from running (#168).
+                        // transport that throws cannot keep it from running (OpenTransport.NET-archive#168).
                         ClaimOverloaded();
                         _ = FailStuckWriteAsync();
                         write.Cancel();
@@ -920,7 +920,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
             if (reset)
             {
                 // The call learns of the reset first, so it stops while the answer waits for a frame of
-                // another stream on the wire (#142); a stopping call writes nothing, so no second RESET.
+                // another stream on the wire (OpenTransport.NET-archive#142); a stopping call writes nothing, so no second RESET.
                 var kept = await existing
                     .EnqueueAsync(encoded, isReset: true, resetCode)
                     .ConfigureAwait(false);
@@ -1066,7 +1066,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
         }
         catch (IOException)
         {
-            // The wire ended after a write that did not finish (#151): no close frame may follow it.
+            // The wire ended after a write that did not finish (OpenTransport.NET-archive#151): no close frame may follow it.
             _wire.Abort();
         }
         catch (OperationCanceledException)
@@ -1329,7 +1329,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
                     if (!_budgetReleased)
                     {
                         // A frame is counted once when queued and released once here: an underflow is the
-                        // double release #111 fixed, and it fails loudly rather than being clamped (#125).
+                        // double release OpenTransport.NET-archive#111 fixed, and it fails loudly rather than being clamped (OpenTransport.NET-archive#125).
                         if (frame.Length > _queuedBytes)
                         {
                             throw new InvalidOperationException(
@@ -1498,7 +1498,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
 
             /// <summary>
             /// The stream takes no more frames: it was abandoned (closed by a reset or the session end) or its
-            /// queue refused the write. Nothing is held (#125).
+            /// queue refused the write. Nothing is held (OpenTransport.NET-archive#125).
             /// </summary>
             Refused,
         }

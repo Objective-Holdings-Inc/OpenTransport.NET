@@ -9,7 +9,7 @@ namespace OpenTransport.Session.WebSocket.Tests;
 
 /// <summary>
 /// A RESET ends its own stream only (OT-SES-253, OT-SES-501, OT-SES-920): the answer to a peer RESET of
-/// stream A waits for the frame of stream B on the wire and never cuts it (#142). A
+/// stream A waits for the frame of stream B on the wire and never cuts it (OpenTransport.NET-archive#142). A
 /// <see cref="TransportGate"/> holds B's frame in the Kestrel transport while the peer resets A.
 /// </summary>
 [NotInParallel("session-websocket")]

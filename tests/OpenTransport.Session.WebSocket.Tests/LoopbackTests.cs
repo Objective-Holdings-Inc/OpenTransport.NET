@@ -24,7 +24,7 @@ internal sealed class LoopbackTests
         Expect.That(connected.Server.Server.CloseCode is null, "server closed");
     }
 
-    // #112: the control stream is never reset alone (OT-SES-202). A local reset or STOP_SENDING of it is refused
+    // OpenTransport.NET-archive#112: the control stream is never reset alone (OT-SES-202). A local reset or STOP_SENDING of it is refused
     // and puts no RESET on stream 0, which the peer would answer by closing protocol-violation.
     [Test]
     public async Task OtSes202_ALocalResetOfTheControlStreamIsRefusedAndSendsNothing()
@@ -63,7 +63,7 @@ internal sealed class LoopbackTests
         Expect.That(connected.Server.Server.CloseCode is null, "server closed");
     }
 
-    // #100: a request on the route that is not a WebSocket upgrade is 400 (OT-SES-005).
+    // OpenTransport.NET-archive#100: a request on the route that is not a WebSocket upgrade is 400 (OT-SES-005).
     [Test]
     public async Task OtSes005_APlainGetOnTheRouteIs400()
     {
@@ -225,11 +225,11 @@ internal sealed class LoopbackTests
             .Bound()
             .ConfigureAwait(false);
         // Started only says the handler was entered. The demote cancels the call token, and a frame
-        // write still in flight on that token ends the connection (NET #139), so it starts after the
+        // write still in flight on that token ends the connection (OpenTransport.NET-archive#139), so it starts after the
         // last write. The flood is 8 x 64 KiB and the client's receive loop keeps draining the socket,
         // so after Written no write is blocked: this test covers the clean cancel of an idle handler,
         // not a stalled peer. The deterministic test of a cancel under an in-flight write belongs to
-        // acceptance criterion 1 of NET #139.
+        // acceptance criterion 1 of OpenTransport.NET-archive#139.
         await flood.Written.Bound().ConfigureAwait(false);
         loop.Time.Advance(TimeSpan.FromSeconds(10));
         loop.Tokens.Next = "member-demoted";

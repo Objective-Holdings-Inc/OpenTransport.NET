@@ -47,7 +47,7 @@ internal sealed class TypeWalker
         ["System.Numerics.Decimal64"] = WireKind.Decimal64,
         ["System.Numerics.Decimal128"] = WireKind.Decimal128,
         // D11: money is decimal128, and a C# decimal is that slot. The runtime converts at the edge: a write is
-        // exact, and a read of a value no decimal holds is refused with range (OT-WIRE-700 fixed96, #180).
+        // exact, and a read of a value no decimal holds is refused with range (OT-WIRE-700 fixed96, OpenTransport.NET-archive#180).
         ["System.Decimal"] = WireKind.Decimal128,
         ["System.String"] = WireKind.Text,
         ["System.Guid"] = WireKind.Uuid,

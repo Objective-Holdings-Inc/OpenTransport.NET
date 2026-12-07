@@ -5,7 +5,7 @@ namespace OpenTransport.Session;
 
 /// <summary>
 /// The session ended while a client call waited on it: a pending <see cref="SessionClient.RefreshAuthenticationAsync"/>
-/// fails with the session's close code instead of waiting for an answer that cannot come (#176). The server may close
+/// fails with the session's close code instead of waiting for an answer that cannot come (OpenTransport.NET-archive#176). The server may close
 /// right after its <c>PROBLEM</c> (OT-SES-252 to OT-SES-254), and on WebTransport the close can arrive first.
 /// </summary>
 [SuppressMessage(

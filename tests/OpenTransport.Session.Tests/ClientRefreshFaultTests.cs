@@ -12,7 +12,7 @@ using TUnit.Core;
 namespace OpenTransport.Session.Tests;
 
 /// <summary>
-/// #88: the client closes <c>protocol-violation</c> only for a frame the peer got wrong. A refresh callback that
+/// OpenTransport.NET-archive#88: the client closes <c>protocol-violation</c> only for a frame the peer got wrong. A refresh callback that
 /// throws is the application's fault, and a legal lifetime longer than a timer can wait is clamped and re-armed.
 /// The server side is written by hand so it can grant any lifetime.
 /// </summary>
@@ -21,7 +21,7 @@ internal sealed partial class ClientRefreshFaultTests
 {
     private static readonly TimeSpan Long = TimeSpan.FromDays(100);
 
-    // #88 round 2: a refresh callback that throws does not stop the client. The control loop keeps reading (a DRAIN
+    // OpenTransport.NET-archive#88 round 2: a refresh callback that throws does not stop the client. The control loop keeps reading (a DRAIN
     // and the next REFRESHED are read), the next RefreshAuthenticationAsync fails at once with the callback's
     // exception and sends nothing, the one after it refreshes, and DisposeAsync raises a fault nobody took. Every
     // wait is bounded, so a hang is a failure, not a stuck run.
@@ -131,7 +131,7 @@ internal sealed partial class ClientRefreshFaultTests
         Expect.That(pair.Client.CloseCode is null, $"client closed {pair.Client.CloseCode}");
     }
 
-    // #88 round 2: after DisposeAsync no refresh timer is armed again and no refresh runs on the disposed client.
+    // OpenTransport.NET-archive#88 round 2: after DisposeAsync no refresh timer is armed again and no refresh runs on the disposed client.
     [Test]
     public async Task NoRefreshRunsAfterTheClientIsDisposed()
     {
@@ -160,7 +160,7 @@ internal sealed partial class ClientRefreshFaultTests
         Expect.That(!next.IsCompleted, "a REFRESH was sent after the client was disposed");
     }
 
-    // #176: the server closes the session right after its PROBLEM, and the close arrives first (here the PROBLEM is
+    // OpenTransport.NET-archive#176: the server closes the session right after its PROBLEM, and the close arrives first (here the PROBLEM is
     // never read). The pending refresh fails with the session's close code instead of waiting for ever.
     private static async Task APendingRefreshFailsWithTheCloseCodeWhenTheSessionClosesScenario()
     {
@@ -202,7 +202,7 @@ internal sealed partial class ClientRefreshFaultTests
         );
     }
 
-    // #176: a refresh waiting for the gate behind another one ends with the session too, on DisposeAsync.
+    // OpenTransport.NET-archive#176: a refresh waiting for the gate behind another one ends with the session too, on DisposeAsync.
     private static async Task ARefreshWaitingForTheGateFailsWhenTheClientIsDisposedScenario()
     {
         var time = new ManualTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
@@ -243,7 +243,7 @@ internal sealed partial class ClientRefreshFaultTests
         );
     }
 
-    // #88 round 3: an automatic refresh whose token provider throws keeps that failure instead of faulting its task,
+    // OpenTransport.NET-archive#88 round 3: an automatic refresh whose token provider throws keeps that failure instead of faulting its task,
     // so DisposeAsync awaits the control loop and raises the first kept fault: here the callback's, kept earlier.
     [SuppressMessage(
         "Reliability",
@@ -325,7 +325,7 @@ internal sealed partial class ClientRefreshFaultTests
         );
     }
 
-    // #176 round 3: a refresh still in its token provider when DisposeAsync runs ends with SessionClosedException,
+    // OpenTransport.NET-archive#176 round 3: a refresh still in its token provider when DisposeAsync runs ends with SessionClosedException,
     // not with an ObjectDisposedException of the client's write gate.
     [SuppressMessage(
         "Design",
@@ -388,7 +388,7 @@ internal sealed partial class ClientRefreshFaultTests
         );
     }
 
-    // #88/#176 round 4: no dispose path leaves a faulted task nobody observes. Each scenario runs, then the
+    // OpenTransport.NET-archive#88/#176 round 4: no dispose path leaves a faulted task nobody observes. Each scenario runs, then the
     // finalizers run; a task exception that reaches them fails the test. Leaks of earlier tests are drained before
     // the handler is subscribed, and the class runs alone, as the observed-task tests of SessionHardeningTests do.
     [Test]
@@ -439,7 +439,7 @@ internal sealed partial class ClientRefreshFaultTests
         }
     }
 
-    // #88 round 4: a provider failure of the automatic refresh is kept and raised once, not dropped: a null token, an
+    // OpenTransport.NET-archive#88 round 4: a provider failure of the automatic refresh is kept and raised once, not dropped: a null token, an
     // InvalidOperationException of the provider, and a timeout of the provider (a cancellation of its own token).
     [Test]
     [Arguments("null")]
@@ -690,7 +690,7 @@ internal sealed partial class ClientRefreshFaultTests
         Expect.That(Read(pair, raw).Type == FrameType.Refresh, "no REFRESH at the due time");
     }
 
-    // #171: a provider that returns null is refused; it does not quietly open an anonymous session.
+    // OpenTransport.NET-archive#171: a provider that returns null is refused; it does not quietly open an anonymous session.
     [Test]
     public async Task AProviderThatReturnsNullIsRefusedAtTheHandshake()
     {

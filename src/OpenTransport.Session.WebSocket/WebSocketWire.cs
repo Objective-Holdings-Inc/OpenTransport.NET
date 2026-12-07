@@ -377,7 +377,7 @@ internal sealed class WebSocketWire : IAsyncDisposable
         /// <summary>
         /// Writes bytes the send lock covers. A write that does not finish may have put part of a frame on the
         /// wire, and nothing may follow a cut frame (RFC 6455 framing, and a cut TLS record): the transport is
-        /// aborted, so the peer sees the connection end instead of bytes it would parse as payload (#151).
+        /// aborted, so the peer sees the connection end instead of bytes it would parse as payload (OpenTransport.NET-archive#151).
         /// </summary>
         private async ValueTask WriteWholeAsync(
             ReadOnlyMemory<byte> bytes,
@@ -490,7 +490,7 @@ internal sealed class WebSocketWire : IAsyncDisposable
                 }
                 catch
                 {
-                    // Part of the frame may be on the wire; nothing may follow it (#151).
+                    // Part of the frame may be on the wire; nothing may follow it (OpenTransport.NET-archive#151).
                     Abort();
                     throw;
                 }
