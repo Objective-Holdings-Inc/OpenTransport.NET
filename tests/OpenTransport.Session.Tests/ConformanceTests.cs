@@ -99,6 +99,7 @@ internal sealed class ConformanceTests
     private static readonly HashSet<string> HubsInSlice = new(System.StringComparer.Ordinal)
     {
         "client-channel-push",
+        "client-channel-push-before-ready",
         "client-channel-second-open",
         "client-channel-cancel-then-reopen",
         "client-channel-forbidden",

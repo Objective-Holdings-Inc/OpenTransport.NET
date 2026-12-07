@@ -57,6 +57,9 @@ internal sealed class RefusalTests
         return cases;
     }
 
+    /// <summary>The cases of <c>refusals.json</c> at the spec commit of <c>build/spec-pin.txt</c>.</summary>
+    private const int SpecCases = 361;
+
     [Test]
     public void EveryRefusedCatalogIsRefusedWithItsFindings()
     {
@@ -64,8 +67,8 @@ internal sealed class RefusalTests
         using (document)
         {
             Expect.That(
-                cases.Count == 345,
-                $"refusals.json holds {cases.Count} cases, expected 345"
+                cases.Count == SpecCases,
+                $"refusals.json holds {cases.Count} cases, expected {SpecCases} at spec commit {SpecPin.Read()}"
             );
             var failures = new List<string>();
             var exact = 0;
@@ -104,7 +107,7 @@ internal sealed class RefusalTests
                 $"refusals.json: {cases.Count} cases, {exact} refused with exactly their findings"
             );
             Expect.That(failures.Count == 0, string.Join("\n", failures.Take(20)));
-            Expect.That(exact == 345, $"{exact}");
+            Expect.That(exact == SpecCases, $"{exact} of {SpecCases}");
         }
     }
 

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json.Nodes;
 using Corvus.Text.Json;
 using Corvus.Text.Json.RuntimeEvaluator;
 using Corvus.Text.Json.Validator;
@@ -37,6 +38,44 @@ internal sealed class SchemaValidationTests
         );
         var valid = OpenApi32.Value.Validate(bytes, results);
         Expect.That(valid, Explain(valid, results));
+    }
+
+    /// <summary>
+    /// Negative control: the validator refuses a mutated emitted document, so the test above cannot pass for a
+    /// validator that accepts everything.
+    /// </summary>
+    [Test]
+    public void EmittedDocumentWithoutTheOpenapiKeyIsRefusedByRequired()
+    {
+        var bytes = OpenApiEmitter.Emit(
+            Workspace.Golden("notes"),
+            new OpenApiEmitOptions { Servers = ["/"] }
+        );
+        var document = JsonNode.Parse(bytes)!.AsObject();
+        Expect.That(document.Remove("openapi"), "the emitted document has no openapi key");
+        using var results = JsonSchemaResultsCollector.CreateUnrented(
+            JsonSchemaResultsLevel.Detailed,
+            1024
+        );
+        var valid = OpenApi32.Value.Validate(document.ToJsonString(), results);
+        Expect.That(!valid, "the document without openapi was accepted");
+        var refused = new List<string>();
+        foreach (var result in results.EnumerateResults())
+        {
+            if (!result.IsMatch && result.GetMessageText().Length > 0)
+            {
+                refused.Add(
+                    result.GetDocumentEvaluationLocationText()
+                        + " "
+                        + result.GetSchemaEvaluationLocationText()
+                );
+            }
+        }
+
+        Expect.That(
+            refused.Contains("/openapi /required"),
+            "expected the refusal at /openapi by required, got: " + string.Join("; ", refused)
+        );
     }
 
     private static JsonSchema Compile()

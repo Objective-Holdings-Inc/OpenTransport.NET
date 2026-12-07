@@ -396,6 +396,27 @@ internal sealed class LongLivedTests
         await ExpectPushAsync(harness, stream, "v1/items/notify", 2).ConfigureAwait(false);
     }
 
+    /// <summary>Scenario <c>hubs.json::client-channel-push-before-ready</c> (OT-SES-613).</summary>
+    [Test]
+    public async Task OtSes613_ClientChannelPushBeforeReadyIsNeverQueuedNorSent()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        var early = await harness
+            .Server.PushAsync(
+                "v1/items/notify",
+                (codec, output) => ProtocolCodec.WriteTick(codec, output, 1),
+                CancellationToken.None
+            )
+            .ConfigureAwait(false);
+        Expect.That(early == ClientPushResult.Closed, early.ToString());
+        var stream = await OpenReadyChannelAsync(harness, "v1/items/client").ConfigureAwait(false);
+        await PushTickAsync(harness, "v1/items/notify", 2).ConfigureAwait(false);
+
+        // The first call on the channel is the one sent after the END: the earlier call was never queued.
+        await ExpectPushAsync(harness, stream, "v1/items/notify", 2).ConfigureAwait(false);
+    }
+
     [Test]
     public async Task OtSes313_612_SecondClientChannelIsAlreadyOpen()
     {

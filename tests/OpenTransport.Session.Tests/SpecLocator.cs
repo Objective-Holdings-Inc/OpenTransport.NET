@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using OpenTransport.Serialization.Tests;
 
 namespace OpenTransport.Session.Tests;
 
@@ -12,7 +13,18 @@ internal static class SpecLocator
 {
     internal const string ENVIRONMENT_VARIABLE = "OPENTRANSPORT_SPEC";
 
+    /// <summary>
+    /// The spec repository, checked once against <c>build/spec-pin.txt</c> (<see cref="SpecPin"/>): a spec checkout at
+    /// another commit, or with edited files, fails here, so every test that reads the spec gets the pin message.
+    /// </summary>
     internal static string Find()
+    {
+        var spec = Locate();
+        SpecPin.AssertVerified(spec);
+        return spec;
+    }
+
+    private static string Locate()
     {
         var tried = new List<string>();
         var configured = Environment.GetEnvironmentVariable(ENVIRONMENT_VARIABLE);
