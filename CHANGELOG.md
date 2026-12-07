@@ -4,6 +4,21 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Spec catch-up (spec `ef8cf4e`; Objective-Holdings-Inc/OpenTransport.NET#94, #190, #195, #196)
+
+- The scenario `hubs.json::client-channel-push-before-ready` (OT-SES-613) is classified in the slice and runs on all
+  three transports: a call the hub sends before the server has read the client channel's `END` is not queued and is
+  never sent; only the call sent after it arrives. The channel is opened and awaited with `WhenClientChannelReadyAsync`
+  before the push that follows the `END`, in the new scenario and in `client-channel-push`.
+- The path-pattern and mount regexes of the catalog reader end in `\z`, not `$`: a service, hub or operation pattern
+  or a mount that ends in a line feed is refused (`invalid-pattern`, OT-CAT-070) by the reader and by the generator
+  command line, as `spec/catalog.md` section 3 says and the `*.ends-in-a-line-feed` cases of `refusals.json` prove.
+- `build/spec-pin.txt` records the spec commit the tests are written against. The refusal test checks the spec
+  checkout against it and fails with `older than` or `newer than` and the commit; its case count (361) is the count at
+  that commit. Moving the pin moves the count in the same change.
+- The OpenAPI schema validation has a negative control: the emitted document without its `openapi` key is refused at
+  `/openapi` by `required`.
+
 ### Test dependency
 
 - The OpenAPI 3.2 document test validates with `Corvus.Text.Json.Validator` 5.8.14 (Apache-2.0, test-only,

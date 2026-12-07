@@ -19,6 +19,7 @@
     <ProjectReference Include="../../src/OpenTransport.Serialization.Generator/OpenTransport.Serialization.Generator.csproj" />
     <ProjectReference Include="$(OpenTransportSpecRoot)\src\OpenTransport.Validation.Testing\OpenTransport.Validation.Testing.csproj" />
     <Compile Include="../OpenTransport.Serialization.Tests/SpecLocator.cs" Link="SpecLocator.cs" />
+    <Compile Include="../OpenTransport.Serialization.Tests/SpecPin.cs" Link="SpecPin.cs" />
     <Compile Include="../OpenTransport.Serialization.Tests/Expect.cs" Link="Expect.cs" />
     <Compile
       Include="../OpenTransport.Serialization.Generator.Tests/BuildProperties.cs"

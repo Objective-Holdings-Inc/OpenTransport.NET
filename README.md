@@ -24,7 +24,9 @@ Status: **pre-alpha, private**. Nothing is published.
 
 The spec, the slot table and the vectors live in the sibling repository `OpenTransport`
 (`/repos/OpenTransport` beside this clone; the vector runner finds it through the `OPENTRANSPORT_SPEC`
-environment variable or the sibling folder).
+environment variable or the sibling folder). The tests are written against the spec commit in
+`build/spec-pin.txt`, and a sibling checkout at another commit fails with that commit named, as an older or
+a newer checkout.
 
 ## Publishing a catalog from contract types
 

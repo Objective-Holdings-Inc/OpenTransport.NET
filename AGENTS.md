@@ -23,7 +23,9 @@ The .NET implementation of OpenTransport: the strict serialization (MessagePack 
 from the catalog and contract types, no options), the server pipeline, the client and the
 generators. The language-neutral contract (spec, slot table, vectors, conformance, draft matrix)
 lives in the sibling repository `OpenTransport`; this repository pins a spec tag and passes its
-vectors. The QUIC layer lives in `OpenTransport.Quic`.
+vectors. The spec commit its tests expect is in `build/spec-pin.txt`, and the counts of spec files that the tests
+keep (the cases of `refusals.json`) hold for that commit: move the pin and those counts in one change. The QUIC
+layer lives in `OpenTransport.Quic`.
 
 ## Rules
 

@@ -92,6 +92,36 @@ internal sealed class LongLivedLoopbackTests
         Expect.That(connected.Server.Server.CloseCode is null, "server closed");
     }
 
+    /// <summary>Scenario <c>hubs.json::client-channel-push-before-ready</c> (OT-SES-613).</summary>
+    [Test]
+    public async Task OtSes613_ClientChannelPushBeforeReadyIsNeverQueuedNorSent()
+    {
+        await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
+        await using var connected = await loop.OpenAsync().ConfigureAwait(false);
+        var early = await connected
+            .Server.Server.PushAsync(
+                ItemsNotify,
+                (codec, output) => ProtocolCodec.WriteTick(codec, output, 1),
+                CancellationToken.None
+            )
+            .Bound()
+            .ConfigureAwait(false);
+        Expect.That(early == ClientPushResult.Closed, early.ToString());
+        var channel = await OpenItemsChannelAsync(connected).ConfigureAwait(false);
+        var queued = await connected
+            .Server.Server.PushAsync(
+                ItemsNotify,
+                (codec, output) => ProtocolCodec.WriteTick(codec, output, 2),
+                CancellationToken.None
+            )
+            .Bound()
+            .ConfigureAwait(false);
+        Expect.That(queued == ClientPushResult.Queued, queued.ToString());
+
+        // The first call on the channel is the one sent after the END: the earlier call was never queued.
+        await ExpectPushAsync(channel, ItemsNotify, 2).ConfigureAwait(false);
+    }
+
     [Test]
     public async Task OtSes610_613_ClientChannelCallAndCallCap()
     {

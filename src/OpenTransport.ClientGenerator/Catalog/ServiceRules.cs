@@ -130,13 +130,13 @@ internal sealed partial class ServiceRules
     private static string Ordinal(int index) => index.ToString(CultureInfo.InvariantCulture);
 
     [GeneratedRegex(
-        @"^([A-Za-z0-9][A-Za-z0-9._-]*|\{[a-z][A-Za-z0-9]*\})(/([A-Za-z0-9][A-Za-z0-9._-]*|\{[a-z][A-Za-z0-9]*\}))*$",
+        @"^([A-Za-z0-9][A-Za-z0-9._-]*|\{[a-z][A-Za-z0-9]*\})(/([A-Za-z0-9][A-Za-z0-9._-]*|\{[a-z][A-Za-z0-9]*\}))*\z",
         RegexOptions.CultureInvariant
     )]
     private static partial Regex PathPattern();
 
     [GeneratedRegex(
-        @"^\.?[A-Za-z0-9][A-Za-z0-9._-]*(/\.?[A-Za-z0-9][A-Za-z0-9._-]*)*$",
+        @"^\.?[A-Za-z0-9][A-Za-z0-9._-]*(/\.?[A-Za-z0-9][A-Za-z0-9._-]*)*\z",
         RegexOptions.CultureInvariant
     )]
     private static partial Regex MountPattern();
