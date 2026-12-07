@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using OpenTransport.Samples.Notes;
@@ -27,6 +28,9 @@ internal sealed class NotesSampleTests
             var refreshed = new TaskCompletionSource<TimeSpan>(
                 TaskCreationOptions.RunContinuationsAsynchronously
             );
+            // Holds the server's OnCredentialRefreshed hook. The server runs it after REFRESHED is on
+            // the wire (OT-SES-260), so the client event can come first; the gate makes that order certain.
+            using var hookGate = new ManualResetEventSlim(false);
             var loop = await NotesLoop
                 .RunAsync(
                     certificate,
@@ -39,6 +43,15 @@ internal sealed class NotesSampleTests
                                 .ConfigureAwait(false),
                             "the notes client channel is not ready"
                         ),
+                    () =>
+                    {
+                        if (!hookGate.Wait(TestBounds.Limit))
+                        {
+                            throw new TimeoutException(
+                                "The test did not release the refresh hook."
+                            );
+                        }
+                    },
                     CancellationToken.None
                 )
                 .Bound()
@@ -60,13 +73,27 @@ internal sealed class NotesSampleTests
                 var delay = RefreshSchedule.Delay(lifetime, margin);
                 Expect.That(delay == TimeSpan.FromSeconds(150), delay.ToString());
                 loop.Client.AuthenticationRefreshed += lifetime => refreshed.TrySetResult(lifetime);
-                time.Advance(delay);
-                var next = await refreshed.Task.Bound().ConfigureAwait(false);
-                Expect.That(next == TimeSpan.FromSeconds(300), next.ToString());
-                Expect.That(
-                    loop.Refreshed.Principal?.Subject == PlaceholderCredentialValidator.Subject,
-                    loop.Refreshed.Principal?.Subject ?? "null"
-                );
+                try
+                {
+                    time.Advance(delay);
+                    var next = await refreshed.Task.Bound().ConfigureAwait(false);
+                    Expect.That(next == TimeSpan.FromSeconds(300), next.ToString());
+                    // The server stores the new principal before it writes REFRESHED; the hook is still held.
+                    var stored = loop.Server.Principal;
+                    Expect.That(
+                        stored?.IssuedAt == time.GetUtcNow(),
+                        stored?.IssuedAt?.ToString("O", CultureInfo.InvariantCulture) ?? "null"
+                    );
+                    Expect.That(!loop.Refreshed.First.IsCompleted, "the hook ran past its gate");
+                }
+                finally
+                {
+                    hookGate.Set();
+                }
+
+                var seen = await loop.Refreshed.First.Bound().ConfigureAwait(false);
+                Expect.That(seen.Subject == PlaceholderCredentialValidator.Subject, seen.Subject);
+                Expect.That(seen.IssuedAt == time.GetUtcNow(), "the hook saw an older principal");
                 var after = await NotesClient
                     .EditAsync(loop.Record, "after", CancellationToken.None)
                     .Bound()

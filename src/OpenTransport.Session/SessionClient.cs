@@ -101,6 +101,11 @@ public sealed class SessionClient : IAsyncDisposable
     }
 
     /// <summary>Raised when the client reads <c>REFRESHED</c> (appendix A <c>authenticationRefreshed</c>).</summary>
+    /// <remarks>
+    /// <see cref="Lifetime"/> already holds the new value when it runs. The server's
+    /// <see cref="SessionOptions.OnCredentialRefreshed"/> runs after it has written <c>REFRESHED</c>, so it may not
+    /// have run yet.
+    /// </remarks>
     [SuppressMessage(
         "Design",
         "CA1003:Use generic EventHandler",

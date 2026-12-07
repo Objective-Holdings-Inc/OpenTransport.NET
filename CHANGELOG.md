@@ -19,6 +19,13 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ### Fixed
 
+- `NotesSampleTests.UnaryRecordPushAndScheduledRefresh` no longer reads the sample's refresh hook state too early
+  (Objective-Holdings-Inc/OpenTransport.NET#96). The server stores the new principal, writes `REFRESHED`, then runs
+  `OnCredentialRefreshed` (OT-SES-260), so the client's `AuthenticationRefreshed` can be raised before the hook has
+  run. The sample's `RefreshSeen` exposes the hook as a task (`First`) that the test and the plain run await, and the
+  test holds the hook at a gate, so the order that failed once on Windows happens on every run. The XML docs of
+  `SessionOptions.OnCredentialRefreshed`, `SessionServer.Principal` and `SessionClient.AuthenticationRefreshed`
+  state the order.
 - The package-consumer smoke of `Scripts/PackAll.cs` (Objective-Holdings-Inc/OpenTransport.NET#93) builds the
   Notes sample from the packed packages only. It generates the hub types from `samples/Notes/catalog.json` with the
   packed `opentransport-gen` (a local tool), references the packed `OpenTransport.Serialization.Generator`, and its
