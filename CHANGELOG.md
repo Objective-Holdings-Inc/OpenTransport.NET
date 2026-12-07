@@ -4,6 +4,15 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### OpenTransport.Quic pin (Objective-Holdings-Inc/OpenTransport.NET#109)
+
+- `build/quic-pin.txt` moves to OpenTransport.Quic `043bb2ca7b15f53a8d14e527a5d7eaf7c57992f8`: every connection is
+  answered with a Retry packet by default (`OpenTransport.Quic.AlwaysRetry`, process-wide), `MaxHandshakesPerAddress`
+  defaults to 16 and the listener refuses to start with it above 0 unless msquic answers every connection with a
+  Retry, and a refused handshake gives its place in the backlog back when its result is queued (OpenTransport.Quic#1).
+  `Scripts/PackAll.cs` packs that commit now; before, a checkout with the fix was refused.
+- `docs/adoption.md` says that Retry is on by default and process-wide, names the opt-out, and says what it costs.
+
 ### Session-only hub operations (spec `b0c1f42`; Objective-Holdings-Inc/OpenTransport.NET#106)
 
 - A `unary`, `server-stream` or `client-stream` operation of a hub may list the session pair only (OT-CAT-061, OpenTransport design

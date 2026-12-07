@@ -558,6 +558,51 @@ Linux ships no native asset. The loader tries `libmsquic.so.2` and then `libmsqu
 `dotnet Scripts/FetchNative.cs` and did not stage `osx-arm64`. A loopback on Linux x64 is the
 runtime this repo has run. `win-x64`, `win-arm64`, and `osx-arm64` are untested here.
 
+### Always-Retry in the QUIC layer
+
+From the pinned OpenTransport.Quic commit on, the QUIC layer answers the first Initial packet of
+every connection with a Retry packet. The AppContext switch `OpenTransport.Quic.AlwaysRetry` is
+**on by default**. A client connects one round trip later, and an off-path peer that spoofs its
+source address never gets a place in the listener's backlog.
+
+- **What it does not stop.** A peer on the path of a victim can replay a Retry token it saw (msquic
+  tokens have no replay protection). A peer that owns its addresses is held like any other, by
+  `MaxHandshakesPerAddress` and the handshake timeout: 32 such hosts at the default of 16 can still
+  fill the 512 places of the backlog, and for IPv6 a host is a /64, so one subscriber with a /56 is
+  256 hosts. Retry is not a rate limit: each Retry costs a stateless operation, msquic allows about
+  1000 a second for each binding, and a spoofed flood at that rate drops the new connections of real
+  clients. The replay and the 1000 a second come from msquic's main sources and are not checked
+  against the pinned msquic 2.6.4.
+- **It is process-wide.** The switch sets a parameter of the msquic module of the process, once,
+  when the library first opens msquic. It applies to every listener of the library (QUIC and
+  WebTransport) and to every other user of the same module: on Linux a Kestrel HTTP/3 listener in
+  the same process loads the same `libmsquic.so.2` and sends a Retry too, and on Windows the module
+  is shared when the application is self-contained or sets `System.Net.Quic.AppLocalMsQuic` to
+  `true` (unverified there). One process cannot have a listener with Retry and another without.
+  Outgoing connections are not affected.
+- **The opt-out** is the same switch set to `false` under `configProperties` of the host's
+  `runtimeconfig.json`. It is meant for a deployment where the echo of a Retry can reach another
+  instance than the first Initial packet (several instances behind a balancer), where clients
+  ignore a Retry (such a client cannot connect), or where about a thousand connection attempts can
+  arrive within a second (a reconnect storm): 250 clients at once connected and 1000 at once did
+  not (the cause is inferred, not measured; OpenTransport.Quic#25). Opting out gives the protection
+  up: with the switch off and the cap at 0, one host that answers the Retry and then stays silent
+  can fill the 512 places and lock every other client out.
+- **The per-address cap needs Retry.** `WebTransportListenerOptions.MaxHandshakesPerAddress`
+  defaults to 16 (0 is no limit). A listener with a limit above 0 refuses to start (it throws an
+  `InvalidOperationException`) when the switch is `false` or another user of the msquic module wrote
+  the Retry limit again. A host that opts out therefore sets the cap to 0. Set it to 0 with Retry
+  on only where many unrelated clients share one source address by design: behind a proxy or
+  balancer that rewrites it, behind NAT64 or another stateless translator, or behind a carrier-grade
+  NAT with few public addresses that serves mostly its subscribers. At 0 one host that owns its
+  address can still fill the 512 places, and `MaxConnections` and the other levers are what is left.
+  Left at 16, one malicious client behind a shared address can get every other client behind it
+  refused.
+- **Browsers.** How Chrome, Safari and Firefox behave with the Retry on this surface was not
+  captured.
+- **Details:** OpenTransport.Quic `docs/design/webtransport-lift.md`, section 4.4 ("Always Retry"
+  and "The cap and address validation").
+
 ### Which feed
 
 | | What the adopter does | Consequence |
@@ -605,17 +650,21 @@ does not push. The in-repo test covers the push. `Scripts/packall-selftest.sh` r
 with `--output` outside the repository and with the default folder, and checks that the consumer
 passed both times.
 
-Recorded from `dotnet Scripts/PackAll.cs` at `0468e41` (OpenTransport.Quic
-`cade135075ccf96ffd1b3aa081f87c2ab5c701c7`). A later docs commit does not change those packages.
-Re-running the script on a newer `HEAD` writes a new `0.0.0-local.<sha>`.
+Recorded from `dotnet Scripts/PackAll.cs` at `d1168bd` (OpenTransport.Quic
+`043bb2ca7b15f53a8d14e527a5d7eaf7c57992f8`), the commit of #109 that moved the pin. That commit was
+squashed into the one that carries this page and differs from it only in this page, so the packages
+are the same. A later docs commit does not change them. Re-running the script on a newer `HEAD`
+writes a new `0.0.0-local.<sha>`. The consumer sets no `OpenTransport.Quic.AlwaysRetry` switch, so
+its WebTransport connection in that run used the default, Retry on.
 
 ```text
-version=0.0.0-local.0468e41c9a54
-OpenTransport.Session.WebTransport -> OpenTransport.WebTransport 0.0.0-local.0468e41c9a54
-OpenTransport.Session.WebTransport -> OpenTransport.Session 0.0.0-local.0468e41c9a54
-OpenTransport.Quic -> OpenTransport.Quic.Native 0.0.0-local.0468e41c9a54
+version=0.0.0-local.d1168bd57ade
+OpenTransport.Session.WebTransport -> OpenTransport.WebTransport 0.0.0-local.d1168bd57ade
+OpenTransport.Session.WebTransport -> OpenTransport.Session 0.0.0-local.d1168bd57ade
+OpenTransport.Quic -> OpenTransport.Quic.Native 0.0.0-local.d1168bd57ade
 native win-x64=True win-arm64=True osx=False linux=False
 smoke_exit=0
 notes: unary 5f0c8a1e-2b3d-4c5e-8f9a-0b1c2d3e4f50, opened draft, edited revised
+notes: a 300 s token schedules auto-refresh in 150 s (OT-SES-258). This process does not wait; it sends one REFRESH now.
 notes: refreshed, 300 s left, subject notes-user
 ```
