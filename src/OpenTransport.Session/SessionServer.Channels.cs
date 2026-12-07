@@ -127,7 +127,15 @@ public sealed partial class SessionServer
     /// True when the channel is ready. False when the session closes, drains or is disposed first, or the hub ends
     /// first (<see cref="EndClientChannel"/>).
     /// </returns>
-    /// <exception cref="ArgumentException">The catalog has no client channel <c>hubKey/client</c> of that hub.</exception>
+    /// <remarks>
+    /// True is a snapshot: the channel can end (a reset, <c>client-too-slow</c>, the hub or the session ending) before
+    /// the caller resumes, so a later <see cref="PushAsync"/> can still return <see cref="ClientPushResult.Closed"/>.
+    /// Await the returned task once.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="hubKey"/> is null.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="hubKey"/> is empty, or the catalog has no client channel <c>hubKey/client</c> of that hub.
+    /// </exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
     public ValueTask<bool> WhenClientChannelReadyAsync(
         string hubKey,
@@ -152,6 +160,12 @@ public sealed partial class SessionServer
         Task<bool> wait;
         lock (_gate)
         {
+            // A session that closes, drains or is disposed answers false, even while a ready channel is still registered.
+            if (_channelWaitsEnded)
+            {
+                return new ValueTask<bool>(false);
+            }
+
             if (
                 _channels.TryGetValue(hubKey, out var found)
                 && found.Channel is { } box
@@ -159,11 +173,6 @@ public sealed partial class SessionServer
             )
             {
                 return new ValueTask<bool>(true);
-            }
-
-            if (_channelWaitsEnded)
-            {
-                return new ValueTask<bool>(false);
             }
 
             if (!_channelWaits.TryGetValue(hubKey, out var pending))
