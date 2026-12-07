@@ -555,9 +555,13 @@ Consumers add that source. They still add nuget.org for packages this set does n
 package dependency. The recorded run is the `pack-evidence` block below, from
 `.artifacts/pack-evidence.txt` after `dotnet Scripts/PackAll.cs` on a clean tree. The consumer
 project lives in `.artifacts/consumer` (gitignored). Its `nuget.config` clears every other source,
-then adds the local folder and nuget.org. It compiles `samples/Notes` against the packages and
-runs the plain loop: handshake, unary, record create and edit, and one explicit refresh. It does
-not push. The in-repo test covers the push.
+then adds the folder the run packed into (`--output` when given) and nuget.org. It installs the
+packed `opentransport-gen` as a local tool and generates the hub types from
+`samples/Notes/catalog.json`. It compiles `samples/Notes` and those types against the packages
+and runs the plain loop: handshake, unary, record create and edit, and one explicit refresh. It
+does not push. The in-repo test covers the push. `Scripts/packall-selftest.sh` runs the script
+with `--output` outside the repository and with the default folder, and checks that the consumer
+passed both times.
 
 Recorded from `dotnet Scripts/PackAll.cs` at `0468e41` (OpenTransport.Quic
 `cade135075ccf96ffd1b3aa081f87c2ab5c701c7`). A later docs commit does not change those packages.
