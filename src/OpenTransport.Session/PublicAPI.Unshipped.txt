@@ -307,6 +307,7 @@ OpenTransport.Session.SessionServer.RevokeAsync(System.Threading.CancellationTok
 OpenTransport.Session.SessionServer.RunAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
 OpenTransport.Session.SessionServer.SessionServer(OpenTransport.Session.IDuplexSession! transport, OpenTransport.Session.SessionOptions! options, OpenTransport.Session.ICredentialValidator! validator, OpenTransport.Session.IOperationCatalog! catalog, OpenTransport.Session.IOperationHandler? handler = null, System.Collections.Generic.IReadOnlyList<OpenTransport.Session.IRecordHub!>? recordHubs = null) -> void
 OpenTransport.Session.SessionServer.Start() -> void
+OpenTransport.Session.SessionServer.WhenClientChannelReadyAsync(string! hubKey, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
 OpenTransport.Session.SessionTransportKind
 OpenTransport.Session.SessionTransportKind.WebSocket = 1 -> OpenTransport.Session.SessionTransportKind
 OpenTransport.Session.SessionTransportKind.WebTransport = 0 -> OpenTransport.Session.SessionTransportKind

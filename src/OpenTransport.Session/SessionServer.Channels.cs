@@ -116,6 +116,71 @@ public sealed partial class SessionServer
     }
 
     /// <summary>
+    /// Waits until the client channel of a hub can take calls: the server has read the channel's <c>END</c>
+    /// (OT-SES-610), and from then on <see cref="PushAsync"/> queues (OT-SES-613). A channel that is already ready
+    /// completes at once. A channel that ended, or whose hub ended, does not answer: a later wait waits for the next
+    /// channel the client opens (OT-SES-612).
+    /// </summary>
+    /// <param name="hubKey">The hub path, the catalog key without <c>/client</c>.</param>
+    /// <param name="cancellationToken">Cancels this wait only.</param>
+    /// <returns>
+    /// True when the channel is ready. False when the session closes, drains or is disposed first, or the hub ends
+    /// first (<see cref="EndClientChannel"/>).
+    /// </returns>
+    /// <exception cref="ArgumentException">The catalog has no client channel <c>hubKey/client</c> of that hub.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    public ValueTask<bool> WhenClientChannelReadyAsync(
+        string hubKey,
+        CancellationToken cancellationToken
+    )
+    {
+        ArgumentException.ThrowIfNullOrEmpty(hubKey);
+        if (
+            !_catalog.TryGet(hubKey + "/client", out var descriptor)
+            || descriptor is null
+            || descriptor.Shape != CallShape.ClientChannel
+            || !string.Equals(descriptor.HubKey, hubKey, StringComparison.Ordinal)
+        )
+        {
+            throw new ArgumentException(
+                "The catalog has no client channel of this hub.",
+                nameof(hubKey)
+            );
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        Task<bool> wait;
+        lock (_gate)
+        {
+            if (
+                _channels.TryGetValue(hubKey, out var found)
+                && found.Channel is { } box
+                && TakesCalls(box)
+            )
+            {
+                return new ValueTask<bool>(true);
+            }
+
+            if (_channelWaitsEnded)
+            {
+                return new ValueTask<bool>(false);
+            }
+
+            if (!_channelWaits.TryGetValue(hubKey, out var pending))
+            {
+                pending = new TaskCompletionSource<bool>(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                _channelWaits.Add(hubKey, pending);
+            }
+
+            wait = pending.Task;
+        }
+
+        return new ValueTask<bool>(wait.WaitAsync(cancellationToken));
+    }
+
+    /// <summary>
     /// The hub has ended. The open channel sends the calls already queued, then <c>END</c> (OT-SES-613).
     /// A channel already ending for <c>client-too-slow</c> keeps that ending.
     /// </summary>
@@ -125,6 +190,7 @@ public sealed partial class SessionServer
         ArgumentException.ThrowIfNullOrEmpty(hubKey);
         lock (_gate)
         {
+            CompleteChannelWaitLocked(hubKey, ready: false);
             if (!_channels.TryGetValue(hubKey, out var found) || found.Channel is not { } box)
             {
                 return;
@@ -201,9 +267,11 @@ public sealed partial class SessionServer
         {
             box.Ready = true;
             PulseChannel(box);
+            if (TakesCalls(box))
+            {
+                CompleteChannelWaitLocked(hubKey, ready: true);
+            }
         }
-
-        ChannelReady?.TrySetResult();
 
         using var tailStop = CancellationTokenSource.CreateLinkedTokenSource(callStop.Token);
         var tail = ReadChannelTailAsync(opened, tailStop.Token);
@@ -420,6 +488,37 @@ public sealed partial class SessionServer
         {
             var note = box.Pending.Dequeue();
             ReleaseReservedLocked(note.Charge);
+        }
+    }
+
+    private static bool TakesCalls(ClientChannelBox box) =>
+        box.Ready && !box.Stopped && !box.Terminal && !box.HubEnded;
+
+    private void CompleteChannelWaitLocked(string hubKey, bool ready)
+    {
+        if (_channelWaits.Remove(hubKey, out var pending))
+        {
+            pending.TrySetResult(ready);
+        }
+    }
+
+    /// <summary>The session closes, drains or is disposed: every wait completes false, and so does every later one.</summary>
+    private void EndChannelWaitsLocked()
+    {
+        _channelWaitsEnded = true;
+        foreach (var pending in _channelWaits.Values)
+        {
+            pending.TrySetResult(false);
+        }
+
+        _channelWaits.Clear();
+    }
+
+    private void EndChannelWaits()
+    {
+        lock (_gate)
+        {
+            EndChannelWaitsLocked();
         }
     }
 
