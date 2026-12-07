@@ -5,6 +5,8 @@
 //   dotnet Scripts/PackAll.cs [--output <dir>] [--quic <checkout>] [--spec <checkout>] [--no-smoke]
 // The version is 0.0.0-local.<12 hex chars of this repo's HEAD>.
 // The Quic checkout must be clean and its HEAD must be build/quic-pin.txt.
+// .artifacts/pack-evidence.txt is written with \n line ends on every host. An output folder whose path holds '%'
+// is refused: the consumer's nuget.config names it, and NuGet expands %NAME% there with no escape.
 // Exit codes: 0 packed (and the smoke passed, unless --no-smoke), 1 a check failed, 2 usage.
 using System;
 using System.Collections.Generic;
@@ -133,6 +135,15 @@ if (quicDirty.Length != 0)
 
 var version = "0.0.0-local." + netSha[..12];
 var output = Path.GetFullPath(outputOverride ?? Path.Combine(root, ".artifacts", "packages"));
+if (output.Contains('%', StringComparison.Ordinal))
+{
+    // The consumer's nuget.config names this folder, and NuGet expands %NAME% in a config value with no escape.
+    Console.Error.WriteLine(
+        $"The output folder {output} holds '%', which NuGet would expand in the consumer's nuget.config. Choose a folder without it."
+    );
+    return 2;
+}
+
 Directory.CreateDirectory(output);
 foreach (var old in Directory.EnumerateFiles(output, "*.nupkg"))
 {
@@ -287,12 +298,12 @@ if (smoke)
 {
     if (RunSmoke(root, output, version, evidence) != 0)
     {
-        File.WriteAllText(evidencePath, evidence.ToString());
+        File.WriteAllText(evidencePath, evidence.ToString().ReplaceLineEndings("\n"));
         return 1;
     }
 }
 
-File.WriteAllText(evidencePath, evidence.ToString());
+File.WriteAllText(evidencePath, evidence.ToString().ReplaceLineEndings("\n"));
 Console.WriteLine($"Packed {version} into {output}");
 return 0;
 
@@ -305,7 +316,8 @@ static int RunSmoke(string root, string packages, string version, StringBuilder 
     }
 
     Directory.CreateDirectory(dir);
-    // The local source is the folder this run packed into (--output included), as an absolute path.
+    // The local source is the folder this run packed into (--output included), as an absolute path. The mapping
+    // restores every OpenTransport.* package from that folder only, never from nuget.org.
     File.WriteAllText(
         Path.Combine(dir, "nuget.config"),
         $"""
@@ -319,6 +331,14 @@ static int RunSmoke(string root, string packages, string version, StringBuilder 
             <add key="local" value="{SecurityElement.Escape(packages)}" />
             <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
           </packageSources>
+          <packageSourceMapping>
+            <packageSource key="local">
+              <package pattern="OpenTransport.*" />
+            </packageSource>
+            <packageSource key="nuget.org">
+              <package pattern="*" />
+            </packageSource>
+          </packageSourceMapping>
         </configuration>
         """
     );
