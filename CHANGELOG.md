@@ -36,6 +36,23 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   the generated codec tests assert. A `uri` that is the argument of a closed generic keeps the platform equality in the
   generated record (Objective-Holdings-Inc/OpenTransport.NET#111).
 
+### Stubs against existing types (Objective-Holdings-Inc/OpenTransport.NET#112)
+
+- `opentransport-gen generate --types-namespace <namespace>` (config key `typesNamespace`) writes the hub stubs, dispatcher,
+  catalog, binding and clients and no contract type, for an application whose DTOs live in a Contracts project. The stubs name
+  each type `global::<namespace>.<Name>`; each catalog type must be a top-level type of that namespace. It cannot be combined
+  with `--services ignored`.
+- The tool also writes `ExistingTypeChecks.g.cs`: it names every type, member (with its exact C# type), parent, enum member
+  (with its value) and enum underlying type of the catalog, so the compiler of the project that holds the stubs refuses a type
+  that does not match (a reference-type nullability only as a warning), and its `WireRoots` method makes that project's
+  serialization generator write the codecs of the existing types. The serialization generator is unchanged and has no option.
+  Extra members and values, member order, members the codec does not write and client defaults are not checked
+  (`docs/design/client-generator.md`, "Existing types").
+- `tests/AotSmoke.ExistingTypes` (with `tests/AotSmoke.ExistingTypes.Contracts`) runs a duplex call of a flat record and a server
+  stream of a union on hand-written types, on both codecs, published with `PublishAot`; the generator tests pin the golden
+  output, that a referenced assembly alone gives no codec, and the compile errors of a type that lacks a member, a type, an enum
+  member or a parent.
+
 ### OpenTransport.Quic pin (Objective-Holdings-Inc/OpenTransport.NET#109)
 
 - `build/quic-pin.txt` moves to OpenTransport.Quic `043bb2ca7b15f53a8d14e527a5d7eaf7c57992f8`: every connection is

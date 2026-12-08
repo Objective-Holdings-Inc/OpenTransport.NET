@@ -292,6 +292,47 @@ record ceased to exist (OT-SES-704). A write of the request that fails because t
 (it answered a `PROBLEM` and stopped reading) raises that `PROBLEM`; a cancellation the caller asked
 for stays a cancellation.
 
+### DTOs that already exist (a Contracts project)
+
+`opentransport-gen generate` writes the contract types of the catalog and the stubs that use them. An application that keeps
+its DTOs in a Contracts project of its own writes the stubs only: pass the namespace of the existing types.
+
+```text
+dotnet tool run opentransport-gen generate --catalog catalog.json --output obj/stubs --namespace Acme.Links --types-namespace Acme.Links.Contracts
+```
+
+The config file key is `typesNamespace`. Each type of the catalog must be a top-level type of that namespace, named as in the
+catalog, public (or visible through `InternalsVisibleTo`) and written the way the serialization generator reads a contract type
+(sealed `record`, `[DataContract]`, `[DataMember]` init properties). The tool writes no type; the stubs name each one
+`global::Acme.Links.Contracts.<Name>`.
+
+```xml
+<!-- the project that holds the stubs: Host.csproj -->
+<ItemGroup>
+  <ProjectReference Include="..\Contracts\Contracts.csproj" />
+  <PackageReference Include="OpenTransport.Serialization" Version="..." />
+  <PackageReference Include="OpenTransport.Serialization.Generator" Version="..." PrivateAssets="all" />
+</ItemGroup>
+```
+
+Three things to know:
+
+- **The codecs are written in the project that holds the stubs.** The serialization generator finds `[DataContract]` types in
+  its own compilation only, so the Contracts project does not need it. One extra generated file (`ExistingTypeChecks.g.cs`)
+  names the catalog types for it, and the host gets a codec for each. The Contracts project may run the generator for other
+  purposes; the two sets of codecs do not collide.
+- **The compiler checks the types against the catalog.** A type or enum member the catalog names and Contracts lacks, a member
+  with another C# type, an enum with another underlying type or value, or a type that does not derive from its catalog parent
+  fails the build of the host, with a position in `ExistingTypeChecks.g.cs`. A reference-type nullability that differs is only
+  a warning.
+- **Extra members and values, member order and client defaults are not checked,** nor is a member that the codec does not
+  write (no `[DataMember]`). Let the catalog come from the Contracts project: set `OpenTransportCatalog` there and run
+  `opentransport-gen extract-catalog`, or compare that catalog with `catalog.json` in CI.
+  `docs/design/client-generator.md` ("Existing types") has the full list.
+
+`tests/AotSmoke.ExistingTypes` is the working example: a Contracts project, a catalog with a duplex hub, a server stream and a
+union, and a native binary that runs them over the in-memory session on both codecs.
+
 ### Not available yet
 
 - A Dart binding. The Dart repository is separate. This sample is C#.

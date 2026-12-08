@@ -42,27 +42,42 @@ internal static class DtoEmitter
         var access = config.PublicTypes ? "public" : "internal";
         var enums = model.Enums.ToDictionary(e => e.Name, StringComparer.Ordinal);
         var entries = new List<(string Name, string Text)>();
-        foreach (var o in model.Objects)
+        if (config.TypesNamespace is null)
         {
-            entries.Add((o.Name, ObjectText(o, access, budget, enums)));
-            if (!budget.Charge(entries[^1].Text.Length))
+            foreach (var o in model.Objects)
             {
-                return [];
+                entries.Add((o.Name, ObjectText(o, access, budget, enums)));
+                if (!budget.Charge(entries[^1].Text.Length))
+                {
+                    return [];
+                }
+            }
+
+            foreach (var u in model.Unions)
+            {
+                entries.Add((u.Name, UnionText(u, access, budget, enums)));
+                if (!budget.Charge(entries[^1].Text.Length))
+                {
+                    return [];
+                }
+            }
+
+            foreach (var e in model.Enums)
+            {
+                entries.Add((e.Name, EnumText(e, access)));
             }
         }
-
-        foreach (var u in model.Unions)
+        else
         {
-            entries.Add((u.Name, UnionText(u, access, budget, enums)));
-            if (!budget.Charge(entries[^1].Text.Length))
+            model = model.ForExistingTypes(config.TypesNamespace);
+            if (ExistingTypeChecks.Text(model, budget) is { } checks)
             {
-                return [];
+                entries.Add((ExistingTypeChecks.NAME, checks));
+                if (!budget.Charge(checks.Length))
+                {
+                    return [];
+                }
             }
-        }
-
-        foreach (var e in model.Enums)
-        {
-            entries.Add((e.Name, EnumText(e, access)));
         }
 
         foreach (var entry in ServiceEmitter.Entries(model, config))
@@ -101,7 +116,11 @@ internal static class DtoEmitter
             files.Add(
                 new GeneratedFile(
                     CLOSED_USE_ROOTS + ".g.cs",
-                    File(config.Namespace, servicesNotValidated, [ClosedUseRoots(model.ClosedUses)])
+                    File(
+                        config.Namespace,
+                        servicesNotValidated,
+                        [ClosedUseRoots(model.ClosedUses, model.TypesNamespace)]
+                    )
                 )
             );
             files.Sort((x, y) => string.CompareOrdinal(x.Name, y.Name));
@@ -116,7 +135,7 @@ internal static class DtoEmitter
     /// catalog names still gets its codec. The members, parents and uses that closing a template leads to need no root: the
     /// generator finds them from the members.
     /// </summary>
-    private static string ClosedUseRoots(IReadOnlyList<string> uses)
+    private static string ClosedUseRoots(IReadOnlyList<string> uses, string? typesNamespace)
     {
         var code = new CodeBuilder();
         code.Line(
@@ -127,7 +146,7 @@ internal static class DtoEmitter
         code.Line("[global::OpenTransport.Serialization.Generated.WireRoots]");
         var parameters = uses.Select(
             (use, i) =>
-                $"{CSharpTypes.Map(TypeExpressions.TryParse(use, out _)!)} use{i.ToString(CultureInfo.InvariantCulture)}"
+                $"{CSharpTypes.Map(TypeExpressions.TryParse(use, out _)!, typesNamespace)} use{i.ToString(CultureInfo.InvariantCulture)}"
         );
         code.Line($"internal abstract void Roots({string.Join(", ", parameters)});");
         code.Close();
@@ -391,7 +410,7 @@ internal static class DtoEmitter
         return code.ToString();
     }
 
-    private static string EnumUnderlying(string kind) =>
+    internal static string EnumUnderlying(string kind) =>
         kind switch
         {
             "int8" => "sbyte",

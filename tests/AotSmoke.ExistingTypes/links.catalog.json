@@ -1,0 +1,96 @@
+{
+  "format": "1.0",
+  "info": { "title": "Links API", "version": "1.0" },
+  "types": [
+    {
+      "name": "LinkAdded",
+      "entry": "object",
+      "parent": "LinkEvent",
+      "members": [{ "name": "entry", "type": "LinkEntryDto", "position": 0 }]
+    },
+    {
+      "name": "LinkEntryDto",
+      "entry": "object",
+      "members": [
+        { "name": "id", "type": "uuid", "position": 0 },
+        { "name": "label", "type": "string", "position": 1 },
+        { "name": "state", "type": "LinkState", "position": 2 }
+      ]
+    },
+    {
+      "name": "LinkEvent",
+      "entry": "union",
+      "cases": [
+        { "id": "linkAdded", "type": "LinkAdded", "tag": 0 },
+        { "id": "linkRemoved", "type": "LinkRemoved", "tag": 1 }
+      ]
+    },
+    {
+      "name": "LinkRemoved",
+      "entry": "object",
+      "parent": "LinkEvent",
+      "members": [{ "name": "id", "type": "uuid", "position": 0 }]
+    },
+    {
+      "name": "LinkState",
+      "entry": "enum",
+      "underlying": "int32",
+      "members": [
+        { "name": "pending", "value": 0 },
+        { "name": "linked", "value": 1 },
+        { "name": "revoked", "value": 2 }
+      ]
+    },
+    {
+      "name": "LinkStreamDto",
+      "entry": "object",
+      "members": [
+        { "name": "entries", "type": "nullable<list<LinkEntryDto>>", "position": 0 },
+        { "name": "id", "type": "nullable<uuid>", "position": 1 },
+        { "name": "kind", "type": "string", "position": 2 },
+        { "name": "label", "type": "nullable<string>", "position": 3 },
+        { "name": "rows", "type": "list<list<string>>", "position": 4 },
+        { "name": "state", "type": "nullable<LinkState>", "position": 5 }
+      ]
+    }
+  ],
+  "services": [
+    {
+      "id": "links",
+      "pattern": "v1",
+      "mount": "links/session",
+      "hubs": [
+        {
+          "id": "streams",
+          "pattern": "streams",
+          "security": { "roles": ["User"] },
+          "operations": [
+            {
+              "name": "Stream",
+              "pattern": "stream",
+              "shape": "duplex",
+              "method": "GET",
+              "transports": ["websocket", "webtransport"],
+              "parameters": [],
+              "request": "LinkStreamDto",
+              "response": "LinkStreamDto",
+              "problems": [401, 403]
+            },
+            {
+              "name": "Watch",
+              "pattern": "watch",
+              "shape": "server-stream",
+              "method": "POST",
+              "transports": ["websocket", "webtransport"],
+              "parameters": [],
+              "request": "LinkEntryDto",
+              "response": "LinkEvent",
+              "problems": [401, 403]
+            }
+          ]
+        }
+      ],
+      "operations": []
+    }
+  ]
+}

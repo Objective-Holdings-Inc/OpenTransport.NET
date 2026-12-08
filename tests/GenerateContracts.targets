@@ -56,6 +56,8 @@
         >$(ContractsArguments) --visibility $(ContractsVisibility)</ContractsArguments>
       <ContractsArguments Condition="'$(ContractsServices)' != ''"
         >$(ContractsArguments) --services $(ContractsServices)</ContractsArguments>
+      <ContractsArguments Condition="'$(ContractsTypesNamespace)' != ''"
+        >$(ContractsArguments) --types-namespace &quot;$(ContractsTypesNamespace)&quot;</ContractsArguments>
     </PropertyGroup>
     <Exec Command="dotnet &quot;$(ContractsToolDll)&quot; generate $(ContractsArguments)" />
     <ItemGroup>

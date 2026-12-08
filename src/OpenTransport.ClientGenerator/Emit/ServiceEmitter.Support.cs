@@ -323,7 +323,10 @@ internal static partial class ServiceEmitter
         );
         if (enumDecl is not null)
         {
-            return new SlotInfo(EnumSlot(enumDecl.Underlying), enumDecl.Name);
+            return new SlotInfo(
+                EnumSlot(enumDecl.Underlying),
+                CSharpTypes.Qualify(enumDecl.Name, model.TypesNamespace)
+            );
         }
 
         return null;

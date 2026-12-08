@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PublishAot>true</PublishAot>
+    <IsPackable>false</IsPackable>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <RootNamespace>Acme.Links</RootNamespace>
+    <!--
+      The types of links.catalog.json are hand-written in AotSmoke.ExistingTypes.Contracts. opentransport-gen writes only the
+      stubs, the dispatcher, the catalog, the binding and the clients, and refers to the types by their names in
+      ContractsTypesNamespace (GenerateContracts.targets). The serialization generator of this project writes the codecs.
+    -->
+    <ContractsCatalog>links.catalog.json</ContractsCatalog>
+    <ContractsNamespace>Acme.Links</ContractsNamespace>
+    <ContractsTypesNamespace>Acme.Links.Contracts</ContractsTypesNamespace>
+    <ContractsVisibility>internal</ContractsVisibility>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../AotSmoke.ExistingTypes.Contracts/AotSmoke.ExistingTypes.Contracts.csproj" />
+    <ProjectReference Include="../../src/OpenTransport.Serialization/OpenTransport.Serialization.csproj" />
+    <ProjectReference Include="../../src/OpenTransport.Session/OpenTransport.Session.csproj" />
+    <ProjectReference
+      Include="../../src/OpenTransport.Serialization.Generator/OpenTransport.Serialization.Generator.csproj"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+    />
+  </ItemGroup>
+  <Import Project="../GenerateContracts.targets" />
+</Project>

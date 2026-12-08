@@ -44,6 +44,7 @@ internal static class GeneratorCli
         "--layout",
         "--visibility",
         "--services",
+        "--types-namespace",
     ];
 
     private const string HELP = """
@@ -67,6 +68,10 @@ internal static class GeneratorCli
           --layout <name>       file-per-type (default) or per-namespace
           --visibility <name>   public (default) or internal
           --services ignored    generate the types of a catalog that has services (stubs and clients are not)
+          --types-namespace <name>
+                                the contract types already exist in this C# namespace (a Contracts project): write the stubs,
+                                dispatcher, catalog, binding and clients, which refer to them, and no type; the compiler checks
+                                the types against the catalog. Not with --services ignored
           --verbose             write the stack of an internal error to opentransport-gen.log
 
         check exits 1 when the output folder is stale, so it can gate a build.

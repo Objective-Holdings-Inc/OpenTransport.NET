@@ -42,19 +42,28 @@ internal static class CSharpTypes
         ["json"] = "global::OpenTransport.Serialization.JsonNode",
     };
 
-    /// <summary>The C# spelling of <paramref name="expression"/>.</summary>
-    public static string Map(TypeExpr expression) =>
+    /// <summary>
+    /// The C# spelling of <paramref name="expression"/>. A catalog type is written as its bare name, in the namespace of the
+    /// generated file, or, when the types already exist, as <c>global::&lt;typesNamespace&gt;.&lt;Name&gt;</c>.
+    /// </summary>
+    public static string Map(TypeExpr expression, string? typesNamespace = null) =>
         expression switch
         {
             KindExpr kind => _kinds[kind.Kind],
-            ListExpr list => $"global::System.Collections.Generic.IReadOnlyList<{Map(list.Item)}>",
+            ListExpr list =>
+                $"global::System.Collections.Generic.IReadOnlyList<{Map(list.Item, typesNamespace)}>",
             MapExpr map =>
-                $"global::System.Collections.Generic.IReadOnlyDictionary<{(map.UuidKeys ? "global::System.Guid" : "string")}, {Map(map.Value)}>",
-            NullableExpr nullable => Map(nullable.Inner) + "?",
-            NamedExpr named when named.Args.Count == 0 => named.Name,
-            NamedExpr named => $"{named.Name}<{string.Join(", ", named.Args.Select(Map))}>",
+                $"global::System.Collections.Generic.IReadOnlyDictionary<{(map.UuidKeys ? "global::System.Guid" : "string")}, {Map(map.Value, typesNamespace)}>",
+            NullableExpr nullable => Map(nullable.Inner, typesNamespace) + "?",
+            NamedExpr named when named.Args.Count == 0 => Qualify(named.Name, typesNamespace),
+            NamedExpr named =>
+                $"{Qualify(named.Name, typesNamespace)}<{string.Join(", ", named.Args.Select(a => Map(a, typesNamespace)))}>",
             _ => throw new ArgumentOutOfRangeException(nameof(expression)),
         };
+
+    /// <summary>The name of a catalog type as the generated code writes it: qualified when the types already exist.</summary>
+    public static string Qualify(string name, string? typesNamespace) =>
+        typesNamespace is null ? name : $"global::{typesNamespace}.{name}";
 
     /// <summary>The expression without its outermost <c>nullable</c>.</summary>
     public static TypeExpr WithoutNullable(TypeExpr expression) =>

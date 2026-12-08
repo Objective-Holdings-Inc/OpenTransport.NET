@@ -21,7 +21,8 @@ internal enum Layout
 /// <summary>
 /// The settings of one run, complete. Nothing in them reaches a wire form (design lock D1): they name the catalog, where to
 /// write, the namespace, the file layout, the visibility of the types, and whether a catalog with services is generated or
-/// processed on its types alone.
+/// processed on its types alone. <c>TypesNamespace</c> is set when the contract types already exist in that C# namespace: the
+/// generator then writes no type and the generated code refers to them.
 /// </summary>
 internal sealed record GeneratorConfig(
     string CatalogPath,
@@ -29,7 +30,8 @@ internal sealed record GeneratorConfig(
     string Namespace,
     Layout Layout,
     bool PublicTypes,
-    ServicesMode Services
+    ServicesMode Services,
+    string? TypesNamespace = null
 );
 
 /// <summary>
@@ -42,7 +44,8 @@ internal sealed record ConfigValues(
     string? Namespace = null,
     Layout? Layout = null,
     bool? PublicTypes = null,
-    ServicesMode? Services = null
+    ServicesMode? Services = null,
+    string? TypesNamespace = null
 )
 {
     /// <summary>These values, with every value <paramref name="other"/> gives replacing the one here.</summary>
@@ -53,7 +56,8 @@ internal sealed record ConfigValues(
             other.Namespace ?? Namespace,
             other.Layout ?? Layout,
             other.PublicTypes ?? PublicTypes,
-            other.Services ?? Services
+            other.Services ?? Services,
+            other.TypesNamespace ?? TypesNamespace
         );
 
     /// <summary>The complete settings; a required value that is missing is a finding.</summary>
@@ -81,6 +85,28 @@ internal sealed record ConfigValues(
             }
         }
 
+        if (TypesNamespace is not null && Services == ServicesMode.Ignored)
+        {
+            findings.Add(
+                new Finding(
+                    ConfigReader.CODE,
+                    string.Empty,
+                    $"'typesNamespace' writes the stubs for types that exist, and 'services': 'ignored' writes only types: there is nothing left to write ({source})"
+                )
+            );
+        }
+
+        if (TypesNamespace is not null && TypesNamespace == Namespace)
+        {
+            findings.Add(
+                new Finding(
+                    ConfigReader.CODE,
+                    string.Empty,
+                    $"'typesNamespace' and 'namespace' are both '{TypesNamespace}': a type of that namespace could be taken for a generated class of the same name, so the stubs go to a namespace of their own ({source})"
+                )
+            );
+        }
+
         return findings.Count > before
             ? null
             : new GeneratorConfig(
@@ -89,7 +115,8 @@ internal sealed record ConfigValues(
                 Namespace!,
                 Layout ?? Config.Layout.FilePerType,
                 PublicTypes ?? true,
-                Services ?? ServicesMode.Generate
+                Services ?? ServicesMode.Generate,
+                TypesNamespace
             );
     }
 }
@@ -137,6 +164,12 @@ internal static partial class ConfigReader
                 case "namespace":
                     values = values with { Namespace = Namespace(value, findings) };
                     break;
+                case "typesNamespace":
+                    values = values with
+                    {
+                        TypesNamespace = Namespace(value, findings, namesFile: false),
+                    };
+                    break;
                 case "layout":
                     values = values with { Layout = Layout(value, findings) };
                     break;
@@ -182,6 +215,9 @@ internal static partial class ConfigReader
             "--catalog" => new ConfigValues(CatalogPath: Path(value, directory, findings)),
             "--output" => new ConfigValues(OutputPath: Path(value, directory, findings)),
             "--namespace" => new ConfigValues(Namespace: Namespace(value, findings)),
+            "--types-namespace" => new ConfigValues(
+                TypesNamespace: Namespace(value, findings, namesFile: false)
+            ),
             "--layout" => new ConfigValues(Layout: Layout(value, findings)),
             "--visibility" => new ConfigValues(PublicTypes: Visibility(value, findings)),
             "--services" => new ConfigValues(Services: Services(value, findings)),
@@ -229,7 +265,11 @@ internal static partial class ConfigReader
         return System.IO.Path.GetFullPath(System.IO.Path.Combine(directory, text));
     }
 
-    private static string? Namespace(JsonValue value, List<Finding> findings)
+    /// <summary>
+    /// A C# namespace. The namespace of the generated files names a file (<c>&lt;namespace&gt;.g.cs</c>), so a Windows device name is
+    /// refused there; the namespace of existing types names no file, so only the C# rules apply.
+    /// </summary>
+    private static string? Namespace(JsonValue value, List<Finding> findings, bool namesFile = true)
     {
         var text = Text(value, findings);
         if (text is null)
@@ -242,7 +282,7 @@ internal static partial class ConfigReader
                 !Identifier().IsMatch(s)
                 || ReservedNames.CSharpKeywords.Contains(s)
                 || ReservedNames.CSharpInternalKeywords.Contains(s)
-                || ReservedNames.DeviceNames.Contains(s.ToUpperInvariant())
+                || (namesFile && ReservedNames.DeviceNames.Contains(s.ToUpperInvariant()))
                 || s == "global"
             );
         if (bad is not null)
@@ -250,7 +290,9 @@ internal static partial class ConfigReader
             findings.Add(
                 Fault(
                     value.Path,
-                    $"'{text}' is not a C# namespace that makes a file name: '{bad}' is not an identifier that is no keyword, no Roslyn internal keyword (__arglist) and no Windows device name (Con, Aux, Nul, Com1)"
+                    namesFile
+                        ? $"'{text}' is not a C# namespace that makes a file name: '{bad}' is not an identifier that is no keyword, no Roslyn internal keyword (__arglist) and no Windows device name (Con, Aux, Nul, Com1)"
+                        : $"'{text}' is not a C# namespace: '{bad}' is not an identifier that is no keyword and no Roslyn internal keyword (__arglist)"
                 )
             );
             return null;

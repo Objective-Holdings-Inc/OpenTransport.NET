@@ -53,6 +53,21 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <None
+      Include="../AotSmoke.ExistingTypes/ExistingTypesScenario.cs"
+      Link="ExistingTypesScenario.cs.txt"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <None
+      Include="../AotSmoke.ExistingTypes.Contracts/LinkContracts.cs"
+      Link="LinkContracts.cs.txt"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <None
+      Include="../AotSmoke.ExistingTypes/links.catalog.json"
+      Link="links.catalog.json"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <None
       Include="../AotSmoke/dto.catalog.json"
       Link="dto.catalog.json"
       CopyToOutputDirectory="PreserveNewest"

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.Loader;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using OpenTransport.ClientGenerator.Emit;
@@ -23,7 +24,8 @@ internal static class S2Compiler
     internal static IReadOnlyList<string> Problems(
         IEnumerable<GeneratedFile> files,
         string extraSource = "",
-        bool checkOverflow = false
+        bool checkOverflow = false,
+        IEnumerable<MetadataReference>? references = null
     )
     {
         var options = new CSharpParseOptions(LanguageVersion.Latest, DocumentationMode.Diagnose);
@@ -33,7 +35,7 @@ internal static class S2Compiler
         var compilation = CSharpCompilation.Create(
             "Contracts" + Guid.NewGuid().ToString("N"),
             trees,
-            _references,
+            [.. _references, .. references ?? []],
             new CSharpCompilationOptions(
                 OutputKind.DynamicallyLinkedLibrary,
                 nullableContextOptions: NullableContextOptions.Enable,
@@ -62,7 +64,9 @@ internal static class S2Compiler
     /// <summary>Compiles the generated sources and loads the assembly when there are no diagnostics.</summary>
     internal static (Assembly? Assembly, IReadOnlyList<string> Problems) Load(
         IEnumerable<GeneratedFile> files,
-        string extraSource = ""
+        string extraSource = "",
+        IEnumerable<MetadataReference>? references = null,
+        AssemblyLoadContext? context = null
     )
     {
         var options = new CSharpParseOptions(LanguageVersion.Latest, DocumentationMode.Diagnose);
@@ -72,7 +76,7 @@ internal static class S2Compiler
         var compilation = CSharpCompilation.Create(
             "Loaded" + Guid.NewGuid().ToString("N"),
             trees,
-            _references,
+            [.. _references, .. references ?? []],
             new CSharpCompilationOptions(
                 OutputKind.DynamicallyLinkedLibrary,
                 nullableContextOptions: NullableContextOptions.Enable
@@ -114,7 +118,63 @@ internal static class S2Compiler
             );
         }
 
-        return (System.Reflection.Assembly.Load(stream.ToArray()), []);
+        if (context is null)
+        {
+            return (System.Reflection.Assembly.Load(stream.ToArray()), []);
+        }
+
+        stream.Position = 0;
+        return (context.LoadFromStream(stream), []);
+    }
+
+    /// <summary>
+    /// The assembly image of hand-written contract types, compiled the way a Contracts project is: the platform references
+    /// only. With <paramref name="withCodecs"/> the serialization generator runs in that project too, so the image carries its
+    /// own (internal) codecs.
+    /// </summary>
+    internal static byte[] Image(string source, string assemblyName, bool withCodecs = false) =>
+        Image([source], assemblyName, withCodecs);
+
+    /// <summary>The same for several source files.</summary>
+    internal static byte[] Image(
+        IEnumerable<string> sources,
+        string assemblyName,
+        bool withCodecs = false
+    )
+    {
+        var options = new CSharpParseOptions(LanguageVersion.Latest);
+        Compilation compilation = CSharpCompilation.Create(
+            assemblyName,
+            sources.Select(source => CSharpSyntaxTree.ParseText(source, options)),
+            _references,
+            new CSharpCompilationOptions(
+                OutputKind.DynamicallyLinkedLibrary,
+                nullableContextOptions: NullableContextOptions.Enable
+            )
+        );
+        if (withCodecs)
+        {
+            GeneratorDriver driver = CSharpGeneratorDriver.Create(
+                [new SerializationGenerator().AsSourceGenerator()],
+                parseOptions: options
+            );
+            _ = driver.RunGeneratorsAndUpdateCompilation(compilation, out compilation, out _);
+        }
+
+        using var stream = new MemoryStream();
+        var emit = compilation.Emit(stream);
+        if (!emit.Success)
+        {
+            throw new InvalidOperationException(
+                "the contract source does not compile: "
+                    + string.Join(
+                        "; ",
+                        emit.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error)
+                    )
+            );
+        }
+
+        return stream.ToArray();
     }
 
     private static MetadataReference[] References()
@@ -216,13 +276,16 @@ internal static class S2Compiler
     }
 
     /// <summary>The file names of the codecs the serialization generator writes for these contract sources.</summary>
-    internal static IReadOnlyList<string> CodecFiles(IEnumerable<GeneratedFile> files)
+    internal static IReadOnlyList<string> CodecFiles(
+        IEnumerable<GeneratedFile> files,
+        IEnumerable<MetadataReference>? references = null
+    )
     {
         var options = new CSharpParseOptions(LanguageVersion.Latest);
         var compilation = CSharpCompilation.Create(
             "Codecs" + Guid.NewGuid().ToString("N"),
             files.Select(f => CSharpSyntaxTree.ParseText(f.Text, options, f.Name)),
-            _references,
+            [.. _references, .. references ?? []],
             new CSharpCompilationOptions(
                 OutputKind.DynamicallyLinkedLibrary,
                 nullableContextOptions: NullableContextOptions.Enable

@@ -78,7 +78,8 @@ internal sealed class CatalogModel
         IReadOnlyList<string> serviceExpressions,
         IReadOnlyList<ObjectDecl> objects,
         IReadOnlyList<EnumDecl> enums,
-        IReadOnlyList<UnionDecl> unions
+        IReadOnlyList<UnionDecl> unions,
+        string? typesNamespace = null
     )
     {
         Title = title;
@@ -90,6 +91,7 @@ internal sealed class CatalogModel
         Objects = objects;
         Enums = enums;
         Unions = unions;
+        TypesNamespace = typesNamespace;
     }
 
     /// <summary><c>info.title</c>: free text, checked like every other.</summary>
@@ -118,6 +120,28 @@ internal sealed class CatalogModel
 
     /// <summary>The union entries.</summary>
     public IReadOnlyList<UnionDecl> Unions { get; }
+
+    /// <summary>
+    /// The C# namespace of the contract types when they already exist and the generator writes none (config
+    /// <c>typesNamespace</c>), else <see langword="null"/>: the generated code then names every catalog type
+    /// <c>global::&lt;namespace&gt;.&lt;Name&gt;</c>.
+    /// </summary>
+    public string? TypesNamespace { get; }
+
+    /// <summary>This catalog, for stubs that refer to the existing types of <paramref name="typesNamespace"/>.</summary>
+    internal CatalogModel ForExistingTypes(string typesNamespace) =>
+        new(
+            Title,
+            Version,
+            ServicesNotValidated,
+            Services,
+            ClosedUses,
+            ServiceExpressions,
+            Objects,
+            Enums,
+            Unions,
+            typesNamespace
+        );
 
     /// <summary>The types of this catalog with services dropped, for <see cref="ServicesMode.Ignored"/>.</summary>
     internal CatalogModel ForIgnoredServices() =>

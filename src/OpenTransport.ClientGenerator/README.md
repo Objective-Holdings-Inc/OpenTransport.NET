@@ -22,7 +22,7 @@ opentransport-gen --help | --version
 
 Options (each overrides the same key of the config file, so a build can pass everything and need no file):
 `--config <file>` (default `./opentransport.generator.json` when it exists), `--catalog`, `--output`, `--namespace`, `--layout`,
-`--visibility`, `--services ignored`, `--verbose`. A path in the config file is relative to the config file; a path given as an
+`--visibility`, `--services ignored`, `--types-namespace <namespace>`, `--verbose`. A path in the config file is relative to the config file; a path given as an
 option is relative to the working folder. A path is always an argument, never text inside JSON, so `D:\a\repo`, a folder with a
 space and a catalog written `data\notes.catalog.json` work.
 
@@ -52,6 +52,16 @@ folder that is one, or is a folder is refused (`OTG0009`). Set `OpenTransportCat
 the compile (not in a design-time build, and only when the assembly changed); they hand the arguments over in a response file, so
 `opentransport-gen @file` takes one argument per line. Exit `1` with `OTG0010 no-catalog` when the assembly holds no catalog, and
 with `OTG0011 not-an-assembly` when the file is empty, truncated or not an assembly.
+
+### Existing types (`--types-namespace`)
+
+When the contract types already exist (a Contracts project of the application), `--types-namespace Acme.Links.Contracts` (config key
+`typesNamespace`) writes the stubs, dispatcher, catalog, binding and clients only; they name every type
+`global::Acme.Links.Contracts.<Name>`. Each catalog type must be a top-level type of that namespace. A run also writes
+`ExistingTypeChecks.g.cs`, which makes the compiler of the project that holds the stubs check that each type, member, parent
+and enum member of the catalog exists with its catalog C# type, and which asks the serialization generator of that project for
+the codecs. The option cannot be used with `--services ignored`. `docs/design/client-generator.md` ("Existing types") says what
+is checked and what is not, and `docs/adoption.md` has the project layout.
 
 ### Catalog text, nesting, closed uses
 

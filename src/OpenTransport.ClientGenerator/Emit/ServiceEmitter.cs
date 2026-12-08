@@ -74,11 +74,11 @@ internal static partial class ServiceEmitter
         );
         yield return (
             dispatcherName,
-            DispatcherText(service, catalogName, dispatcherName, access, dispatchable)
+            DispatcherText(model, service, catalogName, dispatcherName, access, dispatchable)
         );
         yield return (
             bindingsName,
-            BindingsText(service, catalogName, dispatcherName, bindingsName, access, hubs)
+            BindingsText(model, service, catalogName, dispatcherName, bindingsName, access, hubs)
         );
 
         var serviceLevel = dispatchable.Where(o => o.Hub is null).ToList();
@@ -90,7 +90,14 @@ internal static partial class ServiceEmitter
             );
             yield return (
                 serviceName + "Client",
-                ClientText(serviceName + "Client", catalogName, access, serviceLevel, hub: null)
+                ClientText(
+                    model,
+                    serviceName + "Client",
+                    catalogName,
+                    access,
+                    serviceLevel,
+                    hub: null
+                )
             );
         }
 
@@ -108,13 +115,13 @@ internal static partial class ServiceEmitter
 
             yield return (
                 hubName + "HubClient",
-                ClientText(hubName + "HubClient", catalogName, access, hubOps, hub)
+                ClientText(model, hubName + "HubClient", catalogName, access, hubOps, hub)
             );
             if (hub.Record is not null)
             {
                 yield return (
                     hubName + "RecordHub",
-                    RecordHubText(hubName + "RecordHub", catalogName, access, hub)
+                    RecordHubText(model, hubName + "RecordHub", catalogName, access, hub)
                 );
             }
         }
@@ -293,7 +300,7 @@ internal static partial class ServiceEmitter
         var name = Ident(op.Operation.Name) + "Async";
         var parameters = PathParameters(op);
         var request = op.Operation.Request;
-        var response = CSharpType(op.Operation.Response);
+        var response = CSharpType(op.Model, op.Operation.Response);
         var call = $"{S}.OperationCall call";
         var cancel = $"{Threading}.CancellationToken cancellationToken";
         var problems =
@@ -305,7 +312,7 @@ internal static partial class ServiceEmitter
             case "unary":
                 if (request is not null)
                 {
-                    parameters.Add($"{CSharpType(request)} request");
+                    parameters.Add($"{CSharpType(op.Model, request)} request");
                 }
 
                 parameters.Add(call);
@@ -318,7 +325,7 @@ internal static partial class ServiceEmitter
                 );
                 break;
             case "server-stream":
-                parameters.Add($"{CSharpType(request!)} request");
+                parameters.Add($"{CSharpType(op.Model, request!)} request");
                 parameters.Add(call);
                 parameters.Add(cancel);
                 code.Line(
@@ -329,7 +336,9 @@ internal static partial class ServiceEmitter
                 );
                 break;
             case "client-stream":
-                parameters.Add($"{Coll}.IAsyncEnumerable<{CSharpType(request!)}> request");
+                parameters.Add(
+                    $"{Coll}.IAsyncEnumerable<{CSharpType(op.Model, request!)}> request"
+                );
                 parameters.Add(call);
                 parameters.Add(cancel);
                 code.Line(
@@ -340,7 +349,9 @@ internal static partial class ServiceEmitter
                 );
                 break;
             case "duplex":
-                parameters.Add($"{Coll}.IAsyncEnumerable<{CSharpType(request!)}> request");
+                parameters.Add(
+                    $"{Coll}.IAsyncEnumerable<{CSharpType(op.Model, request!)}> request"
+                );
                 parameters.Add(call);
                 parameters.Add(cancel);
                 code.Line(
@@ -358,11 +369,12 @@ internal static partial class ServiceEmitter
     private static List<string> PathParameters(SessionOp op) =>
         [
             .. op.Operation.Parameters.Select(p =>
-                $"{CSharpType(op.IsRecordOpen && p.Name == "id" ? "nullable<uuid>" : p.Type)} {Ident(p.Name)}"
+                $"{CSharpType(op.Model, op.IsRecordOpen && p.Name == "id" ? "nullable<uuid>" : p.Type)} {Ident(p.Name)}"
             ),
         ];
 
     private static string DispatcherText(
+        CatalogModel model,
         ServiceDecl service,
         string catalogName,
         string dispatcherName,
@@ -437,7 +449,7 @@ internal static partial class ServiceEmitter
         }
 
         FrameHelpers(code);
-        WireHelpers(code, TypesOf(dispatchable));
+        WireHelpers(model, code, TypesOf(dispatchable));
         code.Close();
         return code.ToString();
     }
@@ -534,7 +546,7 @@ internal static partial class ServiceEmitter
         var args = PathArgs(op);
         if (expect)
         {
-            code.Line($"{CSharpType(op.Operation.Request!)} request;");
+            code.Line($"{CSharpType(op.Model, op.Operation.Request!)} request;");
             code.Open(
                 $"if (Read(operation.Codec, requestBytes, out request) != {Ser}.WireReason.None)"
             );
@@ -573,7 +585,7 @@ internal static partial class ServiceEmitter
         code.Open("if (requestBytes is null)");
         code.Line("return;");
         code.Close();
-        code.Line($"{CSharpType(op.Operation.Request!)} request;");
+        code.Line($"{CSharpType(op.Model, op.Operation.Request!)} request;");
         code.Open(
             $"if (Read(operation.Codec, requestBytes, out request) != {Ser}.WireReason.None)"
         );
@@ -612,9 +624,11 @@ internal static partial class ServiceEmitter
         );
         code.Line("return;");
         code.Close();
-        code.Line($"var messages = new {Coll}.List<{CSharpType(op.Operation.Request!)}>();");
+        code.Line(
+            $"var messages = new {Coll}.List<{CSharpType(op.Model, op.Operation.Request!)}>();"
+        );
         code.Open("foreach (var bytes in raw)");
-        code.Line($"{CSharpType(op.Operation.Request!)} item;");
+        code.Line($"{CSharpType(op.Model, op.Operation.Request!)} item;");
         code.Open($"if (Read(operation.Codec, bytes, out item) != {Ser}.WireReason.None)");
         code.Line(
             $"await operation.WriteProblemAsync({S}.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);"
@@ -641,7 +655,7 @@ internal static partial class ServiceEmitter
 
     private static void DuplexHandle(CodeBuilder code, SessionOp op, string stub, string method)
     {
-        var requestType = CSharpType(op.Operation.Request!);
+        var requestType = CSharpType(op.Model, op.Operation.Request!);
         code.Line("var incomingFault = false;");
         code.Open(
             $"async {Coll}.IAsyncEnumerable<{requestType}> Incoming({CancelAttr} {Threading}.CancellationToken ct)"
@@ -903,12 +917,16 @@ internal static partial class ServiceEmitter
         return [.. types.OrderBy(t => t, StringComparer.Ordinal)];
     }
 
-    private static void WireHelpers(CodeBuilder code, IReadOnlyList<string> types)
+    private static void WireHelpers(
+        CatalogModel model,
+        CodeBuilder code,
+        IReadOnlyList<string> types
+    )
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var type in types)
         {
-            var csharp = CSharpType(type);
+            var csharp = CSharpType(model, type);
             if (!seen.Add(csharp))
             {
                 continue;
@@ -929,7 +947,7 @@ internal static partial class ServiceEmitter
         code.Open(
             $"private static {Ser}.WireReason Read({S}.SessionCodecKind codec, {Sys}.ReadOnlySpan<byte> input, out {csharp} value)"
         );
-        ReadBody(code, parsed);
+        ReadBody(code, parsed, csharp);
         code.Close();
     }
 
@@ -984,17 +1002,17 @@ internal static partial class ServiceEmitter
         code.Line($"return {Ser}.WireReason.WrongType;");
     }
 
-    private static void ReadBody(CodeBuilder code, TypeExpr parsed)
+    private static void ReadBody(CodeBuilder code, TypeExpr parsed, string csharp)
     {
         switch (parsed)
         {
             case NamedExpr named:
                 code.Line("value = default!;");
                 code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
-                NamedRead(code, named.Name);
+                NamedRead(code, csharp, named.Name);
                 code.Close();
                 code.Open($"if (codec == {S}.SessionCodecKind.Json)");
-                NamedRead(code, named.Name, json: true);
+                NamedRead(code, csharp, named.Name, json: true);
                 code.Close();
                 code.Line($"return {Ser}.WireReason.WrongType;");
                 break;
@@ -1013,10 +1031,15 @@ internal static partial class ServiceEmitter
         }
     }
 
-    private static void NamedRead(CodeBuilder code, string typeName, bool json = false)
+    private static void NamedRead(
+        CodeBuilder code,
+        string csharp,
+        string typeName,
+        bool json = false
+    )
     {
         var codec = json ? "Json" : "MessagePack";
-        code.Line($"{typeName}? decoded;");
+        code.Line($"{csharp}? decoded;");
         code.Line($"var reason = {Gen}.{typeName}Codec.{codec}.Read(input, out decoded);");
         code.Open($"if (reason != {Ser}.WireReason.None)");
         code.Line("return reason;");
@@ -1079,6 +1102,7 @@ internal static partial class ServiceEmitter
     }
 
     private static string BindingsText(
+        CatalogModel model,
         ServiceDecl service,
         string catalogName,
         string dispatcherName,
@@ -1168,10 +1192,10 @@ internal static partial class ServiceEmitter
                 var constant = ConstName(hub.Id, op.Name);
                 code.Line($"/// <summary>Queues the <c>{op.Name}</c> push (OT-SES-611).</summary>");
                 code.Open(
-                    $"{access} static {Tasks}.ValueTask<{S}.ClientPushResult> {PushMethodName(hub.Id, op.Name)}({S}.SessionServer server, {CSharpType(op.Response)} value, {Threading}.CancellationToken cancellationToken)"
+                    $"{access} static {Tasks}.ValueTask<{S}.ClientPushResult> {PushMethodName(hub.Id, op.Name)}({S}.SessionServer server, {CSharpType(model, op.Response)} value, {Threading}.CancellationToken cancellationToken)"
                 );
                 code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(server);");
-                code.Line($"{CSharpType(op.Response)} captured = value;");
+                code.Line($"{CSharpType(model, op.Response)} captured = value;");
                 code.Line(
                     $"return server.PushAsync({catalogName}.{constant}, (codec, output) => Write(codec, output, captured), cancellationToken);"
                 );
@@ -1180,12 +1204,13 @@ internal static partial class ServiceEmitter
             }
         }
 
-        WireHelpers(code, [.. pushTypes.OrderBy(t => t, StringComparer.Ordinal)]);
+        WireHelpers(model, code, [.. pushTypes.OrderBy(t => t, StringComparer.Ordinal)]);
         code.Close();
         return code.ToString();
     }
 
     private static string RecordHubText(
+        CatalogModel model,
         string typeName,
         string catalogName,
         string access,
@@ -1193,8 +1218,8 @@ internal static partial class ServiceEmitter
     )
     {
         var record = hub.Record!;
-        var recordType = CSharpType(record.Type);
-        var patchType = CSharpType(record.Patch);
+        var recordType = CSharpType(model, record.Type);
+        var patchType = CSharpType(model, record.Patch);
         var openConst = ConstName(hub.Id, "Open");
         var code = new CodeBuilder();
         code.Line(
@@ -1263,6 +1288,7 @@ internal static partial class ServiceEmitter
     }
 
     private static string ClientText(
+        CatalogModel model,
         string clientName,
         string catalogName,
         string access,
@@ -1294,12 +1320,12 @@ internal static partial class ServiceEmitter
         {
             if (HubHasPush(hub))
             {
-                ClientChannel(code, catalogName, hub);
+                ClientChannel(model, code, catalogName, hub);
             }
 
             if (hub.Record is not null)
             {
-                RecordClient(code, catalogName, access, hub);
+                RecordClient(model, code, catalogName, access, hub);
             }
 
             foreach (var push in hub.Operations.Where(o => o.Shape == "push" && o.OnSession))
@@ -1318,7 +1344,7 @@ internal static partial class ServiceEmitter
             types.Add(op.Operation.Response);
         }
 
-        WireHelpers(code, [.. types.OrderBy(t => t, StringComparer.Ordinal)]);
+        WireHelpers(model, code, [.. types.OrderBy(t => t, StringComparer.Ordinal)]);
         ClientFrameHelpers(
             code,
             ops.Any(o => o.Operation.Shape is "unary" or "server-stream" or "client-stream")
@@ -1336,13 +1362,13 @@ internal static partial class ServiceEmitter
             case "unary":
                 if (op.Operation.Request is not null)
                 {
-                    parameters.Add($"{CSharpType(op.Operation.Request)} request");
+                    parameters.Add($"{CSharpType(op.Model, op.Operation.Request)} request");
                 }
 
                 parameters.Add($"{Threading}.CancellationToken cancellationToken");
                 code.Line($"/// <summary>Calls <c>{op.Operation.Name}</c>.</summary>");
                 code.Open(
-                    $"public async {Tasks}.Task<{CSharpType(op.Operation.Response)}> {name}({string.Join(", ", parameters)})"
+                    $"public async {Tasks}.Task<{CSharpType(op.Model, op.Operation.Response)}> {name}({string.Join(", ", parameters)})"
                 );
                 OpenCall(code, catalogName, op);
                 if (op.Operation.Request is not null)
@@ -1351,7 +1377,7 @@ internal static partial class ServiceEmitter
                 }
 
                 GuardedEnd(code);
-                ReadOne(code, CSharpType(op.Operation.Response), "response");
+                ReadOne(code, CSharpType(op.Model, op.Operation.Response), "response");
                 code.Line(
                     "var end = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);"
                 );
@@ -1364,11 +1390,11 @@ internal static partial class ServiceEmitter
                 code.Close();
                 break;
             case "server-stream":
-                parameters.Add($"{CSharpType(op.Operation.Request!)} request");
+                parameters.Add($"{CSharpType(op.Model, op.Operation.Request!)} request");
                 parameters.Add($"{CancelAttr} {Threading}.CancellationToken cancellationToken");
                 code.Line($"/// <summary>Calls <c>{op.Operation.Name}</c>.</summary>");
                 code.Open(
-                    $"public async {Coll}.IAsyncEnumerable<{CSharpType(op.Operation.Response)}> {name}({string.Join(", ", parameters)})"
+                    $"public async {Coll}.IAsyncEnumerable<{CSharpType(op.Model, op.Operation.Response)}> {name}({string.Join(", ", parameters)})"
                 );
                 OpenCall(code, catalogName, op);
                 EncodeWrite(code, "request", guarded: true);
@@ -1385,7 +1411,7 @@ internal static partial class ServiceEmitter
                     "throw await RefusedAsync(stream, frame.Type.ToString()).ConfigureAwait(false);"
                 );
                 code.Close();
-                code.Line($"{CSharpType(op.Operation.Response)} item;");
+                code.Line($"{CSharpType(op.Model, op.Operation.Response)} item;");
                 code.Open(
                     $"if (Read(_session.Codec, frame.Payload.Span, out item) != {Ser}.WireReason.None)"
                 );
@@ -1399,12 +1425,12 @@ internal static partial class ServiceEmitter
                 break;
             case "client-stream":
                 parameters.Add(
-                    $"{Coll}.IAsyncEnumerable<{CSharpType(op.Operation.Request!)}> request"
+                    $"{Coll}.IAsyncEnumerable<{CSharpType(op.Model, op.Operation.Request!)}> request"
                 );
                 parameters.Add($"{Threading}.CancellationToken cancellationToken");
                 code.Line($"/// <summary>Calls <c>{op.Operation.Name}</c>.</summary>");
                 code.Open(
-                    $"public async {Tasks}.Task<{CSharpType(op.Operation.Response)}> {name}({string.Join(", ", parameters)})"
+                    $"public async {Tasks}.Task<{CSharpType(op.Model, op.Operation.Response)}> {name}({string.Join(", ", parameters)})"
                 );
                 OpenCall(code, catalogName, op);
                 code.Open(
@@ -1413,7 +1439,7 @@ internal static partial class ServiceEmitter
                 EncodeWrite(code, "item", guarded: true);
                 code.Close();
                 GuardedEnd(code);
-                ReadOne(code, CSharpType(op.Operation.Response), "response");
+                ReadOne(code, CSharpType(op.Model, op.Operation.Response), "response");
                 code.Line(
                     "var end = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);"
                 );
@@ -1427,19 +1453,19 @@ internal static partial class ServiceEmitter
                 break;
             case "duplex":
                 parameters.Add(
-                    $"{Coll}.IAsyncEnumerable<{CSharpType(op.Operation.Request!)}> request"
+                    $"{Coll}.IAsyncEnumerable<{CSharpType(op.Model, op.Operation.Request!)}> request"
                 );
                 parameters.Add($"{CancelAttr} {Threading}.CancellationToken cancellationToken");
                 code.Line($"/// <summary>Calls <c>{op.Operation.Name}</c>.</summary>");
                 code.Open(
-                    $"public async {Coll}.IAsyncEnumerable<{CSharpType(op.Operation.Response)}> {name}({string.Join(", ", parameters)})"
+                    $"public async {Coll}.IAsyncEnumerable<{CSharpType(op.Model, op.Operation.Response)}> {name}({string.Join(", ", parameters)})"
                 );
                 OpenCall(code, catalogName, op);
                 code.Line(
                     $"using var sendCancellation = {Threading}.CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);"
                 );
                 code.Open(
-                    $"async {Tasks}.Task SendAsync({Coll}.IAsyncEnumerable<{CSharpType(op.Operation.Request!)}> outgoing)"
+                    $"async {Tasks}.Task SendAsync({Coll}.IAsyncEnumerable<{CSharpType(op.Model, op.Operation.Request!)}> outgoing)"
                 );
                 code.Open(
                     $"await foreach (var outgoingItem in {AsyncEnum}.WithCancellation(outgoing, sendCancellation.Token))"
@@ -1465,7 +1491,7 @@ internal static partial class ServiceEmitter
                     "throw await RefusedAsync(stream, frame.Type.ToString()).ConfigureAwait(false);"
                 );
                 code.Close();
-                code.Line($"{CSharpType(op.Operation.Response)} item;");
+                code.Line($"{CSharpType(op.Model, op.Operation.Response)} item;");
                 code.Open(
                     $"if (Read(_session.Codec, frame.Payload.Span, out item) != {Ser}.WireReason.None)"
                 );
@@ -1571,7 +1597,7 @@ internal static partial class ServiceEmitter
                 SlotKindName.NullableUuid =>
                     $"{ident} is {{ }} {ident}Opened ? ({S}.SlotValue)new {S}.SlotValue.UuidValue({ident}Opened) : {S}.SlotValue.NullValue.Instance",
                 _ when info.EnumName is not null =>
-                    $"new {S}.SlotValue.{SlotValueType(info.Kind)}(({CSharpType(EnumUnderlying(info))}){ident})",
+                    $"new {S}.SlotValue.{SlotValueType(info.Kind)}(({CSharpType(op.Model, EnumUnderlying(info))}){ident})",
                 _ => $"new {S}.SlotValue.{SlotValueType(info.Kind)}({ident})",
             };
             slots.Add($"new {S}.OpenParameter({DtoEmitter.CSharpString(p.Name)}, {value})");
@@ -1582,7 +1608,12 @@ internal static partial class ServiceEmitter
         );
     }
 
-    private static void ClientChannel(CodeBuilder code, string catalogName, HubDecl hub)
+    private static void ClientChannel(
+        CatalogModel model,
+        CodeBuilder code,
+        string catalogName,
+        HubDecl hub
+    )
     {
         var hubConst = HubClientConst(hub.Id);
         var pushes = hub.Operations.Where(o => o.Shape == "push" && o.OnSession).ToList();
@@ -1602,7 +1633,7 @@ internal static partial class ServiceEmitter
         {
             code.Line($"/// <summary>Reads one <c>{push.Name}</c> push.</summary>");
             code.Open(
-                $"public async {Tasks}.Task<{CSharpType(push.Response)}> Read{Ident(push.Name)}Async({S}.SessionClientChannel channel, {Threading}.CancellationToken cancellationToken)"
+                $"public async {Tasks}.Task<{CSharpType(model, push.Response)}> Read{Ident(push.Name)}Async({S}.SessionClientChannel channel, {Threading}.CancellationToken cancellationToken)"
             );
             code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(channel);");
             code.Line(
@@ -1626,7 +1657,7 @@ internal static partial class ServiceEmitter
                 "throw await RefusedAsync(channel.Stream, reason.ToString()).ConfigureAwait(false);"
             );
             code.Close();
-            code.Line($"{CSharpType(push.Response)} value;");
+            code.Line($"{CSharpType(model, push.Response)} value;");
             code.Open(
                 $"if (Read(_session.Codec, push.ValuePayload.Span, out value) != {Ser}.WireReason.None)"
             );
@@ -1640,6 +1671,7 @@ internal static partial class ServiceEmitter
     }
 
     private static void RecordClient(
+        CatalogModel model,
         CodeBuilder code,
         string catalogName,
         string access,
@@ -1647,8 +1679,8 @@ internal static partial class ServiceEmitter
     )
     {
         var record = hub.Record!;
-        var recordType = CSharpType(record.Type);
-        var patchType = CSharpType(record.Patch);
+        var recordType = CSharpType(model, record.Type);
+        var patchType = CSharpType(model, record.Patch);
         var handleName = ServiceModel.Pascal(hub.Id) + "RecordHandle";
         var openConst = ConstName(hub.Id, "Open");
         code.Line(
@@ -1970,10 +2002,10 @@ internal static partial class ServiceEmitter
         code.Close();
     }
 
-    private static string CSharpType(string expression)
+    private static string CSharpType(CatalogModel model, string expression)
     {
         var parsed = TypeExpressions.TryParse(expression, out _)!;
-        return CSharpTypes.Map(parsed);
+        return CSharpTypes.Map(parsed, model.TypesNamespace);
     }
 
     private static string Ident(string name) =>
