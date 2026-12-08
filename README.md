@@ -4,7 +4,7 @@ The .NET implementation of [OpenTransport](https://github.com/Objective-Holdings
 strict, hard-coded serialization (MessagePack and JSON), the server pipeline, the client and the
 generators. Fully Native AOT compatible; usable as a library built into other projects.
 
-Status: **pre-alpha, private**. Nothing is published.
+Status: **pre-release**. The source is public under the MIT license; no package is published yet. Packages are published by the release process in [docs/release.md](docs/release.md).
 
 ## Layout
 
