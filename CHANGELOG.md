@@ -17,6 +17,9 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   `OpenEndpoints.Merge.Tool` among them (its id was `openendpoints-merge`, outside the reserved prefixes, until
   OpenEndpoints#43; the command is still `openendpoints-merge`).
   `Scripts/PackAll.cs` gained `--smoke-only <packages dir> <version>`, the consumer smoke alone.
+  The consumer smoke runs with a dotnet home of its own (`DOTNET_CLI_HOME`, created for the run and deleted after it), so
+  a stale entry in the machine-wide tool-resolver cache for the same tool id and version cannot break `dotnet tool run`.
+  The user-level NuGet settings and caches live in that home too: the smoke ignores them and starts with a cold HTTP cache.
 - The release workflows of OpenTransport.Quic, OpenSerializers and OpenEndpoints are deleted and those of the spec
   repository no longer publish (OpenTransport#67, OpenTransport.Quic#27, OpenSerializers#8, OpenEndpoints#44): the
   train is the only path to nuget.org. `build/release-pins.txt` moves the OpenSerializers and OpenEndpoints lines to

@@ -329,7 +329,42 @@ File.WriteAllText(evidencePath, evidence.ToString().ReplaceLineEndings("\n"));
 Console.WriteLine($"Packed {version} into {output}");
 return 0;
 
+// The consumer runs with a dotnet home of its own, created for this run and deleted after it. A local tool that
+// `dotnet tool install` records in the machine-wide tool-resolver cache (one entry per tool id and version, under the
+// dotnet home of the user) would otherwise outlive a previous run of the same version, point at a folder that no
+// longer exists, and make `dotnet tool run` answer "Run dotnet tool restore". The same home holds the user-level
+// NuGet.Config, the default global packages folder and the HTTP cache of NuGet, so the consumer uses none of the
+// user's NuGet settings (the sources are in its own nuget.config) and starts with a cold HTTP cache.
 static int RunSmoke(string root, string packages, string version, StringBuilder evidence)
+{
+    var home = Path.Combine(
+        Path.GetTempPath(),
+        "ot-pack-smoke-" + Guid.NewGuid().ToString("N")[..12]
+    );
+    Directory.CreateDirectory(home);
+    try
+    {
+        var environment = new Dictionary<string, string>
+        {
+            ["DOTNET_CLI_HOME"] = home,
+            ["DOTNET_NOLOGO"] = "1",
+            ["DOTNET_GENERATE_ASPNET_CERTIFICATE"] = "false",
+        };
+        return RunConsumer(root, packages, version, evidence, environment);
+    }
+    finally
+    {
+        Directory.Delete(home, recursive: true);
+    }
+}
+
+static int RunConsumer(
+    string root,
+    string packages,
+    string version,
+    StringBuilder evidence,
+    IReadOnlyDictionary<string, string> environment
+)
 {
     var dir = Path.Combine(root, ".artifacts", "consumer");
     if (Directory.Exists(dir))
@@ -370,11 +405,12 @@ static int RunSmoke(string root, string packages, string version, StringBuilder 
     // options samples/Notes passes through tests/GenerateContracts.targets.
     var contracts = Path.Combine(dir, "Contracts");
     if (
-        Run("dotnet", ["new", "tool-manifest"], dir) != 0
+        Run("dotnet", ["new", "tool-manifest"], dir, environment: environment) != 0
         || Run(
             "dotnet",
             ["tool", "install", "OpenTransport.ClientGenerator", "--version", version],
-            dir
+            dir,
+            environment: environment
         ) != 0
         || Run(
             "dotnet",
@@ -392,7 +428,8 @@ static int RunSmoke(string root, string packages, string version, StringBuilder 
                 "--visibility",
                 "internal",
             ],
-            dir
+            dir,
+            environment: environment
         ) != 0
     )
     {
@@ -431,7 +468,8 @@ static int RunSmoke(string root, string packages, string version, StringBuilder 
         Run(
             "dotnet",
             ["build", "NotesPackConsumer.csproj", "-c", "Release", "-m:6", "--nologo", "-v", "q"],
-            dir
+            dir,
+            environment: environment
         ) != 0
     )
     {
@@ -441,7 +479,7 @@ static int RunSmoke(string root, string packages, string version, StringBuilder 
 
     var built = Path.Combine(dir, "bin", "Release", "net11.0", "NotesPackConsumer.dll");
     var stdout = Path.Combine(dir, "smoke.txt");
-    var code = Run("dotnet", [built], dir, stdout);
+    var code = Run("dotnet", [built], dir, stdout, environment: environment);
     var text = File.Exists(stdout) ? File.ReadAllText(stdout) : "";
     evidence.AppendLine("smoke_exit=" + code);
     evidence.AppendLine(text.TrimEnd());
@@ -621,7 +659,8 @@ static int Run(
     IReadOnlyList<string> arguments,
     string workingDirectory,
     string? stdoutPath = null,
-    StringBuilder? capture = null
+    StringBuilder? capture = null,
+    IReadOnlyDictionary<string, string>? environment = null
 )
 {
     Console.WriteLine("> " + file + " " + string.Join(' ', arguments));
@@ -636,6 +675,14 @@ static int Run(
     foreach (var argument in arguments)
     {
         start.ArgumentList.Add(argument);
+    }
+
+    if (environment is not null)
+    {
+        foreach (var (name, value) in environment)
+        {
+            start.Environment[name] = value;
+        }
     }
 
     using var process = Process.Start(start);
