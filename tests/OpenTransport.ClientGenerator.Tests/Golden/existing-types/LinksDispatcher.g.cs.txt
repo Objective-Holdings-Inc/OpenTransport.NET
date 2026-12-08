@@ -6,10 +6,13 @@ namespace Acme.Links;
 /// <summary>Dispatches accepted calls to the typed stubs. No reflection.</summary>
 public sealed class LinksDispatcher : global::OpenTransport.Session.IOperationHandler
 {
+    private readonly ConnectorsHub _connectorsHub;
     private readonly StreamsHub _streamsHub;
     /// <summary>Binds the typed stubs this dispatcher calls.</summary>
-    public LinksDispatcher(StreamsHub streamsHub)
+    public LinksDispatcher(ConnectorsHub connectorsHub, StreamsHub streamsHub)
     {
+        global::System.ArgumentNullException.ThrowIfNull(connectorsHub);
+        _connectorsHub = connectorsHub;
         global::System.ArgumentNullException.ThrowIfNull(streamsHub);
         _streamsHub = streamsHub;
     }
@@ -17,6 +20,11 @@ public sealed class LinksDispatcher : global::OpenTransport.Session.IOperationHa
     public async global::System.Threading.Tasks.ValueTask HandleAsync(global::OpenTransport.Session.OperationCall operation, global::System.Threading.CancellationToken cancellationToken)
     {
         global::System.ArgumentNullException.ThrowIfNull(operation);
+        if (operation.Operation.Key == LinksCatalog.Op_Connectors_Grant)
+        {
+            await HandleOp_Connectors_GrantAsync(operation, cancellationToken).ConfigureAwait(false);
+            return;
+        }
         if (operation.Operation.Key == LinksCatalog.Op_Streams_Stream)
         {
             await HandleOp_Streams_StreamAsync(operation, cancellationToken).ConfigureAwait(false);
@@ -28,6 +36,48 @@ public sealed class LinksDispatcher : global::OpenTransport.Session.IOperationHa
             return;
         }
         await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.UnknownOperation, cancellationToken).ConfigureAwait(false);
+    }
+    private async global::System.Threading.Tasks.ValueTask HandleOp_Connectors_GrantAsync(global::OpenTransport.Session.OperationCall operation, global::System.Threading.CancellationToken cancellationToken)
+    {
+        var requestBytes = await DrainUnaryAsync(operation, true, cancellationToken).ConfigureAwait(false);
+        if (requestBytes is null)
+        {
+            return;
+        }
+        global::Acme.Links.Contracts.ConnectorGrantDto request;
+        if (Read(operation.Codec, requestBytes, out request) != global::OpenTransport.Serialization.WireReason.None)
+        {
+            await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+        try
+        {
+            var response = await _connectorsHub.GrantAsync(request, operation, cancellationToken).ConfigureAwait(false);
+            if (operation.ServerEnded)
+            {
+                return;
+            }
+            var payload = new global::System.Buffers.ArrayBufferWriter<byte>();
+            if (Write(operation.Codec, payload, response) != global::OpenTransport.Serialization.WireReason.None)
+            {
+                await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            await operation.WriteMessageAsync(payload.WrittenMemory, cancellationToken).ConfigureAwait(false);
+            await operation.WriteEndAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (global::OpenTransport.Session.ProblemException ex)
+        {
+            await WriteApplicationProblemAsync(operation, ex.Problem, cancellationToken).ConfigureAwait(false);
+        }
+        catch (global::System.OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            await WriteUnhandledAsync(operation, cancellationToken).ConfigureAwait(false);
+        }
     }
     private async global::System.Threading.Tasks.ValueTask HandleOp_Streams_StreamAsync(global::OpenTransport.Session.OperationCall operation, global::System.Threading.CancellationToken cancellationToken)
     {
@@ -248,6 +298,53 @@ public sealed class LinksDispatcher : global::OpenTransport.Session.IOperationHa
             return;
         }
         await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);
+    }
+    private static global::OpenTransport.Serialization.WireReason Write(global::OpenTransport.Session.SessionCodecKind codec, global::System.Buffers.IBufferWriter<byte> output, global::Acme.Links.Contracts.ConnectorGrantDto value)
+    {
+        if (codec == global::OpenTransport.Session.SessionCodecKind.MessagePack)
+        {
+            return global::OpenTransport.Serialization.Generated.ConnectorGrantDtoCodec.MessagePack.Write(value, output);
+        }
+        if (codec == global::OpenTransport.Session.SessionCodecKind.Json)
+        {
+            return global::OpenTransport.Serialization.Generated.ConnectorGrantDtoCodec.Json.Write(value, output);
+        }
+        return global::OpenTransport.Serialization.WireReason.WrongType;
+    }
+    private static global::OpenTransport.Serialization.WireReason Read(global::OpenTransport.Session.SessionCodecKind codec, global::System.ReadOnlySpan<byte> input, out global::Acme.Links.Contracts.ConnectorGrantDto value)
+    {
+        value = default!;
+        if (codec == global::OpenTransport.Session.SessionCodecKind.MessagePack)
+        {
+            global::Acme.Links.Contracts.ConnectorGrantDto? decoded;
+            var reason = global::OpenTransport.Serialization.Generated.ConnectorGrantDtoCodec.MessagePack.Read(input, out decoded);
+            if (reason != global::OpenTransport.Serialization.WireReason.None)
+            {
+                return reason;
+            }
+            if (decoded is null)
+            {
+                return global::OpenTransport.Serialization.WireReason.NullNotAllowed;
+            }
+            value = decoded;
+            return global::OpenTransport.Serialization.WireReason.None;
+        }
+        if (codec == global::OpenTransport.Session.SessionCodecKind.Json)
+        {
+            global::Acme.Links.Contracts.ConnectorGrantDto? decoded;
+            var reason = global::OpenTransport.Serialization.Generated.ConnectorGrantDtoCodec.Json.Read(input, out decoded);
+            if (reason != global::OpenTransport.Serialization.WireReason.None)
+            {
+                return reason;
+            }
+            if (decoded is null)
+            {
+                return global::OpenTransport.Serialization.WireReason.NullNotAllowed;
+            }
+            value = decoded;
+            return global::OpenTransport.Serialization.WireReason.None;
+        }
+        return global::OpenTransport.Serialization.WireReason.WrongType;
     }
     private static global::OpenTransport.Serialization.WireReason Write(global::OpenTransport.Session.SessionCodecKind codec, global::System.Buffers.IBufferWriter<byte> output, global::Acme.Links.Contracts.LinkEntryDto value)
     {

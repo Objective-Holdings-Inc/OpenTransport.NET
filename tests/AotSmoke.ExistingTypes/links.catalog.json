@@ -3,6 +3,28 @@
   "info": { "title": "Links API", "version": "1.0" },
   "types": [
     {
+      "name": "ConnectorGrantDto",
+      "entry": "object",
+      "members": [
+        { "name": "connector", "type": "string", "position": 0 },
+        { "name": "operations", "type": "ConnectorOperations", "position": 1 },
+        { "name": "revoked", "type": "nullable<ConnectorOperations>", "position": 2 }
+      ]
+    },
+    {
+      "name": "ConnectorOperations",
+      "entry": "enum",
+      "underlying": "int32",
+      "flags": true,
+      "members": [
+        { "name": "none", "value": 0 },
+        { "name": "read", "value": 1 },
+        { "name": "write", "value": 2 },
+        { "name": "readWrite", "value": 3 },
+        { "name": "delete", "value": 8 }
+      ]
+    },
+    {
       "name": "LinkAdded",
       "entry": "object",
       "parent": "LinkEvent",
@@ -60,6 +82,24 @@
       "pattern": "v1",
       "mount": "links/session",
       "hubs": [
+        {
+          "id": "connectors",
+          "pattern": "connectors",
+          "security": { "roles": ["User"] },
+          "operations": [
+            {
+              "name": "Grant",
+              "pattern": "grant",
+              "shape": "unary",
+              "method": "POST",
+              "transports": ["websocket", "webtransport"],
+              "parameters": [],
+              "request": "ConnectorGrantDto",
+              "response": "ConnectorGrantDto",
+              "problems": [401, 403]
+            }
+          ]
+        },
         {
           "id": "streams",
           "pattern": "streams",

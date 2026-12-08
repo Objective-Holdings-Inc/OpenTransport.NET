@@ -322,16 +322,39 @@ Three things to know:
   names the catalog types for it, and the host gets a codec for each. The Contracts project may run the generator for other
   purposes; the two sets of codecs do not collide.
 - **The compiler checks the types against the catalog.** A type or enum member the catalog names and Contracts lacks, a member
-  with another C# type, an enum with another underlying type or value, or a type that does not derive from its catalog parent
-  fails the build of the host, with a position in `ExistingTypeChecks.g.cs`. A reference-type nullability that differs is only
-  a warning.
+  with another C# type, an enum with another underlying type or value, an enum that has `[Flags]` where the catalog has no
+  `flags: true` (or the reverse), or a type that does not derive from its catalog parent fails the build of the host, with a
+  position in `ExistingTypeChecks.g.cs`. A reference-type nullability that differs is only a warning.
 - **Extra members and values, member order and client defaults are not checked,** nor is a member that the codec does not
   write (no `[DataMember]`). Let the catalog come from the Contracts project: set `OpenTransportCatalog` there and run
   `opentransport-gen extract-catalog`, or compare that catalog with `catalog.json` in CI.
   `docs/design/client-generator.md` ("Existing types") has the full list.
 
-`tests/AotSmoke.ExistingTypes` is the working example: a Contracts project, a catalog with a duplex hub, a server stream and a
-union, and a native binary that runs them over the in-memory session on both codecs.
+#### A `[Flags]` enum
+
+A flags type is one integer on the wire, and the rule that judges it comes from `[Flags]` on the C# enum alone: with the
+attribute, the codec refuses every bit outside the union of the declared members and accepts every other value, zero and the
+unions of members included; without it, the codec accepts only the declared values. The catalog writer writes `flags: true`
+for a `[Flags]` enum, with the underlying kind and each declared value (a zero member and a member that covers several bits
+included). In this mode:
+
+- **Checked:** the enum has `[Flags]` exactly when the catalog says `flags: true`. A difference in either direction fails the
+  build of the host with `CS0020` at the `CheckFlags_<Enum>` line of `ExistingTypeChecks.g.cs`. Before this check the host
+  compiled and ran with the other rule: an enum without the attribute refused a valid combination of members, and an enum with
+  the attribute that the catalog does not call flags accepted combinations that no other language accepts.
+- **Not checked:** an extra member in the C# enum. It widens the mask (flags) or the set of values (plain enum) beyond the
+  catalog: the generated checks name the members of the catalog and do not count the members of the enum. A negative extra
+  member of a flags enum, which makes the mask every bit, is refused only by a build that writes a catalog
+  (`OpenTransportCatalog`), which is the project that holds the Contracts types.
+- **Recommendation:** write the flags enum with `[DataContract]`, `[Flags]` and `[EnumMember]` on every member, keep the catalog
+  `types` written from the Contracts assembly (`OpenTransportCatalog`, `extract-catalog`) rather than by hand, and compare it
+  with `catalog.json` in CI until Objective-Holdings-Inc/OpenTransport.NET#114 builds that comparison in: the comparison
+  sees an extra member and a missing attribute alike.
+
+`tests/AotSmoke.ExistingTypes` is the working example: a Contracts project with a flags enum (a zero member, a composite member
+and a bit that no member declares), a catalog with a unary hub, a duplex hub, a server stream and a union, and a native binary
+that runs them over the in-memory session on both codecs. It round-trips every set of declared bits through a hub call and
+shows the server refusing a bit outside the mask (`invalid-data`).
 
 ### Not available yet
 

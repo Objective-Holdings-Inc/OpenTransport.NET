@@ -12,8 +12,10 @@ namespace OpenTransport.ClientGenerator.Emit;
 /// every type of the catalog, that the type exists (it is a parameter of a method marked <c>WireRoots</c>, which is also
 /// how the serialization generator of that project writes its codec), and, for every member of an object, that the
 /// property exists with exactly the C# type the catalog gives it; for every parent, that the type derives from it; for
-/// every enum, that its underlying type is the catalog's and that every member exists with the catalog's value. What a
-/// compiler cannot say (extra members or values, order) is not checked here: see <c>docs/design/client-generator.md</c>.
+/// every enum, that its underlying type is the catalog's, that every member exists with the catalog's value and that the
+/// codec of the project takes the catalog's rule for it, a flags mask or the declared values (which is <c>[Flags]</c> on the
+/// existing enum or not). What a compiler cannot say (extra members or values, order) is not checked here: see
+/// <c>docs/design/client-generator.md</c>.
 /// </summary>
 internal static class ExistingTypeChecks
 {
@@ -96,6 +98,13 @@ internal static class ExistingTypeChecks
             // unless the member has the value of the catalog.
             code.Line($"Same(Of(default({type}) - default({type})), Expect<{underlying}>());");
             code.Close();
+            // The serialization generator picks the rule of the codec from [Flags] alone: a flags mask when the attribute is
+            // there, the declared values when it is not. The codec says which it picked as a constant, and this is a compile
+            // error (division by constant zero) when that is not what the catalog says. The name cannot be the name of a member's
+            // constant, Check_<Enum>_<Member>, whatever the members are called.
+            code.Line(
+                $"private const int CheckFlags_{e.Name} = 1 / (global::OpenTransport.Serialization.Generated.{e.Name}Codec.IsFlags == {(e.Flags ? "true" : "false")} ? 1 : 0);"
+            );
             foreach (var m in e.Members)
             {
                 var value = m.Value.ToString(CultureInfo.InvariantCulture);

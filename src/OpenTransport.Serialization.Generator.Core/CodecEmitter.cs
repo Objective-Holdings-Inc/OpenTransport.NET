@@ -155,6 +155,9 @@ internal sealed class CodecEmitter
         }
         else if (_enum is not null)
         {
+            // Which of the two rules the codec applies (the walker takes it from [Flags]): a constant, so the checks that
+            // opentransport-gen writes for existing types can compare it with the catalog at compile time.
+            _file.Line($"internal const bool IsFlags = {(_enum.IsFlags ? "true" : "false")};");
             _file.Line(
                 "private static global::System.ReadOnlySpan<"
                     + Keyword(_enum.Underlying)

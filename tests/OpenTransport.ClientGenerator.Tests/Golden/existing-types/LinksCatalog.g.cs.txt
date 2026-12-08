@@ -8,10 +8,14 @@ public sealed class LinksCatalog : global::OpenTransport.Session.IOperationCatal
 {
     /// <summary>Catalog <c>info.version</c> written in <c>HELLO</c>.</summary>
     public const string Version = "1.0";
+    /// <summary>The composed path of <c>Grant</c>.</summary>
+    public const string Op_Connectors_Grant = "v1/connectors/grant";
     /// <summary>The composed path of <c>Stream</c>.</summary>
     public const string Op_Streams_Stream = "v1/streams/stream";
     /// <summary>The composed path of <c>Watch</c>.</summary>
     public const string Op_Streams_Watch = "v1/streams/watch";
+    /// <summary>The hub path of <c>connectors</c>.</summary>
+    public const string HubPath_Connectors = "v1/connectors";
     /// <summary>The hub path of <c>streams</c>.</summary>
     public const string HubPath_Streams = "v1/streams";
     string global::OpenTransport.Session.IOperationCatalog.Version => Version;
@@ -22,6 +26,7 @@ public sealed class LinksCatalog : global::OpenTransport.Session.IOperationCatal
     }
     private static readonly global::System.Collections.Generic.Dictionary<string, global::OpenTransport.Session.OperationDescriptor> Operations = new(global::System.StringComparer.Ordinal)
     {
+        [Op_Connectors_Grant] = new(Op_Connectors_Grant, global::OpenTransport.Session.CallShape.Unary, [], ["User"], HubPath_Connectors, problems: [401, 403]),
         [Op_Streams_Stream] = new(Op_Streams_Stream, global::OpenTransport.Session.CallShape.Duplex, [], ["User"], HubPath_Streams, problems: [401, 403]),
         [Op_Streams_Watch] = new(Op_Streams_Watch, global::OpenTransport.Session.CallShape.ServerStream, [], ["User"], HubPath_Streams, problems: [401, 403])
     }

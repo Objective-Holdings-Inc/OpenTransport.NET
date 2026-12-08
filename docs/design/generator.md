@@ -126,7 +126,9 @@ internal static class Flat5Codec
   `WriteNull()` or the inner write. Each container shape used in a class is one private method pair there, so a root
   of 64 nested lists is 64 small methods, not 64 nested blocks.
 - **Enums.** An enum is its underlying integer; the class holds the declared values and calls
-  `WireEnums.CheckEnum` or `CheckFlags` before a write and after a read.
+  `WireEnums.CheckEnum` or `CheckFlags` before a write and after a read; `[Flags]` on the enum is what picks `CheckFlags`.
+  The class says which it picked as `internal const bool IsFlags`, so that the checks `opentransport-gen` writes for existing
+  types (`client-generator.md`) can compare it with the catalog at compile time.
 - **Entry points.** `Read(ReadOnlySequence<byte>)` takes the span of a single segment as it is; several segments are
   one contiguous copy in an `ArrayPool<byte>` array, which is cleared and returned in `finally` on every path (the body
   is untrusted and may hold credentials). The caller enforces the body limit before it reads (OpenEndpoints does, with

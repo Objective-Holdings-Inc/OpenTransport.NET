@@ -7,9 +7,10 @@ namespace Acme.Links;
 public static class LinksBindings
 {
     /// <summary>Builds the catalog, the dispatcher and the record hubs a <c>SessionServer</c> takes.</summary>
-    public static (global::OpenTransport.Session.IOperationCatalog Catalog, global::OpenTransport.Session.IOperationHandler Handler, global::System.Collections.Generic.IReadOnlyList<global::OpenTransport.Session.IRecordHub> Records) Bind(StreamsHub streamsHub)
+    public static (global::OpenTransport.Session.IOperationCatalog Catalog, global::OpenTransport.Session.IOperationHandler Handler, global::System.Collections.Generic.IReadOnlyList<global::OpenTransport.Session.IRecordHub> Records) Bind(ConnectorsHub connectorsHub, StreamsHub streamsHub)
     {
+        global::System.ArgumentNullException.ThrowIfNull(connectorsHub);
         global::System.ArgumentNullException.ThrowIfNull(streamsHub);
-        return (new LinksCatalog(), new LinksDispatcher(streamsHub), []);
+        return (new LinksCatalog(), new LinksDispatcher(connectorsHub, streamsHub), []);
     }
 }

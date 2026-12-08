@@ -9,13 +9,22 @@ internal abstract class ExistingTypeChecks
     /// <summary>Its parameters are the types of the catalog: each must exist, and each gets a codec in this assembly.</summary>
     [global::OpenTransport.Serialization.Generated.WireRoots]
     internal abstract void Roots(
-        global::Acme.Links.Contracts.LinkAdded root0,
-        global::Acme.Links.Contracts.LinkEntryDto root1,
-        global::Acme.Links.Contracts.LinkEvent root2,
-        global::Acme.Links.Contracts.LinkRemoved root3,
-        global::Acme.Links.Contracts.LinkState root4,
-        global::Acme.Links.Contracts.LinkStreamDto root5
+        global::Acme.Links.Contracts.ConnectorGrantDto root0,
+        global::Acme.Links.Contracts.ConnectorOperations root1,
+        global::Acme.Links.Contracts.LinkAdded root2,
+        global::Acme.Links.Contracts.LinkEntryDto root3,
+        global::Acme.Links.Contracts.LinkEvent root4,
+        global::Acme.Links.Contracts.LinkRemoved root5,
+        global::Acme.Links.Contracts.LinkState root6,
+        global::Acme.Links.Contracts.LinkStreamDto root7
     );
+
+    internal static void Check_ConnectorGrantDto(global::Acme.Links.Contracts.ConnectorGrantDto value)
+    {
+        Same(Of(value.Connector), Expect<string>());
+        Same(Of(value.Operations), Expect<global::Acme.Links.Contracts.ConnectorOperations>());
+        Same(Of(value.Revoked), Expect<global::Acme.Links.Contracts.ConnectorOperations?>());
+    }
 
     internal static void Check_LinkAdded(global::Acme.Links.Contracts.LinkAdded value)
     {
@@ -46,10 +55,22 @@ internal abstract class ExistingTypeChecks
         Same(Of(value.State), Expect<global::Acme.Links.Contracts.LinkState?>());
     }
 
+    internal static void Check_ConnectorOperations()
+    {
+        Same(Of(default(global::Acme.Links.Contracts.ConnectorOperations) - default(global::Acme.Links.Contracts.ConnectorOperations)), Expect<int>());
+    }
+    private const int CheckFlags_ConnectorOperations = 1 / (global::OpenTransport.Serialization.Generated.ConnectorOperationsCodec.IsFlags == true ? 1 : 0);
+    private const int Check_ConnectorOperations_None = 1 / (global::Acme.Links.Contracts.ConnectorOperations.None == (global::Acme.Links.Contracts.ConnectorOperations)(int)0 ? 1 : 0);
+    private const int Check_ConnectorOperations_Read = 1 / (global::Acme.Links.Contracts.ConnectorOperations.Read == (global::Acme.Links.Contracts.ConnectorOperations)(int)1 ? 1 : 0);
+    private const int Check_ConnectorOperations_Write = 1 / (global::Acme.Links.Contracts.ConnectorOperations.Write == (global::Acme.Links.Contracts.ConnectorOperations)(int)2 ? 1 : 0);
+    private const int Check_ConnectorOperations_ReadWrite = 1 / (global::Acme.Links.Contracts.ConnectorOperations.ReadWrite == (global::Acme.Links.Contracts.ConnectorOperations)(int)3 ? 1 : 0);
+    private const int Check_ConnectorOperations_Delete = 1 / (global::Acme.Links.Contracts.ConnectorOperations.Delete == (global::Acme.Links.Contracts.ConnectorOperations)(int)8 ? 1 : 0);
+
     internal static void Check_LinkState()
     {
         Same(Of(default(global::Acme.Links.Contracts.LinkState) - default(global::Acme.Links.Contracts.LinkState)), Expect<int>());
     }
+    private const int CheckFlags_LinkState = 1 / (global::OpenTransport.Serialization.Generated.LinkStateCodec.IsFlags == false ? 1 : 0);
     private const int Check_LinkState_Pending = 1 / (global::Acme.Links.Contracts.LinkState.Pending == (global::Acme.Links.Contracts.LinkState)(int)0 ? 1 : 0);
     private const int Check_LinkState_Linked = 1 / (global::Acme.Links.Contracts.LinkState.Linked == (global::Acme.Links.Contracts.LinkState)(int)1 ? 1 : 0);
     private const int Check_LinkState_Revoked = 1 / (global::Acme.Links.Contracts.LinkState.Revoked == (global::Acme.Links.Contracts.LinkState)(int)2 ? 1 : 0);

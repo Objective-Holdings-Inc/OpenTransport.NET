@@ -4,6 +4,18 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### A `[Flags]` enum in the existing-types mode: the attribute is checked against the catalog
+
+- A host that generated its stubs with `--types-namespace` compiled against an enum whose `[Flags]` attribute differed from
+  the catalog, and the codec silently took the rule of the attribute: without it a valid combination of flags was refused at
+  run time (`invalid-data`), with it a combination that no member declares was accepted. The codec of an enum now has
+  `internal const bool IsFlags` and `ExistingTypeChecks.g.cs` has a `CheckFlags_<Enum>` constant per enum that is a
+  compile error (`CS0020`) when it differs from the catalog's `flags`. No option, no reflection.
+- `tests/AotSmoke.ExistingTypes` gained a flags enum (a zero member, a composite member, a bit no member declares) and a
+  unary hub: every set of declared bits round-trips through a hub call on both codecs, and a bit outside the mask is refused
+  by the client's writer and by the server's reader (`invalid-data`), published with `PublishAot`. Both mismatches have a
+  test, and so has the catalog the writer reads from the source. `docs/adoption.md` says what is and is not checked.
+
 ### Release train
 
 - `.github/workflows/release.yml` replaces `release-beta.yml` and `release-production.yml`: one workflow for the five

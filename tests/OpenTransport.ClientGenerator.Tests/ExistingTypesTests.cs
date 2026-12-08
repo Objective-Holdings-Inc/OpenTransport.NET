@@ -129,6 +129,8 @@ internal sealed class ExistingTypesTests
         foreach (
             var type in new[]
             {
+                "ConnectorGrantDto",
+                "ConnectorOperations",
                 "LinkAdded",
                 "LinkEntryDto",
                 "LinkEvent",
@@ -174,6 +176,8 @@ internal sealed class ExistingTypesTests
         var codecs = S2Compiler.CodecFiles(Stubs(), [Reference(ContractsSource())]);
         Expect.That(
             codecs.SequenceEqual([
+                "ConnectorGrantDtoCodec.g.cs",
+                "ConnectorOperationsCodec.g.cs",
                 "LinkAddedCodec.g.cs",
                 "LinkEntryDtoCodec.g.cs",
                 "LinkEventCodec.g.cs",
@@ -203,7 +207,7 @@ internal sealed class ExistingTypesTests
         var problems = S2Compiler.Problems(Stubs(), Scenario(), references: [contracts]);
         Expect.That(problems.Count == 0, string.Join("\n", problems.Take(20)));
         var codecs = S2Compiler.CodecFiles(Stubs(), [contracts]);
-        Expect.That(codecs.Count == 6, string.Join(", ", codecs));
+        Expect.That(codecs.Count == 8, string.Join(", ", codecs));
     }
 
     [Test]
@@ -220,6 +224,35 @@ internal sealed class ExistingTypesTests
             CatalogCompare.Canonical(catalog!, true, true)
         );
         Expect.That(difference is null, difference ?? string.Empty);
+    }
+
+    [Test]
+    public void TheCatalogOfTheWriterDiffersFromTheCatalogWhenTheFlagsAttributeIsMissingWhichIsWhatACiComparisonSees()
+    {
+        var (catalog, diagnostics, _) = S2Compiler.Catalog(
+            [
+                (
+                    "LinkContracts.cs",
+                    ReplaceOnce(
+                        ContractsSource(),
+                        "[DataContract]\n[Flags]\npublic enum",
+                        "[DataContract]\npublic enum"
+                    )
+                ),
+            ],
+            "Links API",
+            "1.0"
+        );
+        Expect.That(catalog is not null && diagnostics.Count == 0, string.Join("\n", diagnostics));
+        var difference = CatalogCompare.Difference(
+            CatalogCompare.Canonical(File.ReadAllText(Catalog()), true, true),
+            CatalogCompare.Canonical(catalog!, true, true)
+        );
+        Expect.That(
+            difference is not null
+                && difference.Contains("ConnectorOperations", StringComparison.Ordinal),
+            difference ?? "no difference"
+        );
     }
 
     [Test]
@@ -279,6 +312,24 @@ internal sealed class ExistingTypesTests
                 && p.Contains(mention, StringComparison.Ordinal)
             ),
             $"expected {code} naming '{mention}', got: " + string.Join("\n", problems.Take(10))
+        );
+    }
+
+    /// <summary>The compile error is the one of the named constant of <c>ExistingTypeChecks.g.cs</c>, and no other.</summary>
+    private static void RefusesAtConstant(string contracts, string code, string constant)
+    {
+        var checks = Stubs().Single(f => f.Name == CHECKS).Text.Split('\n');
+        var line =
+            Array.FindIndex(checks, l => l.Contains(constant + " =", StringComparison.Ordinal)) + 1;
+        Expect.That(line > 0, "the checks have no " + constant);
+        var found = S2Compiler
+            .Problems(Stubs(), references: [Reference(contracts)])
+            .Where(p => p.Contains(code, StringComparison.Ordinal))
+            .ToList();
+        Expect.That(
+            found.Count == 1
+                && found[0].Contains(CHECKS + "(" + line + ",", StringComparison.Ordinal),
+            $"expected one {code} at {CHECKS} line {line}, got: " + string.Join("\n", found)
         );
     }
 
@@ -431,6 +482,61 @@ internal sealed class ExistingTypesTests
             "CS0411",
             CHECKS
         );
+
+    [Test]
+    public void AFlagsEnumOfTheCatalogWithoutTheFlagsAttributeFailsToCompile() =>
+        RefusesAtConstant(
+            ReplaceOnce(
+                ContractsSource(),
+                "[DataContract]\n[Flags]\npublic enum",
+                "[DataContract]\npublic enum"
+            ),
+            "CS0020",
+            "CheckFlags_ConnectorOperations"
+        );
+
+    [Test]
+    public void APlainEnumOfTheCatalogWithTheFlagsAttributeFailsToCompile() =>
+        RefusesAtConstant(
+            ReplaceOnce(
+                ContractsSource(),
+                "[DataContract]\npublic enum LinkState",
+                "[DataContract]\n[Flags]\npublic enum LinkState"
+            ),
+            "CS0020",
+            "CheckFlags_LinkState"
+        );
+
+    [Test]
+    public void AnEnumMemberCalledFlagsDoesNotCollideWithTheFlagsCheck()
+    {
+        var folder = Workspace.TempFolder("existing-types-flags-member");
+        try
+        {
+            var catalog = Path.Combine(folder, "links.catalog.json");
+            File.WriteAllText(
+                catalog,
+                ReplaceOnce(
+                    File.ReadAllText(Catalog()),
+                    "{ \"name\": \"revoked\", \"value\": 2 }",
+                    "{ \"name\": \"revoked\", \"value\": 2 }, { \"name\": \"flags\", \"value\": 3 }"
+                )
+            );
+            var (exit, _, error, files) = Generate(catalog, "--types-namespace", TYPES);
+            Expect.That(exit == GeneratorCli.OK, error);
+            var contracts = ReplaceOnce(
+                ContractsSource(),
+                "    Revoked = 2,\n",
+                "    Revoked = 2,\n\n    /// <summary>A member called like the check.</summary>\n    [EnumMember]\n    Flags = 3,\n"
+            );
+            var problems = S2Compiler.Problems(files, references: [Reference(contracts)]);
+            Expect.That(problems.Count == 0, string.Join("\n", problems.Take(10)));
+        }
+        finally
+        {
+            Workspace.DeleteTempFolder(folder);
+        }
+    }
 
     [Test]
     public void ANullabilityThatDiffersFromTheCatalogIsAWarningAndOnlyThat()

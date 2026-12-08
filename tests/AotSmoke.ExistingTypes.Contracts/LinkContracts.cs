@@ -8,6 +8,52 @@ namespace Acme.Links.Contracts;
 // generates the hub stubs for links.catalog.json against these types (--types-namespace) and writes none of them. This
 // project does not reference the serialization generator: the project that holds the stubs writes the codecs.
 
+/// <summary>
+/// What a connector may do: a set of bits, one integer on the wire. It has a zero member, a member that covers two bits
+/// (<see cref="ReadWrite"/>) and a bit that no member declares (4), so the mask is 1, 2 and 8 and every other bit is refused.
+/// </summary>
+[DataContract]
+[Flags]
+public enum ConnectorOperations
+{
+    /// <summary>Nothing.</summary>
+    [EnumMember]
+    None = 0,
+
+    /// <summary>Read.</summary>
+    [EnumMember]
+    Read = 1,
+
+    /// <summary>Write.</summary>
+    [EnumMember]
+    Write = 2,
+
+    /// <summary>Read and write: a declared member that covers two bits.</summary>
+    [EnumMember]
+    ReadWrite = 3,
+
+    /// <summary>Delete.</summary>
+    [EnumMember]
+    Delete = 8,
+}
+
+/// <summary>What a connector was granted, and what was taken back.</summary>
+[DataContract]
+public sealed record ConnectorGrantDto
+{
+    /// <summary>The name of the connector.</summary>
+    [DataMember]
+    public required string Connector { get; init; }
+
+    /// <summary>The operations granted.</summary>
+    [DataMember]
+    public required ConnectorOperations Operations { get; init; }
+
+    /// <summary>The operations taken back, when some were.</summary>
+    [DataMember]
+    public ConnectorOperations? Revoked { get; init; }
+}
+
 /// <summary>The state of a link.</summary>
 [DataContract]
 public enum LinkState
