@@ -15,19 +15,15 @@ release exists.
 | OpenTransport.Quic | `build/release-pins.txt` | `OpenTransport.Quic.Native`, `OpenTransport.Quic`, `OpenTransport.WebTransport` |
 | OpenTransport.NET (this one) | the commit that carries the pins file | `OpenTransport.Serialization`, `OpenTransport.Serialization.Generator`, `OpenTransport.Session`, `OpenTransport.Session.WebTransport`, `OpenTransport.OpenApi`, `OpenTransport.Session.WebSocket`, `OpenTransport.ClientGenerator` |
 | OpenSerializers | `build/release-pins.txt` | `OpenSerializers.Json` |
-| OpenEndpoints | `build/release-pins.txt` | `OpenEndpoints.Abstractions`, `OpenEndpoints`, `OpenEndpoints.AI`, `OpenEndpoints.FluentValidation`, `OpenEndpoints.Generator`, `OpenEndpoints.Build`, `OpenEndpoints.Merge`, `OpenEndpoints.Merge.Build`, `OpenEndpoints.Merge.Yarp` |
+| OpenEndpoints | `build/release-pins.txt` | `OpenEndpoints.Abstractions`, `OpenEndpoints`, `OpenEndpoints.AI`, `OpenEndpoints.FluentValidation`, `OpenEndpoints.Generator`, `OpenEndpoints.Build`, `OpenEndpoints.Merge`, `OpenEndpoints.Merge.Build`, `OpenEndpoints.Merge.Tool`, `OpenEndpoints.Merge.Yarp` |
 
-`build/release-packages.txt` is the exact list and the order (the table above is that file, regrouped): 22 packages,
+`build/release-packages.txt` is the exact list and the order (the table above is that file, regrouped): 23 packages,
 checked by packing them into a scratch folder. Two rules keep it exact. A project under `src/` that is packable and not
 on the list fails the release, so a new package cannot be forgotten. Every listed id must sit under a reserved prefix
 (`OpenTransport.`, `OpenEndpoints.`, `OpenSerializers.`, or exactly one of those names without the dot): a key scoped to
 the prefixes is refused for any other id, and the train would stop half way with every version number burned.
 
-One project fails the first rule today and so blocks the release until it is fixed: `OpenEndpoints.Merge.Tool` packs
-under the id `openendpoints-merge`. Rename its package id to `OpenEndpoints.Merge.Tool` in OpenEndpoints (the tool
-command stays `openendpoints-merge`), move the OpenEndpoints pin, and add the line after `OpenEndpoints.Merge.Build` (OpenEndpoints#43).
-
-Nineteen of the 22 packages carry a symbols package (`.snupkg`, portable PDB with Source Link): NuGet sends a `.snupkg` that sits next
+Twenty of the 23 packages carry a symbols package (`.snupkg`, portable PDB with Source Link): NuGet sends a `.snupkg` that sits next
 to its package when the package is pushed (documented behaviour of `dotnet nuget push`; the tests push to a folder feed
 and do not exercise it). Three cannot: `OpenTransport.Quic.Native` (content only) and the two analyzers
 `OpenTransport.Serialization.Generator` and `OpenEndpoints.Generator` (no library), for which `dotnet pack` fails with
@@ -135,12 +131,12 @@ dotnet Scripts/ReleaseTrain.cs push --version 0.1.0-beta.1 --net . --packages /t
 
 The agents that wrote the workflow do not create accounts, keys or settings. Before the first publish:
 
-1. Remove the release workflows of the other four repositories (`release-beta.yml`, `release-production.yml`; issues
-   OpenTransport#67, OpenTransport.Quic#27, OpenSerializers#8, OpenEndpoints#44): they
-   still push their own packages on a push to `beta` or `production` when a secret `NUGET_API_KEY` exists, with no
-   approval, and a package they push first makes the plan of the train refuse that version. Delete any `NUGET_API_KEY` that exists as
-   a repository or organization secret anywhere; the only key is the environment secret of `nuget-publish`, and only
-   as the fallback below.
+1. Check that the other four repositories cannot publish. OpenTransport.Quic, OpenSerializers and OpenEndpoints have no
+   release workflow (OpenTransport.Quic#27, OpenSerializers#8, OpenEndpoints#44), and the two of the spec repository
+   only tag and attach files to a GitHub release (OpenTransport#67); never create a `beta` or `production` branch
+   there from a commit older than those changes. Delete any `NUGET_API_KEY` that exists as a repository or
+   organization secret anywhere; the only key is the environment secret of `nuget-publish`, and only as the fallback
+   below.
 2. Make the five repositories public. Environment protection with required reviewers, artifact attestations and the
    unauthenticated checkout of the other four repositories need that.
 3. nuget.org: the account or organization that owns the packages, and the reservation of the three id prefixes
@@ -211,7 +207,7 @@ attestation (it says what was built, even for a package that is later unlisted).
 - A dry run before the repositories are public cannot run: Actions are off and the required reviewer needs a public
   repository. The first dry run after the flip is the first run of the workflow on GitHub.
 - The workflow has been linted (`actionlint`, without `shellcheck`), and every command it runs has been run locally,
-  with a real pack of the 22 packages at the pins in scratch worktrees. It has not been run on GitHub: the checkouts,
+  with a real pack of the 23 packages at the pins in scratch worktrees. It has not been run on GitHub: the checkouts,
   the artifact hand-off, the attestation, the approval, `NuGet/login`, the push to nuget.org and `gh release create`
   are untested until the first run there.
 - nuget.org lists a pushed version in its flat container after validation, which takes minutes. The two checks above

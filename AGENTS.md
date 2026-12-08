@@ -54,8 +54,9 @@ layer lives in `OpenTransport.Quic`.
 10. **No commercial or community-licensed test dependencies** in any Objective-Holdings repository
     (for example `FluentAssertions`); `dotnet Scripts/BannedTerms.cs` enforces it, first and with no
     secret needed (`--packages-only` runs that scan alone).
-11. **No secrets** in the repository, ever. Registry keys live in repository secrets that the owner
-    adds; agents never create registry accounts or keys.
+11. **No secrets** in the repository, ever. Publishing uses nuget.org trusted publishing; the only
+    stored key, if any, is the fallback environment secret of the release train (`docs/release.md`),
+    never a repository or organization secret. Agents never create registry accounts or keys.
 
 ## Git identity (before the first commit in any new clone)
 

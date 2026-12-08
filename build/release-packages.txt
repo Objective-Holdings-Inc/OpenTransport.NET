@@ -6,10 +6,6 @@
 # A package is listed after every package it depends on: the script checks that against the nuspec of each
 # package. Every project under src/ of the five repositories that is not listed must set IsPackable to false:
 # the script checks that too, so a new packable project fails the release until it is listed here.
-#
-# Not listed on purpose: src/OpenEndpoints.Merge.Tool packs under the id openendpoints-merge, which no reserved prefix
-# covers. The release refuses it (the project is packable and not listed) until the project is renamed to
-# OpenEndpoints.Merge.Tool and its line is added after OpenEndpoints.Merge.Build.
 OpenTransport.Validation OpenTransport src/OpenTransport.Validation/OpenTransport.Validation.csproj snupkg
 OpenTransport.Validation.Testing OpenTransport src/OpenTransport.Validation.Testing/OpenTransport.Validation.Testing.csproj snupkg
 OpenTransport.Quic.Native OpenTransport.Quic src/OpenTransport.Quic.Native/OpenTransport.Quic.Native.csproj none
@@ -31,4 +27,5 @@ OpenEndpoints.Generator OpenEndpoints src/OpenEndpoints.Generator/OpenEndpoints.
 OpenEndpoints.Build OpenEndpoints src/OpenEndpoints.Build/OpenEndpoints.Build.csproj snupkg
 OpenEndpoints.Merge OpenEndpoints src/OpenEndpoints.Merge/OpenEndpoints.Merge.csproj snupkg
 OpenEndpoints.Merge.Build OpenEndpoints src/OpenEndpoints.Merge.Build/OpenEndpoints.Merge.Build.csproj snupkg
+OpenEndpoints.Merge.Tool OpenEndpoints src/OpenEndpoints.Merge.Tool/OpenEndpoints.Merge.Tool.csproj snupkg
 OpenEndpoints.Merge.Yarp OpenEndpoints src/OpenEndpoints.Merge.Yarp/OpenEndpoints.Merge.Yarp.csproj snupkg

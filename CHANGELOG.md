@@ -13,9 +13,14 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   publishing, with a stored key as the documented fallback) and creates the tag and release in this repository. A dry
   run pushes and attests nothing.
 - `Scripts/ReleaseTrain.cs` holds every rule (plan, check, pack, verify, push) and is tested by
-  `tests/OpenTransport.ReleaseTrain.Tests`. `build/release-packages.txt` lists the 22 packages in push order; `OpenEndpoints.Merge.Tool` (id `openendpoints-merge`,
-  outside the reserved prefixes) is left out and blocks the release until it is renamed.
+  `tests/OpenTransport.ReleaseTrain.Tests`. `build/release-packages.txt` lists the 23 packages in push order,
+  `OpenEndpoints.Merge.Tool` among them (its id was `openendpoints-merge`, outside the reserved prefixes, until
+  OpenEndpoints#43; the command is still `openendpoints-merge`).
   `Scripts/PackAll.cs` gained `--smoke-only <packages dir> <version>`, the consumer smoke alone.
+- The release workflows of OpenTransport.Quic, OpenSerializers and OpenEndpoints are deleted and those of the spec
+  repository no longer publish (OpenTransport#67, OpenTransport.Quic#27, OpenSerializers#8, OpenEndpoints#44): the
+  train is the only path to nuget.org. `build/release-pins.txt` moves the OpenSerializers and OpenEndpoints lines to
+  the commits that carry this.
 - `docs/release.md` is the procedure: the cut, the dry run, the approval, the owner's one-time setup, the rollback and
   what cannot be undone. Nothing is published yet.
 
