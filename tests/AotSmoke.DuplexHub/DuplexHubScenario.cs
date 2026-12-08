@@ -188,7 +188,7 @@ internal static class DuplexHubScenario
                 new AccountAuthorize
                 {
                     AccountId = _accountId,
-                    AuthorizeUrl = "https://accounts.example/authorize/work",
+                    AuthorizeUrl = new Uri("https://accounts.example/authorize/work"),
                 },
                 new AccountRefused { AccountId = _accountId, Reason = "unknown account" },
             ];
@@ -440,7 +440,9 @@ internal static class DuplexHubScenario
                     AccountConnect connect => new AccountAuthorize
                     {
                         AccountId = _accountId,
-                        AuthorizeUrl = "https://accounts.example/authorize/" + connect.Label,
+                        AuthorizeUrl = new Uri(
+                            "https://accounts.example/authorize/" + connect.Label
+                        ),
                     },
                     AccountRemove remove => new AccountRefused
                     {

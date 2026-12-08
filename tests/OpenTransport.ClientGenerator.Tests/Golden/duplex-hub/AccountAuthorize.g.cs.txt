@@ -19,5 +19,28 @@ public sealed partial record AccountAuthorize : AccountStreamMessage
     /// The member <c>authorizeUrl</c>.
     /// </summary>
     [global::System.Runtime.Serialization.DataMember]
-    public required string AuthorizeUrl { get; init; }
+    public required global::System.Uri AuthorizeUrl { get; init; }
+
+    /// <inheritdoc/>
+    public bool Equals(AccountAuthorize? other)
+    {
+        if (ReferenceEquals(this, other))
+        {
+            return true;
+        }
+
+        return other is not null && base.Equals(other)
+            && global::System.Collections.Generic.EqualityComparer<global::System.Guid>.Default.Equals(AccountId, other.AccountId)
+            && global::System.StringComparer.Ordinal.Equals(AuthorizeUrl?.OriginalString, other.AuthorizeUrl?.OriginalString);
+    }
+
+    /// <inheritdoc/>
+    public override int GetHashCode()
+    {
+        var hash = new global::System.HashCode();
+        hash.Add(base.GetHashCode());
+        hash.Add(AccountId);
+        hash.Add(AuthorizeUrl?.OriginalString, global::System.StringComparer.Ordinal);
+        return hash.ToHashCode();
+    }
 }

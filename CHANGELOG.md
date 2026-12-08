@@ -4,6 +4,15 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### The duplex-hub fixture models `authorizeUrl` as a `uri` member (spec `a60e383`; Objective-Holdings-Inc/OpenTransport.NET#113)
+
+- The spec fixture `conformance/catalog/duplex-hub.catalog.json` types the member `authorizeUrl` of `AccountAuthorize`
+  as `uri`, so the generated member is `System.Uri` and the generated record compares and hashes it by its original text.
+  The golden `Golden/duplex-hub/AccountAuthorize.g.cs.txt` is the file the tool writes for it, and the two assignments of
+  `tests/AotSmoke.DuplexHub/DuplexHubScenario.cs` build a `Uri`, so the scenario runs through the `uri` serializer path,
+  in the generator tests and published with `PublishAot`.
+- The pin moves to spec `a60e383`. The case count of `refusals.json` stays 368: the spec change touches no vector.
+
 ### A `uri` kind: `System.Uri` (spec `5728bc4`; Objective-Holdings-Inc/OpenTransport.NET#107)
 
 - A contract member of type `System.Uri` is the catalog kind `uri` (OT-WIRE-420 to 422, spec point P82, spec design lock C18);
