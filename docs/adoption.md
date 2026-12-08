@@ -141,6 +141,80 @@ the host that does is OpenEndpoints. The OpenAPI document (`opentransport-gen em
 operation, because it describes the REST surface; a `duplex` or a `push` keeps its `x-opentransport` entry.
 Leaving it out of the document hides nothing: the key is in every client generated from the catalog.
 
+### A `Uri` member
+
+A contract member of type `System.Uri` is the catalog kind `uri` (OT-WIRE-420 to 422, spec point P82). On both wires it is
+a string, with no ext code: a `str` on MessagePack and a JSON string. Declare it like any other member, as a member, a list
+item, a map value, a closed-generic argument or the inner kind of a nullable:
+
+```csharp
+[DataContract]
+public sealed record Link
+{
+    [DataMember] public required string Label { get; init; }
+    [DataMember] public Uri? Mirror { get; init; }   // nullable<uri>
+    [DataMember] public required Uri Target { get; init; }
+}
+```
+
+There is no option, attribute or converter that changes how a `Uri` is read or written (design lock D10). A `Uri` is never
+a map key (`invalid-map-key`, OTS0026), never a path parameter (`invalid-parameter-type`) and never carries a
+`[ClientDefault]` (`client-default-ineligible`, OTS0036).
+
+**What the reader accepts.** An absolute URI with an authority: `scheme://host[:port]` and then a path, a query and a
+fragment when it has them. ASCII only (anything else is percent-encoded), at most 8,192 bytes; a scheme of 2 to 64 characters
+that is not `data`, `file`, `mailto`, `net.pipe`, `news`, `uuid` or `vsmacros` in any case; a host that is a hostname of
+letters, digits and hyphens or an IPv6 literal in brackets; a port of one digit or more with the value 0 to 65535; no user
+name; no IPvFuture. The grammar is `number-text.md` section 9 of the spec, and `spec/slots.json` holds the same rule as
+the pattern of the OpenAPI schema (`type: string`, `format: uri`, `maxLength: 8192`).
+
+**What the reader refuses.** The empty string, a relative reference (`/a/b`, `//host/a`, `?q`), a URI without an authority
+(`mailto:a@b`, `urn:isbn:1`, `http:/a/b`), a space or control character, a non-ASCII character, `%` without two hex digits,
+a user name (`https://u@example.com/`), a bad port or IP literal, any JSON escape in the string, and a text over 8,192 bytes.
+The reasons are `wrong-type` (a token that is not a string), `invalid-utf8`, `too-long` (judged before the grammar) and
+`non-canonical-text` (the grammar). A refusal never turns into null, a default or a repaired text. A refused request
+member is a `400 invalid-data` with the reason as its detail.
+
+**The text is the value.** The reader builds the `Uri` from the text it read, and `Uri.OriginalString` is that text, byte for
+byte: nothing is lowercased, decoded, resolved or given a path (`https://example.com` stays `https://example.com`, where
+`Uri.ToString()` says `https://example.com/`). The writer writes `OriginalString`, never `ToString()`, `AbsoluteUri` or
+`GetComponents`, and refuses a `Uri` whose original text is outside the grammar (a relative `Uri`, a space, a non-ASCII
+character, no authority) with the same reasons (`unpaired-surrogate`, `too-long`, `non-canonical-text`), so
+`write(read(bytes)) == bytes`.
+
+**Equality.** `System.Uri.Equals` is not the equality of the value: it ignores the case of the scheme and the host, the
+user information and the fragment, so `HTTP://EXAMPLE.com/` and `http://example.com/` are equal to it and are two values on the
+wire. Compare `OriginalString` with `StringComparison.Ordinal`. The records the client generator writes do so for a `uri`
+member, a list item, a map value and a nullable (equality and hash code). Two cases keep the platform equality: a member whose
+type is a type parameter of a generic template closed with a `uri` (`Page<Uri>`), as with `bytes`, and a record you write
+yourself, which uses the equality you give it, so write `OriginalString` into it. A `HashSet<Uri>` or a
+`Dictionary<Uri, T>` uses the platform equality and merges two values: key such a collection by `OriginalString`. Log
+and show `OriginalString`, never `ToString()`: `ToString()` decodes percent-encoded characters for display, a right-to-left
+override (`%E2%80%AE`) included.
+
+**The check is of syntax only; the consumer allow-lists.** A `uri` that passes the grammar is not a safe URL. The grammar
+accepts every scheme (`javascript://example.com/%0aalert(1)`, `ssh://…`, `wss://…`), hosts that other parsers read as
+addresses (`127.1`, `0x7f.1`, `0`, `4294967296`, `[::ffff:127.0.0.1]`), a path that starts with a second slash, a path that
+other parsers shorten (`/x/%2e%2e/admin`), and a percent-encoded control character (`%00`, `%0d%0a`). It decodes nothing.
+An application that follows, fetches or redirects to a `uri` parses it with its own parser, then allow-lists the scheme
+and the host of that parse (and judges the path of that parse, never the text), and never matches the text by prefix. A
+user name before the host is refused by the grammar, because it is the usual disguise of a link to another host
+(`https://good.example@evil.example/`).
+
+**When `Uri` cannot hold a text.** Every text of the grammar builds a `Uri` that keeps it (the pass test of the spec,
+`tools/UriHoldCheck`). The evidence is .NET SDK 11.0.100 with its registered parsers: an application that registers a
+`UriParser` of its own for a scheme, or a later .NET, can change what `System.Uri` holds. When the reader finds a text
+that the grammar accepts and `Uri` does not hold as written, it throws `InvalidOperationException`: that is a defect to
+report against the specification (OT-WIRE-422), never a refusal with another reason and never the platform's exception. On a
+server the generated dispatcher answers that one operation with `500 internal-error` and no detail, and the session stays; a
+client sees the exception. With the default `UriParser` registry no text of the grammar reaches it.
+
+A `uri` is a member, a list item, a map value or a nullable inside an object type. As the whole request or response of an
+operation (`"response": "uri"`) the generator does not write it yet and reports `unsupported-construct`, as for `json` and
+`duration`; wrap it in an object type.
+
+A value that is not an absolute URI with an authority (`mailto:a@b`, `urn:isbn:1`, a relative reference) is a `string`.
+
 ### Record hub writes
 
 `IRecordHub.ApplyAsync` answers each client message with one `RecordApplyResult`

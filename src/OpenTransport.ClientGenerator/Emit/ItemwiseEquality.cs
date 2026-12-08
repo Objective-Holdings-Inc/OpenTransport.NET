@@ -7,13 +7,15 @@ namespace OpenTransport.ClientGenerator.Emit;
 /// The code that makes a record compare its collection members by their items (OT-WIRE-408): one private static method
 /// pair per distinct collection shape of a type, named with a leading underscore (a wire name cannot hold one, so no
 /// property can collide), and the expressions that call them. A list compares in order, a map by count and lookup of
-/// every key and hashes with an order-independent sum, <c>bytes</c> by its content. Everything else, a nested DTO, an
-/// enum, a scalar or a type parameter, uses <c>EqualityComparer&lt;T&gt;.Default</c>.
+/// every key and hashes with an order-independent sum, <c>bytes</c> by its content, and a <c>uri</c> by the ordinal
+/// comparison of its original text (the equality of <c>System.Uri</c> ignores the case of the host and the fragment, and
+/// is not the equality of the value, OT-WIRE-420). Everything else, a nested DTO, an enum, a scalar or a type parameter, uses <c>EqualityComparer&lt;T&gt;.Default</c>.
 /// </summary>
 internal sealed class ItemwiseEquality
 {
     private const string HASH_CODE = "global::System.HashCode";
     private const string COMPARER = "global::System.Collections.Generic.EqualityComparer";
+    private const string ORDINAL = "global::System.StringComparer.Ordinal";
 
     private readonly Dictionary<string, int> _index = new(System.StringComparer.Ordinal);
     private readonly List<TypeExpr> _shapes = [];
@@ -22,13 +24,16 @@ internal sealed class ItemwiseEquality
     public string Equal(TypeExpr type, string left, string right) =>
         CSharpTypes.IsDeep(type)
             ? $"_Equals{Shape(CSharpTypes.WithoutNullable(type))}({left}, {right})"
-            : $"{COMPARER}<{CSharpTypes.Map(type)}>.Default.Equals({left}, {right})";
+        : CSharpTypes.IsUri(type)
+            ? $"{ORDINAL}.Equals({left}?.OriginalString, {right}?.OriginalString)"
+        : $"{COMPARER}<{CSharpTypes.Map(type)}>.Default.Equals({left}, {right})";
 
     /// <summary>The statement that adds <paramref name="value"/> of type <paramref name="type"/> to the <c>HashCode</c> named <paramref name="hash"/>.</summary>
     public string AddToHash(TypeExpr type, string hash, string value) =>
         CSharpTypes.IsDeep(type)
             ? $"{hash}.Add(_Hash{Shape(CSharpTypes.WithoutNullable(type))}({value}));"
-            : $"{hash}.Add({value});";
+        : CSharpTypes.IsUri(type) ? $"{hash}.Add({value}?.OriginalString, {ORDINAL});"
+        : $"{hash}.Add({value});";
 
     /// <summary>
     /// The expression that copies <paramref name="value"/> of type <paramref name="type"/> into a collection the record owns

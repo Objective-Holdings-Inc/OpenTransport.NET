@@ -188,6 +188,8 @@ internal static class GeneratedProbe
             ),
             Cost = 1250.50m,
             Costs = [decimal.MaxValue, null, 0.0000000000000000000000000001m],
+            Home = new Uri("HTTPS://Example.com/a%7e", UriKind.Absolute),
+            Mirrors = [new Uri("https://example.com", UriKind.Absolute)],
         };
         foreach (var useJson in new[] { true, false })
         {
@@ -217,6 +219,8 @@ internal static class GeneratedProbe
                     && again.Costs[0] == decimal.MaxValue
                     && again.Costs[1] is null
                     && again.Costs[2] == 0.0000000000000000000000000001m
+                    && again.Home.OriginalString == "HTTPS://Example.com/a%7e"
+                    && again.Mirrors![0].OriginalString == "https://example.com"
             );
             var rewritten = new ArrayBufferWriter<byte>();
             _ = useJson

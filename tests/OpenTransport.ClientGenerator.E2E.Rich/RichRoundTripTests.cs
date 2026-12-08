@@ -449,4 +449,50 @@ internal sealed class RichRoundTripTests
             ((IDictionary<Guid, string>)read.Owners).Remove(RichValues.A)
         );
     }
+
+    /// <summary>OT-WIRE-420: a generated record compares a uri by its text, as the spec says, and not by the equality of <c>System.Uri</c>.</summary>
+    [Test]
+    public void AGeneratedRecordComparesAUriByItsText()
+    {
+        var shouted = RichValues.Everything() with
+        {
+            UriValue = new Uri("HTTPS://EXAMPLE.com/", UriKind.Absolute),
+        };
+        var plain = RichValues.Everything() with
+        {
+            UriValue = new Uri("https://example.com/", UriKind.Absolute),
+        };
+        Expect.That(shouted.UriValue.Equals(plain.UriValue), "System.Uri calls the two equal");
+        Expect.That(shouted != plain, "the record does not: the texts differ");
+        Expect.That(
+            shouted
+                == RichValues.Everything() with
+                {
+                    UriValue = new Uri("HTTPS://EXAMPLE.com/", UriKind.Absolute),
+                },
+            "equal texts are equal values"
+        );
+        Expect.That(
+            shouted.GetHashCode()
+                == (
+                    RichValues.Everything() with
+                    {
+                        UriValue = new Uri("HTTPS://EXAMPLE.com/", UriKind.Absolute),
+                    }
+                ).GetHashCode(),
+            "equal values hash alike"
+        );
+        var listed = RichValues.Everything() with
+        {
+            UriList =
+            [
+                new Uri("HTTP://EXAMPLE.com/a%7E", UriKind.Absolute),
+                new Uri("ab://b", UriKind.Absolute),
+            ],
+        };
+        Expect.That(
+            listed != RichValues.Everything(),
+            "a uri in a list is compared by its text too"
+        );
+    }
 }

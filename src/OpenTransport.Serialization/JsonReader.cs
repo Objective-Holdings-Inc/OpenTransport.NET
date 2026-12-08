@@ -241,6 +241,20 @@ public ref partial struct JsonReader
         return reason == WireReason.None ? WireUuid.Parse(text, out value) : reason;
     }
 
+    /// <summary>
+    /// Reads a uri: a string that holds an absolute URI with an authority of at most 8,192 bytes, with no escape in it
+    /// (OT-WIRE-420, OT-WIRE-421). The value is built from the text and keeps it: <see cref="Uri.OriginalString"/> is the text read.
+    /// </summary>
+    /// <param name="value">The value when the read succeeds.</param>
+    /// <returns><see cref="WireReason.None"/> or the reason the text is refused: the first fault of the string, an escape, <see cref="WireReason.TooLong"/> at the closing quote, then the grammar.</returns>
+    /// <exception cref="InvalidOperationException">The grammar accepts a text that <see cref="Uri"/> does not hold as written, a defect to report against the specification (OT-WIRE-422).</exception>
+    public WireReason ReadUri(out Uri? value)
+    {
+        value = null;
+        var reason = ReadPlainText(out var text);
+        return reason == WireReason.None ? WireUri.Parse(text, out value) : reason;
+    }
+
     /// <summary>Reads a date: <c>yyyy-MM-dd</c> (OT-WIRE-412).</summary>
     /// <param name="value">The value when the read succeeds.</param>
     /// <returns><see cref="WireReason.None"/> or the reason the text is refused.</returns>

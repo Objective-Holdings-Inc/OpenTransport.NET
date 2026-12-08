@@ -73,6 +73,9 @@ internal sealed record Kinds
     public required Guid Uuid { get; init; }
 
     [DataMember]
+    public required Uri Uri { get; init; }
+
+    [DataMember]
     public required DateTimeOffset DateTime { get; init; }
 
     [DataMember]
@@ -134,6 +137,17 @@ internal sealed record OneSpan
 {
     [DataMember]
     public required TimeSpan Span { get; init; }
+}
+
+/// <summary>A uri and nothing else, to read texts the grammar refuses.</summary>
+[DataContract]
+internal sealed record OneUri
+{
+    [DataMember]
+    public required Uri Link { get; init; }
+
+    [DataMember]
+    public Uri? Mirror { get; init; }
 }
 
 /// <summary>A tree: the type refers to itself.</summary>

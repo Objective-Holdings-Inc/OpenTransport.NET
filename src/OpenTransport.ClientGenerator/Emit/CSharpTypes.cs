@@ -34,6 +34,7 @@ internal static class CSharpTypes
         ["string"] = "string",
         ["bytes"] = "byte[]",
         ["uuid"] = "global::System.Guid",
+        ["uri"] = "global::System.Uri",
         ["datetime"] = "global::System.DateTimeOffset",
         ["date"] = "global::System.DateOnly",
         ["time"] = "global::System.TimeOnly",
@@ -58,6 +59,10 @@ internal static class CSharpTypes
     /// <summary>The expression without its outermost <c>nullable</c>.</summary>
     public static TypeExpr WithoutNullable(TypeExpr expression) =>
         expression is NullableExpr nullable ? nullable.Inner : expression;
+
+    /// <summary>True when the type is a <c>uri</c>, also inside a nullable: the value is its original text, not the platform equality (OT-WIRE-420).</summary>
+    public static bool IsUri(TypeExpr expression) =>
+        WithoutNullable(expression) is KindExpr { Kind: "uri" };
 
     /// <summary>
     /// True when a record compares the type by reference although equal items should make it equal: a list, a map, or

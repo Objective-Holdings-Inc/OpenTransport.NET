@@ -140,6 +140,7 @@ compiles with documentation and warnings as errors needs no suppression.
 | `boolean` `string` | `bool` `string` |
 | `bytes` | `byte[]` (the one array a contract keeps, S2-Q2) |
 | `uuid` | `global::System.Guid`, as a member, list element, map key, map value, generic argument, in a nullable |
+| `uri` | `global::System.Uri`, as a member, list element, map value, generic argument, in a nullable; never a map key. A record compares it by `OriginalString` (ordinal) and hashes that text, not with `Uri.Equals` (OT-WIRE-420) |
 | `datetime` `date` `time` `duration` | `global::System.DateTimeOffset` `DateOnly` `TimeOnly` `TimeSpan` |
 | `json` | `global::OpenTransport.Serialization.JsonNode` (never null: a null is `JsonNode.Null`) |
 | `list<T>` | `global::System.Collections.Generic.IReadOnlyList<T>` |

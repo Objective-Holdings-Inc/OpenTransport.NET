@@ -1085,6 +1085,27 @@ internal static class WireKindCodecs
                     return new Guid(bytes, bigEndian: true);
                 }
             ),
+            "uri" => new ScalarElement<Uri>(
+                v => new Uri(ParseString(v), UriKind.RelativeOrAbsolute),
+                (ref MessagePackWriter w, Uri v) => w.WriteUri(v),
+                (ref MessagePackReader r, out Uri v) =>
+                {
+                    var reason = r.ReadUri(out var read);
+                    v = read!;
+                    return reason;
+                },
+                (ref JsonWriter w, Uri v) => w.WriteUri(v),
+                (ref JsonReader r, out Uri v) =>
+                {
+                    var reason = r.ReadUri(out var read);
+                    v = read!;
+                    return reason;
+                },
+                // The platform equality of Uri is not the equality of the value (OT-WIRE-420): the text is.
+                (a, b) =>
+                    string.Equals(a.OriginalString, b.OriginalString, StringComparison.Ordinal),
+                RandomUri
+            ),
             "date" => new ScalarElement<DateOnly>(
                 v =>
                     DateOnly.ParseExact(
@@ -1221,7 +1242,86 @@ internal static class WireKindCodecs
             _ => null,
         };
 
-    private static string ParseString(JsonElement value)
+    private static readonly string[] URI_SCHEMES =
+    [
+        "http",
+        "https",
+        "ws",
+        "wss",
+        "ssh",
+        "ab",
+        "HTTP",
+        "x-y.z+1",
+        "ftp",
+        "net.tcp",
+    ];
+
+    private static readonly string[] URI_HOSTS =
+    [
+        "example.com",
+        "EXAMPLE.com",
+        "a",
+        "127.1",
+        "0x7f.1",
+        "a-b.c-d.example",
+        "xn--bcher-kva.example",
+        "[::1]",
+        "[2001:db8::1]",
+        "[1:2:3:4:5:6:7:8]",
+        "[::ffff:127.0.0.1]",
+        "[1::]",
+    ];
+
+    private static readonly string[] URI_PORTS = ["", ":80", ":0", ":65535", ":0080", ":00000"];
+
+    private static readonly string[] URI_PIECES =
+    [
+        "a",
+        "B",
+        "0",
+        "-._~",
+        "!$&'()*+,;=:@",
+        "%7e",
+        "%7E",
+        "%C3%A9",
+        "%00",
+        "/",
+        "//",
+        "..",
+        ".",
+        "?",
+    ];
+
+    /// <summary>An absolute URI with an authority that the grammar accepts, of every part the grammar has, spread over the shapes it keeps as written.</summary>
+    internal static Uri RandomUri(Prng p)
+    {
+        var text = new StringBuilder();
+        text.Append(URI_SCHEMES[p.Next(URI_SCHEMES.Length)]).Append("://");
+        text.Append(URI_HOSTS[p.Next(URI_HOSTS.Length)])
+            .Append(URI_PORTS[p.Next(URI_PORTS.Length)]);
+        for (var part = 0; part < 3; part++)
+        {
+            if (p.Next(3) == 0)
+            {
+                continue;
+            }
+
+            text.Append(
+                part == 0 ? "/"
+                : part == 1 ? "?"
+                : "#"
+            );
+            for (var i = p.Next(4); i > 0; i--)
+            {
+                var piece = URI_PIECES[p.Next(URI_PIECES.Length)];
+                text.Append(part == 0 && piece == "?" ? "%3F" : piece);
+            }
+        }
+
+        return new Uri(text.ToString(), UriKind.Absolute);
+    }
+
+    internal static string ParseString(JsonElement value)
     {
         if (value.TryGetProperty("utf16", out var units))
         {

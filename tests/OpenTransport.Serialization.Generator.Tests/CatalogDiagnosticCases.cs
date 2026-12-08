@@ -547,6 +547,14 @@ internal static class CatalogDiagnosticCases
         );
         yield return (
             "OTS0036",
+            "client-default-ineligible.uri",
+            "[DataContract] public sealed record A { [DataMember, ClientDefault] public required Uri X { get; init; } }",
+            [
+                "OTS0036|client-default-ineligible: 'A.X' is not a slot a client default can carry: clientDefault is a boolean, an integer, a plain enum integer, a string, or null of one of those, and not a flags member (OT-CAT-110)",
+            ]
+        );
+        yield return (
+            "OTS0036",
             "client-default-ineligible.datetime",
             "[DataContract] public sealed record A { [DataMember, ClientDefault] public required DateTimeOffset X { get; init; } }",
             [

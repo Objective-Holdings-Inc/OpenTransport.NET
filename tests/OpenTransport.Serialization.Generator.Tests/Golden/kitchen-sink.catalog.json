@@ -119,7 +119,7 @@
     {
       "name": "Everything",
       "entry": "object",
-      "description": "Every kind of the slot table: <b>26</b> of them, \"quoted\" & escaped.",
+      "description": "Every kind of the slot table: <b>27</b> of them, \"quoted\" & escaped.",
       "members": [
         { "name": "binary128Value", "type": "binary128", "position": 0 },
         { "name": "binary16Value", "type": "binary16", "position": 1 },
@@ -148,7 +148,9 @@
         { "name": "uint32Value", "type": "uint32", "position": 24 },
         { "name": "uint64Value", "type": "uint64", "position": 25 },
         { "name": "uint8Value", "type": "uint8", "position": 26 },
-        { "name": "uuidValue", "type": "uuid", "position": 27 }
+        { "name": "uriList", "type": "list<uri>", "position": 27 },
+        { "name": "uriValue", "type": "uri", "position": 28 },
+        { "name": "uuidValue", "type": "uuid", "position": 29 }
       ]
     },
     {

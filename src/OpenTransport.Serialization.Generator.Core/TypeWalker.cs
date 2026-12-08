@@ -51,6 +51,7 @@ internal sealed class TypeWalker
         ["System.Decimal"] = WireKind.Decimal128,
         ["System.String"] = WireKind.Text,
         ["System.Guid"] = WireKind.Uuid,
+        ["System.Uri"] = WireKind.Uri,
         ["System.DateTimeOffset"] = WireKind.DateTime,
         ["System.DateOnly"] = WireKind.Date,
         ["System.TimeOnly"] = WireKind.Time,

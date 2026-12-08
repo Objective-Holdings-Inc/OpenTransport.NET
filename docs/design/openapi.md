@@ -29,7 +29,7 @@ extensions), not that every nested schema is a valid 2020-12 schema.
 
 ## Mapping tables
 
-Slot forms come from `spec/slots.json` `openapi.schema`. Every one of the 26 leaf kinds
+Slot forms come from `spec/slots.json` `openapi.schema`. Every one of the 27 leaf kinds
 has a REST form. Unions, lists, maps, objects, generics, flags, enums and nullable are
 the composite rows of the same table. No slot is unmapped.
 
@@ -47,6 +47,7 @@ the composite rows of the same table. No slot is unmapped.
 | `string` | `type: string` |
 | `bytes` | `type: string`, `contentEncoding: base64` |
 | `uuid` | `type: string`, `format: uuid`, lowercase canonical pattern |
+| `uri` | `type: string`, `format: uri`, `maxLength: 8192` and the exact ECMA-262 `pattern` of the grammar (OT-WIRE-420; the pattern needs lookahead) |
 | `datetime` | `type: string`, `format: date-time`, RFC 3339 six-fraction pattern |
 | `date` | `type: string`, `format: date` |
 | `time` | `type: string`, `format: time`, six-fraction pattern |

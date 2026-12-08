@@ -103,6 +103,13 @@ internal sealed record Grid
 
     [DataMember]
     public required IReadOnlyDictionary<Guid, string> ById { get; init; }
+
+    /// <summary>A uri is a System.Uri, written from its original text (OT-WIRE-420, OT-WIRE-422).</summary>
+    [DataMember]
+    public required Uri Home { get; init; }
+
+    [DataMember]
+    public IReadOnlyList<Uri>? Mirrors { get; init; }
 }
 
 /// <summary>Asks for the codec of a closed generic that no contract member mentions.</summary>

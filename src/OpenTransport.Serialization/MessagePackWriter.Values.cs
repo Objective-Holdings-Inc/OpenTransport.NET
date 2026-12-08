@@ -59,6 +59,29 @@ public ref partial struct MessagePackWriter
         _output.Advance(18);
     }
 
+    /// <summary>
+    /// Writes a uri as a <c>str</c> of <see cref="Uri.OriginalString"/>, as it is: never <see cref="Uri.ToString"/>,
+    /// <see cref="Uri.AbsoluteUri"/> or another normalized form (OT-WIRE-420, OT-WIRE-422).
+    /// </summary>
+    /// <param name="value">The value.</param>
+    /// <returns><see cref="WireReason.None"/>, or <see cref="WireReason.UnpairedSurrogate"/>, <see cref="WireReason.TooLong"/> or <see cref="WireReason.NonCanonicalText"/> (a relative reference, a space, a non-ASCII character, no authority) and nothing written.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="value"/> is <see langword="null"/>.</exception>
+    public readonly WireReason WriteUri(Uri value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        var reason = WireUri.Encode(
+            value.OriginalString,
+            stackalloc byte[WireUri.STACK_BYTES],
+            out var text
+        );
+        if (reason == WireReason.None)
+        {
+            WriteText(text);
+        }
+
+        return reason;
+    }
+
     /// <summary>Writes a date as the <c>str</c> <c>yyyy-MM-dd</c>.</summary>
     /// <param name="value">The value.</param>
     public readonly void WriteDate(DateOnly value)

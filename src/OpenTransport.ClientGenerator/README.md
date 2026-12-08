@@ -133,6 +133,7 @@ tool as the output of its project).
 | `uuid` | `System.Guid` everywhere: member, list item, map key and value, generic argument, nullable. Never a string |
 | `list<T>`, `map<V>`, `map<uuid,V>` | `IReadOnlyList<T>`, `IReadOnlyDictionary<string, V>`, `IReadOnlyDictionary<Guid, V>` |
 | `bytes` | `byte[]` (the one array a contract keeps, S2-Q2) |
+| `uri` | `System.Uri`, as a member, list item, map value or nullable (never a map key); a generated record compares it by its original text, not with `Uri.Equals` |
 | `datetime` `date` `time` `duration` | `DateTimeOffset` `DateOnly` `TimeOnly` `TimeSpan` |
 | `decimal32/64/128` | `System.Numerics.Decimal32/64/128` |
 | `int128` `uint128` `binary16` `binary128` `json` | `Int128` `UInt128` `Half` `OpenTransport.Serialization.Binary128` `OpenTransport.Serialization.JsonNode` |

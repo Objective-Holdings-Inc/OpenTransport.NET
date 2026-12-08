@@ -40,6 +40,84 @@ internal sealed class EmitTests
         }
     }
 
+    /// <summary>OT-WIRE-420: a uri is a <c>System.Uri</c> in the generated record, and the record compares it by its original text, never with the equality of <c>System.Uri</c>.</summary>
+    [Test]
+    public void AUriIsASystemUriThatTheRecordComparesByItsText()
+    {
+        var text = string.Concat(
+            Workspace
+                .Generate(Catalog("rich"))
+                .Where(f => f.Name.Contains("Everything", StringComparison.Ordinal))
+                .Select(f => f.Text)
+        );
+        Expect.That(
+            text.Contains("global::System.Uri UriValue", StringComparison.Ordinal),
+            "the member"
+        );
+        Expect.That(
+            text.Contains(
+                "global::System.Collections.Generic.IReadOnlyList<global::System.Uri> UriList",
+                StringComparison.Ordinal
+            ),
+            "the list"
+        );
+        Expect.That(
+            text.Contains(
+                "global::System.StringComparer.Ordinal.Equals(UriValue?.OriginalString, other.UriValue?.OriginalString)",
+                StringComparison.Ordinal
+            ),
+            "the equality of the member"
+        );
+        Expect.That(
+            text.Contains(
+                "hash.Add(UriValue?.OriginalString, global::System.StringComparer.Ordinal);",
+                StringComparison.Ordinal
+            ),
+            "the hash of the member"
+        );
+        Expect.That(
+            !text.Contains("EqualityComparer<global::System.Uri>", StringComparison.Ordinal),
+            "no platform equality of System.Uri"
+        );
+    }
+
+    /// <summary>A record whose only member that needs the text comparison is one <c>uri</c> still gets it: the record equality of the compiler would call <c>Uri.Equals</c>.</summary>
+    [Test]
+    public void ARecordWithOnlyAUriMemberComparesItByItsText()
+    {
+        var catalog = """
+            {
+              "format": "1.0",
+              "info": { "title": "Links", "version": "1.0" },
+              "types": [
+                {
+                  "name": "Link",
+                  "entry": "object",
+                  "members": [
+                    { "name": "label", "type": "string", "position": 0 },
+                    { "name": "target", "type": "uri", "position": 1 }
+                  ]
+                }
+              ],
+              "services": []
+            }
+            """;
+        var text = string.Concat(
+            Workspace.Generate(Encoding.UTF8.GetBytes(catalog)).Select(f => f.Text)
+        );
+        Expect.That(
+            text.Contains(
+                "global::System.StringComparer.Ordinal.Equals(Target?.OriginalString, other.Target?.OriginalString)",
+                StringComparison.Ordinal
+            )
+                && text.Contains(
+                    "hash.Add(Target?.OriginalString, global::System.StringComparer.Ordinal);",
+                    StringComparison.Ordinal
+                ),
+            "the equality and the hash of the member: " + text
+        );
+    }
+
     [Test]
     [Arguments("notes")]
     [Arguments("objects")]

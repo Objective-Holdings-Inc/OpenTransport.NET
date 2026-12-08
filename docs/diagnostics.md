@@ -224,7 +224,7 @@ public int X { get; }
 ## OTS0026
 
 `invalid-map-key`. A map has a key of any kind other than `string` or `uuid` (OT-WIRE-514; vectors `invalid-map-key.*`): an
-integer, `bytes`, `json`, a nullable `Guid` or `string?`, a list, a contract type, a `DateOnly`, a type argument of a closed generic that closes
+integer, `bytes`, `json`, a nullable `Guid` or `string?`, a list, a contract type, a `DateOnly`, a `Uri`, a type argument of a closed generic that closes
 to one of those. It is checked wherever a map occurs: in a member, a list element, a map value, a closed generic.
 
 Fix: key the map by `string`, or by `System.Guid` (a `uuid`: the canonical text on JSON, ext `0x11` on MessagePack, ascending by the

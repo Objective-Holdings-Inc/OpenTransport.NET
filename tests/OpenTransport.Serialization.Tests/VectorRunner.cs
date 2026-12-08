@@ -313,6 +313,43 @@ internal static class VectorRunner
                 : $"flags write of an integer outside the kind gave {outside.ToCode()}, expected {vector.Reason}";
         }
 
+        if (vector.Kind == "uri")
+        {
+            return WriteRefuseUri(vector, codec, value);
+        }
+
+        var parsed = codec.ParseValue(value);
+        var msgPack = codec.WriteMsgPack(parsed, out _);
+        if (msgPack.ToCode() != vector.Reason)
+        {
+            return $"msgpack write gave {msgPack.ToCode()}, expected {vector.Reason}";
+        }
+
+        var json = codec.WriteJson(parsed, out _);
+        return json.ToCode() == vector.Reason
+            ? null
+            : $"json write gave {json.ToCode()}, expected {vector.Reason}";
+    }
+
+    /// <summary>
+    /// A <c>uri</c> write refusal: the writer's check of the text gives the reason, and so do both writers when
+    /// <see cref="Uri"/> holds the text as written. A text that no <see cref="Uri"/> holds cannot reach a writer of this
+    /// language, so only the check of the text judges it (<see cref="UriVectors.Unholdable"/>).
+    /// </summary>
+    private static string? WriteRefuseUri(VectorCase vector, KindCodec codec, JsonElement value)
+    {
+        var text = WireKindCodecs.ParseString(value);
+        var reason = WireUri.Encode(text, new byte[WireUri.STACK_BYTES], out _);
+        if (reason.ToCode() != vector.Reason)
+        {
+            return $"the check of the text gave {reason.ToCode()}, expected {vector.Reason}";
+        }
+
+        if (UriVectors.Unholdable(text))
+        {
+            return null;
+        }
+
         var parsed = codec.ParseValue(value);
         var msgPack = codec.WriteMsgPack(parsed, out _);
         if (msgPack.ToCode() != vector.Reason)

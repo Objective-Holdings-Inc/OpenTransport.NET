@@ -488,6 +488,10 @@ internal sealed class CodecEmitter
             case WireKind.Uuid:
                 Line($"writer.WriteUuid({expr});");
                 break;
+            case WireKind.Uri:
+                NullCheck(expr, nullChecked);
+                CheckCall($"writer.WriteUri({expr})");
+                break;
             case WireKind.DateTime:
                 CheckCall($"writer.WriteDateTime({expr})");
                 break;
@@ -578,6 +582,11 @@ internal sealed class CodecEmitter
                 var text = Temp("text");
                 CheckCall($"reader.ReadString(out var {text})");
                 Line($"{target} = {text}.ToString();");
+                break;
+            case WireKind.Uri:
+                var uri = Temp("uri");
+                CheckCall($"reader.ReadUri(out global::System.Uri? {uri})");
+                Line($"{target} = {uri}!;");
                 break;
             case WireKind.Bytes:
                 var bytes = Temp("bytes");

@@ -6,7 +6,7 @@ namespace OpenTransport.Serialization.Generator.Tests;
 internal static class CatalogSamples
 {
     /// <summary>
-    /// A contract of every kind and shape the catalog has: the 26 kinds, nullable, lists and maps (string and uuid keys), enums
+    /// A contract of every kind and shape the catalog has: the 27 kinds, nullable, lists and maps (string and uuid keys), enums
     /// of every underlying kind and flags, a union with its own members and an abstract level between it and a case, a
     /// generic template, a template with a generic abstract base, recursion, a template of two parameters, descriptions, and
     /// two closed uses that only a <c>[WireRoots]</c> method names.
@@ -23,7 +23,7 @@ internal static class CatalogSamples
 
         /// <summary>Every kind of the slot table.</summary>
         [DataContract]
-        [Description("Every kind of the slot table: <b>26</b> of them, \"quoted\" & escaped.")]
+        [Description("Every kind of the slot table: <b>27</b> of them, \"quoted\" & escaped.")]
         internal sealed record Everything
         {
             [DataMember] public required bool BooleanValue { get; init; }
@@ -47,6 +47,7 @@ internal static class CatalogSamples
             [DataMember] public required string StringValue { get; init; }
             [DataMember] public required byte[] BytesValue { get; init; }
             [DataMember] public required Guid UuidValue { get; init; }
+            [DataMember] public required Uri UriValue { get; init; }
             [DataMember] public required DateTimeOffset DatetimeValue { get; init; }
             [DataMember] public required DateOnly DateValue { get; init; }
             [DataMember] public required TimeOnly TimeValue { get; init; }
@@ -54,6 +55,7 @@ internal static class CatalogSamples
             [DataMember] public required JsonNode JsonValue { get; init; }
             [DataMember] public Decimal128? NullableDecimal { get; init; }
             [DataMember] public required IReadOnlyList<JsonNode> JsonList { get; init; }
+            [DataMember] public required IReadOnlyList<Uri> UriList { get; init; }
         }
 
         [DataContract]

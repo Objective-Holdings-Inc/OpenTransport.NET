@@ -58,7 +58,7 @@ internal abstract class TypeExpr
     public override string ToString() => Text;
 }
 
-/// <summary>One of the 26 kinds of the slot table.</summary>
+/// <summary>One of the 27 kinds of the slot table.</summary>
 internal sealed class KindExpr(string kind) : TypeExpr
 {
     internal string Kind { get; } = kind;

@@ -31,6 +31,9 @@ internal sealed class WireFuzzTests
         "list<nullable<uuid>>",
         "map<list<boolean>>",
         "list<list<bytes>>",
+        "uri",
+        "list<uri>",
+        "nullable<uri>",
     ];
 
     private const string TEXT_ALPHABET = "\"\\/ubfnrtTZ:.-+,{}[]0123456789abcdefABCDEFxn lue=_";

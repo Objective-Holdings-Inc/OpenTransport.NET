@@ -81,6 +81,8 @@ internal sealed class MessageTests
             "invalid-map-key: map key 'int' at A.X is refused; a map key is a string or a uuid, System.Guid (OT-WIRE-514)",
         ["OTS0026|key of bytes"] =
             "invalid-map-key: map key 'byte[]' at A.X is refused; a map key is a string or a uuid, System.Guid (OT-WIRE-514)",
+        ["OTS0026|key of a uri"] =
+            "invalid-map-key: map key 'Uri' at A.X is refused; a map key is a string or a uuid, System.Guid (OT-WIRE-514)",
         ["OTS0026|key of a nullable uuid"] =
             "invalid-map-key: map key 'Guid?' at A.X is refused; a map key is a string or a uuid, System.Guid (OT-WIRE-514)",
         ["OTS0026|key of a list"] =

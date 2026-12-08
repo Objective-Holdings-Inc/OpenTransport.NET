@@ -98,6 +98,10 @@ internal sealed class GeneratedKindTests
             "a uuid is lowercase text"
         );
         Expect.That(
+            root.GetProperty("uri").GetString() == "HTTP://EXAMPLE.com/a%7e?q=%7E#f",
+            "a uri is its text, never a normalized form"
+        );
+        Expect.That(
             root.GetProperty("dateTime").GetString() == "2026-12-01T09:30:15.123456-05:00",
             "a datetime"
         );
@@ -190,6 +194,23 @@ internal sealed class GeneratedKindTests
             WireReason.FlagsMask,
             "flags bit"
         );
+        AssertWriteRefused(
+            sample with
+            {
+                Uri = new Uri("/a/b", UriKind.Relative),
+            },
+            WireReason.NonCanonicalText,
+            "a relative uri"
+        );
+        AssertWriteRefused(
+            sample with
+            {
+                Uri = new Uri("https://example.com/a b", UriKind.Absolute),
+            },
+            WireReason.NonCanonicalText,
+            "a uri with a space"
+        );
+        AssertWriteRefused(sample with { Uri = null! }, WireReason.NullNotAllowed, "null uri");
         AssertWriteRefused(sample with { Text = null! }, WireReason.NullNotAllowed, "null string");
         AssertWriteRefused(sample with { Bytes = null! }, WireReason.NullNotAllowed, "null bytes");
         AssertWriteRefused(sample with { Nested = null! }, WireReason.NullNotAllowed, "null list");
@@ -268,6 +289,78 @@ internal sealed class GeneratedKindTests
         Expect.That(
             OneSpanCodec.Json.Read(ReadOnlySpan<byte>.Empty, out _) == WireReason.UnderRead,
             "empty"
+        );
+    }
+
+    /// <summary>OT-WIRE-420 to OT-WIRE-422: the generated codec reads a uri as the text it was, and refuses the texts the grammar refuses.</summary>
+    [Test]
+    public void AUriIsReadAsWrittenAndRefusedOutsideTheGrammar()
+    {
+        foreach (var text in new[] { "https://example.com", "HTTP://Example.COM:0080/%7e" })
+        {
+            var json = Encoding.UTF8.GetBytes($"{{\"link\":\"{text}\",\"mirror\":\"{text}/\"}}");
+            Expect.That(OneUriCodec.Json.Read(json, out var read) == WireReason.None, text);
+            Expect.That(
+                read!.Link.OriginalString == text && read.Mirror!.OriginalString == text + "/",
+                "json keeps " + text
+            );
+            var written = new ArrayBufferWriter<byte>();
+            Expect.That(OneUriCodec.Json.Write(read, written) == WireReason.None, "json write");
+            Expect.That(written.WrittenSpan.SequenceEqual(json), "json writes " + text);
+
+            var packed = new byte[] { 0x92, (byte)(0xa0 + text.Length) }
+                .Concat(Encoding.ASCII.GetBytes(text))
+                .Concat([(byte)(0xa0 + text.Length + 1)])
+                .Concat(Encoding.ASCII.GetBytes(text + "/"))
+                .ToArray();
+            Expect.That(
+                OneUriCodec.MessagePack.Read(packed, out var back) == WireReason.None,
+                text
+            );
+            Expect.That(back!.Link.OriginalString == text, "messagepack keeps " + text);
+            var again = new ArrayBufferWriter<byte>();
+            _ = OneUriCodec.MessagePack.Write(back, again);
+            Expect.That(again.WrittenSpan.SequenceEqual(packed), "messagepack writes " + text);
+        }
+
+        var nullMirror = Encoding.UTF8.GetBytes("{\"link\":\"ab://b\",\"mirror\":null}");
+        Expect.That(
+            OneUriCodec.Json.Read(nullMirror, out var none) == WireReason.None
+                && none!.Mirror is null,
+            "a nullable uri is null or a text"
+        );
+        foreach (
+            var (input, reason) in new[]
+            {
+                ("{\"link\":\"/a/b\",\"mirror\":null}", WireReason.NonCanonicalText),
+                ("{\"link\":\"\",\"mirror\":null}", WireReason.NonCanonicalText),
+                ("{\"link\":\"mailto:a@b\",\"mirror\":null}", WireReason.NonCanonicalText),
+                (
+                    "{\"link\":\"https://u@example.com/\",\"mirror\":null}",
+                    WireReason.NonCanonicalText
+                ),
+                (
+                    "{\"link\":\"ab://b\",\"mirror\":\"https://example.com/a b\"}",
+                    WireReason.NonCanonicalText
+                ),
+                (
+                    "{\"link\":\"https:\\/\\/example.com\",\"mirror\":null}",
+                    WireReason.NonCanonicalText
+                ),
+                ("{\"link\":7,\"mirror\":null}", WireReason.WrongType),
+                ("{\"link\":null,\"mirror\":null}", WireReason.NullNotAllowed),
+            }
+        )
+        {
+            var found = OneUriCodec.Json.Read(Encoding.UTF8.GetBytes(input), out var value);
+            Expect.That(found == reason && value is null, $"{input} gave {found.ToCode()}");
+        }
+
+        Expect.That(
+            OneUriCodec.MessagePack.Read(Convert.FromHexString("92a42f612f62c0"), out var relative)
+                == WireReason.NonCanonicalText
+                && relative is null,
+            "a relative reference on messagepack"
         );
     }
 
@@ -443,6 +536,7 @@ internal sealed class GeneratedKindTests
             Text = "text \"quoted\" é 😀",
             Bytes = [1, 2, 3],
             Uuid = new Guid("01020304-0506-0708-090a-0b0c0d0e0f10"),
+            Uri = new Uri("HTTP://EXAMPLE.com/a%7e?q=%7E#f", UriKind.Absolute),
             DateTime = new DateTimeOffset(2026, 12, 1, 9, 30, 15, TimeSpan.FromHours(-5)).AddTicks(
                 1234560
             ),
@@ -527,6 +621,14 @@ internal sealed class GeneratedKindTests
         Expect.That(
             expected.Uuid == actual.Uuid && expected.DateTime == actual.DateTime,
             "uuid and datetime"
+        );
+        Expect.That(
+            string.Equals(
+                expected.Uri.OriginalString,
+                actual.Uri.OriginalString,
+                StringComparison.Ordinal
+            ),
+            "a uri keeps the text it was read from"
         );
         Expect.That(expected.DateTime.Offset == actual.DateTime.Offset, "the offset is kept");
         Expect.That(

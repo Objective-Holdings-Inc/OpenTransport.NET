@@ -69,6 +69,9 @@ public enum WireKind
     /// <summary><c>uuid</c>.</summary>
     Uuid,
 
+    /// <summary><c>uri</c>.</summary>
+    Uri,
+
     /// <summary><c>datetime</c>.</summary>
     DateTime,
 

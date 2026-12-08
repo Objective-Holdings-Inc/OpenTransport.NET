@@ -51,7 +51,7 @@ walking again, and the same slot table drives both:
 
 ```text
 WireKind  Boolean Int8..Int128 UInt8..UInt128 Binary16 Binary32 Binary64 Binary128 Decimal32 Decimal64 Decimal128
-          String Bytes Uuid DateTime Date Time Duration Enum Flags List Map Ref Generic Union Json Nullable
+          String Bytes Uuid Uri DateTime Date Time Duration Enum Flags List Map Ref Generic Union Json Nullable
 WireNode      Kind, Type (the C# type with its nullable annotation), Item (List element, Map value, Nullable inner),
               Object (Ref and Generic), Union, Enum
 WireObject    Id (the C# type name), Symbol, Arguments (the closed type arguments, as nodes), Members in wire order
@@ -68,7 +68,7 @@ also makes recursive types terminate). Every `Position` is computed here by rank
 
 1. Classify the type: nullable (`T?` of a value type, or an annotated reference type); array of `byte` is `bytes`;
    the scalar kinds by metadata name (`slots.json` csharp column); `JsonNode` is `json` (a C# null is `JsonNode.Null`);
-   `TimeSpan` is `duration` (point P21: a count a `TimeSpan` cannot hold is refused with `range` on read);
+   `System.Uri` is `uri` (OT-WIRE-420 to 422: the generated reader judges the text with the grammar before it builds the `Uri` from it, and the writer writes `OriginalString`; it is no map key and no `[ClientDefault]`); `TimeSpan` is `duration` (point P21: a count a `TimeSpan` cannot hold is refused with `range` on read);
    `IReadOnlyList<T>` and `IReadOnlyCollection<T>` are `list`; `IReadOnlyDictionary<string, V>` and `IReadOnlyDictionary<Guid, V>` are `map` (a key of any other kind is `invalid-map-key`, OT-WIRE-514; uuid keys are sorted with `WireUuid.Compare`); an enum is
    `enum`, or `flags` with `[Flags]`; a `[DataContract]` record is an object, or a union when it is abstract and has
    `[KnownType]` cases.

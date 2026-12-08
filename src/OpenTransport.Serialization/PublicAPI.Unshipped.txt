@@ -181,6 +181,7 @@ OpenTransport.Serialization.JsonReader.ReadObjectNext(out bool hasMore) -> OpenT
 OpenTransport.Serialization.JsonReader.ReadObjectStart(out bool hasEntries) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.JsonReader.ReadString(out OpenTransport.Serialization.WireString value) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.JsonReader.ReadTime(out System.TimeOnly value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonReader.ReadUri(out System.Uri? value) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.JsonReader.ReadUuid(out System.Guid value) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.JsonReader.Remaining.get -> int
 OpenTransport.Serialization.JsonWriter
@@ -200,6 +201,7 @@ OpenTransport.Serialization.JsonWriter.WriteObjectEnd() -> void
 OpenTransport.Serialization.JsonWriter.WriteObjectStart() -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.JsonWriter.WriteString(System.ReadOnlySpan<char> value) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.JsonWriter.WriteTime(System.TimeOnly value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.JsonWriter.WriteUri(System.Uri! value) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.JsonWriter.WriteUuid(System.Guid value) -> void
 OpenTransport.Serialization.MapKeyOrder
 OpenTransport.Serialization.MessagePackReader.EndContainer() -> void
@@ -214,6 +216,7 @@ OpenTransport.Serialization.MessagePackReader.ReadMapUuidKey(int index, System.G
 OpenTransport.Serialization.MessagePackReader.ReadNullable(out bool isNull) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.MessagePackReader.ReadString(out OpenTransport.Serialization.WireString value) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.MessagePackReader.ReadTime(out System.TimeOnly value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackReader.ReadUri(out System.Uri? value) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.MessagePackReader.ReadUuid(out System.Guid value) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.MessagePackWriter.EndContainer() -> void
 OpenTransport.Serialization.MessagePackWriter.WriteArrayHeader(int count) -> OpenTransport.Serialization.WireReason
@@ -227,6 +230,7 @@ OpenTransport.Serialization.MessagePackWriter.WriteMapUuidKey(int index, System.
 OpenTransport.Serialization.MessagePackWriter.WriteNull() -> void
 OpenTransport.Serialization.MessagePackWriter.WriteString(System.ReadOnlySpan<char> value) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.MessagePackWriter.WriteTime(System.TimeOnly value) -> OpenTransport.Serialization.WireReason
+OpenTransport.Serialization.MessagePackWriter.WriteUri(System.Uri! value) -> OpenTransport.Serialization.WireReason
 OpenTransport.Serialization.MessagePackWriter.WriteUuid(System.Guid value) -> void
 OpenTransport.Serialization.WireEnums
 OpenTransport.Serialization.WireString

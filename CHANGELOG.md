@@ -4,6 +4,38 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### A `uri` kind: `System.Uri` (spec `5728bc4`; Objective-Holdings-Inc/OpenTransport.NET#107)
+
+- A contract member of type `System.Uri` is the catalog kind `uri` (OT-WIRE-420 to 422, spec point P82, spec design lock C18);
+  before, it was refused with `OTS0001`. On both wires it is the form of a `string`, with no ext code. A `Uri` is never a
+  map key (`invalid-map-key`), never a path parameter and never carries a `[ClientDefault]`.
+- The readers `MessagePackReader.ReadUri` and `JsonReader.ReadUri` apply the grammar of `number-text.md` section 9: an
+  absolute URI with an authority, ASCII only, at most 8,192 bytes, a scheme of 2 to 64 characters that is not `data`,
+  `file`, `mailto`, `net.pipe`, `news`, `uuid` or `vsmacros`, a hostname or an IPv6 literal, a port of 0 to 65535, no user
+  name. The reasons are `wrong-type`, `invalid-utf8`, `too-long` (judged before the grammar) and `non-canonical-text`,
+  in the order of OT-WIRE-421, with no option. The `Uri` is built from the text and `OriginalString` is that text: nothing
+  is normalized. The writers `WriteUri` write `OriginalString` and refuse a `Uri` whose text is outside the grammar (a
+  relative one, a space, non-ASCII) with the same reasons. A text the grammar accepts and `System.Uri` does not hold as
+  written throws `InvalidOperationException`, a defect of the specification to report (OT-WIRE-422), not a refusal.
+- The generated client records compare and hash a `uri` member, list item, map value or nullable by its original text, not
+  with `Uri.Equals`. A contract record written by hand uses the equality its author gives it; `docs/adoption.md` says to
+  compare `OriginalString`.
+- The catalog writer, the catalog reader of `opentransport-gen`, the client generator (`global::System.Uri`) and the
+  OpenAPI projection (`type: string`, `format: uri`, `maxLength: 8192` and the exact pattern of `slots.json`) know the
+  kind. `docs/adoption.md` shows how to declare a `Uri` and says what the reader refuses, how equality works, and that
+  the check is of syntax only: the consumer parses the text with its own parser and allow-lists the scheme and the host.
+- The pin moves to spec `5728bc4` and the case count of `refusals.json` to 368. All 350 `uri` cases of `wire.json` (53
+  goldens, 274 read refusals, 23 write refusals) run on both wires, the three `refusals.json` cases of the kind are
+  refused with their findings, and the rich catalog members `uriValue` and `uriList` generate, round trip and compare.
+  Of the 23 write refusals, the texts that `System.Uri` cannot be built from (for example a scheme of 1,025 characters)
+  are judged by the writer's check of the text only. A property test holds the grammar to the pattern of `slots.json` on
+  vector texts and 120,000 damaged and random texts, and holds every accepted text to be built by `System.Uri` as written.
+  `tests/AotSmoke` reads, writes and generates a `Uri` published with `PublishAot`.
+- The five `uri-*` scenarios of `conformance/scenarios/operations.json` are not driven end to end: no harness of this
+  repository runs `operations.json` (Objective-Holdings-Inc/OpenTransport.NET#110); the reasons they expect are the ones
+  the generated codec tests assert. A `uri` that is the argument of a closed generic keeps the platform equality in the
+  generated record (Objective-Holdings-Inc/OpenTransport.NET#111).
+
 ### OpenTransport.Quic pin (Objective-Holdings-Inc/OpenTransport.NET#109)
 
 - `build/quic-pin.txt` moves to OpenTransport.Quic `043bb2ca7b15f53a8d14e527a5d7eaf7c57992f8`: every connection is

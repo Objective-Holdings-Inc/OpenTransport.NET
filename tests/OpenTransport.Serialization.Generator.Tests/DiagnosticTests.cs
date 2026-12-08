@@ -224,6 +224,7 @@ internal sealed class DiagnosticTests
             Member("IReadOnlyDictionary<IReadOnlyList<string>, int>")
         );
         yield return ("OTS0026", "key of a date", Member("IReadOnlyDictionary<DateOnly, int>"));
+        yield return ("OTS0026", "key of a uri", Member("IReadOnlyDictionary<Uri, int>"));
         yield return (
             "OTS0026",
             "int key inside a list",

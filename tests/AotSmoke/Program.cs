@@ -196,6 +196,25 @@ Check(
         == WireReason.NonCanonicalText
 );
 
+// uri: a str, the text as it is (OT-WIRE-420); a relative reference and a name of the exclusion list are refused.
+Golden(
+    "uri is its text",
+    "b768747470733a2f2f6578616d706c652e636f6d2f612f62",
+    "\"https://example.com/a/b\"",
+    (ref MessagePackReader r) =>
+        r.ReadUri(out var v) == WireReason.None && v!.OriginalString == "https://example.com/a/b",
+    new JsonReader(Utf8("\"https://example.com\"")).ReadUri(out var uri) == WireReason.None
+        && uri!.OriginalString == "https://example.com"
+);
+Check(
+    "uri relative reference refused",
+    new JsonReader(Utf8("\"/a/b\"")).ReadUri(out _) == WireReason.NonCanonicalText
+);
+Check(
+    "uri excluded scheme refused",
+    new JsonReader(Utf8("\"file://h/p\"")).ReadUri(out _) == WireReason.NonCanonicalText
+);
+
 // date, time and datetime: strict RFC 3339 text, six fraction digits, Z for a zero offset.
 Golden(
     "datetime with offset",

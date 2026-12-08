@@ -114,6 +114,20 @@ public ref partial struct MessagePackReader
         return reason;
     }
 
+    /// <summary>
+    /// Reads a uri: a <c>str</c> in its shortest header that holds an absolute URI with an authority of at most 8,192 bytes
+    /// (OT-WIRE-420, OT-WIRE-421). The value is built from the text and keeps it: <see cref="Uri.OriginalString"/> is the text read.
+    /// </summary>
+    /// <param name="value">The value when the read succeeds.</param>
+    /// <returns><see cref="WireReason.None"/> or the reason the bytes are refused: the <c>str</c> reasons, <see cref="WireReason.TooLong"/> on the declared length, then <see cref="WireReason.NonCanonicalText"/>.</returns>
+    /// <exception cref="InvalidOperationException">The grammar accepts a text that <see cref="Uri"/> does not hold as written, a defect to report against the specification (OT-WIRE-422).</exception>
+    public WireReason ReadUri(out Uri? value)
+    {
+        value = null;
+        var reason = ReadStringPayload(out var payload, WireUri.MAX_BYTES);
+        return reason == WireReason.None ? WireUri.Parse(payload, out value) : reason;
+    }
+
     /// <summary>Reads a date: a <c>str</c> holding <c>yyyy-MM-dd</c> (OT-WIRE-412, OT-WIRE-414).</summary>
     /// <param name="value">The value when the read succeeds.</param>
     /// <returns><see cref="WireReason.None"/> or the reason the bytes are refused.</returns>
@@ -239,7 +253,14 @@ public ref partial struct MessagePackReader
         _depth--;
     }
 
-    private WireReason ReadStringPayload(out ReadOnlySpan<byte> payload)
+    /// <summary>
+    /// Reads the header and the payload of a <c>str</c>. A payload longer than <paramref name="maxLength"/> is
+    /// <see cref="WireReason.TooLong"/> on the declared length, after the header checks and before a payload byte is read.
+    /// </summary>
+    private WireReason ReadStringPayload(
+        out ReadOnlySpan<byte> payload,
+        int maxLength = int.MaxValue
+    )
     {
         payload = default;
         var reason = ReadLength(
@@ -258,6 +279,11 @@ public ref partial struct MessagePackReader
         if (length > (uint)Remaining)
         {
             return WireReason.UnderRead;
+        }
+
+        if (length > (uint)maxLength)
+        {
+            return WireReason.TooLong;
         }
 
         var text = _input.Slice(_position, (int)length);

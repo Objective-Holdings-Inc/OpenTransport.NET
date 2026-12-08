@@ -49,6 +49,12 @@ internal static class RichValues
             Uint32Value = uint.MaxValue,
             Uint64Value = ulong.MaxValue,
             Uint8Value = 255,
+            UriList =
+            [
+                new Uri("HTTP://EXAMPLE.com/a%7e", UriKind.Absolute),
+                new Uri("ab://b", UriKind.Absolute),
+            ],
+            UriValue = new Uri("https://example.com", UriKind.Absolute),
             UuidValue = A,
         };
 

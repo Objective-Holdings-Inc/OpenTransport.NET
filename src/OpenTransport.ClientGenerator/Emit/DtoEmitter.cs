@@ -291,7 +291,7 @@ internal static class DtoEmitter
             }
         }
 
-        if (ordered.Any(m => CSharpTypes.IsDeep(types[m.Name])))
+        if (ordered.Any(m => CSharpTypes.IsDeep(types[m.Name]) || CSharpTypes.IsUri(types[m.Name])))
         {
             code.Line();
             WriteEquals(code, ordered, types, equality, typeName, isSealed, hasParent);
