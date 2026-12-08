@@ -1,0 +1,34 @@
+# The packages of one release train, in the order they are packed and pushed. Read by Scripts/ReleaseTrain.cs.
+#
+# One line per package: <package id> <repository> <project, a path inside that repository> <snupkg|none>.
+# snupkg: the package has a symbols package next to it; none: it has none (a package of content only, or an analyzer with no
+# library, cannot carry one: dotnet pack fails with NU5017).
+# A package is listed after every package it depends on: the script checks that against the nuspec of each
+# package. Every project under src/ of the five repositories that is not listed must set IsPackable to false:
+# the script checks that too, so a new packable project fails the release until it is listed here.
+#
+# Not listed on purpose: src/OpenEndpoints.Merge.Tool packs under the id openendpoints-merge, which no reserved prefix
+# covers. The release refuses it (the project is packable and not listed) until the project is renamed to
+# OpenEndpoints.Merge.Tool and its line is added after OpenEndpoints.Merge.Build.
+OpenTransport.Validation OpenTransport src/OpenTransport.Validation/OpenTransport.Validation.csproj snupkg
+OpenTransport.Validation.Testing OpenTransport src/OpenTransport.Validation.Testing/OpenTransport.Validation.Testing.csproj snupkg
+OpenTransport.Quic.Native OpenTransport.Quic src/OpenTransport.Quic.Native/OpenTransport.Quic.Native.csproj none
+OpenTransport.Quic OpenTransport.Quic src/OpenTransport.Quic/OpenTransport.Quic.csproj snupkg
+OpenTransport.WebTransport OpenTransport.Quic src/OpenTransport.WebTransport/OpenTransport.WebTransport.csproj snupkg
+OpenTransport.Serialization OpenTransport.NET src/OpenTransport.Serialization/OpenTransport.Serialization.csproj snupkg
+OpenTransport.Serialization.Generator OpenTransport.NET src/OpenTransport.Serialization.Generator/OpenTransport.Serialization.Generator.csproj none
+OpenTransport.Session OpenTransport.NET src/OpenTransport.Session/OpenTransport.Session.csproj snupkg
+OpenTransport.Session.WebTransport OpenTransport.NET src/OpenTransport.Session.WebTransport/OpenTransport.Session.WebTransport.csproj snupkg
+OpenTransport.OpenApi OpenTransport.NET src/OpenTransport.OpenApi/OpenTransport.OpenApi.csproj snupkg
+OpenTransport.Session.WebSocket OpenTransport.NET src/OpenTransport.Session.WebSocket/OpenTransport.Session.WebSocket.csproj snupkg
+OpenTransport.ClientGenerator OpenTransport.NET src/OpenTransport.ClientGenerator/OpenTransport.ClientGenerator.csproj snupkg
+OpenSerializers.Json OpenSerializers src/OpenSerializers.Json/OpenSerializers.Json.csproj snupkg
+OpenEndpoints.Abstractions OpenEndpoints src/OpenEndpoints.Abstractions/OpenEndpoints.Abstractions.csproj snupkg
+OpenEndpoints OpenEndpoints src/OpenEndpoints/OpenEndpoints.csproj snupkg
+OpenEndpoints.AI OpenEndpoints src/OpenEndpoints.AI/OpenEndpoints.AI.csproj snupkg
+OpenEndpoints.FluentValidation OpenEndpoints src/OpenEndpoints.FluentValidation/OpenEndpoints.FluentValidation.csproj snupkg
+OpenEndpoints.Generator OpenEndpoints src/OpenEndpoints.Generator/OpenEndpoints.Generator.csproj none
+OpenEndpoints.Build OpenEndpoints src/OpenEndpoints.Build/OpenEndpoints.Build.csproj snupkg
+OpenEndpoints.Merge OpenEndpoints src/OpenEndpoints.Merge/OpenEndpoints.Merge.csproj snupkg
+OpenEndpoints.Merge.Build OpenEndpoints src/OpenEndpoints.Merge.Build/OpenEndpoints.Merge.Build.csproj snupkg
+OpenEndpoints.Merge.Yarp OpenEndpoints src/OpenEndpoints.Merge.Yarp/OpenEndpoints.Merge.Yarp.csproj snupkg

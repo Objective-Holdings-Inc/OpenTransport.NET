@@ -1,0 +1,209 @@
+name: release
+# The release train of the five repositories: one version, one folder of packages, pushed to nuget.org in dependency
+# order after one approval click. See docs/release.md. The rules live in Scripts/ReleaseTrain.cs; this file only
+# runs it. The file name is part of the nuget.org trusted publishing policy: do not rename it.
+#
+# Trigger. A push to beta or production is a release cut of that channel and publishes after approval. A manual
+# dispatch picks the channel and the mode; its default mode, dry-run, packs, checks and smoke-tests the packages,
+# and attests and pushes nothing anywhere. A publish runs only from the branch of its channel.
+# Inputs reach the scripts only through env variables and are checked against closed sets by the plan step.
+on:
+  push:
+    branches: [beta, production]
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: beta (next X.Y.Z-beta.N) or production (X.Y.Z, from a commit that carries a beta tag)
+        type: choice
+        options: [beta, production]
+        required: true
+      mode:
+        description: dry-run packs and checks, and pushes nothing; publish also attests and pushes to nuget.org after approval
+        type: choice
+        options: [dry-run, publish]
+        default: dry-run
+        required: true
+permissions: {}
+# One release at a time: a run that waits for approval holds the group, a second cut waits behind it and a third replaces
+# the second. A dry run has its own group, so it neither waits for a cut nor replaces one.
+concurrency:
+  group: release-train-${{ inputs.mode == 'dry-run' && github.run_id || 'publish' }}
+  cancel-in-progress: false
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      mode: ${{ steps.plan.outputs.mode }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+    steps:
+      - name: Check out OpenTransport.NET
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: OpenTransport.NET
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: OpenTransport.NET/global.json
+      - name: Plan
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_MODE: ${{ inputs.mode }}
+        run: >
+          dotnet OpenTransport.NET/Scripts/ReleaseTrain.cs plan --net OpenTransport.NET
+          --event "$EVENT_NAME" --ref "$REF" --channel "$INPUT_CHANNEL" --mode "$INPUT_MODE"
+          --published-source https://api.nuget.org/v3-flatcontainer --github-output "$GITHUB_OUTPUT"
+      # The four other repositories at the commits of build/release-pins.txt. They are public, so the read needs no
+      # token; the pack step refuses a commit that is not an ancestor of the main branch of its repository.
+      - name: Check out OpenTransport (spec)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Objective-Holdings-Inc/OpenTransport
+          ref: ${{ steps.plan.outputs.spec_sha }}
+          path: OpenTransport
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out OpenTransport.Quic
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Objective-Holdings-Inc/OpenTransport.Quic
+          ref: ${{ steps.plan.outputs.quic_sha }}
+          path: OpenTransport.Quic
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out OpenSerializers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Objective-Holdings-Inc/OpenSerializers
+          ref: ${{ steps.plan.outputs.serializers_sha }}
+          path: OpenSerializers
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out OpenEndpoints
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Objective-Holdings-Inc/OpenEndpoints
+          ref: ${{ steps.plan.outputs.endpoints_sha }}
+          path: OpenEndpoints
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Pack, verify and smoke-test
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: >
+          dotnet OpenTransport.NET/Scripts/ReleaseTrain.cs pack --version "$VERSION"
+          --net OpenTransport.NET --spec OpenTransport --quic OpenTransport.Quic
+          --serializers OpenSerializers --endpoints OpenEndpoints --output packages
+      - name: Show what is released
+        run: cat packages/release-manifest.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: packages/
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    needs: pack
+    if: ${{ needs.pack.outputs.mode == 'publish' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The required reviewer of this environment is the approval click. The nuget.org trusted publishing policy names
+    # this environment, so a token for another job or another environment gets no key.
+    environment: nuget-publish
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Check out OpenTransport.NET
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: OpenTransport.NET
+          persist-credentials: false
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: OpenTransport.NET/global.json
+      - name: Download the packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: packages
+      # The check of the folder runs before the key exists, so the script is compiled and the folder verified without it.
+      - name: Verify the packages
+        env:
+          VERSION: ${{ needs.pack.outputs.version }}
+        run: >
+          dotnet OpenTransport.NET/Scripts/ReleaseTrain.cs verify --version "$VERSION"
+          --net OpenTransport.NET --packages packages
+      # Provenance is recorded only for packages that are about to be pushed, after the approval: a dry run or a rejected
+      # cut leaves no public record. Verify with gh attestation verify, see docs/release.md.
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            packages/*.nupkg
+            packages/*.snupkg
+      # Trusted publishing: set the environment variable NUGET_USER to the nuget.org user or organization that owns the
+      # trusted publishing policy. The key lives for one hour, so it is requested right before the push.
+      - name: NuGet login (trusted publishing)
+        id: login
+        if: ${{ vars.NUGET_USER != '' }}
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: ${{ vars.NUGET_USER }}
+      # The documented fallback: with no NUGET_USER the environment secret NUGET_API_KEY is used. With neither the
+      # script refuses before it sends anything.
+      # A new run never skips a package that is already on the source: a version that exists fails the run. Only a re-run
+      # of failed jobs (run attempt 2 or more, same artifact) resumes and skips what the earlier attempt pushed.
+      - name: Push in dependency order
+        env:
+          VERSION: ${{ needs.pack.outputs.version }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY || secrets.NUGET_API_KEY }}
+        run: |
+          resume=()
+          if [ "$RUN_ATTEMPT" -gt 1 ]; then resume=(--resume); fi
+          dotnet OpenTransport.NET/Scripts/ReleaseTrain.cs push --version "$VERSION" --net OpenTransport.NET --packages packages --published-source https://api.nuget.org/v3-flatcontainer "${resume[@]}"
+
+  release:
+    needs: [pack, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download the packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: packages
+      # One tag and one release, in this repository only: the manifest in the release lists the commit of each of the
+      # five repositories. GH_REPO replaces a checkout.
+      - name: Tag and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.pack.outputs.tag }}
+          PRERELEASE: ${{ needs.pack.outputs.prerelease }}
+          SHA: ${{ github.sha }}
+        run: |
+          flag=--latest
+          if [ "$PRERELEASE" = true ]; then flag=--prerelease; fi
+          gh release create "$TAG" --target "$SHA" --title "$TAG" "$flag" --notes-file packages/release-manifest.md packages/*

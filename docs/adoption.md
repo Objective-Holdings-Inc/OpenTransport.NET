@@ -639,6 +639,11 @@ The spec's appendix A is the parity table. It adds no rule. A practical cut:
 
 ## Getting the libraries
 
+The packages exist on nuget.org only after the first release of the train in
+[release.md](release.md); until then nothing is published and a consumer builds them locally as
+below. After a release a consumer pins one exact version, the same for every `OpenTransport.*`,
+`OpenEndpoints.*` and `OpenSerializers.*` package.
+
 `VERSION` in this repo and in OpenTransport.Quic is `0.1.0`. That number is not published.
 `Scripts/PackAll.cs` overrides it for a local folder only:
 

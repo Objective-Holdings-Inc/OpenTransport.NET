@@ -3,6 +3,7 @@
 // Packs the pinned OpenTransport.NET, OpenTransport.Quic and OpenTransport spec libraries
 // into a local folder. It does not publish and it does not push to a feed.
 //   dotnet Scripts/PackAll.cs [--output <dir>] [--quic <checkout>] [--spec <checkout>] [--no-smoke]
+//   dotnet Scripts/PackAll.cs --smoke-only <packages dir> <version>   (the consumer smoke alone, for Scripts/ReleaseTrain.cs)
 // The version is 0.0.0-local.<12 hex chars of this repo's HEAD>.
 // The Quic checkout must be clean and its HEAD must be build/quic-pin.txt.
 // .artifacts/pack-evidence.txt is written with \n line ends on every host. An output folder whose path holds '%'
@@ -20,6 +21,8 @@ var smoke = true;
 string? outputOverride = null;
 string? quicOverride = null;
 string? specOverride = null;
+string? smokeOnlyFolder = null;
+string? smokeOnlyVersion = null;
 for (var i = 0; i < args.Length; i++)
 {
     if (args[i] == "--no-smoke")
@@ -38,10 +41,15 @@ for (var i = 0; i < args.Length; i++)
     {
         specOverride = args[++i];
     }
+    else if (args[i] == "--smoke-only" && i + 2 < args.Length)
+    {
+        smokeOnlyFolder = args[++i];
+        smokeOnlyVersion = args[++i];
+    }
     else
     {
         Console.Error.WriteLine(
-            "usage: dotnet Scripts/PackAll.cs [--output <dir>] [--quic <checkout>] [--spec <checkout>] [--no-smoke]"
+            "usage: dotnet Scripts/PackAll.cs [--output <dir>] [--quic <checkout>] [--spec <checkout>] [--no-smoke] | --smoke-only <packages dir> <version>"
         );
         return 2;
     }
@@ -52,6 +60,20 @@ if (root is null)
 {
     Console.Error.WriteLine("OpenTransport.NET.slnx was not found above the current directory.");
     return 2;
+}
+
+if (smokeOnlyFolder is not null && smokeOnlyVersion is not null)
+{
+    var folder = Path.GetFullPath(smokeOnlyFolder);
+    if (folder.Contains('%', StringComparison.Ordinal))
+    {
+        Console.Error.WriteLine(
+            $"The packages folder {folder} holds '%', which NuGet would expand in the consumer's nuget.config."
+        );
+        return 2;
+    }
+
+    return RunSmoke(root, folder, smokeOnlyVersion, new StringBuilder());
 }
 
 var pin = File.ReadAllText(Path.Combine(root, "build", "quic-pin.txt")).Trim();

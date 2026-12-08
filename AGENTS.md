@@ -99,10 +99,13 @@ package with a stored login).
 
 ## Releases
 
-`main` is development and never publishes. `beta` publishes `X.Y.Z-beta.N` automatically;
-`production` is only ever fast-forwarded to a commit that already carries a beta tag. Publish steps
-run only when the registry secret exists. GitHub Actions are disabled on this repository by the
-owner until he switches them on; every gate runs locally.
+`main` is development and never publishes. A release is one train of five repositories packed at
+the commits of `build/release-pins.txt` under one version:
+`beta` publishes `X.Y.Z-beta.N`; `production` is only ever fast-forwarded to a commit that already
+carries a beta tag and publishes `X.Y.Z`. Nothing reaches nuget.org without the approval of the
+`nuget-publish` environment; `docs/release.md` has the procedure, the dry run and the rollback.
+GitHub Actions are disabled on this repository by the owner until he switches them on; every gate
+runs locally.
 
 ## Agent skills (process config — not coding MUSTS)
 

@@ -4,6 +4,21 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Release train
+
+- `.github/workflows/release.yml` replaces `release-beta.yml` and `release-production.yml`: one workflow for the five
+  repositories (spec, Quic, NET, OpenSerializers, OpenEndpoints) at the commits of `build/release-pins.txt`, one
+  version for every package, derived from `VERSION` and the tags. It packs and checks, then waits at the environment
+  `nuget-publish`; after the approval it attests build provenance, pushes to nuget.org in dependency order (trusted
+  publishing, with a stored key as the documented fallback) and creates the tag and release in this repository. A dry
+  run pushes and attests nothing.
+- `Scripts/ReleaseTrain.cs` holds every rule (plan, check, pack, verify, push) and is tested by
+  `tests/OpenTransport.ReleaseTrain.Tests`. `build/release-packages.txt` lists the 22 packages in push order; `OpenEndpoints.Merge.Tool` (id `openendpoints-merge`,
+  outside the reserved prefixes) is left out and blocks the release until it is renamed.
+  `Scripts/PackAll.cs` gained `--smoke-only <packages dir> <version>`, the consumer smoke alone.
+- `docs/release.md` is the procedure: the cut, the dry run, the approval, the owner's one-time setup, the rollback and
+  what cannot be undone. Nothing is published yet.
+
 ### The duplex-hub fixture models `authorizeUrl` as a `uri` member (spec `a60e383`; Objective-Holdings-Inc/OpenTransport.NET#113)
 
 - The spec fixture `conformance/catalog/duplex-hub.catalog.json` types the member `authorizeUrl` of `AccountAuthorize`

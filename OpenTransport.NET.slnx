@@ -25,6 +25,7 @@
     <Project Path="tests/OpenTransport.OpenApi.Tests/OpenTransport.OpenApi.Tests.csproj" />
     <Project Path="tests/OpenTransport.ClientGenerator.E2E.Objects/OpenTransport.ClientGenerator.E2E.Objects.csproj" />
     <Project Path="tests/OpenTransport.ClientGenerator.E2E.Rich/OpenTransport.ClientGenerator.E2E.Rich.csproj" />
+    <Project Path="tests/OpenTransport.ReleaseTrain.Tests/OpenTransport.ReleaseTrain.Tests.csproj" />
     <Project Path="tests/OpenTransport.Serialization.Generator.Tests/OpenTransport.Serialization.Generator.Tests.csproj" />
     <Project Path="tests/OpenTransport.Serialization.Tests/OpenTransport.Serialization.Tests.csproj" />
     <Project Path="tests/OpenTransport.Session.Tests/OpenTransport.Session.Tests.csproj" />

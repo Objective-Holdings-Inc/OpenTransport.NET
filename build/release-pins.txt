@@ -1,0 +1,13 @@
+# The commits one release train packs. Read by Scripts/ReleaseTrain.cs and .github/workflows/release.yml.
+#
+# One line per repository: <repository> <commit>. Every commit is the full 40 hex digits and must be an
+# ancestor of the main branch of its repository. A release cut changes this file in a reviewed commit.
+#
+# OpenTransport.NET is this repository: its commit is the commit that carries this file, so its line says self.
+# The OpenTransport line must equal build/spec-pin.txt and the OpenTransport.Quic line must equal
+# build/quic-pin.txt: move the pair in one change.
+OpenTransport a60e3831e26bd48612c3ce8e33980b413293b830
+OpenTransport.Quic 043bb2ca7b15f53a8d14e527a5d7eaf7c57992f8
+OpenTransport.NET self
+OpenSerializers 55964100def1935514ff83b3bc06d37c8f20e89e
+OpenEndpoints 6fe2b2a48a493615af47b0e6b384e0b45d65d28e
