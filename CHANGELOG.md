@@ -4,6 +4,14 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### The pins move to the current `main` of the five repositories (first beta train)
+
+- `build/release-pins.txt` names the `main` commits of OpenTransport (spec `803c5c5`), OpenTransport.Quic (`3a73049`),
+  OpenSerializers (`75d5127`) and OpenEndpoints (`69ca597`); the OpenTransport.NET line stays `self`. `build/spec-pin.txt`
+  and `build/quic-pin.txt` move to the same two commits in the same change. The Quic pin carries the listener fix that
+  releases the handshake token source of an accepted connection (OpenTransport.Quic#29). The case count of
+  `refusals.json` stays 368: the spec commits since `a60e383` touch no vector.
+
 ### A `[Flags]` enum in the existing-types mode: the attribute is checked against the catalog
 
 - A host that generated its stubs with `--types-namespace` compiled against an enum whose `[Flags]` attribute differed from
