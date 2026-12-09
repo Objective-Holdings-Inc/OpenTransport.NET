@@ -18,14 +18,69 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      HAS_TERMS: ${{ secrets.BANNED_TERMS != '' }}
+    defaults:
+      run:
+        working-directory: OpenTransport.NET
     steps:
-      - uses: actions/checkout@v4
+      # The build needs the spec repository (OPENTRANSPORT_SPEC) and OpenTransport.Quic (OPENTRANSPORT_QUIC) as folders
+      # beside this repository, at the commits this repository pins. Both are public: the read needs no token.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          path: OpenTransport.NET
           fetch-depth: 0
+          persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: actions/setup-dotnet@v4
+      - name: Read the pins
+        id: pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          spec="$(tr -d '[:space:]' < build/spec-pin.txt)"
+          quic="$(tr -d '[:space:]' < build/quic-pin.txt)"
+          for pin in "$spec" "$quic"; do
+            if ! [[ "$pin" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "a pin file must hold one 40-digit lowercase commit id" >&2
+              exit 1
+            fi
+          done
+          echo "spec=$spec" >> "$GITHUB_OUTPUT"
+          echo "quic=$quic" >> "$GITHUB_OUTPUT"
+      - name: Check out OpenTransport (spec)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          global-json-file: global.json
+          repository: Objective-Holdings-Inc/OpenTransport
+          ref: ${{ steps.pins.outputs.spec }}
+          path: OpenTransport
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out OpenTransport.Quic
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Objective-Holdings-Inc/OpenTransport.Quic
+          ref: ${{ steps.pins.outputs.quic }}
+          path: OpenTransport.Quic
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: OpenTransport.NET/global.json
+      # The Linux runner image does not ship libmsquic.so.2; the package comes from the Microsoft apt repository the
+      # image already has configured. The tests open WebTransport listeners.
+      - name: Install libmsquic (Linux)
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y -q libmsquic
+          ldconfig -p | grep -F libmsquic
+      # On Windows the build copies Microsoft's signed msquic.dll from the OpenTransport.Quic checkout; FetchNative.cs
+      # stages it from the pin in eng/msquic.json and refuses anything that does not match the pinned hash.
+      - name: Stage native msquic (Windows)
+        if: ${{ matrix.os == 'windows-latest' }}
+        working-directory: OpenTransport.Quic
+        run: dotnet Scripts/FetchNative.cs
       - name: Restore tools
         run: dotnet tool restore
       - name: Format check
@@ -33,41 +88,65 @@ jobs:
       - name: Commit email
         if: ${{ matrix.os == 'ubuntu-latest' }}
         run: |
-          bad="$(git log --format='%ae%n%ce' | sort -u | grep -vx 'noreply@objective.holdings' || true)"
-          if [ -n "$bad" ]; then
-            echo "commits must use noreply@objective.holdings as author and committer email; found:" >&2
-            echo "$bad" >&2
+          set -euo pipefail
+          # Authors are always noreply@objective.holdings. Committers are noreply@objective.holdings, or
+          # noreply@github.com for the merge commits GitHub creates in the web interface.
+          authors="$(git log --format='%ae')"
+          committers="$(git log --format='%ce')"
+          if [ -z "$authors" ] || [ -z "$committers" ]; then
+            echo "no commits found to check" >&2
+            exit 1
+          fi
+          bad_author="$(printf '%s\n' "$authors" | grep -cvxF 'noreply@objective.holdings' || true)"
+          bad_committer="$(printf '%s\n' "$committers" | grep -cvxF -e 'noreply@objective.holdings' -e 'noreply@github.com' || true)"
+          if [ "$bad_author" != 0 ] || [ "$bad_committer" != 0 ]; then
+            echo "author email must be noreply@objective.holdings; committer email must be noreply@objective.holdings or noreply@github.com" >&2
+            echo "commits with another author email: $bad_author; with another committer email: $bad_committer" >&2
             exit 1
           fi
       - name: Banned packages
         if: ${{ matrix.os == 'ubuntu-latest' }}
         run: dotnet Scripts/BannedTerms.cs --packages-only
       - name: Banned terms
-        if: ${{ matrix.os == 'ubuntu-latest' && vars.BANNED_TERMS != '' }}
+        if: ${{ matrix.os == 'ubuntu-latest' && env.HAS_TERMS == 'true' }}
         env:
-          OT_BANNED_TERMS: ${{ vars.BANNED_TERMS }}
+          OT_BANNED_TERMS: ${{ secrets.BANNED_TERMS }}
         run: dotnet Scripts/BannedTerms.cs
+      - name: Banned terms (skipped, the pattern is not available)
+        if: ${{ matrix.os == 'ubuntu-latest' && env.HAS_TERMS != 'true' }}
+        run: echo "::notice::The banned-terms scan was skipped because the BANNED_TERMS secret is not available to this run (a pull request from a fork)."
       - name: Build
-        if: ${{ hashFiles('*.slnx', '*.sln') != '' }}
+        if: ${{ hashFiles('OpenTransport.NET/*.slnx', 'OpenTransport.NET/*.sln') != '' }}
         run: dotnet build --configuration Release
       - name: Native AOT publish and run
-        if: ${{ hashFiles('tests/AotSmoke/*.csproj') != '' }}
+        if: ${{ hashFiles('OpenTransport.NET/tests/AotSmoke/*.csproj') != '' }}
         shell: bash
         run: |
           dotnet publish tests/AotSmoke --configuration Release --output artifacts/aot
           ./artifacts/aot/AotSmoke
       - name: Native AOT publish and run (duplex hub)
-        if: ${{ hashFiles('tests/AotSmoke.DuplexHub/*.csproj') != '' }}
+        if: ${{ hashFiles('OpenTransport.NET/tests/AotSmoke.DuplexHub/*.csproj') != '' }}
         shell: bash
         run: |
           dotnet publish tests/AotSmoke.DuplexHub --configuration Release --output artifacts/aot-duplex
           ./artifacts/aot-duplex/AotSmoke.DuplexHub
       - name: Native AOT publish and run (stubs against existing types)
-        if: ${{ hashFiles('tests/AotSmoke.ExistingTypes/*.csproj') != '' }}
+        if: ${{ hashFiles('OpenTransport.NET/tests/AotSmoke.ExistingTypes/*.csproj') != '' }}
         shell: bash
         run: |
           dotnet publish tests/AotSmoke.ExistingTypes --configuration Release --output artifacts/aot-existing-types
           ./artifacts/aot-existing-types/AotSmoke.ExistingTypes
       - name: Test
-        if: ${{ hashFiles('*.slnx', '*.sln') != '' }}
+        if: ${{ matrix.os != 'macos-latest' && hashFiles('OpenTransport.NET/*.slnx', 'OpenTransport.NET/*.sln') != '' }}
         run: dotnet test --configuration Release --no-build
+      # macOS has no msquic library, so the tests of the WebTransport binding cannot run there:
+      # https://github.com/Objective-Holdings-Inc/OpenTransport.NET/issues/122
+      # Every other test project runs: the list is every TUnit project under tests/ except that one.
+      - name: Test (macOS, without the WebTransport binding tests)
+        if: ${{ matrix.os == 'macos-latest' }}
+        run: |
+          set -euo pipefail
+          projects="$(grep -l TUnit tests/*/*.csproj | grep -v '/OpenTransport.Session.WebTransport.Tests/')"
+          for project in $projects; do
+            dotnet test --project "$project" --configuration Release --no-build
+          done
