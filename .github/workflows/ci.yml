@@ -142,6 +142,21 @@ jobs:
       # macOS has no msquic library, so the tests of the WebTransport binding cannot run there:
       # https://github.com/Objective-Holdings-Inc/OpenTransport.NET/issues/122
       # Every other test project runs: the list is every TUnit project under tests/ except that one.
+      - name: TRIAL libmsquic from Homebrew (macOS)
+        if: ${{ matrix.os == 'macos-latest' }}
+        run: |
+          set -uo pipefail
+          uname -a; sw_vers; arch
+          brew install libmsquic 2>&1 | tail -15
+          prefix="$(brew --prefix libmsquic)"
+          ls -la "$prefix/lib" || true
+          otool -L "$prefix"/lib/libmsquic*.dylib || true
+          lipo -info "$prefix"/lib/libmsquic*.dylib || true
+          codesign -dv "$prefix"/lib/libmsquic*.dylib 2>&1 || true
+          out=tests/OpenTransport.Session.WebTransport.Tests/bin/Release/net11.0
+          ls "$out" | head -5
+          cp -L "$prefix/lib/libmsquic.dylib" "$out/libmsquic.dylib"
+          dotnet test --project tests/OpenTransport.Session.WebTransport.Tests --configuration Release --no-build || echo "WEBTRANSPORT_TESTS_EXIT=$?"
       - name: Test (macOS, without the WebTransport binding tests)
         if: ${{ matrix.os == 'macos-latest' }}
         run: |
