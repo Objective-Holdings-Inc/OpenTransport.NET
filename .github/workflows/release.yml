@@ -100,6 +100,15 @@ jobs:
           path: OpenEndpoints
           fetch-depth: 0
           persist-credentials: false
+      # The consumer smoke runs the Notes sample, which opens a WebTransport listener: it needs the msquic library
+      # (libmsquic.so.2), which the Linux runner image does not ship. The package comes from the Microsoft apt
+      # repository the runner image already has configured. The first dry-run on GitHub failed here without it.
+      - name: Install libmsquic for the consumer smoke
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y -q libmsquic
+          ldconfig -p | grep -F libmsquic
       - name: Pack, verify and smoke-test
         env:
           VERSION: ${{ steps.plan.outputs.version }}
