@@ -124,9 +124,12 @@ internal sealed class PackTests
         var packed = Pack(train, output);
 
         Expect.That(packed.Exit == 0, packed.Output);
+        // The script prints each project path as the platform joins it (backslashes on Windows, joined to the
+        // forward-slash path of the list): the comparison is made on the output with the platform separator read as '/'.
+        var slashed = packed.Output.Replace(Path.DirectorySeparatorChar, '/');
         var positions = Libraries
             .Select(name =>
-                packed.Output.IndexOf(
+                slashed.IndexOf(
                     $"/src/OpenTransport.Fixture.{name}/OpenTransport.Fixture.{name}.csproj",
                     StringComparison.Ordinal
                 )
