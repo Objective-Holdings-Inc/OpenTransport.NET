@@ -44,6 +44,8 @@ internal sealed class LongLivedLoopbackTests
         var stream = await OpenBoardAsync(connected.Client.Client, BoardHub.PlanId)
             .ConfigureAwait(false);
         await ExpectBoardAsync(stream, BoardHub.PlanId, "Plan", 0).ConfigureAwait(false);
+        var rejudged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        connected.Server.Server.OnRejudgeFinished = () => rejudged.TrySetResult();
         loop.Time.Advance(TimeSpan.FromMilliseconds(150_000));
         loop.Tokens.Next = "member-renewed";
         var lifetime = await connected
@@ -51,6 +53,9 @@ internal sealed class LongLivedLoopbackTests
             .Bound()
             .ConfigureAwait(false);
         Expect.That(lifetime == TimeSpan.FromSeconds(300), $"{lifetime}");
+        // The server answers REFRESHED before it re-judges the record stream, and the re-judge has its own deadline on
+        // this clock: the clock moves on only when the re-judge has finished, or the deadline resets the stream.
+        await rejudged.Task.Bound().ConfigureAwait(false);
         loop.Time.Advance(TimeSpan.FromMilliseconds(200_000));
         Expect.That(connected.Server.Server.CloseCode is null, "the renewed session stayed up");
         await WriteMessageAsync(stream, Patch(null, 1)).ConfigureAwait(false);
