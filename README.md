@@ -54,4 +54,4 @@ dotnet build
 dotnet test
 ```
 
-GitHub Actions are disabled by the owner for now; every gate runs locally. Licence: MIT.
+Every gate runs in CI and locally. Licence: MIT.

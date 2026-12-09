@@ -105,8 +105,7 @@ the commits of `build/release-pins.txt` under one version:
 `beta` publishes `X.Y.Z-beta.N`; `production` is only ever fast-forwarded to a commit that already
 carries a beta tag and publishes `X.Y.Z`. Nothing reaches nuget.org without the approval of the
 `nuget-publish` environment; `docs/release.md` has the procedure, the dry run and the rollback.
-GitHub Actions are disabled on this repository by the owner until he switches them on; every gate
-runs locally.
+Every gate runs in CI and locally.
 
 ## Agent skills (process config — not coding MUSTS)
 

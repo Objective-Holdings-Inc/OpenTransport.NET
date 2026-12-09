@@ -104,8 +104,8 @@ To check a released package: `gh attestation verify <file> --repo Objective-Hold
 ## The dry run
 
 A dry run packs, verifies and smoke-tests the packages and pushes nothing anywhere. It attests nothing either: a
-provenance record is public and permanent, so the attestation is made by `publish` after the approval. After the
-repositories are public and Actions are on:
+provenance record is public and permanent, so the attestation is made by `publish` after the approval. Run it with `gh`
+signed in:
 
 ```text
 gh workflow run release.yml --ref main -f channel=beta -f mode=dry-run
@@ -129,37 +129,66 @@ dotnet Scripts/ReleaseTrain.cs push --version 0.1.0-beta.1 --net . --packages /t
 
 ## One-time setup (the owner)
 
-The agents that wrote the workflow do not create accounts, keys or settings. Before the first publish:
+The agents that wrote the workflow do not create accounts, keys or settings. The five repositories are public and
+Actions are on. Do the steps below once, in order, before the first publish; a step that says "check" is met when the
+screen already shows it. Where a screen differs from a step, stop and read the screen.
 
-1. Check that the other four repositories cannot publish. OpenTransport.Quic, OpenSerializers and OpenEndpoints have no
-   release workflow (OpenTransport.Quic#27, OpenSerializers#8, OpenEndpoints#44), and the two of the spec repository
-   only tag and attach files to a GitHub release (OpenTransport#67); never create a `beta` or `production` branch
-   there from a commit older than those changes. Delete any `NUGET_API_KEY` that exists as a repository or
-   organization secret anywhere; the only key is the environment secret of `nuget-publish`, and only as the fallback
-   below.
-2. Make the five repositories public. Environment protection with required reviewers, artifact attestations and the
-   unauthenticated checkout of the other four repositories need that.
-3. nuget.org: the account or organization that owns the packages, and the reservation of the three id prefixes
-   `OpenTransport.`, `OpenEndpoints.` and `OpenSerializers.`. Whether a reservation of `OpenEndpoints.` also covers the
-   id `OpenEndpoints` itself is not known; the trusted publishing policy below names it explicitly.
-4. GitHub, this repository only: the environment `nuget-publish` with the required reviewer, the deployment branches
-   `beta` and `production` (without them a modified workflow on another branch could ask for the key), and
-   administrator bypass switched off. Preventing self-review is a choice: with one person who cuts and approves, it
-   would block every release, and without it the person who can push to `beta` can also approve. The other four
-   repositories publish nothing and need no environment or policy.
-5. nuget.org, trusted publishing: one policy for the owner of the packages, with repository owner
-   `Objective-Holdings-Inc`, repository `OpenTransport.NET`, workflow file `release.yml` (the file name only) and
-   environment `nuget-publish`, with the glob patterns `OpenTransport.*`, `OpenEndpoints*` and `OpenSerializers.*`. A
-   policy for a private repository is active for seven days and becomes permanent after the first successful publish;
-   a policy made earlier than that needs a restart.
-6. GitHub, the environment `nuget-publish`: the variable `NUGET_USER` set to the nuget.org user name (the profile
-   name, not an email address). With the variable set, `publish` asks `NuGet/login` for a key that lives one hour.
-7. Only if trusted publishing is not available: do not set `NUGET_USER`, and add the environment secret
-   `NUGET_API_KEY` (a Push key scoped to the three prefixes, shortest expiry that fits). With neither, `push`
-   refuses before it sends anything. The secret is the fallback and is never echoed.
-8. Protect the branches `beta` and `production` (no force push, no deletion, pull request or admin only) and the tags
-   `v*` (no creation or deletion except by the release job and the owner). The version comes from the tags: a stray
-   `vX.Y.Z` tag stops betas, and a `vX.Y.Z-beta.N` tag on another commit makes that commit promotable.
+Why these settings. The environment `nuget-publish` is the approval click, and the nuget.org policy accepts a key
+only for that environment of this repository and workflow file, so a modified workflow on another branch or
+environment gets none. The deployment branches `beta` and `production` keep a workflow on any other branch from asking
+for the environment at all. Administrator bypass is off, or an administrator could publish with no review.
+"Prevent self-review" stays off because one person cuts and approves; with it on, no release could be approved. The
+only key that may exist is the fallback environment secret of `nuget-publish`; a key as a repository or organization
+secret would be readable by every workflow of that repository, so none may exist. The version of a release comes from
+the tags, so a stray tag would change the next version, and the tag rule keeps people from making one. The four
+other repositories publish nothing (their workflows only build, test or tag): never create a `beta` or `production`
+branch in the spec repository from a commit older than the one that removed its publish step (OpenTransport#67). The
+rulesets do not require a pull request on `beta` and `production`: with one maintainer, the approval click is the gate;
+add that rule when a second person gets write access, because a push to `beta` starts a cut and a changed workflow
+file is not checked by the nuget.org policy.
+
+1. nuget.org: sign in at <https://www.nuget.org/> as the user, or open the organization, that will own all the
+   packages. Its profile name is the value of step 8.
+2. nuget.org: reserve the three id prefixes `OpenTransport.`, `OpenEndpoints.` and `OpenSerializers.` by the mail
+   described at <https://learn.microsoft.com/nuget/nuget-org/id-prefix-reservation>, and wait for the acceptance.
+   Whether the reservation of `OpenEndpoints.` also covers the id `OpenEndpoints` is not known; step 10 names it
+   explicitly.
+3. GitHub: open <https://github.com/Objective-Holdings-Inc/OpenTransport.NET/settings/environments> and open
+   `nuget-publish` (create it if it is missing).
+4. In `nuget-publish`: check that Required reviewers lists the owner only (add the owner and Save protection rules
+   if not).
+5. In `nuget-publish`: clear "Allow administrators to bypass configured protection rules", Save protection rules.
+6. In `nuget-publish`: check that "Prevent self-review" is cleared.
+7. In `nuget-publish`: check that Deployment branches and tags is "Selected branches and tags" with exactly two rules,
+   ref type Branch: `beta` and `production`.
+8. In `nuget-publish`: Environment variables, Add variable, name `NUGET_USER`, value the nuget.org profile name of
+   step 1 (not an email address).
+9. Open each of these pages and delete any secret named `NUGET_API_KEY` (the only secret that belongs in this
+   repository is `BANNED_TERMS`):
+   <https://github.com/Objective-Holdings-Inc/OpenTransport.NET/settings/secrets/actions>,
+   <https://github.com/Objective-Holdings-Inc/OpenTransport/settings/secrets/actions>,
+   <https://github.com/Objective-Holdings-Inc/OpenTransport.Quic/settings/secrets/actions>,
+   <https://github.com/Objective-Holdings-Inc/OpenSerializers/settings/secrets/actions>,
+   <https://github.com/Objective-Holdings-Inc/OpenEndpoints/settings/secrets/actions>,
+   <https://github.com/organizations/Objective-Holdings-Inc/settings/secrets/actions>.
+10. nuget.org: open <https://www.nuget.org/account/trustedpublishing> and add one policy ([the page that describes the
+    fields](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing)): owner the user or organization of step 1,
+    repository owner `Objective-Holdings-Inc`, repository `OpenTransport.NET`, workflow file `release.yml` (the file
+    name only), environment `nuget-publish`, scopes: publish new packages and publish new versions, package patterns
+    `OpenTransport.*`, `OpenEndpoints*` and `OpenSerializers.*`.
+11. GitHub: open <https://github.com/Objective-Holdings-Inc/OpenTransport.NET/settings/rules> and check that two
+    rulesets are active: `protect-main-beta-production` (branches `main`, `beta`, `production`: restrict deletions,
+    block force pushes) and `protect-version-tags` (tags `v*`: restrict updates, restrict deletions, block force
+    pushes).
+
+Only if trusted publishing is not available: skip steps 8 and 10 and instead add to `nuget-publish` the environment
+secret `NUGET_API_KEY`, a Push key scoped to the three prefixes with the shortest expiry that fits. With neither the
+variable nor the secret, `push` refuses before it sends anything. The secret is the fallback and is never echoed; once
+trusted publishing works, delete the secret and revoke the key on nuget.org.
+
+The tag ruleset does not restrict creation: the job `release` creates the tag with the workflow token, and a creation
+restriction could refuse it (not tried). A stray `vX.Y.Z` tag stops betas, and a `vX.Y.Z-beta.N` tag on another commit
+makes that commit promotable; only people with write access can create one.
 
 The permissions of each job are the least that job needs. `id-token: write` is held by `publish` only (it needs the
 token for the attestation and for the key); `contents: write` by `release` only; `pack`, which builds code of five
@@ -204,16 +233,14 @@ attestation (it says what was built, even for a package that is later unlisted).
 
 ## Not covered
 
-- A dry run before the repositories are public cannot run: Actions are off and the required reviewer needs a public
-  repository. The first dry run after the flip is the first run of the workflow on GitHub.
-- The workflow has been linted (`actionlint`, without `shellcheck`), and every command it runs has been run locally,
-  with a real pack of the 23 packages at the pins in scratch worktrees. It has not been run on GitHub: the checkouts,
-  the artifact hand-off, the attestation, the approval, `NuGet/login`, the push to nuget.org and `gh release create`
-  are untested until the first run there.
+- The workflow has been linted (`actionlint`, without `shellcheck`), every command it runs has been run locally, with a
+  real pack of the 23 packages at the pins in scratch worktrees, and the job `pack` has run on GitHub in dry-run mode.
+  The jobs `publish` and `release` have not run: the approval, the attestation, `NuGet/login`, the push to nuget.org
+  and `gh release create` are untested until the first publish.
 - nuget.org lists a pushed version in its flat container after validation, which takes minutes. The two checks above
   read that list, so a run that plans or pushes within minutes of the end of a failed publish can still pass them; wait
   for the failed run's packages to show on nuget.org (or unlist them) before cutting again.
 - The tests of the script run `dotnet nuget push` against a folder feed only. They do not show that a `.snupkg` goes
   with its package, or what nuget.org answers to a duplicate.
 - The release runs on Linux and packs the Windows `msquic.dll` files from the pin in OpenTransport.Quic; the macOS
-  library is not packed. The script tests run in CI on all three systems; only Linux has been run so far.
+  library is not packed. The script tests run in CI on all three systems.
