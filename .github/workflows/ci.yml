@@ -136,9 +136,12 @@ jobs:
         run: |
           dotnet publish tests/AotSmoke.ExistingTypes --configuration Release --output artifacts/aot-existing-types
           ./artifacts/aot-existing-types/AotSmoke.ExistingTypes
+      # One test project at a time: the projects share the four cores of a hosted runner, several of them build
+      # projects of this repository (they share its obj folders: #126), and the session tests hold real-time
+      # bounds. Run in parallel they failed on timeouts and file locks (#126, #127, #100).
       - name: Test
         if: ${{ matrix.os != 'macos-latest' && hashFiles('OpenTransport.NET/*.slnx', 'OpenTransport.NET/*.sln') != '' }}
-        run: dotnet test --configuration Release --no-build
+        run: dotnet test --configuration Release --no-build --max-parallel-test-modules 1
       # macOS has no msquic library, so the tests of the WebTransport binding cannot run there:
       # https://github.com/Objective-Holdings-Inc/OpenTransport.NET/issues/122
       # Every other test project runs: the list is every TUnit project under tests/ except that one.
