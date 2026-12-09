@@ -259,6 +259,51 @@ internal sealed class HostileTests
         );
     }
 
+    /// <summary>
+    /// The session is disposed while the answer to AUTHENTICATE is still on the transport and the transport does
+    /// not honour the cancel. The write finishes after the duplex is disposed; it must not touch the disposed
+    /// write lock, and the disposal of the session must not throw (the failure of the #117 run).
+    /// </summary>
+    [Test]
+    public async Task OtSes900_DisposeWithAHandshakeWriteInFlightEndsWithoutAnError()
+    {
+        var gate = new TransportGate();
+        await using var loop = await Loopback.StartAsync(gate: gate).ConfigureAwait(false);
+        var pending = loop.AcceptServerAsync();
+        await using var raw = await Rfc6455Client
+            .ConnectUpgradedAsync(loop.Port, "/desk-ws")
+            .ConfigureAwait(false);
+        var server = await pending.Bound().ConfigureAwait(false);
+        try
+        {
+            using var bound = new CancellationTokenSource(TestBounds.Limit);
+            await raw.SendBinaryAsync(Frames.SocketMessage(0, Frames.Hello("2.1")), bound.Token)
+                .ConfigureAwait(false);
+            _ = await raw.ReceiveBinaryAsync(bound.Token).ConfigureAwait(false);
+            gate.Arm(holdPastCancel: true);
+            await raw.SendBinaryAsync(
+                    Frames.SocketMessage(0, Frames.Authenticate("member")),
+                    bound.Token
+                )
+                .ConfigureAwait(false);
+            await gate
+                .Holding.Within("the answer to AUTHENTICATE reaches the transport")
+                .ConfigureAwait(false);
+
+            await ((WebSocketDuplex)server.Transport)
+                .DisposeAsync()
+                .Within("dispose of the duplex")
+                .ConfigureAwait(false);
+            gate.Release();
+            await server.DisposeAsync().Within("dispose of the session").ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
+            await server.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
     [Test]
     public async Task OtSes510_SlowDripFragmentsCloseAtStartedFrameDeadline()
     {

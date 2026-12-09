@@ -23,7 +23,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
     private readonly WebSocketWire _wire;
     private readonly NetWebSocket _socket;
     private readonly bool _server;
-    private readonly SemaphoreSlim _write = new(1, 1);
+    private readonly WriteLock _write = new();
     private readonly CancellationTokenSource _run = new();
     private readonly object _gate = new();
     private readonly object _stuckGate = new();
