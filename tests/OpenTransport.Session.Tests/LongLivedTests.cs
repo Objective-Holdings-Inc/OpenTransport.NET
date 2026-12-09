@@ -510,6 +510,8 @@ internal sealed class LongLivedTests
     public async Task OtSes613_CallCapEndsTheChannelAfterTheQueuedCalls()
     {
         await using var harness = SessionHarness.StartReady();
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Server.ChannelEnded = ended;
         var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         harness.BlockOperationWrite = blocked;
         harness.OperationWriteEntered = new TaskCompletionSource(
@@ -553,6 +555,9 @@ internal sealed class LongLivedTests
         }
 
         await ExpectProblemAsync(harness, stream, 503, "client-too-slow").ConfigureAwait(false);
+        // The channel is open until the server has finished it, after the client read the PROBLEM; an OPEN before
+        // that is 409 client-already-open (OT-SES-612: the client opens it again once it has fully ended).
+        await ended.Task.WaitAsync(Wait).ConfigureAwait(false);
         var again = await OpenReadyChannelAsync(harness, "v1/items/client").ConfigureAwait(false);
         await PushTickAsync(harness, "v1/items/notify", 2).ConfigureAwait(false);
         await ExpectPushAsync(harness, again, "v1/items/notify", 2).ConfigureAwait(false);
