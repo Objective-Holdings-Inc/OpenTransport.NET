@@ -167,6 +167,12 @@ public sealed partial class SessionServer : IAsyncDisposable
     internal Action<bool>? AfterRefreshLocked;
 
     /// <summary>
+    /// Tests hold a re-judge after it decided the stream is live and before it enters the stream. The callback may
+    /// block. Production leaves it null.
+    /// </summary>
+    internal Action? BeforeRejudgeEntry;
+
+    /// <summary>
     /// Tests observe that a re-judge has armed its deadline and is about to wait. Production leaves it null.
     /// </summary>
     internal Action? OnRejudgeWaiting;
@@ -1025,6 +1031,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         CancellationToken cancellationToken
     )
     {
+        BeforeRejudgeEntry?.Invoke();
         if (!stream.TryAddUser())
         {
             return;
@@ -1448,7 +1455,12 @@ public sealed partial class SessionServer : IAsyncDisposable
                     return;
                 }
 
-                await WriteInternalErrorOnceAsync(stream, live, cancellationToken)
+                await WriteProblemOnceAsync(
+                        stream,
+                        live,
+                        ProblemCodes.InternalError,
+                        cancellationToken
+                    )
                     .ConfigureAwait(false);
                 return;
             }

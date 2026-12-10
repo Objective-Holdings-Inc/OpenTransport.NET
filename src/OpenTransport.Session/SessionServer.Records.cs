@@ -140,7 +140,7 @@ public sealed partial class SessionServer
         {
             // Nothing else writes before hub.OpenAsync returns. The session token bounds the write, so a peer
             // that stopped reading cannot hold the operation slot past the session (OpenTransport.NET-archive#119).
-            await WriteInternalErrorOnceAsync(stream, live, cancellationToken)
+            await WriteProblemOnceAsync(stream, live, ProblemCodes.InternalError, cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
@@ -152,10 +152,11 @@ public sealed partial class SessionServer
 
         if (opened.Kind == RecordOpenKind.NotFound)
         {
-            await WriteTerminalAndStopReadingAsync(
+            await WriteProblemOnceAsync(
                     stream,
+                    live,
                     ProblemCodes.RecordNotFound,
-                    callStop.Token
+                    cancellationToken
                 )
                 .ConfigureAwait(false);
             return;
@@ -163,7 +164,7 @@ public sealed partial class SessionServer
 
         if (opened.Kind == RecordOpenKind.Forbidden)
         {
-            await WriteTerminalAndStopReadingAsync(stream, ProblemCodes.Forbidden, callStop.Token)
+            await WriteProblemOnceAsync(stream, live, ProblemCodes.Forbidden, cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
@@ -185,7 +186,7 @@ public sealed partial class SessionServer
                 ReleaseLiveQueueLocked(live);
             }
 
-            await WriteInternalErrorOnceAsync(stream, live, cancellationToken)
+            await WriteProblemOnceAsync(stream, live, ProblemCodes.InternalError, cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
@@ -241,14 +242,18 @@ public sealed partial class SessionServer
         }
     }
 
+    // The one ending a session writes itself on a stream that is already in the re-judge's set (an internal-error, a
+    // refusal of a record open). The claim comes first, so the re-judge finds the ending owned and writes none of its
+    // own, and the write follows the session token, not the call token a re-judge cancels (OT-SES-330, OT-SES-253).
     [SuppressMessage(
         "Design",
         "CA1031:Do not catch general exception types",
         Justification = "OT-SES-410: a handler or hub that throws is 500 internal-error with a null detail. A write that loses the race to a re-judge or a deadline is observed here, the exception text is not a wire value."
     )]
-    private async Task WriteInternalErrorOnceAsync(
+    private async Task WriteProblemOnceAsync(
         IDuplexStream stream,
         LiveStream live,
+        Problem problem,
         CancellationToken cancellationToken
     )
     {
@@ -266,7 +271,7 @@ public sealed partial class SessionServer
             await live.WriteLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                await WriteStreamProblemAsync(stream, ProblemCodes.InternalError, cancellationToken)
+                await WriteStreamProblemAsync(stream, problem, cancellationToken)
                     .ConfigureAwait(false);
             }
             finally
@@ -855,24 +860,6 @@ public sealed partial class SessionServer
             default:
                 return false;
         }
-    }
-
-    private async Task WriteTerminalAndStopReadingAsync(
-        IDuplexStream stream,
-        Problem problem,
-        CancellationToken cancellationToken
-    )
-    {
-        var bytes = FrameBytes.Encode(
-            FrameType.Problem,
-            _transport.Codec,
-            (codec, output) => ProtocolCodec.WriteProblem(codec, output, problem)
-        );
-        await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
-        await stream
-            .StopSendingAsync(StreamResetCode.Cancel, cancellationToken)
-            .ConfigureAwait(false);
-        await stream.FinishAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private static TaskCompletionSource NewSignal() =>

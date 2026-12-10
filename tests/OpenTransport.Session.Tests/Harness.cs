@@ -399,6 +399,13 @@ internal sealed class SessionHarness : IAsyncDisposable
         set => _controlGate.BlockOperationWrite = value;
     }
 
+    /// <summary>Makes the operation streams observe the token of <c>StopSendingAsync</c> and <c>FinishAsync</c>.</summary>
+    internal bool OperationStreamsHonorCancellation
+    {
+        get => _controlGate.OperationStreamsHonorCancellation;
+        set => _controlGate.OperationStreamsHonorCancellation = value;
+    }
+
     /// <summary>Completes when a blocked operation write is reached.</summary>
     internal TaskCompletionSource? OperationWriteEntered
     {
@@ -704,6 +711,12 @@ internal sealed class ControlWriteGateSession : IDuplexSession
 
     internal TaskCompletionSource? OperationWriteEntered;
 
+    /// <summary>
+    /// When set, an operation stream's <c>StopSendingAsync</c> and <c>FinishAsync</c> observe their token, as the
+    /// WebSocket and WebTransport streams do. The memory stream ignores it.
+    /// </summary>
+    internal bool OperationStreamsHonorCancellation;
+
     internal readonly object WriteGate = new();
 
     public SessionTransportKind Transport => _inner.Transport;
@@ -821,14 +834,28 @@ internal sealed class OperationWriteGateStream : IDuplexStream, IResetObservable
     public ValueTask<ReadOnlyMemory<byte>> ReadAsync(CancellationToken cancellationToken) =>
         _inner.ReadAsync(cancellationToken);
 
-    public ValueTask FinishAsync(CancellationToken cancellationToken) =>
-        _inner.FinishAsync(cancellationToken);
+    public ValueTask FinishAsync(CancellationToken cancellationToken)
+    {
+        if (_session.OperationStreamsHonorCancellation)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        return _inner.FinishAsync(cancellationToken);
+    }
 
     public ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken) =>
         _inner.ResetAsync(code, cancellationToken);
 
-    public ValueTask StopSendingAsync(StreamResetCode code, CancellationToken cancellationToken) =>
-        _inner.StopSendingAsync(code, cancellationToken);
+    public ValueTask StopSendingAsync(StreamResetCode code, CancellationToken cancellationToken)
+    {
+        if (_session.OperationStreamsHonorCancellation)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        return _inner.StopSendingAsync(code, cancellationToken);
+    }
 }
 
 internal sealed class ControlWriteGateStream : IDuplexStream

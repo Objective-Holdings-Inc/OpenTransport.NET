@@ -123,6 +123,120 @@ internal sealed class SessionRaceTests
         blocked.Block.TrySetResult();
     }
 
+    /// <summary>
+    /// The re-judge of a demoted stream decides the stream is live, then enters it. A handler that ends in that window
+    /// (it fails, or it ends the call) has already written the one terminal frame and finished the stream, so the
+    /// re-judge that enters after it finds nothing to end: the stream is never left open with no terminal frame
+    /// (OT-SES-253, OT-SES-259, OT-SES-330). The re-judge entering first is covered by the demote tests above and below.
+    /// </summary>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task OtSes253_AHandlerThatEndsBeforeTheRejudgeEntersHasEndedTheStream(bool fails)
+    {
+        await using var harness = SessionHarness.StartReady();
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Handler.Holds["v1/boards/open/{id}"] = hold;
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        var stream = await OpenBoardAsync(harness).ConfigureAwait(false);
+        await harness.Handler.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        var entering = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var enter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Server.BeforeRejudgeEntry = () =>
+        {
+            entering.TrySetResult();
+            enter.Task.GetAwaiter().GetResult();
+        };
+        try
+        {
+            await DemoteAsync(harness).ConfigureAwait(false);
+            await entering.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            if (fails)
+            {
+                hold.SetException(new InvalidOperationException("The handler failed."));
+            }
+            else
+            {
+                hold.SetResult();
+            }
+
+            // The stream is finished while the re-judge is still held before its entry.
+            var frames = await ReadFramesAsync(harness, stream).ConfigureAwait(false);
+            Expect.That(frames.Count == 1, FrameSummary(frames));
+            if (fails)
+            {
+                Expect.That(frames[0].Type == FrameType.Problem, FrameSummary(frames));
+                var body = harness.ReadProblem(frames[0]);
+                Expect.That(body.Status == 500 && body.Title == "internal-error", body.Title);
+            }
+            else
+            {
+                Expect.That(frames[0].Type == FrameType.End, FrameSummary(frames));
+            }
+        }
+        finally
+        {
+            enter.TrySetResult();
+        }
+
+        await AssertSessionStillRefreshes(harness).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The session itself refuses a record open (here 404 <c>record-not-found</c>) on a stream that is already in the
+    /// re-judge's set. A demote that arrives while that refusal is being written must not write a second ending on the
+    /// finished stream, and must not take the control loop down with it (OT-SES-253, OT-SES-330, OT-SES-501).
+    /// </summary>
+    [Test]
+    public async Task OtSes253_ADemoteDuringTheSessionsOwnRefusalWritesNoSecondEnding()
+    {
+        var hub = new BoardHub(SessionCodecKind.MessagePack);
+        await using var harness = SessionHarness.StartReady(recordHubs: [hub]);
+        harness.OperationStreamsHonorCancellation = true;
+        var rejudged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Server.OnRejudgeFinished = () => rejudged.TrySetResult();
+        await harness.HandshakeAsync("member-promoted").ConfigureAwait(false);
+        var block = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.BlockOperationWrite = block;
+        harness.OperationWriteEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var stream = await harness
+            .OpenOperationAsync(
+                BoardHub.Key,
+                new OpenParameter("id", new SlotValue.UuidValue(BoardHub.UnknownId))
+            )
+            .ConfigureAwait(false);
+        await harness
+            .OperationWriteEntered.Task.WaitAsync(TimeSpan.FromSeconds(2))
+            .ConfigureAwait(false);
+
+        // The admin-only channel opens after the refused open and the demote ends it. The re-judge walks the streams
+        // in the order they opened, so when it has finished the channel it has passed the refused open, whose write is
+        // still held: it waited for nothing, because the session had claimed the ending.
+        _ = await harness.OpenOperationAsync("v1/alerts/client").ConfigureAwait(false);
+        await WaitUntilLiveAsync(harness, 2).ConfigureAwait(false);
+        await DemoteAsync(harness).ConfigureAwait(false);
+        await rejudged.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+
+        block.SetResult();
+        var frames = await ReadFramesAsync(harness, stream).ConfigureAwait(false);
+        Expect.That(frames.Count == 1 && frames[0].Type == FrameType.Problem, FrameSummary(frames));
+        var body = harness.ReadProblem(frames[0]);
+        Expect.That(body.Status == 404 && body.Title == "record-not-found", body.Title);
+        await AssertSessionStillRefreshes(harness).ConfigureAwait(false);
+    }
+
+    private static async Task WaitUntilLiveAsync(SessionHarness harness, int count)
+    {
+        using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        while (harness.Server.LiveCount < count)
+        {
+            await Task.Yield();
+            bound.Token.ThrowIfCancellationRequested();
+        }
+    }
+
     [Test]
     public async Task OtSes253_DemoteBoundsAHandlerThatIgnoresCancellation()
     {
