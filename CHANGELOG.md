@@ -4,6 +4,20 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Generated client: a request that cannot be encoded gives the call up, a record wait never waits for ever
+
+- A generated client call (unary, server stream, client stream, duplex) whose request fails to encode left the call it
+  had opened open: no `END`, no reset, the server held an `OPEN` until the session ended. The client now gives the call
+  up with a reset `cancel` (the reset table of section 7.1: the sender gives up the call) and raises
+  `InvalidOperationException("invalid-data")` as before. The spec names no code for this case (OT-SES-342 is about what
+  the server sent); a rule is #154 (#119).
+- The generated record reader swallowed every cancellation and every failure of the transport, so
+  `WaitSnapshotAsync` waited for ever when the transport ended and the reset of the closed wire failed with a
+  cancellation. Only the stop by `DisposeAsync` is silent now; the end of the transport and a failed read reach
+  `WaitSnapshotAsync`, which raises them. A reset the closed wire cancels no longer replaces the refusal the caller is
+  told, and `DisposeAsync` stops the reader first and raises nothing on a closed wire (#80). Generated code: regenerate
+  the clients.
+
 ### The re-judge reaches every stream: a late joiner is judged, the session's own endings claim the stream
 
 - A stream that joined the re-judge's set after a refresh took its snapshot was never judged by the new principal: a

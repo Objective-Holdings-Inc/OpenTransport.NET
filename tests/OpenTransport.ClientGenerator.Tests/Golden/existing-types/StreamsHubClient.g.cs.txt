@@ -25,7 +25,7 @@ public sealed class StreamsHubClient
                 var payload = new global::System.Buffers.ArrayBufferWriter<byte>();
                 if (Write(_session.Codec, payload, outgoingItem) != global::OpenTransport.Serialization.WireReason.None)
                 {
-                    throw new global::System.InvalidOperationException("invalid-data");
+                    throw await RefusedAsync(stream, "invalid-data", giveUp: global::OpenTransport.Session.StreamResetCode.Cancel).ConfigureAwait(false);
                 }
                 await WriteEncodedAsync(stream, payload.WrittenMemory, sendCancellation.Token).ConfigureAwait(false);
             }
@@ -76,7 +76,7 @@ public sealed class StreamsHubClient
         var payload = new global::System.Buffers.ArrayBufferWriter<byte>();
         if (Write(_session.Codec, payload, request) != global::OpenTransport.Serialization.WireReason.None)
         {
-            throw new global::System.InvalidOperationException("invalid-data");
+            throw await RefusedAsync(stream, "invalid-data", giveUp: global::OpenTransport.Session.StreamResetCode.Cancel).ConfigureAwait(false);
         }
         try
         {
@@ -287,12 +287,23 @@ public sealed class StreamsHubClient
         }
         return frame;
     }
-    /// <summary>Refuses a frame or a value from the server: resets the stream with <c>frame-error</c> (<c>too-large</c> for a frame over its limit) and returns the failure to raise (OT-SES-342).</summary>
-    private static async global::System.Threading.Tasks.Task<global::System.InvalidOperationException> RefusedAsync(global::OpenTransport.Session.IDuplexStream stream, string reason, global::OpenTransport.Session.FrameReason frameReason = global::OpenTransport.Session.FrameReason.None)
+    /// <summary>Ends the call with a reset and returns the failure to raise: a frame or a value the server sent is refused with <c>frame-error</c> (<c>too-large</c> for a frame over its limit, OT-SES-342); the client's own request that cannot be encoded gives the call up with <c>cancel</c>.</summary>
+    private static async global::System.Threading.Tasks.Task<global::System.InvalidOperationException> RefusedAsync(global::OpenTransport.Session.IDuplexStream stream, string reason, global::OpenTransport.Session.FrameReason frameReason = global::OpenTransport.Session.FrameReason.None, global::OpenTransport.Session.StreamResetCode? giveUp = null)
     {
-        var code = frameReason == global::OpenTransport.Session.FrameReason.FrameTooLarge ? global::OpenTransport.Session.StreamResetCode.TooLarge : global::OpenTransport.Session.StreamResetCode.FrameError;
-        await stream.ResetAsync(code, global::System.Threading.CancellationToken.None).ConfigureAwait(false);
+        await ResetOnTheWireAsync(stream, giveUp ?? (frameReason == global::OpenTransport.Session.FrameReason.FrameTooLarge ? global::OpenTransport.Session.StreamResetCode.TooLarge : global::OpenTransport.Session.StreamResetCode.FrameError)).ConfigureAwait(false);
         return new global::System.InvalidOperationException(reason);
+    }
+    /// <summary>Sends a reset. Once the wire is closed the transport cancels a reset it can no longer send; there is nothing left to reset then, and the caller still reports why the call failed.</summary>
+    private static async global::System.Threading.Tasks.Task ResetOnTheWireAsync(global::OpenTransport.Session.IDuplexStream stream, global::OpenTransport.Session.StreamResetCode code)
+    {
+        try
+        {
+            await stream.ResetAsync(code, global::System.Threading.CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (global::System.OperationCanceledException)
+        {
+            // The wire is closed.
+        }
     }
     /// <summary>A write of the request failed and the caller did not cancel: the server ended the call. Its PROBLEM is raised. A frame that is not a PROBLEM leaves the failed write as the failure; a stream the server ended with no frame (a reset, a FIN) raises what ReadFrameAsync reports for it, an InvalidOperationException with the frame reason, not the write's cancellation (OT-SES-321, OT-SES-332).</summary>
     private async global::System.Threading.Tasks.Task RaiseServerAnswerAsync(global::OpenTransport.Session.IDuplexStream stream, global::System.OperationCanceledException sendFault, global::System.Threading.CancellationToken cancellationToken)

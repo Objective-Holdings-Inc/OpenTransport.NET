@@ -225,6 +225,12 @@ internal sealed class ClientProblemTests
                                 await OversizedMessageAsync(codec, failures, cancellationToken).ConfigureAwait(false);
                                 await OversizedOtherFrameAsync(codec, failures, cancellationToken).ConfigureAwait(false);
                                 break;
+                            case "RefusedRequest":
+                                await RefusedRequestAsync(codec, failures, cancellationToken).ConfigureAwait(false);
+                                break;
+                            case "RecordReaderEnds":
+                                await RecordReaderEndsAsync(codec, failures, cancellationToken).ConfigureAwait(false);
+                                break;
                             case "FinishAfterEnd":
                                 await FinishAfterEndAsync(codec, failures, cancellationToken).ConfigureAwait(false);
                                 break;
@@ -1246,6 +1252,98 @@ internal sealed class ClientProblemTests
                     }
                 }
 
+                // A request the writer refuses (a lone surrogate in a string) leaves no opened call behind: the client gives
+                // the call up with cancel before it raises (the reset table of section 7.1). On the duplex the send task
+                // resets and the reader may too; the caller is told invalid-data either way.
+                private static async Task RefusedRequestAsync(
+                    SessionCodecKind codec,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    var probe = new Probe();
+                    await using var user = await ConnectAsync(codec, "user", new Calls(), new Notes(), cancellationToken, probe)
+                        .ConfigureAwait(false);
+                    var hub = new CallsHubClient(user.Client);
+                    var bad = new Note { Id = _id, Text = "\ud800" };
+                    var calls = new (string Shape, Func<Task> Call)[]
+                    {
+                        ("client stream", () => hub.UploadAsync(OneNote(bad), cancellationToken)),
+                        ("duplex", () => Drain(hub.ChatAsync(_id, OneNote(bad), cancellationToken))),
+                    };
+                    foreach (var (shape, call) in calls)
+                    {
+                        var label = codec + " " + shape + " ";
+                        var fault = await CaughtWithin(call, failures, label + "refused request").ConfigureAwait(false);
+                        if (fault is not InvalidOperationException { Message: "invalid-data" })
+                        {
+                            failures.Add(label + "raised " + (fault?.GetType().Name ?? "nothing"));
+                        }
+                    }
+
+                    var logs = probe.ClientLogs();
+                    for (var i = 0; i < logs.Count; i++)
+                    {
+                        if (!logs[i].Contains("Reset:Cancel"))
+                        {
+                            failures.Add(codec + " call " + i + " was left open: " + string.Join(",", logs[i]));
+                        }
+                    }
+
+                    if (logs.Count != calls.Length)
+                    {
+                        failures.Add(codec + " the client opened " + logs.Count + " call(s)");
+                    }
+                }
+
+                private static async IAsyncEnumerable<Note> OneNote(Note note)
+                {
+                    await Task.CompletedTask.ConfigureAwait(false);
+                    yield return note;
+                }
+
+                // The transport ends under an open record and a reset of the stream fails with the cancellation of a closed
+                // wire (the first run); a read of the transport fails (the second): a wait for a snapshot raises why the
+                // record ended and does not wait for ever, and disposing the handle raises nothing.
+                private static async Task RecordReaderEndsAsync(
+                    SessionCodecKind codec,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    foreach (var (name, probe, expected) in new (string, Probe, Func<Exception?, bool>)[]
+                    {
+                        (
+                            "end of the transport",
+                            new Probe { ResetThrows = true, EndReadsFrom = 2 },
+                            fault => fault is InvalidOperationException { Message: "missing-end" }
+                        ),
+                        (
+                            "read failure",
+                            new Probe { FailReadsFrom = 2 },
+                            fault => fault is System.IO.IOException
+                        ),
+                    })
+                    {
+                        await using var user = await ConnectAsync(codec, "user", new Calls(), new Notes(), cancellationToken, probe)
+                            .ConfigureAwait(false);
+                        var handle = await new NotesHubClient(user.Client).OpenAsync(_id, cancellationToken)
+                            .ConfigureAwait(false);
+                        var fault = await CaughtWithin(
+                                () => handle.WaitSnapshotAsync(handle.Snapshot, CancellationToken.None),
+                                failures,
+                                codec + " record reader, " + name
+                            )
+                            .ConfigureAwait(false);
+                        if (!expected(fault))
+                        {
+                            failures.Add(codec + " " + name + ": the wait raised " + (fault?.GetType().Name ?? "nothing"));
+                        }
+
+                        await handle.DisposeAsync().ConfigureAwait(false);
+                    }
+                }
+
                 private static async Task<Connected> ConnectAsync(
                     SessionCodecKind codec,
                     string token,
@@ -1505,6 +1603,15 @@ internal sealed class ClientProblemTests
                     internal TaskCompletionSource<StreamResetCode> StopSent { get; } =
                         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+                    /// <summary>The client's reset of a stream fails with the cancellation a real transport raises once its wire is closed.</summary>
+                    internal bool ResetThrows { get; init; }
+
+                    /// <summary>The client's reads of a stream from the one numbered this (1 is the first) on return the end of the stream, as a transport that closed does; negative leaves them alone.</summary>
+                    internal int EndReadsFrom { get; init; } = -1;
+
+                    /// <summary>The client's reads of a stream from the one numbered this (1 is the first) on fail with an I/O error; negative leaves them alone.</summary>
+                    internal int FailReadsFrom { get; init; } = -1;
+
                     internal TaskCompletionSource Ended { get; } = NewSignal();
 
                     internal TaskCompletionSource GateReached { get; } = NewSignal();
@@ -1599,6 +1706,8 @@ internal sealed class ClientProblemTests
 
                     private int _messages;
 
+                    private int _reads;
+
                     public StreamResetCode? PeerReset => inner.PeerReset;
 
                     private void Note(string step)
@@ -1635,6 +1744,20 @@ internal sealed class ClientProblemTests
 
                     public async ValueTask<ReadOnlyMemory<byte>> ReadAsync(CancellationToken cancellationToken)
                     {
+                        if (!server && (probe.EndReadsFrom > 0 || probe.FailReadsFrom > 0))
+                        {
+                            var number = Interlocked.Increment(ref _reads);
+                            if (probe.FailReadsFrom > 0 && number >= probe.FailReadsFrom)
+                            {
+                                throw new System.IO.IOException("The transport failed.");
+                            }
+
+                            if (probe.EndReadsFrom > 0 && number >= probe.EndReadsFrom)
+                            {
+                                return ReadOnlyMemory<byte>.Empty;
+                            }
+                        }
+
                         var raw = await inner.ReadAsync(cancellationToken).ConfigureAwait(false);
                         if (server || raw.Length == 0)
                         {
@@ -1691,6 +1814,11 @@ internal sealed class ClientProblemTests
                     public ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken)
                     {
                         Note("Reset:" + code);
+                        if (!server && probe.ResetThrows)
+                        {
+                            throw new OperationCanceledException("The wire is closed.");
+                        }
+
                         return inner.ResetAsync(code, cancellationToken);
                     }
 
@@ -1741,6 +1869,14 @@ internal sealed class ClientProblemTests
     [Test]
     public Task OtSes101_AMessageOverTheOperationLimitIsRefusedFromItsHeaderWithProblem413() =>
         Run("OversizedMessage");
+
+    [Test]
+    public Task AClientCallWhoseRequestCannotBeEncodedGivesTheCallUpWithCancel() =>
+        Run("RefusedRequest");
+
+    [Test]
+    public Task ARecordWaitRaisesWhenTheTransportEndsOrFailsAndDisposeRaisesNothing() =>
+        Run("RecordReaderEnds");
 
     [Test]
     public Task OtSes330_TheClientFinishesItsDirectionRightAfterEndOnEveryShape() =>

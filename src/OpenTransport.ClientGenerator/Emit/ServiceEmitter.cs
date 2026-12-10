@@ -1602,7 +1602,9 @@ internal static partial class ServiceEmitter
     {
         code.Line($"var payload = new {Buffers}.ArrayBufferWriter<byte>();");
         code.Open($"if (Write(_session.Codec, payload, {value}) != {Ser}.WireReason.None)");
-        code.Line($"throw new {Sys}.InvalidOperationException(\"invalid-data\");");
+        code.Line(
+            $"throw await RefusedAsync(stream, \"invalid-data\", giveUp: {S}.StreamResetCode.Cancel).ConfigureAwait(false);"
+        );
         code.Close();
         var write =
             $"await WriteEncodedAsync(stream, payload.WrittenMemory, {sendToken}).ConfigureAwait(false);";
@@ -1928,25 +1930,30 @@ internal static partial class ServiceEmitter
         code.Close();
         code.Close();
         code.Close();
-        code.Open($"catch ({Sys}.OperationCanceledException)");
+        code.Open(
+            $"catch ({Sys}.OperationCanceledException) when (_readStop.IsCancellationRequested)"
+        );
+        code.Line("// DisposeAsync stopped the reader; nobody waits for a snapshot any more.");
+        code.Close();
+        code.Open($"catch ({Sys}.Exception ex)");
+        code.Line(
+            "// The transport ended or the read failed: a wait for a snapshot raises it, it never waits for ever."
+        );
+        code.Line("Fail(ex);");
         code.Close();
         code.Close();
         code.Line(
             "/// <summary>Resets the stream with <c>cancel</c> and stops the reader (OT-SES-705).</summary>"
         );
         code.Open($"public async {Tasks}.ValueTask DisposeAsync()");
-        code.Line(
-            $"await _stream.ResetAsync({S}.StreamResetCode.Cancel, {Threading}.CancellationToken.None).ConfigureAwait(false);"
-        );
         code.Line("_readStop.Cancel();");
+        code.Line(
+            $"await ResetOnTheWireAsync(_stream, {S}.StreamResetCode.Cancel).ConfigureAwait(false);"
+        );
         code.Open("lock (_gate)");
         code.Line("_changed.TrySetCanceled();");
         code.Close();
-        code.Open("try");
         code.Line("await _reading.ConfigureAwait(false);");
-        code.Close();
-        code.Open("catch");
-        code.Close();
         code.Line("_write.Dispose();");
         code.Line("_readStop.Dispose();");
         code.Close();
@@ -2003,18 +2010,30 @@ internal static partial class ServiceEmitter
         code.Line("return frame;");
         code.Close();
         code.Line(
-            "/// <summary>Refuses a frame or a value from the server: resets the stream with <c>frame-error</c> (<c>too-large</c> for a frame over its limit) and returns the failure to raise (OT-SES-342).</summary>"
+            "/// <summary>Ends the call with a reset and returns the failure to raise: a frame or a value the server sent is refused with <c>frame-error</c> (<c>too-large</c> for a frame over its limit, OT-SES-342); the client's own request that cannot be encoded gives the call up with <c>cancel</c>.</summary>"
         );
         code.Open(
-            $"private static async {Tasks}.Task<{Sys}.InvalidOperationException> RefusedAsync({S}.IDuplexStream stream, string reason, {S}.FrameReason frameReason = {S}.FrameReason.None)"
+            $"private static async {Tasks}.Task<{Sys}.InvalidOperationException> RefusedAsync({S}.IDuplexStream stream, string reason, {S}.FrameReason frameReason = {S}.FrameReason.None, {S}.StreamResetCode? giveUp = null)"
         );
         code.Line(
-            $"var code = frameReason == {S}.FrameReason.FrameTooLarge ? {S}.StreamResetCode.TooLarge : {S}.StreamResetCode.FrameError;"
+            $"await ResetOnTheWireAsync(stream, giveUp ?? (frameReason == {S}.FrameReason.FrameTooLarge ? {S}.StreamResetCode.TooLarge : {S}.StreamResetCode.FrameError)).ConfigureAwait(false);"
         );
+        code.Line($"return new {Sys}.InvalidOperationException(reason);");
+        code.Close();
+        code.Line(
+            "/// <summary>Sends a reset. Once the wire is closed the transport cancels a reset it can no longer send; there is nothing left to reset then, and the caller still reports why the call failed.</summary>"
+        );
+        code.Open(
+            $"private static async {Tasks}.Task ResetOnTheWireAsync({S}.IDuplexStream stream, {S}.StreamResetCode code)"
+        );
+        code.Open("try");
         code.Line(
             $"await stream.ResetAsync(code, {Threading}.CancellationToken.None).ConfigureAwait(false);"
         );
-        code.Line($"return new {Sys}.InvalidOperationException(reason);");
+        code.Close();
+        code.Open($"catch ({Sys}.OperationCanceledException)");
+        code.Line("// The wire is closed.");
+        code.Close();
         code.Close();
         if (guardsSends)
         {
