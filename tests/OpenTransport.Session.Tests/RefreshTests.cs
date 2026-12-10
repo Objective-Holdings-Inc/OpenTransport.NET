@@ -15,8 +15,73 @@ internal sealed class RefuseRefreshPolicy : IRefreshPolicy
     }
 }
 
+/// <summary>
+/// A static opaque secret: one token, one principal, no <c>exp</c> and no <c>iat</c>. The server's maximum
+/// credential lifetime supplies each expiry (OT-SES-224).
+/// </summary>
+internal sealed class StaticSecretValidator : ICredentialValidator
+{
+    internal const string Secret = "static-opaque-secret";
+
+    public ValueTask<CredentialValidation> ValidateAsync(
+        string token,
+        DateTimeOffset now,
+        CancellationToken cancellationToken
+    )
+    {
+        _ = now;
+        _ = cancellationToken;
+        return new ValueTask<CredentialValidation>(
+            string.Equals(token, Secret, StringComparison.Ordinal)
+                ? CredentialValidation.Accept(
+                    new SessionPrincipal("operator", "https://issuer.example", ["manager"], null),
+                    null
+                )
+                : CredentialValidation.Refused
+        );
+    }
+}
+
 internal sealed class RefreshTests
 {
+    /// <summary>
+    /// The server accepts a REFRESH that carries the very token the session authenticated with, and the same token
+    /// again after that, when the validator reports no expiry and no <c>iat</c> and the maximum credential lifetime
+    /// is one hour: each expiry is the cap from the moment of acceptance, so it is later than the one before
+    /// (OT-SES-224, OT-SES-252 checks 1 to 5). A refused same-token REFRESH here would be a 409 or a 403. That the
+    /// client sends no token twice (OT-SES-258) is a client rule, tested in <c>SignalRParityTests</c>.
+    /// </summary>
+    [Test]
+    public async Task OtSes252_AStaticOpaqueTokenIsRefreshedUnderTheOneHourCap()
+    {
+        await using var harness = SessionHarness.StartReady(validator: new StaticSecretValidator());
+        var authenticated = await harness
+            .HandshakeAsync(StaticSecretValidator.Secret)
+            .ConfigureAwait(false);
+        var hour = (long)TimeSpan.FromHours(1).TotalMicroseconds;
+        Expect.That(
+            harness.ReadAuthenticated(authenticated).ExpiresInMicroseconds == hour,
+            "authenticated expiresIn"
+        );
+        for (var round = 1; round <= 2; round++)
+        {
+            harness.Time.Advance(TimeSpan.FromMinutes(30));
+            await harness.WriteRefreshAsync(StaticSecretValidator.Secret).ConfigureAwait(false);
+            var answer = await harness.ReadControlAsync().ConfigureAwait(false);
+            Expect.That(answer is { Type: FrameType.Refreshed }, $"round {round}: {answer?.Type}");
+            Expect.That(
+                harness.ReadRefreshed(answer!).ExpiresInMicroseconds == hour,
+                $"round {round}: expiresIn"
+            );
+            Expect.That(
+                harness.Server.Expiry == SessionHarness.Start.AddMinutes(30 * round).AddHours(1),
+                $"round {round}: expiry {harness.Server.Expiry}"
+            );
+        }
+
+        Expect.That(harness.Server.CloseCode is null, "session closed");
+    }
+
     [Test]
     public async Task OtSes252_AcceptedRefreshAnswersRefreshed()
     {
