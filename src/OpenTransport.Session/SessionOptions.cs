@@ -100,8 +100,8 @@ public sealed class SessionOptions
     /// <summary>Raised after an accepted <c>REFRESH</c> (informative <c>onCredentialRefreshed</c>).</summary>
     /// <remarks>
     /// Order: the server stores the new principal (<see cref="SessionServer.Principal"/>), writes <c>REFRESHED</c>,
-    /// then runs this hook, then the re-judge (OT-SES-253, OT-SES-260). The client can therefore read
-    /// <c>REFRESHED</c> and raise <see cref="SessionClient.AuthenticationRefreshed"/> before this hook has run or
+    /// then runs this hook, then the re-judge (this order is the implementation's choice, consistent with OT-SES-253 and
+    /// OT-SES-260). The client can therefore read <c>REFRESHED</c> and raise <see cref="SessionClient.AuthenticationRefreshed"/> before this hook has run or
     /// finished; state that only this hook sets is not yet visible at that moment.
     /// </remarks>
     public Action<SessionPrincipal>? OnCredentialRefreshed { get; init; }

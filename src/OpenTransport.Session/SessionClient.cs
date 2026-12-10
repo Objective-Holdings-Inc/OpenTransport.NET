@@ -124,8 +124,21 @@ public sealed class SessionClient : IAsyncDisposable
     )]
     public event Action<Problem>? AuthenticationRefreshFailed;
 
-    /// <summary>The remaining lifetime last read from <c>AUTHENTICATED</c> or <c>REFRESHED</c>.</summary>
-    public TimeSpan? Lifetime { get; private set; }
+    /// <summary>
+    /// The remaining lifetime last read from <c>AUTHENTICATED</c> or <c>REFRESHED</c>. A reader on any thread sees a whole
+    /// value, the latest one the control reader published.
+    /// </summary>
+    public TimeSpan? Lifetime
+    {
+        get
+        {
+            var ticks = Volatile.Read(ref _lifetimeTicks);
+            return ticks < 0 ? null : TimeSpan.FromTicks(ticks);
+        }
+    }
+
+    // Ticks of the lifetime, or -1 before the first one. A nullable TimeSpan is wider than a word and could tear.
+    private long _lifetimeTicks = -1;
 
     /// <summary>The close code when the session has closed.</summary>
     public SessionCloseCode? CloseCode => _transport.CloseCode;
@@ -634,7 +647,7 @@ public sealed class SessionClient : IAsyncDisposable
 
     private void ApplyLifetime(TimeSpan lifetime)
     {
-        Lifetime = lifetime;
+        Volatile.Write(ref _lifetimeTicks, lifetime.Ticks);
         if (_options.EnableAutoRefresh && _tokens is not null)
         {
             Schedule(RefreshSchedule.Delay(lifetime, _options.RefreshBeforeExpiration));

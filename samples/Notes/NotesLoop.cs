@@ -231,8 +231,9 @@ internal sealed class NotesLoop : IAsyncDisposable
 
 /// <summary>
 /// The principal the first <c>OnCredentialRefreshed</c> reported. The server runs that hook after it has
-/// written <c>REFRESHED</c> (OT-SES-260), so the client can raise
-/// <see cref="SessionClient.AuthenticationRefreshed"/> before the hook has run: await <see cref="First"/>.
+/// written <c>REFRESHED</c> (the order is this implementation's choice, consistent with OT-SES-253 and OT-SES-260), so
+/// the client can raise <see cref="SessionClient.AuthenticationRefreshed"/> before the hook has run: await
+/// <see cref="First"/>.
 /// </summary>
 internal sealed class RefreshSeen
 {

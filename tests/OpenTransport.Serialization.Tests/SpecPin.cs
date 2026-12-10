@@ -54,6 +54,19 @@ internal static class SpecPin
 
     internal static void AssertCheckout(string spec, string pin)
     {
+        // An unpacked release tarball inside another repository would report the commit of that repository: the folder
+        // must be the top of a checkout of its own (an empty prefix) for HEAD to say anything about the spec.
+        var prefix = Git(spec, "rev-parse", "--show-prefix");
+        var below = prefix.Output.Trim();
+        if (prefix.Exit == 0 && below.Length > 0)
+        {
+            throw new InvalidOperationException(
+                $"The spec folder {spec} is not a git checkout of its own: it lies inside another repository ({below} below its top), "
+                    + "so its revision cannot be compared with the commit in build/spec-pin.txt. "
+                    + "Check out the pinned commit of the spec repository there, or change the pin check to read a revision file that the tarball ships."
+            );
+        }
+
         var head = Git(spec, "rev-parse", "HEAD");
         if (head.Exit != 0)
         {

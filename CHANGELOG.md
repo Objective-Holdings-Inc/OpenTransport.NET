@@ -4,6 +4,23 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Small fixes: the refresh hook order is a choice, `SessionClient.Lifetime` is published whole
+
+- The CHANGELOG, the Notes sample and its comments said OT-SES-260 requires the refresh hook to run after `REFRESHED`
+  is written; the rule only says the session must not depend on the callback and covers a throw after `REFRESHED`. The
+  order is this implementation's choice, consistent with OT-SES-253 and OT-SES-260 (#98).
+- `SessionClient.Lifetime` is a nullable `TimeSpan`, wider than a word, written by the control reader and read from any
+  thread: a reader could see a torn value. It is published as one word now (#98).
+- The spec pin check of the tests refuses a spec folder that lies inside another repository (an unpacked release
+  tarball): `git rev-parse HEAD` there is the commit of the other repository, so the check said the spec was older,
+  newer or diverged, or counted files as modified, about a repository that is not the spec's. It says the folder is
+  not a checkout of its own and names the options now (#101).
+- Test: a negative-zero `decimal` (`decimal.Negate(0.00m)`) is written as the zero of its scale on both wires and read
+  back (OT-WIRE-305) (#82, first item).
+- The OpenAPI emitter's comments say that a hub with nothing written gets no tag by its own choice (session.md 10.7 says
+  only that such an operation is not written), and that an operation outside a hub is always written because the
+  catalog check refuses a session-only one there (#108).
+
 ### Generated client: a request that cannot be encoded gives the call up, a record wait never waits for ever
 
 - A generated client call (unary, server stream, client stream, duplex) whose request fails to encode left the call it
@@ -287,8 +304,8 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 - `NotesSampleTests.UnaryRecordPushAndScheduledRefresh` no longer reads the sample's refresh hook state too early
   (Objective-Holdings-Inc/OpenTransport.NET#96). The server stores the new principal, writes `REFRESHED`, then runs
-  `OnCredentialRefreshed` (OT-SES-260), so the client's `AuthenticationRefreshed` can be raised before the hook has
-  run. The sample's `RefreshSeen` exposes the hook as a task (`First`) that the test and the plain run await, and the
+  `OnCredentialRefreshed` (this order is the implementation's choice, consistent with OT-SES-253 and OT-SES-260),
+  so the client's `AuthenticationRefreshed` can be raised before the hook has run. The sample's `RefreshSeen` exposes the hook as a task (`First`) that the test and the plain run await, and the
   test holds the hook at a gate, so the order that failed once on Windows happens on every run. The XML docs of
   `SessionOptions.OnCredentialRefreshed`, `SessionServer.Principal` and `SessionClient.AuthenticationRefreshed`
   state the order.

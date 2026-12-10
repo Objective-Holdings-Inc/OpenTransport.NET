@@ -172,6 +172,47 @@ internal sealed class SystemDecimalTests
         Expect.That(json.Contains("\"maybe\":1.5}", StringComparison.Ordinal), json);
     }
 
+    /// <summary>
+    /// <c>decimal.Negate(0.00m)</c> is a negative zero of scale 2. The writer folds it to the zero of that scale on both
+    /// wires (OT-WIRE-305: a negative zero is never written), so the bytes are those of <c>0.00m</c> and a reader that
+    /// refuses a negative zero accepts them.
+    /// </summary>
+    [Test]
+    public void ANegativeZeroDecimalIsWrittenAsTheZeroOfItsScale()
+    {
+        var negativeZero = decimal.Negate(0.00m);
+        Expect.That(
+            decimal.GetBits(negativeZero)[3] < 0,
+            "decimal.Negate(0.00m) has no sign bit on this runtime"
+        );
+        foreach (var wire in _wires)
+        {
+            var negative = Codecs.Write(
+                _assembly.Value,
+                "MoneyCodec",
+                wire,
+                Money(negativeZero, negativeZero, [negativeZero])
+            );
+            var positive = Codecs.Write(
+                _assembly.Value,
+                "MoneyCodec",
+                wire,
+                Money(0.00m, 0.00m, [0.00m])
+            );
+            Expect.That(
+                negative.Reason == WireReason.None && positive.Reason == WireReason.None,
+                $"{wire}: {negative.Reason} {positive.Reason}"
+            );
+            Expect.That(
+                negative.Bytes.AsSpan().SequenceEqual(positive.Bytes),
+                $"{wire}: a negative zero is not written as the zero of its scale"
+            );
+            var (reason, read) = Codecs.Read(_assembly.Value, "MoneyCodec", wire, negative.Bytes);
+            Expect.That(reason == WireReason.None, $"{wire} read: {reason}");
+            ExpectSame(Get<decimal>(read!, "Amount"), 0.00m, wire + " amount");
+        }
+    }
+
     [Test]
     public void ADecimal128ThatNoDecimalHoldsIsRefusedWithRange()
     {

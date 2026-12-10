@@ -120,6 +120,31 @@ internal sealed class SpecPinTests
         );
     }
 
+    [Test]
+    public void AFolderInsideAnotherRepositoryIsNotACheckoutOfTheSpec()
+    {
+        Workspace.WithTempFolder(
+            "specpin",
+            folder =>
+            {
+                Git(folder, "init", "-q");
+                var unpacked = Path.Combine(folder, "unpacked-tarball");
+                Directory.CreateDirectory(unpacked);
+                File.WriteAllText(Path.Combine(unpacked, "spec.md"), "text");
+                Git(folder, "add", "unpacked-tarball");
+                var parent = Commit(folder, "parent");
+
+                // The parent's commit is the pin and the tarball's files are committed in the parent: without the check the
+                // folder would pass as the spec at that commit.
+                var refusal = Refusal(unpacked, parent);
+                Expect.That(
+                    refusal.Contains("is not a git checkout of its own", StringComparison.Ordinal),
+                    refusal
+                );
+            }
+        );
+    }
+
     private static string Refusal(string folder, string pin)
     {
         try

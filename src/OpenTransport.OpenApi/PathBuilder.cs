@@ -41,6 +41,8 @@ internal sealed class PathBuilder
         return Nodes.Sorted(paths);
     }
 
+    // A hub with no written operation gets no tag. That is a choice of this emitter: session.md 10.7 says only that such
+    // an operation is not written to the document.
     public JsonArray Tags()
     {
         var names = new SortedSet<string>(StringComparer.Ordinal);
@@ -72,6 +74,9 @@ internal sealed class PathBuilder
     /// <summary>
     /// A unary, server-stream or client-stream operation of a hub that lists the session pair only has no REST route and is
     /// not in the document (OT-CAT-061, session.md 10.7); every other operation is, a duplex and a push as an extension.
+    /// An operation outside a hub (<paramref name="hub"/> null) is always written. The catalog check refuses a service-level
+    /// <c>unary</c>, <c>server-stream</c> or <c>client-stream</c> that omits <c>rest</c>, and a <c>push</c> outside a hub, so
+    /// only a <c>duplex</c> can be session-only there, and it is written as an <c>x-opentransport</c> extension.
     /// </summary>
     private static bool IsWritten(CatalogHub? hub, CatalogOperation op) =>
         hub is null
