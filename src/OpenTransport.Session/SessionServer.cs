@@ -1038,6 +1038,25 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
     }
 
+    // The one deadline of the re-judge of a stream (OT-SES-259): it cancels `bound` when it passes.
+    private ITimer ArmRejudgeDeadline(CancellationTokenSource bound) =>
+        _options.TimeProvider.CreateTimer(
+            static state =>
+            {
+                try
+                {
+                    ((CancellationTokenSource)state!).Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // The wait already finished and disposed the source.
+                }
+            },
+            bound,
+            _options.RejudgeDeadline,
+            Timeout.InfiniteTimeSpan
+        );
+
     [SuppressMessage(
         "Design",
         "CA1031:Do not catch general exception types",
@@ -1060,22 +1079,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         try
         {
             using var bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            using var timer = _options.TimeProvider.CreateTimer(
-                static state =>
-                {
-                    try
-                    {
-                        ((CancellationTokenSource)state!).Cancel();
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                        // The wait already finished and disposed the source.
-                    }
-                },
-                bound,
-                _options.RejudgeDeadline,
-                Timeout.InfiniteTimeSpan
-            );
+            using var timer = ArmRejudgeDeadline(bound);
             if (checkRead && stream.RecordHub is { } hub && stream.RecordId is Guid recordId)
             {
                 var read = Task.Run(() => hub.MayRead(recordId, next));
@@ -1174,6 +1178,12 @@ public sealed partial class SessionServer : IAsyncDisposable
             catch (OperationCanceledException)
             {
                 // The same deadline that armed `bound` expired while PROBLEM waited on a full stream.
+                await stream.ResetAbandonedAsync().ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // The transport failed the write. The stream ends with the reset of OT-SES-259, and the failure does
+                // not reach the control loop (OT-SES-330, OT-SES-501).
                 await stream.ResetAbandonedAsync().ConfigureAwait(false);
             }
         }
@@ -1456,7 +1466,7 @@ public sealed partial class SessionServer : IAsyncDisposable
 
             live = CreateLive(descriptor, stream);
             BeforeLiveJoin?.Invoke();
-            if (!TryJoinLive(live, descriptor, principalVersion))
+            if (!TryJoinLive(live, descriptor, principalVersion, principal, out principal))
             {
                 await WriteStreamProblemAsync(stream, ProblemCodes.Forbidden, cancellationToken)
                     .ConfigureAwait(false);
@@ -1722,29 +1732,46 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// Puts a stream into the re-judge's set (OT-SES-253). The open was judged with the principal of
     /// <paramref name="judgedVersion"/>; a refresh that stored since took its snapshot of the set without this stream,
     /// so no re-judge will visit it. The stream is judged again here, under the lock that adds it, by the principal
-    /// that holds the session: false when that principal lost the role, and the stream does not join.
+    /// that holds the session: false when that principal lost the role, and the stream does not join. A stream that
+    /// joins after such a refresh runs with the principal that holds the session, so <paramref name="principal"/> is
+    /// that one and not <paramref name="judged"/>, the principal its open was judged against (OT-SES-253).
     /// </summary>
-    private bool TryJoinLive(LiveStream live, OperationDescriptor descriptor, long judgedVersion)
+    private bool TryJoinLive(
+        LiveStream live,
+        OperationDescriptor descriptor,
+        long judgedVersion,
+        SessionPrincipal? judged,
+        [NotNullIfNotNull(nameof(judged))] out SessionPrincipal? principal
+    )
     {
         lock (_gate)
         {
-            if (RoleLostSinceLocked(descriptor, judgedVersion))
+            var stored = StoredSinceLocked(descriptor, judgedVersion);
+            if (stored is not null && !stored.HoldsAny(descriptor.Roles))
             {
+                principal = judged;
                 return false;
             }
 
+            principal = stored ?? judged;
             _live.Add(live);
             return true;
         }
     }
 
-    // Only a stream that lives on is re-judged: a unary or client-stream call keeps the principal it was opened with
-    // across a refresh (OT-SES-253).
+    // The principal that holds the session when a refresh was stored since the open of a stream that lives on was
+    // judged; null when none was. Only a stream that lives on is re-judged: a unary or client-stream call keeps the
+    // principal it was opened with across a refresh (OT-SES-253).
+    private SessionPrincipal? StoredSinceLocked(
+        OperationDescriptor descriptor,
+        long judgedVersion
+    ) =>
+        descriptor.IsLongLived && _principalVersion != judgedVersion && !_anonymous
+            ? _principal
+            : null;
+
     private bool RoleLostSinceLocked(OperationDescriptor descriptor, long judgedVersion) =>
-        descriptor.IsLongLived
-        && _principalVersion != judgedVersion
-        && _principal is { } stored
-        && !_anonymous
+        StoredSinceLocked(descriptor, judgedVersion) is { } stored
         && !stored.HoldsAny(descriptor.Roles);
 
     private LiveStream CreateLive(OperationDescriptor descriptor, IDuplexStream inner)
@@ -1778,6 +1805,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         private bool _disposed;
         private bool _abandoned;
         private bool _terminalClaimed;
+        private bool _terminalWriting;
         private IResetObservable? _resets;
         private Action<StreamResetCode>? _onReset;
 
@@ -1940,7 +1968,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             lock (_sync)
             {
-                if (Stopping || ServerEnded || _abandoned)
+                if (Stopping || ServerEnded || _abandoned || _terminalWriting)
                 {
                     return false;
                 }
@@ -1959,6 +1987,32 @@ public sealed partial class SessionServer : IAsyncDisposable
             }
 
             return true;
+        }
+
+        /// <summary>
+        /// Marks a terminal frame as being written, under the same lock as the claim, unless the stream is refused
+        /// writes already (the same test as <see cref="RefuseWrite"/>). The caller holds the write lock.
+        /// </summary>
+        internal bool TryBeginTerminalWrite()
+        {
+            lock (_sync)
+            {
+                if (Stopping || _abandoned || _disposed || _terminalClaimed)
+                {
+                    return false;
+                }
+
+                _terminalWriting = true;
+                return true;
+            }
+        }
+
+        internal void EndTerminalWrite()
+        {
+            lock (_sync)
+            {
+                _terminalWriting = false;
+            }
         }
 
         internal ValueTask ResetAbandonedAsync()
@@ -2235,11 +2289,21 @@ public sealed partial class SessionServer : IAsyncDisposable
                 }
 
                 var held = false;
+                var writing = false;
                 try
                 {
                     await _live.WriteLock.WaitAsync(cancellationToken).ConfigureAwait(false);
                     held = true;
-                    ThrowIfStopping(cancellationToken);
+                    // The terminal in flight owns the stream's one ending: from here no reset or PROBLEM of the
+                    // session's own claims the stream until this write has failed or finished (OT-SES-330).
+                    if (!_live.TryBeginTerminalWrite())
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        throw new OperationCanceledException();
+                    }
+
+                    writing = true;
+
                     await _live.Inner.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
                     await _live.Inner.FinishAsync(cancellationToken).ConfigureAwait(false);
                     _live.ServerEnded = true;
@@ -2253,6 +2317,11 @@ public sealed partial class SessionServer : IAsyncDisposable
                 }
                 finally
                 {
+                    if (writing)
+                    {
+                        _live.EndTerminalWrite();
+                    }
+
                     if (held)
                     {
                         _live.WriteLock.Release();

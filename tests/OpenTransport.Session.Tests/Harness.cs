@@ -430,6 +430,13 @@ internal sealed class SessionHarness : IAsyncDisposable
         set => _controlGate.OperationResetEntered = value;
     }
 
+    /// <summary>The next server operation write throws this exception, as a transport that failed would.</summary>
+    internal Exception? FailNextOperationWrite
+    {
+        get => _controlGate.FailNextOperationWrite;
+        set => _controlGate.FailNextOperationWrite = value;
+    }
+
     internal static SessionHarness StartReady(
         IRefreshPolicy? policy = null,
         Task? holdAuthentication = null,
@@ -732,6 +739,8 @@ internal sealed class ControlWriteGateSession : IDuplexSession
 
     internal TaskCompletionSource? OperationResetEntered;
 
+    internal Exception? FailNextOperationWrite;
+
     /// <summary>
     /// When set, an operation stream's <c>StopSendingAsync</c> and <c>FinishAsync</c> observe their token, as the
     /// WebSocket and WebTransport streams do. The memory stream ignores it.
@@ -830,6 +839,7 @@ internal sealed class OperationWriteGateStream : IDuplexStream, IResetObservable
     )
     {
         TaskCompletionSource? block;
+        Exception? fault;
         lock (_session.WriteGate)
         {
             block = _session.BlockOperationWrite;
@@ -837,6 +847,14 @@ internal sealed class OperationWriteGateStream : IDuplexStream, IResetObservable
             {
                 _session.BlockOperationWrite = null;
             }
+
+            fault = _session.FailNextOperationWrite;
+            _session.FailNextOperationWrite = null;
+        }
+
+        if (fault is not null)
+        {
+            throw fault;
         }
 
         if (block is not null)

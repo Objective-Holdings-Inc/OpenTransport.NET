@@ -119,7 +119,7 @@ public sealed partial class SessionServer
 
         register(live);
         BeforeLiveJoin?.Invoke();
-        if (!TryJoinLive(live, descriptor, principalVersion))
+        if (!TryJoinLive(live, descriptor, principalVersion, principal, out var joined))
         {
             // OT-SES-253: a refresh stored since the open was judged took the role away, and its snapshot of the set
             // did not hold this stream. The hub is not asked to create or open anything for that principal.
@@ -135,7 +135,7 @@ public sealed partial class SessionServer
         RecordOpenResult opened;
         try
         {
-            opened = await hub.OpenAsync(requested, principal, _transport.Codec, callStop.Token)
+            opened = await hub.OpenAsync(requested, joined, _transport.Codec, callStop.Token)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (callStop.IsCancellationRequested)
@@ -219,16 +219,28 @@ public sealed partial class SessionServer
         if (latestVersion != principalVersion)
         {
             bool allowed;
+            // This check is the re-judge of this stream, so the one deadline of OT-SES-259 bounds it, from before the
+            // check starts.
+            using var readStop = CancellationTokenSource.CreateLinkedTokenSource(callStop.Token);
+            using var deadline = ArmRejudgeDeadline(readStop);
             var read = Task.Run(() =>
                 latest is { } now && now.HoldsAny(descriptor.Roles) && hub.MayRead(opened.Id, now)
             );
             try
             {
-                allowed = await read.WaitAsync(callStop.Token).ConfigureAwait(false);
+                allowed = await read.WaitAsync(readStop.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (callStop.IsCancellationRequested)
             {
                 Observe(read);
+                return;
+            }
+            catch (OperationCanceledException) when (readStop.IsCancellationRequested)
+            {
+                // The deadline passed first: the stream is reset and no PROBLEM follows (OT-SES-259, OT-SES-501).
+                Observe(read);
+                await ResetOnceAsync(live, StreamResetCode.InternalError, cancellationToken)
+                    .ConfigureAwait(false);
                 return;
             }
             catch (Exception)
@@ -399,8 +411,7 @@ public sealed partial class SessionServer
             );
             if (reason != FrameReason.None || frame is null || consumed != raw.Length)
             {
-                await live
-                    .Inner.ResetAsync(StreamResetCode.FrameError, CancellationToken.None)
+                await ResetOnceAsync(live, StreamResetCode.FrameError, CancellationToken.None)
                     .ConfigureAwait(false);
                 DropRecord(live);
                 return;
@@ -414,8 +425,7 @@ public sealed partial class SessionServer
 
             if (frame.Type != FrameType.Message)
             {
-                await live
-                    .Inner.ResetAsync(StreamResetCode.FrameError, CancellationToken.None)
+                await ResetOnceAsync(live, StreamResetCode.FrameError, CancellationToken.None)
                     .ConfigureAwait(false);
                 DropRecord(live);
                 return;

@@ -76,6 +76,9 @@ internal sealed class BoardHub : IRecordHub
 
     internal SessionPrincipal? LastPrincipal { get; private set; }
 
+    /// <summary>The principal the last <see cref="OpenAsync"/> received.</summary>
+    internal SessionPrincipal? OpenPrincipal { get; private set; }
+
     private int _applied;
 
     internal int Applied => _applied;
@@ -97,8 +100,8 @@ internal sealed class BoardHub : IRecordHub
         CancellationToken cancellationToken
     )
     {
-        _ = principal;
         _ = codec;
+        OpenPrincipal = principal;
         OpenEntered?.TrySetResult();
         if (OpenGate is { } gate)
         {

@@ -214,8 +214,16 @@ internal sealed class SessionRaceTests
         // The admin-only channel opens after the refused open and the demote ends it. The re-judge walks the streams
         // in the order they opened, so when it has finished the channel it has passed the refused open, whose write is
         // still held: it waited for nothing, because the session had claimed the ending.
-        _ = await harness.OpenOperationAsync("v1/alerts/client").ConfigureAwait(false);
-        await WaitUntilLiveAsync(harness, 2).ConfigureAwait(false);
+        // The channel is ready once the session has read its END, which is after it joined the set.
+        var ready = harness
+            .Server.WhenClientChannelReadyAsync("v1/alerts", CancellationToken.None)
+            .AsTask();
+        var channel = await harness.OpenOperationAsync("v1/alerts/client").ConfigureAwait(false);
+        await harness.WriteEndAsync(channel).ConfigureAwait(false);
+        Expect.That(
+            await ready.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false),
+            "the channel did not open"
+        );
         await DemoteAsync(harness).ConfigureAwait(false);
         await rejudged.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
 
@@ -225,16 +233,6 @@ internal sealed class SessionRaceTests
         var body = harness.ReadProblem(frames[0]);
         Expect.That(body.Status == 404 && body.Title == "record-not-found", body.Title);
         await AssertSessionStillRefreshes(harness).ConfigureAwait(false);
-    }
-
-    private static async Task WaitUntilLiveAsync(SessionHarness harness, int count)
-    {
-        using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-        while (harness.Server.LiveCount < count)
-        {
-            await Task.Yield();
-            bound.Token.ThrowIfCancellationRequested();
-        }
     }
 
     [Test]

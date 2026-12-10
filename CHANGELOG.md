@@ -4,6 +4,26 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Session: the one ending of a stream, the principal of a late joiner, and the deadline of an open's read check
+
+- A stream that lives on and joins the re-judge's set after a refresh was stored, with its role intact, now runs with
+  the principal that holds the session: the handler (`OperationCall.Principal`) and the record hub (`OpenAsync`) got the
+  principal read at the `OPEN` before (OT-SES-253, #147). A `unary` or `client-stream` call keeps the principal it was
+  opened with.
+- A terminal frame (`END` or `PROBLEM`) a handler or a client channel is writing owns the stream's one ending until the
+  write has failed or finished: the session's own reset (a stray client frame on a channel, an oversized record change)
+  no longer claims the stream under it and follows it (OT-SES-330, OT-SES-501, #148).
+- A transport that fails the re-judge's terminal write ends that stream with the reset `internal-error` of OT-SES-259;
+  the write failure no longer leaves `RejudgeOneAsync` (#137). The record reader's resets of a refused client frame
+  claim the stream's ending the same way (#148).
+- The read check an open makes for a created record, when a refresh stored during the open, is part of the re-judge of
+  that stream and is bounded by `rejudgeDeadline`: the stream is reset `internal-error` when it passes, and a slow hub
+  no longer holds the operation slot for as long as the check runs (OT-SES-259, #149).
+- Tests: a write an application still makes after a `PROBLEM` or a reset of the stream reaches no transport (memory,
+  WebSocket, WebTransport), so a duplex stub that keeps writing after the generated dispatcher refused an incoming frame
+  sends nothing after the ending: no code change was needed (#151). The wait for two live streams in `SessionRaceTests`
+  waits for the channel's ready signal instead of yielding in a loop (#137).
+
 ### The pins move to the current `main` of the four other repositories (first beta train, second move)
 
 - `build/release-pins.txt` names the `main` commits of OpenTransport (spec `e67af01`), OpenTransport.Quic (`a07fd5c`),

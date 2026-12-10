@@ -14,6 +14,10 @@ internal sealed class SessionRejudgeGapTests
 {
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(2);
 
+    // A test that proves a thing did not happen waits this long for it. When the code is wrong the thing happens at once,
+    // so a slow host can only make the test less sharp, never fail it.
+    private static readonly TimeSpan Quiet = TimeSpan.FromMilliseconds(300);
+
     /// <summary>
     /// A refresh stores between the principal read of an open and the stream's entry into the re-judge's set, so the
     /// re-judge's snapshot does not hold the stream. The stream is judged by the principal that holds the session
@@ -176,6 +180,74 @@ internal sealed class SessionRejudgeGapTests
             var frame = await harness.ReadStreamAsync(stream).WaitAsync(Wait).ConfigureAwait(false);
             Expect.That(frame is { Type: FrameType.End }, $"got {frame?.Type}");
             Expect.That(harness.Handler.EnteredCount == 1, "the handler did not run");
+            Expect.That(
+                harness.Handler.LastPrincipal is { } kept && kept.HoldsAny(["admin"]),
+                "the call did not keep the principal it was opened with"
+            );
+        }
+        finally
+        {
+            join.TrySetResult();
+        }
+    }
+
+    /// <summary>
+    /// A stream that lives on and joins after a refresh that left its role in place is authorized with the principal
+    /// that holds the session, so the handler and the hub get that one, not the principal read at the open
+    /// (OT-SES-253). Here the refresh drops the <c>admin</c> role, which the stream does not need.
+    /// </summary>
+    [Test]
+    [Arguments("v1/items/watch/{id}")]
+    [Arguments("v1/boards/open/{id}")]
+    public async Task OtSes253_AStreamThatJoinsAfterARefreshGetsThePrincipalThatHoldsTheSession(
+        string operation
+    )
+    {
+        var hub = new BoardHub(SessionCodecKind.MessagePack)
+        {
+            OpenEntered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            ),
+        };
+        hub.Seed(SessionHarness.ItemId, "Plan", 0);
+        await using var harness = SessionHarness.StartReady(recordHubs: [hub]);
+        await harness.HandshakeAsync("member-promoted").ConfigureAwait(false);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var join = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Server.BeforeLiveJoin = () =>
+        {
+            entered.TrySetResult();
+            join.Task.GetAwaiter().GetResult();
+        };
+        try
+        {
+            _ = await harness
+                .OpenOperationAsync(
+                    operation,
+                    new OpenParameter("id", new SlotValue.UuidValue(SessionHarness.ItemId))
+                )
+                .ConfigureAwait(false);
+            await entered.Task.WaitAsync(Wait).ConfigureAwait(false);
+            await RefreshAsync(harness, "member-renewed").ConfigureAwait(false);
+            join.TrySetResult();
+
+            SessionPrincipal? seen;
+            if (operation == "v1/boards/open/{id}")
+            {
+                await hub.OpenEntered!.Task.WaitAsync(Wait).ConfigureAwait(false);
+                seen = hub.OpenPrincipal;
+            }
+            else
+            {
+                await harness.Handler.Entered.Task.WaitAsync(Wait).ConfigureAwait(false);
+                seen = harness.Handler.LastPrincipal;
+            }
+
+            Expect.That(seen is not null, "the principal was not recorded");
+            Expect.That(
+                seen!.Roles.Count == 1 && seen.Roles[0] == "member",
+                $"roles {string.Join(",", seen.Roles)}"
+            );
         }
         finally
         {
@@ -389,6 +461,216 @@ internal sealed class SessionRejudgeGapTests
             $"reset {stream.PeerReset?.ToReason() ?? "null"}, expected {expected.ToReason()}"
         );
         Expect.That(harness.Server.CloseCode is null, "session closed");
+    }
+
+    /// <summary>
+    /// A client channel whose hub has ended is writing its <c>END</c> when a stray client frame is read. The session's
+    /// reset must not follow the terminal frame in flight: the one ending is the <c>END</c> (OT-SES-330, OT-SES-501).
+    /// The reset is held at the stream, so a reset that was claimed shows as entered; a wait that passes is the proof
+    /// that none was.
+    /// </summary>
+    [Test]
+    public async Task OtSes330_AStrayClientFrameWhileTheEndIsBeingWrittenIsNotResetAfterIt()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync("member-promoted").ConfigureAwait(false);
+        var ready = harness
+            .Server.WhenClientChannelReadyAsync("v1/alerts", CancellationToken.None)
+            .AsTask();
+        var stream = await harness.OpenOperationAsync("v1/alerts/client").ConfigureAwait(false);
+        await stream
+            .WriteAsync(FrameBytes.Encode(SessionFrame.End), CancellationToken.None)
+            .ConfigureAwait(false);
+        Expect.That(await ready.WaitAsync(Wait).ConfigureAwait(false), "the channel did not open");
+        var write = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reset = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.BlockOperationWrite = write;
+        harness.OperationWriteEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.BlockOperationReset = reset;
+        harness.OperationResetEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        try
+        {
+            harness.Server.EndClientChannel("v1/alerts");
+            await harness.OperationWriteEntered.Task.WaitAsync(Wait).ConfigureAwait(false);
+            await WriteMessageAsync(stream).ConfigureAwait(false);
+
+            await Task.Delay(Quiet).ConfigureAwait(false);
+            Expect.That(
+                !harness.OperationResetEntered.Task.IsCompleted,
+                "a reset began under the END in flight"
+            );
+        }
+        finally
+        {
+            write.TrySetResult();
+            reset.TrySetResult();
+        }
+
+        var end = await harness.ReadStreamAsync(stream).WaitAsync(Wait).ConfigureAwait(false);
+        Expect.That(end is { Type: FrameType.End }, $"got {end?.Type}");
+        var after = await harness.ReadStreamAsync(stream).WaitAsync(Wait).ConfigureAwait(false);
+        Expect.That(after is null, $"a frame followed the END: {after?.Type}");
+        Expect.That(stream.PeerReset is null, $"reset {stream.PeerReset?.ToReason()}");
+        Expect.That(harness.Server.CloseCode is null, "session closed");
+    }
+
+    /// <summary>
+    /// A record stream is writing its <c>END</c> (the record is gone) when the client sends a frame the session cannot
+    /// accept. The session's reset must not follow the terminal frame in flight (OT-SES-330, OT-SES-501), the same
+    /// as on a client channel.
+    /// </summary>
+    [Test]
+    [Arguments("garbled-frame")]
+    [Arguments("frame-that-is-not-a-message")]
+    public async Task OtSes330_AFrameTheRecordReaderRefusesWhileTheEndIsBeingWrittenIsNotResetAfterIt(
+        string frameKind
+    )
+    {
+        var hub = new BoardHub(SessionCodecKind.MessagePack);
+        hub.Seed(BoardHub.PlanId, "Plan", 0);
+        await using var harness = SessionHarness.StartReady(recordHubs: [hub]);
+        await harness.HandshakeAsync("member-promoted").ConfigureAwait(false);
+        var stream = await LongLivedTests
+            .OpenBoardAsync(harness, BoardHub.PlanId)
+            .ConfigureAwait(false);
+        var record = await harness.ReadStreamAsync(stream).WaitAsync(Wait).ConfigureAwait(false);
+        Expect.That(record is { Type: FrameType.Message }, $"got {record?.Type}");
+
+        var write = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reset = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.BlockOperationWrite = write;
+        harness.OperationWriteEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.BlockOperationReset = reset;
+        harness.OperationResetEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        try
+        {
+            // No payload: the union declares no deletion case, so END alone is written, and that write is held.
+            harness.Server.PublishRecordGone(
+                BoardHub.Key,
+                BoardHub.PlanId,
+                ReadOnlyMemory<byte>.Empty
+            );
+            await harness.OperationWriteEntered.Task.WaitAsync(Wait).ConfigureAwait(false);
+            await stream
+                .WriteAsync(
+                    frameKind == "garbled-frame"
+                        ? new byte[] { 0xff }
+                        : FrameBytes.Encode(
+                            new SessionFrame(FrameType.Authenticate, new byte[] { 0xc0 })
+                        ),
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
+
+            await Task.Delay(Quiet).ConfigureAwait(false);
+            Expect.That(
+                !harness.OperationResetEntered.Task.IsCompleted,
+                "a reset began under the END in flight"
+            );
+        }
+        finally
+        {
+            write.TrySetResult();
+            reset.TrySetResult();
+        }
+
+        var end = await harness.ReadStreamAsync(stream).WaitAsync(Wait).ConfigureAwait(false);
+        Expect.That(end is { Type: FrameType.End }, $"got {end?.Type}");
+        var after = await harness.ReadStreamAsync(stream).WaitAsync(Wait).ConfigureAwait(false);
+        Expect.That(after is null, $"a frame followed the END: {after?.Type}");
+        // The END is followed by the STOP_SENDING the session sends for the client's direction (OT-SES-332): cancel.
+        Expect.That(
+            stream.PeerReset != StreamResetCode.FrameError,
+            $"reset {stream.PeerReset?.ToReason()}"
+        );
+        Expect.That(harness.Server.CloseCode is null, "session closed");
+    }
+
+    /// <summary>
+    /// A transport that fails the re-judge's terminal write ends that stream with a reset <c>internal-error</c>, and the
+    /// failure stays with the stream: the refresh is answered, the session goes on (OT-SES-259).
+    /// </summary>
+    [Test]
+    public async Task OtSes259_ATransportFailureOfTheRejudgesTerminalWriteResetsTheStreamAndKeepsTheSession()
+    {
+        await using var harness = SessionHarness.StartReady();
+        var rejudged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Server.OnRejudgeFinished = () => rejudged.TrySetResult();
+        await harness.HandshakeAsync("member-promoted").ConfigureAwait(false);
+        var admin = await OpenReadyAlertsAsync(harness).ConfigureAwait(false);
+        harness.FailNextOperationWrite = new InvalidOperationException("the transport failed");
+
+        await RefreshAsync(harness, "member-demoted").ConfigureAwait(false);
+        await rejudged.Task.WaitAsync(Wait).ConfigureAwait(false);
+
+        await harness
+            .WaitPeerResetAsync(admin, StreamResetCode.InternalError)
+            .ConfigureAwait(false);
+        var frame = await harness.ReadStreamAsync(admin).WaitAsync(Wait).ConfigureAwait(false);
+        Expect.That(frame is null, $"a frame followed the reset: {frame?.Type}");
+        Expect.That(harness.Server.CloseCode is null, "session closed");
+        await RefreshAsync(harness, "member-renewed").ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The read check that a refresh during the open asks for a created record is part of the re-judge of that stream,
+    /// so the one deadline of OT-SES-259 bounds it: when it passes the stream is reset <c>internal-error</c> and no
+    /// <c>PROBLEM</c> follows, and the open does not hold its slot for as long as the hub's check runs.
+    /// </summary>
+    [Test]
+    public async Task OtSes259_TheReadCheckOfACreatedRecordAtOpenIsBoundedByTheRejudgeDeadline()
+    {
+        var hub = new BoardHub(SessionCodecKind.MessagePack)
+        {
+            OpenGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            OpenEntered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            ),
+        };
+        await using var harness = SessionHarness.StartReady(recordHubs: [hub]);
+        var rejudged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Server.OnRejudgeFinished = () => rejudged.TrySetResult();
+        await harness.HandshakeAsync("member-promoted").ConfigureAwait(false);
+        var create = await harness
+            .OpenOperationAsync(BoardHub.Key, new OpenParameter("id", SlotValue.NullValue.Instance))
+            .ConfigureAwait(false);
+        await hub.OpenEntered!.Task.WaitAsync(Wait).ConfigureAwait(false);
+        var admin = await OpenReadyAlertsAsync(harness).ConfigureAwait(false);
+        await RefreshAsync(harness, "member-renewed").ConfigureAwait(false);
+        await rejudged.Task.WaitAsync(Wait).ConfigureAwait(false);
+        var adminEnd = await harness.ReadStreamAsync(admin).WaitAsync(Wait).ConfigureAwait(false);
+        Expect.That(adminEnd is { Type: FrameType.Problem }, $"got {adminEnd?.Type}");
+
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        hub.MayReadGate = gate;
+        hub.MayReadEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        try
+        {
+            hub.OpenGate.SetResult();
+            await hub.MayReadEntered.Task.WaitAsync(Wait).ConfigureAwait(false);
+
+            harness.Time.Advance(TimeSpan.FromSeconds(SessionLimits.RejudgeDeadlineSeconds + 1));
+            await harness
+                .WaitPeerResetAsync(create, StreamResetCode.InternalError)
+                .ConfigureAwait(false);
+            var frame = await harness.ReadStreamAsync(create).WaitAsync(Wait).ConfigureAwait(false);
+            Expect.That(frame is null, $"a frame followed the reset: {frame?.Type}");
+            Expect.That(harness.Server.CloseCode is null, "session closed");
+        }
+        finally
+        {
+            gate.TrySetResult();
+        }
     }
 
     private static async Task WriteMessageAsync(IDuplexStream stream) =>
