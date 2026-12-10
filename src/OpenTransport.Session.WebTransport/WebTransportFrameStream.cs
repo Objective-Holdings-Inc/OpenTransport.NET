@@ -314,10 +314,13 @@ internal sealed class WebTransportFrameStream : IDuplexStream, IPrechargedWrite,
                 catch (WebTransportException ex)
                     when (PeerResetCode(ex) is not null && !_session.Closed.IsCompleted)
                 {
-                    DropBuffered();
-                    ObservePeerReset(ex);
+                    // OT-SES-102: a reset inside a frame ends it as a FIN does. The bytes of the frame so far go to the
+                    // codec, which refuses them (`under-read`); the empty end follows.
+                    Uncharge(want);
                     _peerFinished = true;
-                    return ReadOnlyMemory<byte>.Empty;
+                    var buffered = _count == _offset ? ReadOnlyMemory<byte>.Empty : TakeRemainder();
+                    ObservePeerReset(ex);
+                    return buffered;
                 }
                 catch (WebTransportException)
                 {

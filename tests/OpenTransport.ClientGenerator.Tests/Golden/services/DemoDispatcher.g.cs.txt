@@ -125,6 +125,23 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
                     yield break;
                 }
                 var reason = global::OpenTransport.Session.FrameCodec.TryRead(incoming.Span, operation.Transport, global::OpenTransport.Session.SessionLimits.MessagePayload, out var frame, out var consumed);
+                if (reason == global::OpenTransport.Session.FrameReason.FrameTooLarge)
+                {
+                    incomingFault = true;
+                    if (incoming.Span[0] == (byte)global::OpenTransport.Session.FrameType.Message)
+                    {
+                        await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.PayloadTooLarge, ct).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await operation.Stream.ResetAsync(global::OpenTransport.Session.StreamResetCode.TooLarge, ct).ConfigureAwait(false);
+                    }
+                    yield break;
+                }
+                if (operation.Stream.PeerReset is not null && frame is null)
+                {
+                    yield break;
+                }
                 if (reason != global::OpenTransport.Session.FrameReason.None || frame is null || consumed != incoming.Length)
                 {
                     incomingFault = true;
@@ -379,6 +396,22 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
                 return null;
             }
             var reason = global::OpenTransport.Session.FrameCodec.TryRead(raw.Span, operation.Transport, global::OpenTransport.Session.SessionLimits.MessagePayload, out var frame, out var consumed);
+            if (reason == global::OpenTransport.Session.FrameReason.FrameTooLarge)
+            {
+                if (raw.Span[0] == (byte)global::OpenTransport.Session.FrameType.Message)
+                {
+                    await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.PayloadTooLarge, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    await operation.Stream.ResetAsync(global::OpenTransport.Session.StreamResetCode.TooLarge, cancellationToken).ConfigureAwait(false);
+                }
+                return null;
+            }
+            if (operation.Stream.PeerReset is not null && frame is null)
+            {
+                return null;
+            }
             if (reason != global::OpenTransport.Session.FrameReason.None || frame is null || consumed != raw.Length)
             {
                 await operation.Stream.ResetAsync(global::OpenTransport.Session.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);
@@ -416,6 +449,22 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
                 return false;
             }
             var reason = global::OpenTransport.Session.FrameCodec.TryRead(raw.Span, operation.Transport, global::OpenTransport.Session.SessionLimits.MessagePayload, out var frame, out var consumed);
+            if (reason == global::OpenTransport.Session.FrameReason.FrameTooLarge)
+            {
+                if (raw.Span[0] == (byte)global::OpenTransport.Session.FrameType.Message)
+                {
+                    await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.PayloadTooLarge, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    await operation.Stream.ResetAsync(global::OpenTransport.Session.StreamResetCode.TooLarge, cancellationToken).ConfigureAwait(false);
+                }
+                return false;
+            }
+            if (operation.Stream.PeerReset is not null && frame is null)
+            {
+                return false;
+            }
             if (reason != global::OpenTransport.Session.FrameReason.None || frame is null || consumed != raw.Length)
             {
                 await operation.Stream.ResetAsync(global::OpenTransport.Session.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);

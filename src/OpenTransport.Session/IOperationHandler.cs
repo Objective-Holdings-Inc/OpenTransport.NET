@@ -96,8 +96,14 @@ public sealed class OperationCall
             (codec, output) => ProtocolCodec.WriteProblem(codec, output, problem)
         );
         ServerEnded = true;
+        // The PROBLEM stops the client's sending: with cancel (OT-SES-332), and with too-large when it is the refusal of a
+        // message over the operation's limit that the generated dispatchers write (section 12). A 413 an application
+        // raises for its own reason is another problem and stops the sending with cancel.
+        var stopSending = ReferenceEquals(problem, ProblemCodes.PayloadTooLarge)
+            ? StreamResetCode.TooLarge
+            : StreamResetCode.Cancel;
         return Stream is ITerminalStream terminal
-            ? terminal.WriteProblemTerminalAsync(bytes, cancellationToken)
+            ? terminal.WriteProblemTerminalAsync(bytes, stopSending, cancellationToken)
             : WriteTerminalAsync(bytes, cancellationToken);
     }
 

@@ -335,6 +335,54 @@ internal sealed class CancelLoopbackTests
             .ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// A reset inside a frame is not a clean end (OT-SES-102): the read returns the bytes of the frame so far, which the
+    /// codec refuses as <c>under-read</c>, and only the next read is the empty end. The peer's reset is seen.
+    /// </summary>
+    [Test]
+    public async Task OtSes102_AResetInsideAFrameSurfacesTheBytesSoFarBeforeTheEnd()
+    {
+        var handler = new ReadTwiceHandler();
+        await using var loop = await Loopback.StartAsync(handler).ConfigureAwait(false);
+        await using var connected = await loop.OpenAsync().ConfigureAwait(false);
+        // The first arming is the read of OPEN; the second is the read of the MESSAGE whose bytes are buffered.
+        var armed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var armedCount = 0;
+        connected.Server.FrameDeadlineArmed = () =>
+        {
+            if (Interlocked.Increment(ref armedCount) == 2)
+            {
+                armed.TrySetResult();
+            }
+        };
+        var whole = FrameBytes.Encode(new SessionFrame(FrameType.Message, new byte[64]));
+        await using var raw = await OpenRawAsync(
+                connected,
+                [.. Frames.Open("v1/items/sync"), .. whole.AsSpan(0, 13).ToArray()]
+            )
+            .ConfigureAwait(false);
+        await armed.Task.Bound().ConfigureAwait(false);
+        raw.Abort(QuicAbortDirection.Write, 0);
+
+        var first = await handler.First.Task.Bound().ConfigureAwait(false);
+        Expect.That(first.Length is > 0 and < 67, $"the first read returned {first.Length} bytes");
+        var reason = FrameCodec.TryRead(
+            first,
+            SessionTransportKind.WebTransport,
+            SessionLimits.MessagePayload,
+            out _,
+            out _
+        );
+        Expect.That(reason == FrameReason.UnderRead, $"the codec said {reason}");
+        var second = await handler.Second.Task.Bound().ConfigureAwait(false);
+        Expect.That(second.Length == 0, $"the second read returned {second.Length} bytes");
+        var seen = await handler.ResetSeen.Task.Bound().ConfigureAwait(false);
+        Expect.That(
+            seen == StreamResetCode.Cancel,
+            $"the peer's reset was {seen?.ToString() ?? "none"}"
+        );
+    }
+
     /// <summary>A stream the test aborts one side of at a time, written in one write.</summary>
     private static async Task<WebTransportStream> OpenRawAsync(Connected connected, byte[] bytes)
     {

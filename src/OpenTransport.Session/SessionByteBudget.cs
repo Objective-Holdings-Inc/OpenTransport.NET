@@ -65,13 +65,15 @@ internal sealed class SessionByteBudget : ISessionBuffer
 
         lock (_gate)
         {
-            _held -= bytes;
-            if (_held < 0)
+            // Refuse before subtracting: a count that went negative would let later holds fit past the cap.
+            if (_held < bytes)
             {
                 throw new InvalidOperationException(
                     "The session buffer budget was released twice."
                 );
             }
+
+            _held -= bytes;
         }
     }
 }

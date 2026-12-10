@@ -13,6 +13,9 @@ namespace OpenTransport.Serialization.Generator;
 /// </summary>
 internal sealed class CodecEmitter
 {
+    /// <summary>The protocol ceiling of one body, 16 MiB (OT-WIRE-602), as the emitted source spells it.</summary>
+    private const string BodyCeiling = "16777216";
+
     private static readonly SymbolDisplayFormat _spelling =
         SymbolDisplayFormat.FullyQualifiedFormat.WithMiscellaneousOptions(
             SymbolDisplayFormat.FullyQualifiedFormat.MiscellaneousOptions
@@ -904,7 +907,8 @@ internal sealed class CodecEmitter
         Open("if (input.IsSingleSegment)");
         Line("return Read(input.FirstSpan, out value);");
         Close();
-        Open("if (input.Length > int.MaxValue)");
+        // OT-WIRE-602: no body is longer than the 16 MiB ceiling, so a sequence above it is refused before anything is rented.
+        Open($"if (input.Length > {BodyCeiling})");
         Line("value = default;");
         Line("return WireReason.Range;");
         Close();

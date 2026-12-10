@@ -675,6 +675,23 @@ internal static partial class ServiceEmitter
         code.Line(
             $"var reason = {S}.FrameCodec.TryRead(incoming.Span, operation.Transport, {S}.SessionLimits.MessagePayload, out var frame, out var consumed);"
         );
+        code.Open($"if (reason == {S}.FrameReason.FrameTooLarge)");
+        code.Line("incomingFault = true;");
+        code.Open($"if (incoming.Span[0] == (byte){S}.FrameType.Message)");
+        code.Line(
+            $"await operation.WriteProblemAsync({S}.ProblemCodes.PayloadTooLarge, ct).ConfigureAwait(false);"
+        );
+        code.Close();
+        code.Open("else");
+        code.Line(
+            $"await operation.Stream.ResetAsync({S}.StreamResetCode.TooLarge, ct).ConfigureAwait(false);"
+        );
+        code.Close();
+        code.Line("yield break;");
+        code.Close();
+        code.Open("if (operation.Stream.PeerReset is not null && frame is null)");
+        code.Line("yield break;");
+        code.Close();
         code.Open(
             $"if (reason != {S}.FrameReason.None || frame is null || consumed != incoming.Length)"
         );
@@ -793,6 +810,22 @@ internal static partial class ServiceEmitter
         code.Line(
             $"var reason = {S}.FrameCodec.TryRead(raw.Span, operation.Transport, {S}.SessionLimits.MessagePayload, out var frame, out var consumed);"
         );
+        code.Open($"if (reason == {S}.FrameReason.FrameTooLarge)");
+        code.Open($"if (raw.Span[0] == (byte){S}.FrameType.Message)");
+        code.Line(
+            $"await operation.WriteProblemAsync({S}.ProblemCodes.PayloadTooLarge, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        code.Open("else");
+        code.Line(
+            $"await operation.Stream.ResetAsync({S}.StreamResetCode.TooLarge, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        code.Line("return null;");
+        code.Close();
+        code.Open("if (operation.Stream.PeerReset is not null && frame is null)");
+        code.Line("return null;");
+        code.Close();
         code.Open(
             $"if (reason != {S}.FrameReason.None || frame is null || consumed != raw.Length)"
         );
@@ -841,6 +874,22 @@ internal static partial class ServiceEmitter
         code.Line(
             $"var reason = {S}.FrameCodec.TryRead(raw.Span, operation.Transport, {S}.SessionLimits.MessagePayload, out var frame, out var consumed);"
         );
+        code.Open($"if (reason == {S}.FrameReason.FrameTooLarge)");
+        code.Open($"if (raw.Span[0] == (byte){S}.FrameType.Message)");
+        code.Line(
+            $"await operation.WriteProblemAsync({S}.ProblemCodes.PayloadTooLarge, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        code.Open("else");
+        code.Line(
+            $"await operation.Stream.ResetAsync({S}.StreamResetCode.TooLarge, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        code.Line("return false;");
+        code.Close();
+        code.Open("if (operation.Stream.PeerReset is not null && frame is null)");
+        code.Line("return false;");
+        code.Close();
         code.Open(
             $"if (reason != {S}.FrameReason.None || frame is null || consumed != raw.Length)"
         );

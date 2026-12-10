@@ -1,0 +1,94 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using TUnit.Core;
+
+namespace OpenTransport.Session.Tests;
+
+/// <summary>
+/// The <c>STOP_SENDING</c> that follows a terminal <c>PROBLEM</c> (OT-SES-332, section 12): <c>too-large</c> for the
+/// refusal of a message over the operation's limit, <c>cancel</c> for every other problem, whatever its status.
+/// </summary>
+internal sealed class StopSendingCodeTests
+{
+    private static readonly Problem ApplicationTooLarge = new(
+        null,
+        [],
+        413,
+        "payload-too-large",
+        "about:blank"
+    );
+
+    [Test]
+    [Arguments("the dispatcher's refusal", StreamResetCode.TooLarge)]
+    [Arguments("an application 413", StreamResetCode.Cancel)]
+    [Arguments("another problem", StreamResetCode.Cancel)]
+    public async Task OtSes332_APayloadTooLargeRefusalStopsTheSendingWithTooLarge(
+        string which,
+        StreamResetCode expected
+    )
+    {
+        var problem = which switch
+        {
+            "the dispatcher's refusal" => ProblemCodes.PayloadTooLarge,
+            "an application 413" => ApplicationTooLarge,
+            _ => ProblemCodes.Forbidden,
+        };
+        var stream = new RecordingTerminalStream();
+        var call = new OperationCall(
+            new OperationDescriptor("v1/items/upload", CallShape.ClientStream, [], []),
+            new Open("v1/items/upload", []),
+            principal: null,
+            stream,
+            SessionCodecKind.MessagePack,
+            SessionTransportKind.WebTransport
+        );
+
+        await call.WriteProblemAsync(problem, CancellationToken.None).ConfigureAwait(false);
+
+        Expect.That(stream.StopSending == expected, $"{which}: {stream.StopSending}");
+        Expect.That(call.ServerEnded, "the call is ended");
+    }
+
+    private sealed class RecordingTerminalStream : IDuplexStream, ITerminalStream
+    {
+        internal StreamResetCode? StopSending { get; private set; }
+
+        public StreamResetCode? PeerReset => null;
+
+        public ValueTask WriteAsync(
+            ReadOnlyMemory<byte> frame,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
+
+        public ValueTask<ReadOnlyMemory<byte>> ReadAsync(CancellationToken cancellationToken) =>
+            ValueTask.FromResult(ReadOnlyMemory<byte>.Empty);
+
+        public ValueTask FinishAsync(CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask StopSendingAsync(
+            StreamResetCode code,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
+
+        public ValueTask WriteTerminalAsync(
+            ReadOnlyMemory<byte> frame,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
+
+        public ValueTask WriteProblemTerminalAsync(
+            ReadOnlyMemory<byte> frame,
+            StreamResetCode stopSending,
+            CancellationToken cancellationToken
+        )
+        {
+            StopSending = stopSending;
+            return ValueTask.CompletedTask;
+        }
+    }
+}

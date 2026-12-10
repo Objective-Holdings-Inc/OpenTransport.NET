@@ -194,6 +194,12 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     internal Action? OnOpenDeadlineArmed;
 
+    /// <summary>
+    /// Tests hold the accept loop after it took the time of a stream and before the task that reads its <c>OPEN</c>
+    /// starts, as a starved thread pool does. The callback may block. Production leaves it null.
+    /// </summary>
+    internal Action? BeforeOperationStart;
+
     /// <summary>Tests observe that a re-judge entry has left its gate. Production leaves it null.</summary>
     internal Action? OnRejudgeFinished;
 
@@ -1211,7 +1217,13 @@ public sealed partial class SessionServer : IAsyncDisposable
                 continue;
             }
 
-            _ = Task.Run(() => RunOperationAsync(stream, cancellationToken), cancellationToken);
+            // OT-SES-340: the 10 s of the OPEN count from the accept, not from when a pool thread gets to the stream.
+            var acceptedAt = _options.TimeProvider.GetTimestamp();
+            BeforeOperationStart?.Invoke();
+            _ = Task.Run(
+                () => RunOperationAsync(stream, acceptedAt, cancellationToken),
+                cancellationToken
+            );
         }
     }
 
@@ -1220,7 +1232,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         "CA1031:Do not catch general exception types",
         Justification = "OT-SES-410: a handler or hub that throws is 500 internal-error with a null detail. A write that loses the race to a re-judge or a deadline is observed here, the exception text is not a wire value."
     )]
-    private async Task RunOperationAsync(IDuplexStream stream, CancellationToken cancellationToken)
+    private async Task RunOperationAsync(
+        IDuplexStream stream,
+        long acceptedAt,
+        CancellationToken cancellationToken
+    )
     {
         LiveStream? live = null;
         try
@@ -1231,10 +1247,21 @@ public sealed partial class SessionServer : IAsyncDisposable
                 using var openDeadline = CancellationTokenSource.CreateLinkedTokenSource(
                     cancellationToken
                 );
+                var limit = TimeSpan.FromSeconds(SessionLimits.OpenTimeoutSeconds);
+                var remaining = limit - _options.TimeProvider.GetElapsedTime(acceptedAt);
+                if (remaining > limit)
+                {
+                    remaining = limit;
+                }
+                if (remaining <= TimeSpan.Zero)
+                {
+                    await openDeadline.CancelAsync().ConfigureAwait(false);
+                }
+
                 using var openTimer = _options.TimeProvider.CreateTimer(
                     static state => ((CancellationTokenSource)state!).Cancel(),
                     openDeadline,
-                    TimeSpan.FromSeconds(SessionLimits.OpenTimeoutSeconds),
+                    remaining > TimeSpan.Zero ? remaining : Timeout.InfiniteTimeSpan,
                     Timeout.InfiniteTimeSpan
                 );
                 OnOpenDeadlineArmed?.Invoke();
@@ -2188,16 +2215,17 @@ public sealed partial class SessionServer : IAsyncDisposable
             public ValueTask WriteTerminalAsync(
                 ReadOnlyMemory<byte> frame,
                 CancellationToken cancellationToken
-            ) => WriteTerminalCoreAsync(frame, problem: false, cancellationToken);
+            ) => WriteTerminalCoreAsync(frame, stopSending: null, cancellationToken);
 
             public ValueTask WriteProblemTerminalAsync(
                 ReadOnlyMemory<byte> frame,
+                StreamResetCode stopSending,
                 CancellationToken cancellationToken
-            ) => WriteTerminalCoreAsync(frame, problem: true, cancellationToken);
+            ) => WriteTerminalCoreAsync(frame, stopSending, cancellationToken);
 
             private async ValueTask WriteTerminalCoreAsync(
                 ReadOnlyMemory<byte> frame,
-                bool problem,
+                StreamResetCode? stopSending,
                 CancellationToken cancellationToken
             )
             {
@@ -2215,11 +2243,11 @@ public sealed partial class SessionServer : IAsyncDisposable
                     await _live.Inner.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
                     await _live.Inner.FinishAsync(cancellationToken).ConfigureAwait(false);
                     _live.ServerEnded = true;
-                    if (problem && !_live.ClientEnded)
+                    if (stopSending is { } code && !_live.ClientEnded)
                     {
                         // OT-SES-332: a PROBLEM sent before the client's END stops the client's sending.
                         await _live
-                            .Inner.StopSendingAsync(StreamResetCode.Cancel, cancellationToken)
+                            .Inner.StopSendingAsync(code, cancellationToken)
                             .ConfigureAwait(false);
                     }
                 }

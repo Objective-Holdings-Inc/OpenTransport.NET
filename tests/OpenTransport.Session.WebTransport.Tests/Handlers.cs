@@ -23,6 +23,31 @@ internal sealed class ItemHandler : IOperationHandler
     }
 }
 
+/// <summary>Hands the test what the first read after <c>OPEN</c> returns, then what the second returns.</summary>
+internal sealed class ReadTwiceHandler : IOperationHandler
+{
+    internal TaskCompletionSource<byte[]> First { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal TaskCompletionSource<byte[]> Second { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>What the stream reports as the peer's reset once the second read returned.</summary>
+    internal TaskCompletionSource<StreamResetCode?> ResetSeen { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public async ValueTask HandleAsync(OperationCall operation, CancellationToken cancellationToken)
+    {
+        First.TrySetResult(
+            (await operation.Stream.ReadAsync(cancellationToken).ConfigureAwait(false)).ToArray()
+        );
+        Second.TrySetResult(
+            (await operation.Stream.ReadAsync(cancellationToken).ConfigureAwait(false)).ToArray()
+        );
+        ResetSeen.TrySetResult(operation.Stream.PeerReset);
+    }
+}
+
 /// <summary>Reads one frame after <c>OPEN</c> and then returns. The read is what a stalled frame blocks on.</summary>
 internal sealed class ReadOnceHandler : IOperationHandler
 {

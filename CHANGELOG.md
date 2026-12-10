@@ -19,6 +19,27 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   meanwhile, or a charge against the session budget, no longer resets the stream or closes the session before the open
   is authorized (OT-SES-700) (#142).
 
+### Limits: a message over the operation limit is PROBLEM 413, a reset inside a frame is not a clean end, the OPEN timer counts from the accept
+
+- The generated dispatcher refuses a `MESSAGE` whose length header is over the operation's limit (4 MiB) with
+  `PROBLEM` 413 `payload-too-large` and then `STOP_SENDING` `too-large`, before it reads the payload, on a client
+  stream, a duplex and a call with a request (OT-SES-101, OT-SES-340, OT-WIRE-602). Another frame over its limit is
+  the reset `too-large`, and a frame the peer cut short by its own reset gets no answer. It reset the stream with
+  `frame-error` and `ProblemCodes.PayloadTooLarge` was unused. `limits.json` is classified in `ConformanceTests`; the scenario
+  `message-over-operation-limit` is run against the generated dispatcher with the WebTransport framing; its WebSocket
+  variant (the WebSocket binding closes the session for such a message today) and the other seven are not run as
+  scenarios yet (#88, first part).
+- A peer reset in the middle of a frame on a WebTransport stream returns the bytes of the frame so far, so the codec
+  refuses them (`under-read`, OT-SES-102), and only the next read is the empty end. The reset dropped them and reported a
+  clean end (#35).
+- The generated `Read(ReadOnlySequence<byte>)` refuses a multi-segment body above the 16 MiB ceiling (OT-WIRE-602) before it rents a
+  buffer; it refused only a length above `int.MaxValue` (#6).
+- `SessionByteBudget.Release` throws before it subtracts, as `LocalSessionBuffer` does, so a release of more than is held
+  leaves the count alone (#43).
+- The 10 s of an `OPEN` count from the accept: the accept loop takes the time, and the task that reads the `OPEN` arms
+  the timer for what is left, so a starved thread pool no longer gives a stream a fresh 10 s when it gets to it
+  (OT-SES-340) (#36).
+
 ### Record hub: a create that outlasts a refresh is read-checked when its id appears; a hub that cancels itself is a 500
 
 - A record `Open` with a null id (a create) has no id while the hub's `OpenAsync` runs, so the re-judge of a refresh could

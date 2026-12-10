@@ -63,9 +63,11 @@ internal interface ITerminalStream
     /// peer's sending when its direction has not ended yet (OT-SES-332).
     /// </summary>
     /// <param name="frame">The encoded <c>PROBLEM</c>.</param>
+    /// <param name="stopSending">The code of that <c>STOP_SENDING</c>: <c>cancel</c>, or <c>too-large</c> for a 413.</param>
     /// <param name="cancellationToken">Cancels the write.</param>
     ValueTask WriteProblemTerminalAsync(
         ReadOnlyMemory<byte> frame,
+        StreamResetCode stopSending,
         CancellationToken cancellationToken
     );
 }

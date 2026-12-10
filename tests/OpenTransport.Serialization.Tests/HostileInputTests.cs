@@ -200,6 +200,48 @@ internal sealed class HostileInputTests
         }
     }
 
+    /// <summary>
+    /// A multi-segment body above the 16 MiB ceiling (OT-WIRE-602) is refused before the codec rents a buffer for it;
+    /// a body of exactly the ceiling is read like any other, so the limit is inclusive.
+    /// </summary>
+    [Test]
+    [Arguments(17, true)]
+    [Arguments(16, false)]
+    public void ASequenceAboveTheBodyCeilingIsRefusedBeforeAnythingIsRented(
+        int mebibytes,
+        bool refused
+    )
+    {
+        // Every segment is the same array, so the input costs one mebibyte however long the sequence is.
+        var segment = new byte[1024 * 1024];
+        Array.Fill(segment, (byte)' ');
+        var first = new Chunk(segment);
+        var last = first;
+        for (var i = 1; i < mebibytes; i++)
+        {
+            last = last.Append(segment);
+        }
+
+        var sequence = new System.Buffers.ReadOnlySequence<byte>(first, 0, last, segment.Length);
+        Expect.That(sequence.Length == mebibytes * 1024L * 1024, "the sequence length");
+        _ = Pair2Codec.Json.Read(sequence, out _);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var reason = Pair2Codec.Json.Read(sequence, out _);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        if (refused)
+        {
+            Expect.That(reason == WireReason.Range, "the read: " + reason.ToCode());
+            Expect.That(allocated < segment.Length, $"{allocated} bytes were allocated");
+        }
+        else
+        {
+            // Blanks are no document: the codec read the body, and refused it for what it holds, not for its length.
+            Expect.That(reason != WireReason.None, "the read took a body of blanks");
+            Expect.That(reason != WireReason.Range, "the read: " + reason.ToCode());
+        }
+    }
+
     private sealed class Chunk : System.Buffers.ReadOnlySequenceSegment<byte>
     {
         internal Chunk(ReadOnlyMemory<byte> memory) => Memory = memory;

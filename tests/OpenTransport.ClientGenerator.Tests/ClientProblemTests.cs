@@ -221,6 +221,10 @@ internal sealed class ClientProblemTests
                             case "DuplexEarlyEnd":
                                 await DuplexEarlyEndAsync(codec, failures, cancellationToken).ConfigureAwait(false);
                                 break;
+                            case "OversizedMessage":
+                                await OversizedMessageAsync(codec, failures, cancellationToken).ConfigureAwait(false);
+                                await OversizedOtherFrameAsync(codec, failures, cancellationToken).ConfigureAwait(false);
+                                break;
                             case "FinishAfterEnd":
                                 await FinishAfterEndAsync(codec, failures, cancellationToken).ConfigureAwait(false);
                                 break;
@@ -1147,6 +1151,101 @@ internal sealed class ClientProblemTests
                     }
                 }
 
+                // OT-WIRE-602, OT-SES-101: a MESSAGE whose length header is over the operation's limit is refused from the
+                // header, before its payload is read: PROBLEM 413 payload-too-large, then STOP_SENDING too-large.
+                private static async Task OversizedMessageAsync(
+                    SessionCodecKind codec,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    var id = new OpenParameter("id", new SlotValue.UuidValue(_id));
+                    var calls = new (string Shape, string Key, OpenParameter[] Parameters)[]
+                    {
+                        ("client stream", "v1/calls/upload", []),
+                        ("duplex", "v1/calls/chat/{id}", [id]),
+                        ("server stream", "v1/calls/watch/{id}", [id]),
+                    };
+                    foreach (var (shape, key, parameters) in calls)
+                    {
+                        var label = codec + " " + shape + " ";
+                        var probe = new Probe();
+                        await using var user = await ConnectAsync(
+                                codec,
+                                "user",
+                                new Calls(),
+                                new Notes(),
+                                cancellationToken,
+                                probe
+                            )
+                            .ConfigureAwait(false);
+                        var stream = await user.Client.OpenCallAsync(new Open(key, parameters), cancellationToken)
+                            .ConfigureAwait(false);
+                        // The header alone: type MESSAGE, length 4 MiB + 1.
+                        await stream.WriteAsync(new byte[] { 0x11, 0x80, 0x40, 0x00, 0x01 }, cancellationToken)
+                            .ConfigureAwait(false);
+                        var raw = await stream.ReadAsync(cancellationToken).ConfigureAwait(false);
+                        var reason = FrameCodec.TryRead(
+                            raw.Span,
+                            SessionTransportKind.WebTransport,
+                            SessionLimits.MessagePayload,
+                            out var frame,
+                            out _
+                        );
+                        if (reason != FrameReason.None || frame is not { Type: FrameType.Problem })
+                        {
+                            failures.Add(label + "the first frame was " + (frame?.Type.ToString() ?? reason.ToString()));
+                            continue;
+                        }
+
+                        var read = ProtocolCodec.ReadProblem(codec, frame.Payload.Span, out var problem);
+                        if (read != WireReason.None || problem is not { Status: 413, Title: "payload-too-large" })
+                        {
+                            failures.Add(label + "the problem was " + (problem?.Status.ToString() ?? read.ToString()));
+                        }
+
+                        var end = await stream.ReadAsync(cancellationToken).ConfigureAwait(false);
+                        if (end.Length != 0)
+                        {
+                            failures.Add(label + "a frame followed the PROBLEM");
+                        }
+
+                        // The server's STOP_SENDING has gone out once the probe saw it; the client's stream carries its code
+                        // at that moment on the in-memory transport (a real one delivers it later).
+                        var stopped = await probe
+                            .StopSent.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken)
+                            .ConfigureAwait(false);
+                        if (stopped != StreamResetCode.TooLarge || stream.PeerReset != StreamResetCode.TooLarge)
+                        {
+                            failures.Add(label + "STOP_SENDING was " + stopped + ", the client saw " + (stream.PeerReset?.ToString() ?? "none"));
+                        }
+                    }
+                }
+
+                // Another frame over its limit is not a MESSAGE: no PROBLEM, the reset too-large (OT-SES-340). An OPEN of
+                // 20 KiB on an open call stream is over the 16 KiB of a control frame.
+                private static async Task OversizedOtherFrameAsync(
+                    SessionCodecKind codec,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    await using var user = await ConnectAsync(codec, "user", new Calls(), new Notes(), cancellationToken)
+                        .ConfigureAwait(false);
+                    var stream = await user.Client.OpenCallAsync(new Open("v1/calls/upload", []), cancellationToken)
+                        .ConfigureAwait(false);
+                    await stream.WriteAsync(new byte[] { 0x10, 0x80, 0x00, 0x50, 0x00 }, cancellationToken)
+                        .ConfigureAwait(false);
+                    var raw = await stream.ReadAsync(cancellationToken).ConfigureAwait(false);
+                    if (raw.Length != 0 || stream.PeerReset != StreamResetCode.TooLarge)
+                    {
+                        failures.Add(
+                            codec + " an OPEN over its limit: " + raw.Length + " byte(s) read, reset "
+                                + (stream.PeerReset?.ToString() ?? "none")
+                        );
+                    }
+                }
+
                 private static async Task<Connected> ConnectAsync(
                     SessionCodecKind codec,
                     string token,
@@ -1402,6 +1501,10 @@ internal sealed class ClientProblemTests
 
                     internal int ReplaceMessagesFrom { get; init; } = 1;
 
+                    /// <summary>The code of the first STOP_SENDING the server's stream sent, once it has gone out.</summary>
+                    internal TaskCompletionSource<StreamResetCode> StopSent { get; } =
+                        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
                     internal TaskCompletionSource Ended { get; } = NewSignal();
 
                     internal TaskCompletionSource GateReached { get; } = NewSignal();
@@ -1591,8 +1694,14 @@ internal sealed class ClientProblemTests
                         return inner.ResetAsync(code, cancellationToken);
                     }
 
-                    public ValueTask StopSendingAsync(StreamResetCode code, CancellationToken cancellationToken) =>
-                        inner.StopSendingAsync(code, cancellationToken);
+                    public async ValueTask StopSendingAsync(StreamResetCode code, CancellationToken cancellationToken)
+                    {
+                        await inner.StopSendingAsync(code, cancellationToken).ConfigureAwait(false);
+                        if (server)
+                        {
+                            probe.StopSent.TrySetResult(code);
+                        }
+                    }
                 }
             }
         }
@@ -1628,6 +1737,10 @@ internal sealed class ClientProblemTests
     [Test]
     public Task ADuplexEnumerationLeftEarlyStopsTheSendAndDisposesTheRequest() =>
         Run("DuplexEarlyEnd");
+
+    [Test]
+    public Task OtSes101_AMessageOverTheOperationLimitIsRefusedFromItsHeaderWithProblem413() =>
+        Run("OversizedMessage");
 
     [Test]
     public Task OtSes330_TheClientFinishesItsDirectionRightAfterEndOnEveryShape() =>
