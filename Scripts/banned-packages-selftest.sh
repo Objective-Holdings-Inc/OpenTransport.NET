@@ -99,7 +99,7 @@ expect "a project with the MSBuild xmlns" "$d" 1 "A.csproj:1: banned package Flu
 
 d=$(new_repo malformed)
 printf '<Project><ItemGroup><PackageReference Include="FluentAssertions"></ItemGroup></Project>\n' > "$d/A.csproj"
-expect "a project file that cannot be read as XML" "$d" 2 "A.csproj: could not be read as XML"
+expect "a project file that cannot be read as XML" "$d" 2 "A.csproj:1: could not be read as XML"
 
 d=$(new_repo entity)
 printf '<Project><ItemGroup><PackageReference Include="&#70;luentAssertions" /></ItemGroup></Project>\n' > "$d/A.csproj"
@@ -108,6 +108,158 @@ expect "an id written with a character reference" "$d" 1 "A.csproj:1: banned pac
 d=$(new_repo updategp)
 printf '<Project><ItemGroup><GlobalPackageReference Update="JsonPointer.Net" /></ItemGroup></Project>\n' > "$d/Directory.Packages.props"
 expect "an Update attribute on a GlobalPackageReference" "$d" 1 "Directory.Packages.props:1: banned package JsonPointer.Net"
+
+d=$(new_repo percent-escape)
+printf '<Project><ItemGroup><PackageReference Include="%%46luentAssertions" /></ItemGroup></Project>\n' > "$d/A.csproj"
+expect "an id written with a %XX escape, which MSBuild decodes" "$d" 1 "A.csproj:1: banned package FluentAssertions"
+
+d=$(new_repo sdk-attribute)
+printf '<Project Sdk="FluentAssertions.Sdk/1.0"></Project>\n' > "$d/A.csproj"
+expect "the Sdk attribute of a project, Id/version" "$d" 1 "A.csproj:1: banned package FluentAssertions.Sdk"
+
+d=$(new_repo sdk-import)
+printf '<Project>\n  <Import Project="x.props" Sdk="JsonSchema.Net.Sdk" />\n</Project>\n' > "$d/A.csproj"
+expect "the Sdk attribute of an Import" "$d" 1 "A.csproj:2: banned package JsonSchema.Net.Sdk"
+
+d=$(new_repo sdk-element)
+printf '<Project>\n  <Sdk Name="Json.More.Net.Sdk" Version="1.0" />\n</Project>\n' > "$d/A.csproj"
+expect "an Sdk element" "$d" 1 "A.csproj:2: banned package Json.More.Net.Sdk"
+
+d=$(new_repo msbuild-sdks)
+printf '{\n  "sdk": { "version": "11.0.100" },\n  "msbuild-sdks": {\n    "FluentAssertions.Sdk": "1.0.0"\n  }\n}\n' > "$d/global.json"
+expect "msbuild-sdks in global.json" "$d" 1 "global.json:4: banned package FluentAssertions.Sdk"
+
+d=$(new_repo file-based-sdk)
+printf '#:sdk FluentAssertions.Sdk@1.0.0\nConsole.WriteLine(1);\n' > "$d/app.cs"
+expect "a #:sdk directive" "$d" 1 "app.cs:1: banned package FluentAssertions.Sdk"
+
+d=$(new_repo tool-manifest)
+mkdir -p "$d/.config"
+printf '{\n  "version": 1,\n  "isRoot": true,\n  "tools": {\n    "fluentassertions.cli": { "version": "1.0.0", "commands": ["fa"] }\n  }\n}\n' > "$d/.config/dotnet-tools.json"
+expect "a tool of dotnet-tools.json" "$d" 1 ".config/dotnet-tools.json:5: banned package fluentassertions.cli"
+
+d=$(new_repo packages-config)
+printf '<packages>\n  <package id="FluentAssertions" version="8.0.0" />\n</packages>\n' > "$d/packages.config"
+expect "packages.config" "$d" 1 "packages.config:2: banned package FluentAssertions"
+
+d=$(new_repo nuspec)
+printf '<package><metadata><id>Acme.Lib</id><dependencies><group><dependency id="JsonPointer.Net" version="7.0.0" /></group></dependencies></metadata></package>\n' > "$d/Acme.Lib.nuspec"
+expect "a dependency of a nuspec" "$d" 1 "Acme.Lib.nuspec:1: banned package JsonPointer.Net"
+
+d=$(new_repo tool-reference)
+mkdir -p "$d/sub"
+printf '<Project><ItemGroup><DotNetCliToolReference Include="FluentAssertions.Tool" Version="1" /></ItemGroup></Project>\n' > "$d/sub/A.csproj"
+expect "a DotNetCliToolReference item" "$d" 1 "sub/A.csproj:1: banned package FluentAssertions.Tool"
+
+d=$(new_repo imported-file)
+printf '<Project>\n  <Import Project="$(MSBuildThisFileDirectory)deps.xml" />\n</Project>\n' > "$d/A.csproj"
+printf '<Project><ItemGroup><PackageReference Include="FluentAssertions" /></ItemGroup></Project>\n' > "$d/deps.xml"
+expect "a file with another extension that a project imports" "$d" 1 "A.csproj:2: banned package FluentAssertions"
+
+d=$(new_repo property-id)
+printf '<Project>\n  <PropertyGroup><Pkg>Safe.Lib</Pkg></PropertyGroup>\n  <ItemGroup><PackageReference Include="$(Pkg)" /></ItemGroup>\n</Project>\n' > "$d/A.csproj"
+expect "an id that names a property is an error: MSBuild takes the value from other files, the command line, the environment" "$d" 2 "A.csproj:3: package id '\$(Pkg)' names a property"
+
+d=$(new_repo property-unknown)
+printf '<Project><ItemGroup><PackageReference Include="Fluent$(Rest)" /></ItemGroup></Project>\n' > "$d/A.csproj"
+expect "an id built from a property is an error, not a pass" "$d" 2 "A.csproj:1: package id 'Fluent\$(Rest)' names a property"
+
+d=$(new_repo import-in-folder)
+mkdir -p "$d/sub"
+printf '<Project>\n  <Import Project="$(MSBuildThisFileDirectory)deps.xml" />\n</Project>\n' > "$d/sub/A.csproj"
+printf '<Project><ItemGroup><PackageReference Include="FluentAssertions" /></ItemGroup></Project>\n' > "$d/sub/deps.xml"
+expect "an import through MSBuildThisFileDirectory from a folder" "$d" 1 "sub/A.csproj:2: banned package FluentAssertions"
+
+d=$(new_repo import-parent)
+mkdir -p "$d/sub"
+printf '<Project>\n  <Import Project="..\\deps.xml" />\n</Project>\n' > "$d/sub/A.csproj"
+printf '<Project><ItemGroup><PackageReference Include="FluentAssertions" /></ItemGroup></Project>\n' > "$d/deps.xml"
+expect "an import with a backslash and .." "$d" 1 "sub/A.csproj:2: banned package FluentAssertions"
+
+d=$(new_repo import-nuspec-name)
+printf '<Project>\n  <Import Project="build/a.nuspec" />\n</Project>\n' > "$d/A.csproj"
+mkdir -p "$d/build"
+printf '<Project><ItemGroup><PackageReference Include="FluentAssertions" /></ItemGroup></Project>\n' > "$d/build/a.nuspec"
+expect "a file named like a nuspec that a project imports is read as a project" "$d" 1 "A.csproj:2: banned package FluentAssertions"
+
+d=$(new_repo import-unresolved)
+printf '<Project>\n  <Import Project="$(Where)/deps.xml" />\n</Project>\n' > "$d/A.csproj"
+expect "an import the gate cannot resolve is an error, not a pass" "$d" 2 "A.csproj:2: import '\$(Where)/deps.xml' names a file that is not one tracked file"
+
+d=$(new_repo import-wildcard)
+printf '<Project>\n  <Import Project="deps/*.pkgs" />\n</Project>\n' > "$d/A.csproj"
+expect "an import with a wildcard is an error, not a pass" "$d" 2 "A.csproj:2: import 'deps/\*.pkgs' names a file that is not one tracked file"
+
+d=$(new_repo import-project-extension)
+printf '<Project>\n  <Import Project="$([MSBuild]::GetPathOfFileAbove('"'"'Directory.Build.props'"'"', '"'"'$(MSBuildThisFileDirectory)../'"'"'))" />\n</Project>\n' > "$d/A.csproj"
+expect "the search for Directory.Build.props above the folder, as the repository's own projects write it, is accepted" "$d" 0 "banned-packages: ok"
+
+d=$(new_repo import-semicolon)
+printf '<Project>\n  <Import Project="deps.xml;Directory.Build.props" />\n</Project>\n' > "$d/A.csproj"
+printf '<Project><ItemGroup><PackageReference Include="FluentAssertions" /></ItemGroup></Project>\n' > "$d/deps.xml"
+printf '<Project />\n' > "$d/Directory.Build.props"
+expect "an import is split on ';' and every item is read" "$d" 1 "A.csproj:2: banned package FluentAssertions"
+
+d=$(new_repo import-smuggle)
+printf '<Project>\n  <Import Project="smuggle.txt;a.props" />\n</Project>\n' > "$d/A.csproj"
+printf '<Project><ItemGroup><PackageReference Include="FluentAssertions" /></ItemGroup></Project>\n' > "$d/smuggle.txt"
+expect "a project extension in a later item does not hide the file before it" "$d" 1 "A.csproj:2: banned package FluentAssertions"
+
+d=$(new_repo import-unresolved-then-props)
+printf '<Project>\n  <Import Project="$(X)/deps.xml;a.props" />\n</Project>\n' > "$d/A.csproj"
+expect "an unresolvable item is an error although a later item names a project file" "$d" 2 "A.csproj:2: import '\$(X)/deps.xml' names a file that is not one tracked file"
+
+d=$(new_repo import-function)
+printf '<Project>\n  <Import Project="$([MSBuild]::ValueOrDefault('"'"'deps.xml'"'"','"'"'x.props'"'"'))" />\n</Project>\n' > "$d/A.csproj"
+expect "a property function that mentions a project extension is an error" "$d" 2 "A.csproj:2: import "
+
+d=$(new_repo nuspec-token)
+printf '<package><metadata><id>Acme.Lib</id><dependencies><group><dependency id="$fa$" version="8.0.0" /></group></dependencies></metadata></package>\n' > "$d/Acme.Lib.nuspec"
+expect "a nuspec dependency id that is a token is an error" "$d" 2 "Acme.Lib.nuspec:1: dependency id '\$fa\$' is a token"
+
+d=$(new_repo directive-escape)
+printf '#:package %%46luentAssertions@8.0.0\nConsole.WriteLine(1);\n' > "$d/app.cs"
+expect "a #:package id with a %XX escape" "$d" 1 "app.cs:1: banned package FluentAssertions"
+
+d=$(new_repo directive-property)
+printf '#:property Fa=FluentAssertions\n#:package $(Fa)@8.0.0\nConsole.WriteLine(1);\n' > "$d/app.cs"
+expect "a #:package id that names a property is an error" "$d" 2 "app.cs:2: package id '\$(Fa)' names a property"
+
+d=$(new_repo import-absolute-decoy)
+mkdir -p "$d/src/tmp/x"
+printf '<Project>\n  <Import Project="/tmp/x/deps.txt" />\n</Project>\n' > "$d/src/A.csproj"
+printf '<Project />\n' > "$d/src/tmp/x/deps.txt"
+expect "a rooted import path is not read as relative (a decoy file would stand in for the real one)" "$d" 2 "src/A.csproj:2: import '/tmp/x/deps.txt' names a file that is not one tracked file"
+
+d=$(new_repo project-reference-nonproject)
+printf '<Project>\n  <ItemGroup><ProjectReference Include="deps.txt" /></ItemGroup>\n</Project>\n' > "$d/A.csproj"
+printf '<Project><ItemGroup><PackageReference Include="FluentAssertions" /></ItemGroup></Project>\n' > "$d/deps.txt"
+expect "a ProjectReference to a tracked file of another extension is read as a project" "$d" 1 "A.csproj:2: banned package FluentAssertions"
+
+d=$(new_repo project-reference-property)
+printf '<Project>\n  <ItemGroup><ProjectReference Include="$(Root)/src/X/X.csproj" /></ItemGroup>\n</Project>\n' > "$d/A.csproj"
+expect "a ProjectReference to a project file under a property is accepted: the scan reads that file itself" "$d" 0 "banned-packages: ok"
+
+d=$(new_repo project-reference-property-nonproject)
+printf '<Project>\n  <ItemGroup><ProjectReference Include="$(Root)/deps.txt" /></ItemGroup>\n</Project>\n' > "$d/A.csproj"
+expect "a ProjectReference to a file of another extension under a property is an error" "$d" 2 "A.csproj:2: import '\$(Root)/deps.txt' names a file that is not one tracked file"
+
+d=$(new_repo import-cycle)
+printf '<Project>\n  <Import Project="a.xml" />\n</Project>\n' > "$d/A.csproj"
+printf '<Project><Import Project="b.xml" /></Project>\n' > "$d/a.xml"
+printf '<Project><Import Project="a.xml" /><ItemGroup><PackageReference Include="FluentAssertions" /></ItemGroup></Project>\n' > "$d/b.xml"
+expect "an import cycle ends" "$d" 1 "A.csproj:2: banned package FluentAssertions"
+
+d=$(new_repo clean-new-forms)
+printf '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="TUnit" Version="1" /></ItemGroup></Project>\n' > "$d/A.csproj"
+printf '{\n  "sdk": { "version": "11.0.100" },\n  "msbuild-sdks": { "Microsoft.Build.NoTargets": "3.7.0" }\n}\n' > "$d/global.json"
+printf '<packages>\n  <package id="Newtonsoft.Json" version="13.0.0" />\n</packages>\n' > "$d/packages.config"
+printf '#:sdk Microsoft.NET.Sdk@11.0.100\nConsole.WriteLine(1);\n' > "$d/app.cs"
+expect "the new forms hold no banned id: a clean repository" "$d" 0 "banned-packages: ok"
+
+d=$(new_repo json-malformed)
+printf '{ "dependencies": \n' > "$d/packages.lock.json"
+expect "a lock file that is not JSON" "$d" 2 "packages.lock.json:1: could not be read as JSON"
 
 d=$(new_repo comment)
 printf '<Project>\n  <!-- <PackageReference Include="FluentAssertions" /> -->\n</Project>\n' > "$d/A.csproj"

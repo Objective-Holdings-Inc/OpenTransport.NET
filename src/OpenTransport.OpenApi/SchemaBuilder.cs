@@ -98,27 +98,55 @@ internal sealed class SchemaBuilder
         Reach(op.Response);
     }
 
-    // The bounds of OT-CAT-022 and OT-CAT-053 that the catalog check holds an expression to: at most 1,024 parts and at most
-    // 64 levels. A catalog the check accepts stays within them, so they refuse nothing it accepts, and a catalog nobody
-    // checked cannot make one closing grow without end (Node<Box<T>>, Dup<Pair<T,T>>) (#89). The breadth of one use site
-    // (512 closed types, OT-CAT-022) is left to that check: `emit-openapi` runs it first.
+    // The bounds of OT-CAT-022 and OT-CAT-053 that the catalog check holds an expression to: at most 1,024 parts, at most
+    // 64 levels and at most 512 closed types for one use site. A closed use that the check accepts stays within them, so
+    // they refuse none; an open expression of a template that is never closed and has more parts is refused here and not
+    // by the check (OT-CAT-022: a generator that closes templates stops for any input). A catalog nobody checked cannot make one closing grow without end (Node<Box<T>>,
+    // Dup<Pair<T,T>>) or one use site close without end (a template that closes the next with two arguments at every step)
+    // (#89, #159). The count of closed types is of the ones a use site closes for the first time; the check counts every
+    // closed type its use site reaches through the members and the parent of a template, so the check's count is the
+    // larger one.
     private const int MaxParts = 1024;
 
     private const int MaxNesting = 64;
 
+    private const int MaxClosed = 512;
+
+    // A closing is emitted from a worklist, not from the call that found it: a chain of closings, each in a member of the
+    // one before, would spend a frame for every link and every level between them.
+    private readonly Queue<NamedExpr> _pending = new();
+    private bool _draining;
+    private int _closedAtThisUse;
+
+    // One use site: an expression of the catalog (a member, a parameter, a request, a response, a closed use). What its
+    // closings reach in turn is part of it.
     private void Reach(TypeExpr expression)
+    {
+        if (_draining)
+        {
+            ReachCore(expression);
+            return;
+        }
+
+        _closedAtThisUse = 0;
+        ReachCore(expression);
+        _draining = true;
+        while (_pending.TryDequeue(out var closed))
+        {
+            EmitClosed(closed);
+        }
+
+        _draining = false;
+    }
+
+    private void ReachCore(TypeExpr expression)
     {
         switch (expression)
         {
-            // A generic that mentions an open parameter of the template being emitted, as a whole argument or inside
-            // one (Box<T> as the parent of Derived<T>, Page<T>, Pair<T,int32> or Page<list<T>> as a member of Foo<T>),
-            // is no closed type: Inline refers to the template schema, and a component for it would hold a $ref to "T"
-            // (OpenTransport.NET-archive#115, #81).
-            case NamedExpr named when named.Args.Count > 0 && IsOpen(named):
-                break;
             case NamedExpr named when named.Args.Count > 0:
                 // The parts first, before the expression is walked, named or printed: an argument used twice doubles the
-                // text at every closing (Dup<Pair<T,T>>), and the count stops the walk at the limit.
+                // text at every closing (Dup<Pair<T,T>>) and at every level of a chain of parents, and the count stops the
+                // walk at the limit. It holds an open expression too, which the test below would walk in full.
                 if (TypeExpressions.Parts(named, MaxParts) > MaxParts)
                 {
                     throw new OpenApiException(
@@ -129,9 +157,28 @@ internal sealed class SchemaBuilder
                     );
                 }
 
+                // A generic that mentions an open parameter of the template being emitted, as a whole argument or inside
+                // one (Box<T> as the parent of Derived<T>, Page<T>, Pair<T,int32> or Page<list<T>> as a member of Foo<T>),
+                // is no closed type: Inline refers to the template schema, and a component for it would hold a $ref to "T"
+                // (OpenTransport.NET-archive#115, #81).
+                if (IsOpen(named))
+                {
+                    break;
+                }
+
                 var id = SchemaNamer.Of(named);
                 if (_closed.Add(id))
                 {
+                    if (++_closedAtThisUse > MaxClosed)
+                    {
+                        throw new OpenApiException(
+                            "invalid-catalog",
+                            "generic-instantiation-limit: a use site closes more than "
+                                + MaxClosed
+                                + " types"
+                        );
+                    }
+
                     // A closing that makes a closed member type nest more than 64 levels (a template whose member closes it
                     // again with a larger argument, Node<Box<T>>) is refused (OT-CAT-053).
                     if (TypeExpressions.Depth(named) > MaxNesting)
@@ -148,21 +195,21 @@ internal sealed class SchemaBuilder
 
                     foreach (var arg in named.Args)
                     {
-                        Reach(arg);
+                        ReachCore(arg);
                     }
 
-                    EmitClosed(named);
+                    _pending.Enqueue(named);
                 }
 
                 break;
             case ListExpr list:
-                Reach(list.Item);
+                ReachCore(list.Item);
                 break;
             case MapExpr map:
-                Reach(map.Value);
+                ReachCore(map.Value);
                 break;
             case NullableExpr nullable:
-                Reach(nullable.Inner);
+                ReachCore(nullable.Inner);
                 break;
             case NamedExpr { Args.Count: 0 }:
                 break;

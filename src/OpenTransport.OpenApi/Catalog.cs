@@ -123,6 +123,16 @@ internal sealed class Catalog
         };
     }
 
+    // A key this reader needs: missing, null or not a string is a refused catalog, never a NullReferenceException. The
+    // emitter called directly has not been through the check that emit-openapi runs first (#157).
+    private static string Required(JsonObject owner, string key) =>
+        owner[key] is JsonValue value && value.TryGetValue<string>(out var text)
+            ? text
+            : throw new OpenApiException(
+                "invalid-catalog",
+                $"the catalog lacks '{key}', or it is not a string, in an entry that needs it"
+            );
+
     // An entry of a list that is not an object is no entry to skip: a reader refuses every form but the one (OT-CAT-001).
     private static JsonObject Entry(JsonNode? node, string what) =>
         node as JsonObject
@@ -130,7 +140,7 @@ internal sealed class Catalog
 
     private static CatalogType ReadType(JsonObject o)
     {
-        var entry = o["entry"]!.GetValue<string>();
+        var entry = Required(o, "entry");
         var members = new List<CatalogMember>();
         var enumMembers = new List<CatalogEnumMember>();
         var cases = new List<CatalogCase>();
@@ -150,7 +160,7 @@ internal sealed class Catalog
 
                 enumMembers.Add(
                     new CatalogEnumMember(
-                        member["name"]!.GetValue<string>(),
+                        Required(member, "name"),
                         member["value"]!.DeepClone(),
                         member["description"]?.GetValue<string>(),
                         member["obsolete"] is not null
@@ -167,8 +177,8 @@ internal sealed class Catalog
 
                 cases.Add(
                     new CatalogCase(
-                        kase["id"]!.GetValue<string>(),
-                        kase["type"]!.GetValue<string>(),
+                        Required(kase, "id"),
+                        Required(kase, "type"),
                         kase["tag"]?.GetValue<int>() ?? cases.Count
                     )
                 );
@@ -186,8 +196,8 @@ internal sealed class Catalog
 
         return new CatalogType
         {
-            Name = o["name"]!.GetValue<string>(),
-            Entry = o["entry"]!.GetValue<string>(),
+            Name = Required(o, "name"),
+            Entry = entry,
             Description = o["description"]?.GetValue<string>(),
             Abstract = o["abstract"]?.GetValue<bool>() ?? false,
             Parent = o["parent"] is JsonValue parent
@@ -225,7 +235,7 @@ internal sealed class Catalog
         CheckAnonymous(operations, serviceRoles, recordHub: false);
         return new CatalogService
         {
-            Id = o["id"]!.GetValue<string>(),
+            Id = Required(o, "id"),
             Pattern = o["pattern"]?.GetValue<string>(),
             Mount = o["mount"]?.GetValue<string>(),
             Roles = serviceRoles,
@@ -245,8 +255,8 @@ internal sealed class Catalog
 
         return new CatalogHub
         {
-            Id = o["id"]!.GetValue<string>(),
-            Pattern = o["pattern"]!.GetValue<string>(),
+            Id = Required(o, "id"),
+            Pattern = Required(o, "pattern"),
             Roles = Roles(o, "hub"),
             Operations = operations,
             Description = o["description"]?.GetValue<string>(),
@@ -262,8 +272,8 @@ internal sealed class Catalog
 
             parameters.Add(
                 new CatalogParameter(
-                    param["name"]!.GetValue<string>(),
-                    TypeExpressions.Parse(param["type"]!.GetValue<string>()),
+                    Required(param, "name"),
+                    TypeExpressions.Parse(Required(param, "type")),
                     param["description"]?.GetValue<string>()
                 )
             );
@@ -290,14 +300,14 @@ internal sealed class Catalog
         var request = o["request"]?.GetValue<string>();
         return new CatalogOperation
         {
-            Name = o["name"]!.GetValue<string>(),
+            Name = Required(o, "name"),
             Pattern = o["pattern"]?.GetValue<string>() ?? "",
-            Shape = o["shape"]!.GetValue<string>(),
-            Method = o["method"]!.GetValue<string>(),
+            Shape = Required(o, "shape"),
+            Method = Required(o, "method"),
             Transports = transports,
             Parameters = parameters,
             Request = request is null ? null : TypeExpressions.Parse(request),
-            Response = TypeExpressions.Parse(o["response"]!.GetValue<string>()),
+            Response = TypeExpressions.Parse(Required(o, "response")),
             Problems = problems,
             Summary = o["summary"]?.GetValue<string>(),
             Description = o["description"]?.GetValue<string>(),
@@ -381,8 +391,8 @@ internal sealed class Catalog
             var member = Entry(m, "a member");
             members.Add(
                 new CatalogMember(
-                    member["name"]!.GetValue<string>(),
-                    TypeExpressions.Parse(member["type"]!.GetValue<string>()),
+                    Required(member, "name"),
+                    TypeExpressions.Parse(Required(member, "type")),
                     member["position"]?.GetValue<int>() ?? members.Count,
                     member["description"]?.GetValue<string>(),
                     member["obsolete"]?.GetValue<string>(),

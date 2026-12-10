@@ -14,8 +14,7 @@ namespace OpenTransport.OpenApi.Tests;
 /// <summary>
 /// The emitter is handed a catalog a caller did not check (#89): it either writes a document or refuses with an
 /// <see cref="OpenApiException"/>, and it does not run for ever or overrun the stack. Every catalog of the spec's
-/// <c>refusals.json</c> goes through it (none throws another exception: a catalog that lacks a required key still does,
-/// the check of <c>emit-openapi</c> refuses it first); a build must not be able to hang on a generic that expands
+/// <c>refusals.json</c> goes through it (none throws another exception); a build must not be able to hang on a generic that expands
 /// without end.
 /// </summary>
 internal sealed class RefusedCatalogTests
@@ -59,6 +58,90 @@ internal sealed class RefusedCatalogTests
         """{ "format": "1.0", "info": { "title": "t", "version": "1" }, "types": [], "services": ["s"] }"""
     )]
     public void AnEntryThatIsNoObjectIsRefusedNotSkipped(string catalog)
+    {
+        try
+        {
+            _ = OpenApiEmitter.Emit(catalog);
+        }
+        catch (OpenApiException e)
+        {
+            Expect.That(e.Code == "invalid-catalog", e.Code);
+            return;
+        }
+
+        throw new InvalidOperationException("the catalog was emitted");
+    }
+
+    /// <summary>
+    /// A required key that a catalog does not have (or holds as <c>null</c>) is a refused catalog with an
+    /// <see cref="OpenApiException"/>, not a <see cref="NullReferenceException"/>: <c>OpenApiEmitter.Emit</c> called
+    /// directly has not been through the check that <c>emit-openapi</c> runs first (#157).
+    /// </summary>
+    [Test]
+    [Arguments(
+        """{ "format": "1.0", "info": { "title": "t", "version": "1" }, "types": [{ "name": "T" }] }"""
+    )]
+    [Arguments(
+        """{ "format": "1.0", "info": { "title": "t", "version": "1" }, "types": [{ "name": "T", "entry": null }] }"""
+    )]
+    [Arguments(
+        """{ "format": "1.0", "info": { "title": "t", "version": "1" }, "types": [{ "entry": "object", "members": [] }] }"""
+    )]
+    [Arguments(
+        """{ "format": "1.0", "info": { "title": "t", "version": "1" }, "types": [{ "name": null, "entry": "object", "members": [] }] }"""
+    )]
+    [Arguments(
+        """{ "format": "1.0", "info": { "title": "t", "version": "1" }, "types": [{ "name": "T", "entry": "object", "members": [{ "type": "string" }] }] }"""
+    )]
+    [Arguments(
+        """{ "format": "1.0", "info": { "title": "t", "version": "1" }, "types": [{ "name": "T", "entry": "object", "members": [{ "name": "a" }] }] }"""
+    )]
+    [Arguments(
+        """{ "format": "1.0", "info": { "title": "t", "version": "1" }, "types": [{ "name": "E", "entry": "enum", "underlying": "int32", "members": [{ "value": 1 }] }] }"""
+    )]
+    [Arguments(
+        """{ "format": "1.0", "info": { "title": "t", "version": "1" }, "types": [{ "name": "E", "entry": "enum", "underlying": "int32", "members": [{ "name": "A" }] }] }"""
+    )]
+    [Arguments(
+        """{ "format": "1.0", "info": { "title": "t", "version": "1" }, "types": [{ "name": "E", "entry": "enum", "underlying": "int32", "members": [{ "name": "A", "value": null }] }] }"""
+    )]
+    [Arguments(
+        """{ "format": "1.0", "info": { "title": "t", "version": "1" }, "types": [{ "name": "U", "entry": "union", "cases": [{ "type": "string" }] }] }"""
+    )]
+    [Arguments(
+        """{ "format": "1.0", "info": { "title": "t", "version": "1" }, "types": [{ "name": "U", "entry": "union", "cases": [{ "id": "a" }] }] }"""
+    )]
+    [Arguments(
+        """{ "format": "1.0", "info": { "title": "t", "version": "1" }, "types": [], "services": [{ }] }"""
+    )]
+    [Arguments(
+        """{ "format": "1.0", "info": { "title": "t", "version": "1" }, "types": [], "services": [{ "id": null }] }"""
+    )]
+    [Arguments(
+        """{ "format": "1.0", "info": { "title": "t", "version": "1" }, "types": [], "services": [{ "id": "s", "hubs": [{ "pattern": "p" }] }] }"""
+    )]
+    [Arguments(
+        """{ "format": "1.0", "info": { "title": "t", "version": "1" }, "types": [], "services": [{ "id": "s", "hubs": [{ "id": "h" }] }] }"""
+    )]
+    [Arguments(
+        """{ "format": "1.0", "info": { "title": "t", "version": "1" }, "types": [], "services": [{ "id": "s", "operations": [{ "shape": "unary", "method": "GET", "response": "string" }] }] }"""
+    )]
+    [Arguments(
+        """{ "format": "1.0", "info": { "title": "t", "version": "1" }, "types": [], "services": [{ "id": "s", "operations": [{ "name": "o", "method": "GET", "response": "string" }] }] }"""
+    )]
+    [Arguments(
+        """{ "format": "1.0", "info": { "title": "t", "version": "1" }, "types": [], "services": [{ "id": "s", "operations": [{ "name": "o", "shape": "unary", "response": "string" }] }] }"""
+    )]
+    [Arguments(
+        """{ "format": "1.0", "info": { "title": "t", "version": "1" }, "types": [], "services": [{ "id": "s", "operations": [{ "name": "o", "shape": "unary", "method": "GET" }] }] }"""
+    )]
+    [Arguments(
+        """{ "format": "1.0", "info": { "title": "t", "version": "1" }, "types": [], "services": [{ "id": "s", "operations": [{ "name": "o", "shape": "unary", "method": "GET", "response": "string", "parameters": [{ "type": "string" }] }] }] }"""
+    )]
+    [Arguments(
+        """{ "format": "1.0", "info": { "title": "t", "version": "1" }, "types": [], "services": [{ "id": "s", "operations": [{ "name": "o", "shape": "unary", "method": "GET", "response": "string", "parameters": [{ "name": "p" }] }] }] }"""
+    )]
+    public void ARequiredKeyThatIsMissingIsRefusedWithAnOpenApiException(string catalog)
     {
         try
         {

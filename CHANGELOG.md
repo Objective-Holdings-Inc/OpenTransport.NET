@@ -4,6 +4,29 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### OpenAPI emitter and the banned-package gate: required keys, closing bounds, more package forms
+
+- `OpenApiEmitter.Emit` called directly refuses a catalog that lacks a required key (or holds it as `null` or not as a
+  string) with an `OpenApiException`, not a `NullReferenceException` (#157).
+- The emitter closes templates from a worklist, not by recursion, and stops after 512 closed types for one use site
+  (OT-CAT-022, `generic-instantiation-limit`): a chain of 512 closings through 62 list levels no longer overflows a
+  1 MB stack, the 513th is refused, and a template that closes the next with two arguments at every step is refused
+  instead of running until the memory is gone. It holds an expression that names an open parameter to the 1,024 parts
+  too, before it walks it: a chain of parents that doubles its argument at every level was walked in full at every
+  level. The count of closed types is of those a use site closes for the first time, never more than the check counts
+  (#159).
+- The banned-package gate (`Scripts/BannedTerms.cs`) also reads: ids with a `%XX` escape; the forms that name an MSBuild
+  SDK (the `Sdk` attribute of any element, an `Sdk` element, `msbuild-sdks` in `global.json`, `#:sdk`);
+  `dotnet-tools.json`, `global.json`, `packages.config` and `*.nuspec`; `DotNetCliToolReference`; and a file with
+  another extension that a project imports (the `Project` text is split on `;`, each item read relative to the importing
+  file, `$(MSBuildThisFileDirectory)` allowed, a rooted path refused) and a `ProjectReference` to a file of another
+  extension; a `$token$` in a nuspec dependency id; `%XX` and property references in `#:package` ids. What it cannot read is
+  an error (exit 2), not a pass: an id that names a property, an item or a metadata reference (MSBuild takes a property
+  from other files, the command line and the environment), an import of a file it cannot find (unless it names a
+  project file by its extension), a file that is not XML or JSON, a file it cannot open. New cases of
+  `Scripts/banned-packages-selftest.sh` fail on the old gate. A banned package that arrives only through the restored
+  graph is not seen (#156).
+
 ### Session: the one ending of a stream, the principal of a late joiner, and the deadline of an open's read check
 
 - A stream that lives on and joins the re-judge's set after a refresh was stored, with its role intact, now runs with
