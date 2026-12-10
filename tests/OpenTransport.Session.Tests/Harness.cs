@@ -413,6 +413,23 @@ internal sealed class SessionHarness : IAsyncDisposable
         set => _controlGate.OperationWriteEntered = value;
     }
 
+    /// <summary>
+    /// When set, the next server reset of an operation stream waits for this task before it reaches the peer, so the
+    /// session's own ending is in flight while a refresh is judged.
+    /// </summary>
+    internal TaskCompletionSource? BlockOperationReset
+    {
+        get => _controlGate.BlockOperationReset;
+        set => _controlGate.BlockOperationReset = value;
+    }
+
+    /// <summary>Completes when a blocked operation reset is reached.</summary>
+    internal TaskCompletionSource? OperationResetEntered
+    {
+        get => _controlGate.OperationResetEntered;
+        set => _controlGate.OperationResetEntered = value;
+    }
+
     internal static SessionHarness StartReady(
         IRefreshPolicy? policy = null,
         Task? holdAuthentication = null,
@@ -711,6 +728,10 @@ internal sealed class ControlWriteGateSession : IDuplexSession
 
     internal TaskCompletionSource? OperationWriteEntered;
 
+    internal TaskCompletionSource? BlockOperationReset;
+
+    internal TaskCompletionSource? OperationResetEntered;
+
     /// <summary>
     /// When set, an operation stream's <c>StopSendingAsync</c> and <c>FinishAsync</c> observe their token, as the
     /// WebSocket and WebTransport streams do. The memory stream ignores it.
@@ -844,8 +865,31 @@ internal sealed class OperationWriteGateStream : IDuplexStream, IResetObservable
         return _inner.FinishAsync(cancellationToken);
     }
 
-    public ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken) =>
-        _inner.ResetAsync(code, cancellationToken);
+    public async ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken)
+    {
+        TaskCompletionSource? block;
+        lock (_session.WriteGate)
+        {
+            block = _session.BlockOperationReset;
+            if (block is not null)
+            {
+                _session.BlockOperationReset = null;
+            }
+        }
+
+        if (block is not null)
+        {
+            _session.OperationResetEntered?.TrySetResult();
+            await block.Task.ConfigureAwait(false);
+        }
+
+        if (_session.OperationStreamsHonorCancellation)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        await _inner.ResetAsync(code, cancellationToken).ConfigureAwait(false);
+    }
 
     public ValueTask StopSendingAsync(StreamResetCode code, CancellationToken cancellationToken)
     {

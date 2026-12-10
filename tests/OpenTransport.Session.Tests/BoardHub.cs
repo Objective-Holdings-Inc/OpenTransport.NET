@@ -28,6 +28,9 @@ internal sealed class BoardHub : IRecordHub
 
     internal bool DenyRead { get; set; }
 
+    /// <summary>The open of a new record answers with a first message above the message limit (a broken hub).</summary>
+    internal bool OversizedCreate { get; set; }
+
     /// <summary>The open of an existing record answers with this id instead of the one asked for (a broken hub).</summary>
     internal Guid? OpenAs { get; set; }
 
@@ -114,7 +117,12 @@ internal sealed class BoardHub : IRecordHub
                 _boards[CreatedId] = ("", 0);
             }
 
-            return RecordOpenResult.Opened(CreatedId, EncodeBoard(CreatedId, "", 0));
+            return RecordOpenResult.Opened(
+                CreatedId,
+                OversizedCreate
+                    ? new byte[SessionLimits.MessagePayload + 1]
+                    : EncodeBoard(CreatedId, "", 0)
+            );
         }
 
         string title;

@@ -174,7 +174,10 @@ public interface IRecordHub
     /// <summary>
     /// Whether <paramref name="principal"/> may still read the open record. A refresh re-judges a live record
     /// stream with this check (OT-SES-253). False ends that stream with 403 <c>forbidden</c>. A slow check is
-    /// abandoned at <c>rejudgeDeadline</c> (OT-SES-259).
+    /// abandoned at <c>rejudgeDeadline</c> (OT-SES-259). The check an open makes of the principal that holds the session
+    /// when a created record's id appears is bounded by the call token alone, not by <c>rejudgeDeadline</c>. A create
+    /// that a refresh demotes while <see cref="OpenAsync"/> runs has already been created, under the principal it
+    /// was opened with, when the 403 is sent.
     /// </summary>
     /// <param name="id">The open record.</param>
     /// <param name="principal">The principal after the refresh.</param>

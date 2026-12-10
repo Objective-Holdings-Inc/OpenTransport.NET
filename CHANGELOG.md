@@ -4,6 +4,21 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### The re-judge reaches every stream: a late joiner is judged, the session's own endings claim the stream
+
+- A stream that joined the re-judge's set after a refresh took its snapshot was never judged by the new principal: a
+  server stream, a duplex, a client channel or a record hub open whose role the principal lost kept running (OT-SES-253).
+  The open now joins the set under the lock that adds it and runs the role gate again on the principal that holds the
+  session when a refresh was stored since the open was judged: the one `PROBLEM` 403, and no handler and no hub call. A
+  unary or client-stream call keeps the principal it was opened with (#140).
+- The reset a session writes itself on a stream already in the re-judge's set (a first record message or a held change
+  above the message limit, a frame a client channel must not send) claims the stream's one ending first, with the
+  session token, as the `PROBLEM`s do. A demote that arrives while the reset is in flight no longer writes a second
+  ending (OT-SES-330, OT-SES-259) (#137, first part).
+- The read check of a create runs while the open is still opening: an oversized change another writer publishes
+  meanwhile, or a charge against the session budget, no longer resets the stream or closes the session before the open
+  is authorized (OT-SES-700) (#142).
+
 ### Record hub: a create that outlasts a refresh is read-checked when its id appears; a hub that cancels itself is a 500
 
 - A record `Open` with a null id (a create) has no id while the hub's `OpenAsync` runs, so the re-judge of a refresh could

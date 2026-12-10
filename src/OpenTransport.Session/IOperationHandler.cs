@@ -10,7 +10,11 @@ namespace OpenTransport.Session;
 /// </summary>
 public interface IOperationHandler
 {
-    /// <summary>Runs the call. The session layer has already judged the <c>OPEN</c> (OT-SES-310 to 312).</summary>
+    /// <summary>
+    /// Runs the call. The session layer has already judged the <c>OPEN</c> (OT-SES-310 to 312). The handler ends the
+    /// call: <c>END</c> or a <c>PROBLEM</c> through <see cref="OperationCall"/>, or a reset of the stream. The session
+    /// does not end a call whose handler returned without ending it, and a stream that nothing ends stays open.
+    /// </summary>
     /// <param name="operation">The accepted call.</param>
     /// <param name="cancellationToken">Cancels when the session or the stream ends.</param>
     ValueTask HandleAsync(OperationCall operation, CancellationToken cancellationToken);

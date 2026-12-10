@@ -218,6 +218,7 @@ public sealed partial class SessionServer
     private async Task DriveClientChannelAsync(
         IDuplexStream stream,
         OperationDescriptor descriptor,
+        long principalVersion,
         Action<LiveStream> register,
         CancellationToken cancellationToken
     )
@@ -232,10 +233,16 @@ public sealed partial class SessionServer
 
         var box = new ClientChannelBox(hubKey);
         var occupied = false;
+        var roleLost = false;
         LiveStream? opened = null;
+        BeforeLiveJoin?.Invoke();
         lock (_gate)
         {
-            if (_channels.ContainsKey(hubKey))
+            if (RoleLostSinceLocked(descriptor, principalVersion))
+            {
+                roleLost = true;
+            }
+            else if (_channels.ContainsKey(hubKey))
             {
                 occupied = true;
             }
@@ -247,6 +254,14 @@ public sealed partial class SessionServer
                 _live.Add(opened);
                 _channels.Add(hubKey, opened);
             }
+        }
+
+        // OT-SES-253: a refresh stored after the open was judged and took its snapshot without this stream.
+        if (roleLost)
+        {
+            await WriteStreamProblemAsync(stream, ProblemCodes.Forbidden, cancellationToken)
+                .ConfigureAwait(false);
+            return;
         }
 
         if (occupied)
@@ -266,7 +281,7 @@ public sealed partial class SessionServer
             cancellationToken,
             opened.CallCts.Token
         );
-        var end = await ReadUntilClientEndAsync(stream, callStop.Token).ConfigureAwait(false);
+        var end = await ReadUntilClientEndAsync(opened, callStop.Token).ConfigureAwait(false);
         if (!end)
         {
             return;
@@ -303,13 +318,13 @@ public sealed partial class SessionServer
     }
 
     private async Task<bool> ReadUntilClientEndAsync(
-        IDuplexStream stream,
+        LiveStream live,
         CancellationToken cancellationToken
     )
     {
         while (!cancellationToken.IsCancellationRequested)
         {
-            var raw = await stream.ReadAsync(cancellationToken).ConfigureAwait(false);
+            var raw = await live.Inner.ReadAsync(cancellationToken).ConfigureAwait(false);
             if (raw.Length == 0)
             {
                 return false;
@@ -324,8 +339,7 @@ public sealed partial class SessionServer
             );
             if (reason != FrameReason.None || frame is null || consumed != raw.Length)
             {
-                await stream
-                    .ResetAsync(StreamResetCode.FrameError, CancellationToken.None)
+                await ResetOnceAsync(live, StreamResetCode.FrameError, CancellationToken.None)
                     .ConfigureAwait(false);
                 return false;
             }
@@ -336,8 +350,7 @@ public sealed partial class SessionServer
             }
 
             // OT-SES-320: a client channel carries no request.
-            await stream
-                .ResetAsync(StreamResetCode.FrameError, CancellationToken.None)
+            await ResetOnceAsync(live, StreamResetCode.FrameError, CancellationToken.None)
                 .ConfigureAwait(false);
             return false;
         }
@@ -373,8 +386,7 @@ public sealed partial class SessionServer
                     PulseChannel(box);
                 }
 
-                await live
-                    .Inner.ResetAsync(StreamResetCode.FrameError, CancellationToken.None)
+                await ResetOnceAsync(live, StreamResetCode.FrameError, CancellationToken.None)
                     .ConfigureAwait(false);
                 return;
             }

@@ -178,6 +178,12 @@ public sealed partial class SessionServer : IAsyncDisposable
     internal Action? BeforeRejudgeEntry;
 
     /// <summary>
+    /// Tests hold an operation stream after it read the principal and before it joins the re-judge's set, so a
+    /// refresh can store in between. The callback may block. Production leaves it null.
+    /// </summary>
+    internal Action? BeforeLiveJoin;
+
+    /// <summary>
     /// Tests observe that a re-judge has armed its deadline and is about to wait. Production leaves it null.
     /// </summary>
     internal Action? OnRejudgeWaiting;
@@ -1413,6 +1419,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                 await DriveClientChannelAsync(
                         stream,
                         descriptor,
+                        principalVersion,
                         created => live = created,
                         cancellationToken
                     )
@@ -1421,9 +1428,12 @@ public sealed partial class SessionServer : IAsyncDisposable
             }
 
             live = CreateLive(descriptor, stream);
-            lock (_gate)
+            BeforeLiveJoin?.Invoke();
+            if (!TryJoinLive(live, descriptor, principalVersion))
             {
-                _live.Add(live);
+                await WriteStreamProblemAsync(stream, ProblemCodes.Forbidden, cancellationToken)
+                    .ConfigureAwait(false);
+                return;
             }
 
             if (_handler is null)
@@ -1680,6 +1690,35 @@ public sealed partial class SessionServer : IAsyncDisposable
         await _transport.CloseAsync(code, cancellationToken).ConfigureAwait(false);
         await _runCts.CancelAsync().ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// Puts a stream into the re-judge's set (OT-SES-253). The open was judged with the principal of
+    /// <paramref name="judgedVersion"/>; a refresh that stored since took its snapshot of the set without this stream,
+    /// so no re-judge will visit it. The stream is judged again here, under the lock that adds it, by the principal
+    /// that holds the session: false when that principal lost the role, and the stream does not join.
+    /// </summary>
+    private bool TryJoinLive(LiveStream live, OperationDescriptor descriptor, long judgedVersion)
+    {
+        lock (_gate)
+        {
+            if (RoleLostSinceLocked(descriptor, judgedVersion))
+            {
+                return false;
+            }
+
+            _live.Add(live);
+            return true;
+        }
+    }
+
+    // Only a stream that lives on is re-judged: a unary or client-stream call keeps the principal it was opened with
+    // across a refresh (OT-SES-253).
+    private bool RoleLostSinceLocked(OperationDescriptor descriptor, long judgedVersion) =>
+        descriptor.IsLongLived
+        && _principalVersion != judgedVersion
+        && _principal is { } stored
+        && !_anonymous
+        && !stored.HoldsAny(descriptor.Roles);
 
     private LiveStream CreateLive(OperationDescriptor descriptor, IDuplexStream inner)
     {

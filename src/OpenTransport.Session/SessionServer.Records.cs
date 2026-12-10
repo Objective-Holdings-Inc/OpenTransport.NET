@@ -118,9 +118,14 @@ public sealed partial class SessionServer
         }
 
         register(live);
-        lock (_gate)
+        BeforeLiveJoin?.Invoke();
+        if (!TryJoinLive(live, descriptor, principalVersion))
         {
-            _live.Add(live);
+            // OT-SES-253: a refresh stored since the open was judged took the role away, and its snapshot of the set
+            // did not hold this stream. The hub is not asked to create or open anything for that principal.
+            await WriteStreamProblemAsync(stream, ProblemCodes.Forbidden, cancellationToken)
+                .ConfigureAwait(false);
+            return;
         }
 
         using var callStop = CancellationTokenSource.CreateLinkedTokenSource(
@@ -172,13 +177,6 @@ public sealed partial class SessionServer
             return;
         }
 
-        if (opened.Kind != RecordOpenKind.Opened)
-        {
-            await WriteStreamProblemAsync(stream, ProblemCodes.InvalidData, callStop.Token)
-                .ConfigureAwait(false);
-            return;
-        }
-
         if (requested is Guid asked && opened.Id != asked)
         {
             // OpenTransport.NET-archive#175: IRecordHub.OpenAsync opens the record with the id asked for. A hub that opened another one
@@ -197,23 +195,21 @@ public sealed partial class SessionServer
         var payload = opened.Payload.ToArray();
         if (payload.Length > SessionLimits.MessagePayload)
         {
-            await stream.ResetAsync(StreamResetCode.TooLarge, callStop.Token).ConfigureAwait(false);
+            await ResetOnceAsync(live, StreamResetCode.TooLarge, cancellationToken)
+                .ConfigureAwait(false);
             return;
         }
 
-        bool oversized;
-        bool overload;
         SessionPrincipal? latest;
         long latestVersion;
         lock (_gate)
         {
+            // The open stays opening until it is authorized below: what another writer publishes meanwhile is held,
+            // and nothing is reset or closed before the read check has passed (OT-SES-700).
             live.RecordId = opened.Id;
             latest = _principal;
             latestVersion = _principalVersion;
-            var box = live.Mailbox ??= new RecordMailbox();
-            box.Opening = false;
-            oversized = box.OversizedWhileOpening;
-            overload = !oversized && !TryChargeOpenedLocked(box, payload);
+            live.Mailbox ??= new RecordMailbox { Opening = true };
         }
 
         // A refresh that stored after the open read the principal and before the id was set was not seen by the
@@ -256,11 +252,22 @@ public sealed partial class SessionServer
             }
         }
 
+        bool oversized;
+        bool overload;
+        lock (_gate)
+        {
+            var box = live.Mailbox!;
+            box.Opening = false;
+            oversized = box.OversizedWhileOpening;
+            overload = !oversized && !TryChargeOpenedLocked(box, payload);
+        }
+
         if (oversized)
         {
-            // An oversized change arrived while OpenAsync ran. The open is authorized now, so it resets the
+            // An oversized change arrived while the open ran. The open is authorized now, so it resets the
             // stream, as it would have after the record (OT-SES-501).
-            await stream.ResetAsync(StreamResetCode.TooLarge, callStop.Token).ConfigureAwait(false);
+            await ResetOnceAsync(live, StreamResetCode.TooLarge, cancellationToken)
+                .ConfigureAwait(false);
             return;
         }
 
@@ -287,6 +294,23 @@ public sealed partial class SessionServer
                 // The reader stops with the stream.
             }
         }
+    }
+
+    // The reset the session itself sends on a stream that is already in the re-judge's set. The claim comes first, for
+    // the reason it does before a PROBLEM, and the reset follows the token the caller passes, never the call token that
+    // the claim cancels (OT-SES-330, OT-SES-501).
+    private static async Task ResetOnceAsync(
+        LiveStream live,
+        StreamResetCode code,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!live.TryClaimIdleTerminal())
+        {
+            return;
+        }
+
+        await live.Inner.ResetAsync(code, cancellationToken).ConfigureAwait(false);
     }
 
     // The one ending a session writes itself on a stream that is already in the re-judge's set (an internal-error, a
