@@ -4,6 +4,16 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Session server: a session ends at its credential's expiry plus grace
+
+- `SessionServer.OnExpiry` read the clock when the expiry timer fired and, finding it before the deadline, neither
+  closed the session nor armed the timer again, so a callback that ran early (a system timer takes whole milliseconds
+  and counts on another clock than the wall clock) left the session open past OT-SES-225. It now arms the timer for the
+  time that is left, and every expiry wait is rounded up to a whole millisecond, so a timer that is early again waits
+  again and never spins (#184).
+- The expiry timer is armed when the session becomes ready, not after the write of `AUTHENTICATED` returns: a peer
+  that never lets that write finish had a session with no expiry timer (#184).
+
 ### Tests: two assertions name their one outcome, the uuid map-key order is pinned before the colon
 
 - `Round2Tests.ATypeTheGeneratedCodeCannotNameIsADiagnostic`: the hidden enum and the private record are each `OTS0025`;

@@ -682,6 +682,11 @@ public sealed partial class SessionServer : IAsyncDisposable
                 _expiry = expiry;
                 _anonymous = principal is null;
                 _ready = true;
+
+                // The session serves calls from here on, so the expiry timer runs from here: the write of
+                // AUTHENTICATED below ends only when the peer lets it, and a session must not outlive its
+                // credential while the peer holds that write (OT-SES-225).
+                ScheduleExpiry(expiry);
             }
 
             var microseconds = CredentialExpiry.ExpiresInMicroseconds(expiry, now);
@@ -692,10 +697,6 @@ public sealed partial class SessionServer : IAsyncDisposable
                     ProtocolCodec.WriteAuthenticated(codec, output, new Authenticated(microseconds))
             );
             await WriteControlAsync(authenticated, cancellationToken).ConfigureAwait(false);
-            lock (_gate)
-            {
-                ScheduleExpiry(expiry);
-            }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -1659,14 +1660,33 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     private void ScheduleExpiry(DateTimeOffset expiry)
     {
-        _expiryTimer?.Dispose();
-        var generation = ++_expiryGeneration;
-        var due = expiry + _options.ExpiryGrace - _options.TimeProvider.GetUtcNow();
-        if (due < TimeSpan.Zero)
+        if (_closing)
         {
-            due = TimeSpan.Zero;
+            return;
         }
 
+        _expiryTimer?.Dispose();
+        ArmExpiryTimer(++_expiryGeneration, expiry);
+    }
+
+    /// <summary>
+    /// Arms the one-shot expiry timer of <paramref name="generation"/> for the time left until
+    /// <paramref name="expiry"/> plus grace. The wait is rounded up to a whole millisecond, the unit of a system timer,
+    /// which takes the whole milliseconds of a <see cref="TimeSpan"/> and drops the rest: a wait of 0.4 ms would be a
+    /// timer of 0 ms that fires at once and, finding the clock still early, arms again until the clock passes the
+    /// deadline. Call it under the lock.
+    /// </summary>
+    private void ArmExpiryTimer(long generation, DateTimeOffset expiry)
+    {
+        var due = expiry + _options.ExpiryGrace - _options.TimeProvider.GetUtcNow();
+        due =
+            due <= TimeSpan.Zero
+                ? TimeSpan.Zero
+                : TimeSpan.FromTicks(
+                    (due.Ticks + TimeSpan.TicksPerMillisecond - 1)
+                        / TimeSpan.TicksPerMillisecond
+                        * TimeSpan.TicksPerMillisecond
+                );
         _expiryTimer = _options.TimeProvider.CreateTimer(
             static state =>
             {
@@ -1684,26 +1704,30 @@ public sealed partial class SessionServer : IAsyncDisposable
         // The callback already captured `generation` when the timer was armed. A refresh may store a
         // newer expiry before this runs; the commit below re-reads under the same lock the refresh uses.
         BeforeExpiryCommit?.Invoke();
-        var commit = false;
         lock (_gate)
         {
             var expiry = _expiry;
-            commit =
-                !_closing
-                && _expiryGeneration == generation
-                && expiry is not null
-                && _options.TimeProvider.GetUtcNow() >= expiry.Value + _options.ExpiryGrace;
-            if (commit)
+            if (_closing || _expiryGeneration != generation || expiry is null)
             {
-                _closing = true;
-                EndChannelWaitsLocked();
+                return;
             }
+
+            // The timer can fire before the deadline (it counts on another clock than the wall clock read here,
+            // in the resolution of that clock). The session then waits for the remainder: it ends at the deadline
+            // (OT-SES-225) and not at the next event that happens to close it. Each wait is at least one
+            // millisecond, so a timer that is early again waits again and never spins.
+            if (_options.TimeProvider.GetUtcNow() < expiry.Value + _options.ExpiryGrace)
+            {
+                _expiryTimer?.Dispose();
+                ArmExpiryTimer(generation, expiry.Value);
+                return;
+            }
+
+            _closing = true;
+            EndChannelWaitsLocked();
         }
 
-        if (commit)
-        {
-            CloseFireAndForget(SessionCloseCode.AuthExpired);
-        }
+        CloseFireAndForget(SessionCloseCode.AuthExpired);
     }
 
     private void CloseFireAndForget(SessionCloseCode code) =>

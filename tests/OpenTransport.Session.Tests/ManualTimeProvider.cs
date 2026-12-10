@@ -21,6 +21,16 @@ internal sealed class ManualTimeProvider : TimeProvider
     /// </summary>
     internal TimeSpan ReadStep { get; set; }
 
+    /// <summary>
+    /// How long before its due time a timer fires, as a system timer does: it counts whole milliseconds on a monotonic
+    /// clock while the code under test reads the wall clock. Zero (the default) fires a timer when the clock reaches
+    /// its due time.
+    /// </summary>
+    internal TimeSpan TimerEarliness { get; set; }
+
+    /// <summary>How many timers the code under test has created, for a test that counts the re-arms of a timer.</summary>
+    internal int TimersCreated { get; private set; }
+
     public override DateTimeOffset GetUtcNow()
     {
         lock (_gate)
@@ -57,6 +67,7 @@ internal sealed class ManualTimeProvider : TimeProvider
         lock (_gate)
         {
             _timers.Add(timer);
+            TimersCreated++;
         }
 
         return timer;
@@ -70,7 +81,7 @@ internal sealed class ManualTimeProvider : TimeProvider
             _utcNow += delta;
             foreach (var timer in _timers)
             {
-                timer.CollectDue(_utcNow, fire);
+                timer.CollectDue(_utcNow + TimerEarliness, fire);
             }
         }
 
@@ -123,7 +134,12 @@ internal sealed class ManualTimeProvider : TimeProvider
                     return true;
                 }
 
-                _due = _provider._utcNow + dueTime;
+                // A system timer takes the whole milliseconds of the wait and drops the rest.
+                _due =
+                    _provider._utcNow
+                    + TimeSpan.FromTicks(
+                        dueTime.Ticks / TimeSpan.TicksPerMillisecond * TimeSpan.TicksPerMillisecond
+                    );
                 return true;
             }
         }

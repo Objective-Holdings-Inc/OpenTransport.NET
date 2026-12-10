@@ -288,6 +288,33 @@ internal sealed class HandshakeTests
         await harness.WaitClosedAsync(SessionCloseCode.AuthExpired).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// A peer that never lets the <c>AUTHENTICATED</c> write finish (no flow-control credit) must not get a session that
+    /// outlives its credential: the expiry timer runs from the moment the session is ready, not from the end of that
+    /// write.
+    /// </summary>
+    [Test]
+    public async Task OtSes225_ASessionWhoseAuthenticatedWriteNeverFinishesStillClosesAuthExpired()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.WriteHelloAsync().ConfigureAwait(false);
+        var hello = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(hello is { Type: FrameType.Hello }, $"got {hello?.Type}");
+        harness.HoldServerControlWrites = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.ServerControlWriteEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        await harness.WriteAuthenticateAsync("member").ConfigureAwait(false);
+        await harness
+            .ServerControlWriteEntered.Task.WaitAsync(TimeSpan.FromSeconds(2))
+            .ConfigureAwait(false);
+        Expect.That(harness.Server.IsReady, "server is not ready");
+        harness.Time.Advance(TimeSpan.FromSeconds(305));
+        await harness.WaitClosedAsync(SessionCloseCode.AuthExpired).ConfigureAwait(false);
+    }
+
     [Test]
     public async Task OtSes225_RevokeClosesAuthExpiredAtOnce()
     {
