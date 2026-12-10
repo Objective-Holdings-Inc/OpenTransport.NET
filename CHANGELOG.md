@@ -4,6 +4,14 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Tests: two assertions name their one outcome, the uuid map-key order is pinned before the colon
+
+- `Round2Tests.ATypeTheGeneratedCodeCannotNameIsADiagnostic`: the hidden enum and the private record are each `OTS0025`;
+  the `||` fallbacks (`OTS0025` or no compile problem, `OTS0025` or any diagnostic) are gone (#13).
+- `UuidKeyedMapTests`: a uuid key of a JSON object that is out of order, repeated or not canonical is judged before the
+  colon that is missing after it (`unsorted-key`, `duplicate-key`, `non-canonical-text`, not `syntax`; OT-WIRE-007,
+  OT-WIRE-512) (#1).
+
 ### OpenAPI emitter and the banned-package gate: required keys, closing bounds, more package forms
 
 - `OpenApiEmitter.Emit` called directly refuses a catalog that lacks a required key (or holds it as `null` or not as a

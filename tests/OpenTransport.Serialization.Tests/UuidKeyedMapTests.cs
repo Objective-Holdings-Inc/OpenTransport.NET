@@ -237,6 +237,12 @@ internal sealed class UuidKeyedMapTests
                 "{" + Quoted(MinNegative) + ":1,\"00000000-0000-0000-0000-00000000000A\":2}",
                 WireReason.NonCanonicalText
             ),
+            // A fault belongs to the key it is in (OT-WIRE-007, OT-WIRE-512): the key is judged by itself and then against the key
+            // before it, and only then is the colon read, so a key that is out of order, repeated or not canonical is judged
+            // before the missing colon that follows it, which would be `syntax`.
+            ("{" + Quoted(V4) + ":1," + Quoted(Nil) + "}", WireReason.UnsortedKey),
+            ("{" + Quoted(V4) + ":1," + Quoted(V4) + "}", WireReason.DuplicateKey),
+            ("{\"00000000-0000-0000-0000-00000000000A\"}", WireReason.NonCanonicalText),
         };
         foreach (var (text, reason) in plain)
         {

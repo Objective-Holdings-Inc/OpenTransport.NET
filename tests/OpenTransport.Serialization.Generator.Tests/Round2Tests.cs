@@ -367,8 +367,8 @@ internal sealed class Round2Tests
             """
         );
         Expect.That(
-            privateRecord.CompileProblems.Count == 0 || privateRecord.OtsIds.Count > 0,
-            Describe(privateRecord)
+            privateRecord.OtsIds.Contains("OTS0025"),
+            "private record: " + Describe(privateRecord)
         );
         var fileLocal = Harness.GenerateRaw(
             """
@@ -377,10 +377,7 @@ internal sealed class Round2Tests
             """
         );
         Expect.That(fileLocal.OtsIds.Contains("OTS0025"), "file-local: " + Describe(fileLocal));
-        Expect.That(
-            hiddenEnum.OtsIds.Contains("OTS0025") || hiddenEnum.CompileProblems.Count == 0,
-            Describe(hiddenEnum)
-        );
+        Expect.That(hiddenEnum.OtsIds.Contains("OTS0025"), "hidden enum: " + Describe(hiddenEnum));
     }
 
     [Test]
