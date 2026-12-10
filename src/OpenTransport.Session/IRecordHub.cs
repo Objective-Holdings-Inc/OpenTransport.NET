@@ -36,7 +36,10 @@ public sealed class RecordOpenResult
     /// <summary>A copy of the record payload when <see cref="Kind"/> is <see cref="RecordOpenKind.Opened"/>.</summary>
     public ReadOnlyMemory<byte> Payload { get; }
 
-    /// <summary>The record exists and this payload is its first message. The bytes are copied.</summary>
+    /// <summary>
+    /// The record exists and this payload is its first message. The bytes are copied. No encoded value is empty, so an
+    /// empty payload is a fault of the hub: the stream ends with 500 <c>internal-error</c> (OT-SES-410).
+    /// </summary>
     /// <param name="id">The id the server assigned or the id that was opened.</param>
     /// <param name="payload">The encoded record.</param>
     /// <returns>The result.</returns>

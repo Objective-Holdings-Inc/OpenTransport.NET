@@ -158,7 +158,7 @@ internal sealed partial class ClientRefreshFaultTests
         Expect.That(ended is OperationCanceledException, $"the refresh ended with {ended}");
 
         await WriteRefreshedAsync(pair, 300_000_000).ConfigureAwait(false);
-        await WaitUntilAsync(() => events.Refreshed == 1).ConfigureAwait(false);
+        await events.FirstRefreshed.Task.WaitAsync(UnsolicitedBound).ConfigureAwait(false);
         Expect.That(pair.Client.CloseCode is null, $"closed {pair.Client.CloseCode}");
         Expect.That(client.Lifetime == TimeSpan.FromSeconds(300), $"{client.Lifetime}");
 
@@ -169,6 +169,45 @@ internal sealed partial class ClientRefreshFaultTests
             $"{pair.Client.CloseCode}"
         );
         Expect.That(events.Refreshed == 1, $"refreshed events {events.Refreshed}");
+    }
+
+    // The answer of a REFRESH whose caller stopped waiting is that REFRESH's: it must not complete the wait of the next
+    // refresh, which would return success for a token the server has not judged yet (OT-SES-262).
+    [Test]
+    [Arguments(SessionTransportKind.WebTransport)]
+    [Arguments(SessionTransportKind.WebSocket)]
+    public async Task OtSes262_TheAnswerOfACancelledRefreshDoesNotCompleteTheNextRefresh(
+        SessionTransportKind transport
+    )
+    {
+        var pair = new MemoryDuplexPair(transport, SessionCodecKind.MessagePack);
+        await using var client = UnsolicitedClient(pair, anonymous: false);
+        var events = Watch(client);
+        await HandshakeAsync(pair, client, TimeSpan.FromHours(1)).ConfigureAwait(false);
+        using var cancel = new CancellationTokenSource();
+        var first = client.RefreshAuthenticationAsync(cancel.Token).AsTask();
+        var sentFirst = await ReadServerControlAsync(pair).ConfigureAwait(false);
+        Expect.That(sentFirst.Type == FrameType.Refresh, $"got {sentFirst.Type}");
+        await cancel.CancelAsync().ConfigureAwait(false);
+        var cancelled = await Catch(first).ConfigureAwait(false);
+        Expect.That(cancelled is OperationCanceledException, $"the refresh ended with {cancelled}");
+
+        var second = client.RefreshAuthenticationAsync(CancellationToken.None).AsTask();
+        var sentSecond = await ReadServerControlAsync(pair).ConfigureAwait(false);
+        Expect.That(sentSecond.Type == FrameType.Refresh, $"got {sentSecond.Type}");
+
+        // The server answers the first REFRESH, then refuses the second.
+        await WriteRefreshedAsync(pair, 300_000_000).ConfigureAwait(false);
+        await events.FirstRefreshed.Task.WaitAsync(UnsolicitedBound).ConfigureAwait(false);
+        await WriteProblemAsync(pair).ConfigureAwait(false);
+
+        var ended = await Catch(second).ConfigureAwait(false);
+        Expect.That(
+            ended is InvalidOperationException,
+            $"the second refresh ended with {ended?.GetType().Name ?? "success"}"
+        );
+        Expect.That(events.Failed == 1, $"failed events {events.Failed}");
+        Expect.That(pair.Client.CloseCode is null, $"closed {pair.Client.CloseCode}");
     }
 
     // A caller that cancels while the REFRESH is still being written must not leave the count below zero, which would
@@ -206,7 +245,7 @@ internal sealed partial class ClientRefreshFaultTests
         // The REFRESH is in flight, so the first answer-shaped frame is taken for its answer. The caller then stops
         // waiting; the write that was already started goes on.
         await WriteRefreshedAsync(pair, 300_000_000).ConfigureAwait(false);
-        await WaitUntilAsync(() => events.Refreshed == 1).ConfigureAwait(false);
+        await events.FirstRefreshed.Task.WaitAsync(UnsolicitedBound).ConfigureAwait(false);
         await cancel.CancelAsync().ConfigureAwait(false);
         gate.HoldWrites = null;
         hold.SetResult();
@@ -221,6 +260,47 @@ internal sealed partial class ClientRefreshFaultTests
             $"{pair.Client.CloseCode}"
         );
         Expect.That(events.Refreshed == 1, $"refreshed events {events.Refreshed}");
+    }
+
+    // The write of a REFRESH follows the session, not the caller, so a caller that cancelled while it is blocked and a
+    // session that ends are told the end of the session, not their own cancellation (OT-SES-262).
+    [Test]
+    [Arguments(SessionTransportKind.WebTransport)]
+    [Arguments(SessionTransportKind.WebSocket)]
+    public async Task OtSes262_ACallerThatCancelledWhileTheRefreshIsWrittenIsToldTheSessionEnded(
+        SessionTransportKind transport
+    )
+    {
+        var pair = new MemoryDuplexPair(transport, SessionCodecKind.MessagePack);
+        var gate = new ControlWriteGateSession(pair.Client);
+        await using var client = new SessionClient(
+            gate,
+            new SessionClientOptions
+            {
+                CatalogVersion = "2.1",
+                TimeProvider = new ManualTimeProvider(SessionHarness.Start),
+                EnableAutoRefresh = false,
+            },
+            (_, _) => new ValueTask<string>("member-" + Guid.NewGuid())
+        );
+        await HandshakeAsync(pair, client, TimeSpan.FromHours(1)).ConfigureAwait(false);
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        gate.HoldWrites = hold;
+        gate.WriteEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var cancel = new CancellationTokenSource();
+        var refresh = client.RefreshAuthenticationAsync(cancel.Token).AsTask();
+        await gate.WriteEntered.Task.WaitAsync(UnsolicitedBound).ConfigureAwait(false);
+
+        await cancel.CancelAsync().ConfigureAwait(false);
+        await client.CloseAsync().ConfigureAwait(false);
+
+        var ended = await Catch(refresh).ConfigureAwait(false);
+        Expect.That(
+            ended is SessionClosedException,
+            $"the refresh ended with {ended?.GetType().Name ?? "success"}"
+        );
     }
 
     // A token that was fetched and never sent (the caller cancelled first) is not "sent twice" when the source returns
@@ -265,16 +345,6 @@ internal sealed partial class ClientRefreshFaultTests
         Expect.That(lifetime == TimeSpan.FromSeconds(300), $"{lifetime}");
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition)
-    {
-        using var bound = new CancellationTokenSource(UnsolicitedBound);
-        while (!condition())
-        {
-            await Task.Yield();
-            bound.Token.ThrowIfCancellationRequested();
-        }
-    }
-
     private static SessionClient UnsolicitedClient(MemoryDuplexPair pair, bool anonymous) =>
         new(
             pair.Client,
@@ -290,7 +360,11 @@ internal sealed partial class ClientRefreshFaultTests
     private static ClientEvents Watch(SessionClient client)
     {
         var events = new ClientEvents();
-        client.AuthenticationRefreshed += _ => Interlocked.Increment(ref events.RefreshedCount);
+        client.AuthenticationRefreshed += _ =>
+        {
+            Interlocked.Increment(ref events.RefreshedCount);
+            events.FirstRefreshed.TrySetResult();
+        };
         client.AuthenticationRefreshFailed += _ => Interlocked.Increment(ref events.FailedCount);
         return events;
     }
@@ -333,6 +407,9 @@ internal sealed partial class ClientRefreshFaultTests
     private sealed class ClientEvents
     {
         internal int RefreshedCount;
+
+        internal TaskCompletionSource FirstRefreshed { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal int FailedCount;
 
         internal int Refreshed => Volatile.Read(ref RefreshedCount);

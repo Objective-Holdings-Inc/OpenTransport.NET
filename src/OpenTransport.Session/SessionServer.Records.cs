@@ -21,9 +21,17 @@ public sealed partial class SessionServer
     /// <param name="operationKey">The record <c>Open</c> key.</param>
     /// <param name="id">The record.</param>
     /// <param name="payload">The encoded record. It is copied.</param>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="operationKey"/> is empty, or <paramref name="payload"/> is empty: no encoded value is empty.
+    /// </exception>
     public void PublishRecord(string operationKey, Guid id, ReadOnlyMemory<byte> payload)
     {
         ArgumentException.ThrowIfNullOrEmpty(operationKey);
+        if (payload.IsEmpty)
+        {
+            throw new ArgumentException("An encoded record is never empty.", nameof(payload));
+        }
+
         var copy = payload.ToArray();
         foreach (var stream in FindRecordStreams(operationKey, id))
         {
@@ -192,7 +200,15 @@ public sealed partial class SessionServer
             return;
         }
 
+        // No encoded value is empty: a hub that opens a record with an empty first message broke its contract (OT-SES-410).
         var payload = opened.Payload.ToArray();
+        if (payload.Length == 0)
+        {
+            await WriteProblemOnceAsync(stream, live, ProblemCodes.InternalError, cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
         if (payload.Length > SessionLimits.MessagePayload)
         {
             await ResetOnceAsync(live, StreamResetCode.TooLarge, cancellationToken)

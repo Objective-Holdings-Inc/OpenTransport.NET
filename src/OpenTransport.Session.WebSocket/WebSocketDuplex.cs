@@ -862,17 +862,34 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
             out var streamId,
             out var frame
         );
-        if (reason != FrameReason.None || frame is null)
+        ReadOnlyMemory<byte> encoded;
+        FrameType type;
+        if (
+            _server
+            && reason == FrameReason.FrameTooLarge
+            && TryReadOversizedHeader(message.Span, out streamId, out var header, out type)
+        )
+        {
+            // OT-SES-340: the message holds the whole header of one frame, so a client MESSAGE over its limit or an OPEN
+            // over 16 KiB is refused on its stream from its length, never by closing the session. The stream gets the header alone, as a
+            // WebTransport stream does, and its reader refuses it from the length (OT-WIRE-602).
+            encoded = header;
+        }
+        else if (reason != FrameReason.None || frame is null)
         {
             await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
                 .ConfigureAwait(false);
             return false;
         }
+        else
+        {
+            encoded = FrameBytes.Encode(frame);
+            type = frame.Type;
+        }
 
-        var encoded = FrameBytes.Encode(frame);
         if (streamId == 0)
         {
-            if (frame.Type == FrameType.Reset)
+            if (type == FrameType.Reset)
             {
                 await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
                     .ConfigureAwait(false);
@@ -892,9 +909,9 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
 
         if (existing is not null)
         {
-            var reset = frame.Type == FrameType.Reset;
+            var reset = type == FrameType.Reset;
             var resetCode = reset
-                ? StreamResetCodeExtensions.FromByte(frame.ResetCode ?? 0)
+                ? StreamResetCodeExtensions.FromByte(frame?.ResetCode ?? 0)
                 : (StreamResetCode?)null;
             if (existing.AwaitingResetAnswer)
             {
@@ -940,7 +957,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
             return false;
         }
 
-        if (streamId != _nextIncoming || frame.Type != FrameType.Open)
+        if (streamId != _nextIncoming || type != FrameType.Open)
         {
             await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
                 .ConfigureAwait(false);
@@ -972,6 +989,48 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
             return false;
         }
 
+        return true;
+    }
+
+    /// <summary>
+    /// The stream id and the header (type byte and length) of a <c>MESSAGE</c> or <c>OPEN</c> that
+    /// <see cref="WebsocketMessage.TryRead"/> refused as too large. False for any other frame, which a stream does not
+    /// get to see: its refusal closes the session.
+    /// </summary>
+    private static bool TryReadOversizedHeader(
+        ReadOnlySpan<byte> message,
+        out ulong streamId,
+        out ReadOnlyMemory<byte> header,
+        out FrameType type
+    )
+    {
+        header = default;
+        type = default;
+        var offset = 0;
+        if (
+            SessionVarint.TryRead(message, ref offset, out streamId) != FrameReason.None
+            || streamId == 0
+            || offset >= message.Length
+        )
+        {
+            return false;
+        }
+
+        var start = offset;
+        var typeByte = message[offset];
+        if (typeByte != (byte)FrameType.Message && typeByte != (byte)FrameType.Open)
+        {
+            return false;
+        }
+
+        offset++;
+        if (SessionVarint.TryRead(message, ref offset, out _) != FrameReason.None)
+        {
+            return false;
+        }
+
+        type = (FrameType)typeByte;
+        header = message[start..offset].ToArray();
         return true;
     }
 

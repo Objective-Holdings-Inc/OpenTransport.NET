@@ -31,6 +31,9 @@ internal sealed class BoardHub : IRecordHub
     /// <summary>The open of a new record answers with a first message above the message limit (a broken hub).</summary>
     internal bool OversizedCreate { get; set; }
 
+    /// <summary>The open of a record answers with an empty first message (a broken hub).</summary>
+    internal bool EmptyOpen { get; set; }
+
     /// <summary>The open of an existing record answers with this id instead of the one asked for (a broken hub).</summary>
     internal Guid? OpenAs { get; set; }
 
@@ -122,8 +125,8 @@ internal sealed class BoardHub : IRecordHub
 
             return RecordOpenResult.Opened(
                 CreatedId,
-                OversizedCreate
-                    ? new byte[SessionLimits.MessagePayload + 1]
+                OversizedCreate ? new byte[SessionLimits.MessagePayload + 1]
+                    : EmptyOpen ? []
                     : EncodeBoard(CreatedId, "", 0)
             );
         }
@@ -148,7 +151,10 @@ internal sealed class BoardHub : IRecordHub
         }
 
         var answered = OpenAs ?? id.Value;
-        return RecordOpenResult.Opened(answered, EncodeBoard(answered, title, votes));
+        return RecordOpenResult.Opened(
+            answered,
+            EmptyOpen ? [] : EncodeBoard(answered, title, votes)
+        );
     }
 
     /// <summary>Another writer deletes the record. Returns the deletion case the app publishes (OT-SES-704).</summary>

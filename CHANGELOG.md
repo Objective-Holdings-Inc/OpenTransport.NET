@@ -24,6 +24,21 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   sends nothing after the ending: no code change was needed (#151). The wait for two live streams in `SessionRaceTests`
   waits for the channel's ready signal instead of yielding in a loop (#137).
 
+### Limits: an oversized frame on the WebSocket, an empty record, the client's refresh answers
+
+- WebSocket, server side: a `MESSAGE` over the operation's limit is answered `PROBLEM` 413 and then `RESET` `too-large`
+  on its stream, and an `OPEN` over 16 KiB is a `RESET` `too-large`; the session goes on (OT-SES-340, scenarios
+  `message-over-operation-limit` and `open-frame-too-large`). It closed `protocol-violation` before (#153). The client
+  side of the binding still closes the session for a frame over its limit.
+- `PublishRecord` refuses an empty payload with an `ArgumentException`, and a hub that opens a record with an empty first
+  message ends the stream with 500 `internal-error` (OT-SES-410), as an empty answer of an apply does (#145).
+- Client: the answer of a `REFRESH` whose caller stopped waiting completes only that `REFRESH`; it no longer completes
+  the wait of the next refresh (one pending entry per written `REFRESH`, answered in order) (OT-SES-262, #134). A
+  `REFRESH` whose write failed marks its own entry unsent, so it takes no answer and no other entry's (#135). A caller's
+  cancellation together with the end of the session is `SessionClosedException` (#135). The write of a `REFRESH`
+  follows the session, not the caller's token; the doc of `RefreshAuthenticationAsync` says so (#133). The refresh tests
+  wait for the event instead of yielding in a loop (#135).
+
 ### The pins move to the current `main` of the four other repositories (first beta train, second move)
 
 - `build/release-pins.txt` names the `main` commits of OpenTransport (spec `e67af01`), OpenTransport.Quic (`a07fd5c`),

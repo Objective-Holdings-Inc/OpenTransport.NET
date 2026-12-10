@@ -55,7 +55,11 @@ One WebSocket carries every session stream (spec/session.md section 11). A messa
 shortest QUIC varint stream id and exactly one frame (`WebsocketMessage`, OT-SES-900). Stream
 0 is control. The client opens operation streams with sequential ids 1, 2, … via `OPEN`. A
 gap, a new id whose first frame is not `OPEN`, extra bytes after the frame, a non-shortest
-varint, or a text message closes `protocol-violation`. There is no FIN; a direction ends with
+varint, or a text message closes `protocol-violation`. A client `MESSAGE` over the operation's
+limit and an `OPEN` over 16 KiB are the exception: the frame boundaries are intact, so the server
+hands the header to the stream and refuses it there (`PROBLEM` 413 and `RESET` `too-large`, or
+`RESET` `too-large`), as OT-SES-340 says, and the session goes on. Any other frame over its limit
+still closes. There is no FIN; a direction ends with
 a terminal frame. `RESET` (type 20) is WebSocket-only (OT-SES-920). Ids are not reused
 (OT-SES-910).
 

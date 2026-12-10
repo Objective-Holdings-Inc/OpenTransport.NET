@@ -158,8 +158,9 @@ internal sealed class ConformanceTests
 
     // limits.json: the scenario of a MESSAGE over the operation's limit is run against the generated dispatcher, with the
     // length header of the WebTransport framing, in OpenTransport.ClientGenerator.Tests
-    // (OtSes101_AMessageOverTheOperationLimitIsRefusedFromItsHeaderWithProblem413). The WebSocket variant of it is not
-    // run: the WebSocket binding closes the session for such a message today. The others are not run as scenarios yet.
+    // (OtSes101_AMessageOverTheOperationLimitIsRefusedFromItsHeaderWithProblem413). The WebSocket variants of it and of
+    // open-frame-too-large run in OpenTransport.Session.WebSocket.Tests (OversizedFrameTests). The others are not run as
+    // scenarios yet.
     private static readonly HashSet<string> LimitsInSlice = new(System.StringComparer.Ordinal)
     {
         "message-over-operation-limit",
