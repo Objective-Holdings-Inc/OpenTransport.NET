@@ -4,6 +4,23 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### The session client and the refresh: a token is never sent twice, an unsolicited answer is refused, `expiresIn` counts from the send
+
+- OT-SES-258: when the token source returns the token of the last `REFRESH` again after the client asked for a new one,
+  `RefreshAuthenticationAsync` fails with an `InvalidOperationException` and no `REFRESH` is written (#24). Before, the
+  client sent it and the server answered 409.
+- OT-SES-262: the client counts the `REFRESH` frames it has written and not yet seen answered. A `REFRESHED` or a control
+  `PROBLEM` read with none awaiting (an anonymous session, a second answer, a frame before any `REFRESH`) closes the
+  session `protocol-violation` and applies nothing: no lifetime, no `AuthenticationRefreshed`, no
+  `AuthenticationRefreshFailed` (#105). The `REFRESH` write follows the session, not the caller's token: a caller that
+  cancels stops waiting, but a frame that may be on the wire is not aborted, so its answer is still due and the count
+  never goes below zero. The nine scenarios of `refresh.json` that were later-slice (these five and the four
+  exact-expiry ones) run in this slice (#25).
+- OT-SES-224: the server reads the clock again after the validator and the refresh policy and before it encodes
+  `REFRESHED`, so `expiresIn` is the lifetime left at the send; a token with less than one microsecond left is refused
+  with 401 and never written as an `expiresIn` of zero, which the client closes `protocol-violation` for (#23).
+  `CredentialExpiry.IsLaterThan` now needs at least one microsecond.
+
 ### The pins move to the current `main` of the five repositories (first beta train)
 
 - `build/release-pins.txt` names the `main` commits of OpenTransport (spec `803c5c5`), OpenTransport.Quic (`3a73049`),

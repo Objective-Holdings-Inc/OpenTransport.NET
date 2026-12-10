@@ -55,6 +55,14 @@ internal sealed class FixtureValidator : ICredentialValidator
                 now.AddSeconds(-310),
                 now.AddSeconds(-10)
             ),
+            "member-expired-in-tolerance" => Member(
+                "s1",
+                ISSUER,
+                ["member"],
+                now.AddSeconds(-420),
+                now.AddSeconds(-120)
+            ),
+            "member-zero-lifetime" => Member("s1", ISSUER, ["member"], now, now),
             "member-no-expiry" => Member("s1", ISSUER, ["member"], now, null),
             "admin" => Member("s2", ISSUER, ["admin"], now, now.AddSeconds(300)),
             "member-other-issuer" => Member(

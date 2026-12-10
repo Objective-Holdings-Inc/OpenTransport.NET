@@ -87,21 +87,18 @@ internal sealed class ConformanceTests
         "refresh-websocket-fallback",
         "refresh-validation-deadline-expires",
         "refresh-validation-refusal-keeps-session",
-    };
-
-    private static readonly HashSet<string> RefreshLaterSlice = new(System.StringComparer.Ordinal)
-    {
         "refresh-expired-in-tolerance",
         "refresh-zero-lifetime",
         "authenticate-expired-in-tolerance",
         "authenticate-zero-lifetime",
-        // OT-SES-262, Objective-Holdings-Inc/OpenTransport.NET#105: the client does not refuse an unsolicited REFRESHED or control PROBLEM yet.
         "client-unsolicited-refreshed",
         "client-unsolicited-control-problem",
         "client-refreshed-on-anonymous-session",
         "client-second-refreshed-after-the-answer",
         "client-refreshed-after-a-refused-refresh",
     };
+
+    private static readonly HashSet<string> RefreshLaterSlice = new(System.StringComparer.Ordinal);
 
     private static readonly HashSet<string> HubsInSlice = new(System.StringComparer.Ordinal)
     {

@@ -29,11 +29,15 @@ public static class CredentialExpiry
         return expiry < cap ? expiry : cap;
     }
 
-    /// <summary>Whether <paramref name="expiry"/> is later than <paramref name="now"/>, so a lifetime on the wire is greater than zero.</summary>
+    /// <summary>
+    /// Whether <paramref name="expiry"/> is at least one microsecond later than <paramref name="now"/>, so a lifetime
+    /// on the wire is greater than zero (OT-SES-111, OT-SES-224).
+    /// </summary>
     /// <param name="expiry">The capped expiry.</param>
     /// <param name="now">The moment of the judgment.</param>
     /// <returns><see langword="true"/> when the token may be accepted.</returns>
-    public static bool IsLaterThan(DateTimeOffset expiry, DateTimeOffset now) => expiry > now;
+    public static bool IsLaterThan(DateTimeOffset expiry, DateTimeOffset now) =>
+        (expiry - now).Ticks >= TimeSpan.TicksPerMicrosecond;
 
     /// <summary>The relative lifetime in microseconds (OT-SES-111, OT-SES-224).</summary>
     /// <param name="expiry">The capped expiry.</param>

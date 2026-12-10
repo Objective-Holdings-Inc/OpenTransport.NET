@@ -177,7 +177,7 @@ internal sealed partial class ClientRefreshFaultTests
                 TimeProvider = time,
                 EnableAutoRefresh = false,
             },
-            (_, _) => new ValueTask<string>("member-" + time.GetUtcNow().Ticks)
+            (_, _) => new ValueTask<string>("member-" + Guid.NewGuid())
         );
         await HandshakeAsync(pair, client, TimeSpan.FromSeconds(300)).ConfigureAwait(false);
         var refresh = client.RefreshAuthenticationAsync(CancellationToken.None).AsTask();
@@ -218,7 +218,7 @@ internal sealed partial class ClientRefreshFaultTests
                 TimeProvider = time,
                 EnableAutoRefresh = false,
             },
-            (_, _) => new ValueTask<string>("member-" + time.GetUtcNow().Ticks)
+            (_, _) => new ValueTask<string>("member-" + Guid.NewGuid())
         );
         await HandshakeAsync(pair, client, TimeSpan.FromSeconds(300)).ConfigureAwait(false);
         var first = client.RefreshAuthenticationAsync(CancellationToken.None).AsTask();
@@ -564,7 +564,7 @@ internal sealed partial class ClientRefreshFaultTests
                 TimeProvider = time,
                 EnableAutoRefresh = autoRefresh,
             },
-            (_, _) => new ValueTask<string>("member-" + time.GetUtcNow().Ticks)
+            (_, _) => new ValueTask<string>("member-" + Guid.NewGuid())
         );
         await HandshakeAsync(pair, client, TimeSpan.FromSeconds(300)).ConfigureAwait(false);
         return (pair, client);

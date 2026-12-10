@@ -125,12 +125,16 @@ internal sealed class LoopbackTests
             .Bound()
             .ConfigureAwait(false);
         loop.Time.Advance(TimeSpan.FromSeconds(1));
+
+        // The server counts the REFRESH before it reads the token, and a client never sends one token twice (OT-SES-258).
+        loop.Tokens.Next = "member-too-soon";
         var problem = await ExpectRefused(connected.Client, "too-many-calls")
             .Bound()
             .ConfigureAwait(false);
         Expect.That(problem.Status == 429, $"{problem.Status}");
         Expect.That(connected.Server.Server.CloseCode is null, "server closed");
         loop.Time.Advance(TimeSpan.FromSeconds(5));
+        loop.Tokens.Next = "member-renewed";
         var lifetime = await connected
             .Client.Client.RefreshAuthenticationAsync(CancellationToken.None)
             .Bound()

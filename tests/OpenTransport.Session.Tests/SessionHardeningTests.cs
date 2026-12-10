@@ -882,6 +882,7 @@ internal sealed class SessionHardeningTests
     public async Task OverflowingExpiresInClosesProtocolViolation()
     {
         await using var client = await HandshakeClientAsync(300_000_000).ConfigureAwait(false);
+        var refresh = await SendRefreshAsync(client).ConfigureAwait(false);
         await WriteServerFrameAsync(
                 client.Transport,
                 FrameType.Refreshed,
@@ -890,6 +891,10 @@ internal sealed class SessionHardeningTests
             )
             .ConfigureAwait(false);
         await WaitForCloseAsync(client.Client).ConfigureAwait(false);
+        Expect.That(
+            await EndOfAsync(refresh).ConfigureAwait(false) is SessionClosedException,
+            "the refresh did not end with the session"
+        );
         Expect.That(
             client.Client.CloseCode == SessionCloseCode.ProtocolViolation,
             client.Client.CloseCode?.ToReason() ?? "null"
@@ -900,6 +905,7 @@ internal sealed class SessionHardeningTests
     public async Task NonPositiveExpiresInClosesProtocolViolation()
     {
         await using var client = await HandshakeClientAsync(300_000_000).ConfigureAwait(false);
+        var refresh = await SendRefreshAsync(client).ConfigureAwait(false);
         await WriteServerFrameAsync(
                 client.Transport,
                 FrameType.Refreshed,
@@ -907,6 +913,10 @@ internal sealed class SessionHardeningTests
             )
             .ConfigureAwait(false);
         await WaitForCloseAsync(client.Client).ConfigureAwait(false);
+        Expect.That(
+            await EndOfAsync(refresh).ConfigureAwait(false) is SessionClosedException,
+            "the refresh did not end with the session"
+        );
         Expect.That(
             client.Client.CloseCode == SessionCloseCode.ProtocolViolation,
             client.Client.CloseCode?.ToReason() ?? "null"
@@ -956,6 +966,7 @@ internal sealed class SessionHardeningTests
         await using var client = await HandshakeClientAsync(300_000_000).ConfigureAwait(false);
         var failed = 0;
         client.Client.AuthenticationRefreshFailed += _ => failed++;
+        var refresh = await SendRefreshAsync(client).ConfigureAwait(false);
         await WriteServerFrameAsync(
                 client.Transport,
                 FrameType.Problem,
@@ -969,6 +980,10 @@ internal sealed class SessionHardeningTests
             .ConfigureAwait(false);
         await WaitForCloseAsync(client.Client).ConfigureAwait(false);
         Expect.That(
+            await EndOfAsync(refresh).ConfigureAwait(false) is SessionClosedException,
+            "the refresh did not end with the session"
+        );
+        Expect.That(
             client.Client.CloseCode == SessionCloseCode.ProtocolViolation,
             client.Client.CloseCode?.ToReason() ?? "null"
         );
@@ -981,6 +996,7 @@ internal sealed class SessionHardeningTests
         await using var client = await HandshakeClientAsync(300_000_000).ConfigureAwait(false);
         var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         client.Client.AuthenticationRefreshFailed += _ => failed.TrySetResult();
+        var refresh = await SendRefreshAsync(client).ConfigureAwait(false);
         await WriteServerFrameAsync(
                 client.Transport,
                 FrameType.Problem,
@@ -989,7 +1005,32 @@ internal sealed class SessionHardeningTests
             )
             .ConfigureAwait(false);
         await failed.Task.WaitAsync(Bound).ConfigureAwait(false);
+        Expect.That(
+            await EndOfAsync(refresh).ConfigureAwait(false) is InvalidOperationException,
+            "the refusal did not end the refresh"
+        );
         Expect.That(client.Client.CloseCode is null, client.Client.CloseCode?.ToReason() ?? "open");
+    }
+
+    // The client sends a REFRESH, so that the PROBLEM or REFRESHED the test writes next answers one (OT-SES-262).
+    private static async Task<Task> SendRefreshAsync(HeldClient client)
+    {
+        var refresh = client.Client.RefreshAuthenticationAsync(CancellationToken.None).AsTask();
+        await ReadOneAsync(client.Transport.Control).ConfigureAwait(false);
+        return refresh;
+    }
+
+    private static async Task<Exception?> EndOfAsync(Task refresh)
+    {
+        try
+        {
+            await refresh.WaitAsync(Bound).ConfigureAwait(false);
+            return null;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException)
+        {
+            return ex;
+        }
     }
 
     private static async Task<Problem> ReadProblemAsync(
@@ -1040,7 +1081,7 @@ internal sealed class SessionHardeningTests
         SessionClient? client = new SessionClient(
             pair.Client,
             ClientOptions(time),
-            (_, _) => new ValueTask<string>("member")
+            (_, _) => new ValueTask<string>("member-" + Guid.NewGuid())
         );
         try
         {

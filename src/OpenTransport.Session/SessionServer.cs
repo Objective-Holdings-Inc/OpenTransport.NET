@@ -899,6 +899,17 @@ public sealed partial class SessionServer : IAsyncDisposable
             return;
         }
 
+        // OT-SES-224: expiresIn is the lifetime left at the send, and the validator and the policy hook have used part
+        // of the interval since the receipt, as the wait for the hold does in the handshake. The clock is read again;
+        // a token that has no microsecond left is refused instead of written as an expiresIn of zero.
+        var sentAt = _options.TimeProvider.GetUtcNow();
+        if (!CredentialExpiry.IsLaterThan(nextExpiry, sentAt))
+        {
+            await WriteProblemAsync(ProblemCodes.Unauthenticated, cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
         var stored = false;
         LiveStream[] live = [];
         lock (_gate)
@@ -923,7 +934,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             return;
         }
 
-        var microseconds = CredentialExpiry.ExpiresInMicroseconds(nextExpiry, now);
+        var microseconds = CredentialExpiry.ExpiresInMicroseconds(nextExpiry, sentAt);
         var refreshed = FrameBytes.Encode(
             FrameType.Refreshed,
             _transport.Codec,

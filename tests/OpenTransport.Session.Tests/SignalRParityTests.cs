@@ -101,6 +101,59 @@ internal sealed class SignalRParityTests
         Expect.That(calls == 3, $"{calls}");
     }
 
+    /// <summary>
+    /// A source that returns the token it returned before, even when the client forces a new one, cannot be sent:
+    /// the refresh fails with no <c>REFRESH</c> written, and the session goes on (OT-SES-258).
+    /// </summary>
+    [Test]
+    public async Task OtSes258_AForcedTokenThatIsTheSameAsBeforeSendsNoRefresh()
+    {
+        await using var harness = SessionHarness.StartReady();
+        var forces = new List<bool>();
+        await using var client = new SessionClient(
+            harness.Duplex.Client,
+            new SessionClientOptions
+            {
+                CatalogVersion = "2.1",
+                TimeProvider = harness.Time,
+                EnableAutoRefresh = false,
+            },
+            (forceRefresh, _) =>
+            {
+                forces.Add(forceRefresh);
+                return new ValueTask<string>("member");
+            }
+        );
+        var failed = new Box<Problem?>();
+        client.AuthenticationRefreshFailed += problem => failed.Value = problem;
+        await client.HandshakeAsync(CancellationToken.None).ConfigureAwait(false);
+        harness.Time.Advance(TimeSpan.FromSeconds(10));
+
+        // The client fails the call itself; with a frame written the server would answer 409 and the call would end
+        // as a refused refresh.
+        InvalidOperationException? thrown = null;
+        try
+        {
+            await client
+                .RefreshAuthenticationAsync(CancellationToken.None)
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(10))
+                .ConfigureAwait(false);
+        }
+        catch (InvalidOperationException ex)
+        {
+            thrown = ex;
+        }
+
+        Expect.That(
+            thrown is not null && thrown.Message.Contains("OT-SES-258", StringComparison.Ordinal),
+            thrown?.Message ?? "the refresh did not fail"
+        );
+        Expect.That(forces is [false, false, true], string.Join(",", forces));
+        Expect.That(failed.Value is null, $"the server answered a REFRESH: {failed.Value?.Title}");
+        Expect.That(client.CloseCode is null && harness.Server.CloseCode is null, "closed");
+    }
+
     [Test]
     public async Task AppendixA_AuthenticationRefreshFailedKeepsTheSession()
     {
