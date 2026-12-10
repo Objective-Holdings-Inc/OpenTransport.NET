@@ -40,6 +40,11 @@ public sealed partial class SessionServer : IAsyncDisposable
     private ISessionBuffer _buffer = new LocalSessionBuffer(SessionLimits.SessionBufferedBytes);
     private int _disposed;
     private long _expiryGeneration;
+
+    // Bumped, under _gate, each time the session's principal is stored (the handshake and every accepted refresh), so
+    // an open can tell that a refresh landed after it read the principal even when the validator returned the same
+    // object (OT-SES-253).
+    private long _principalVersion;
     private ITimer? _handshakeTimer;
     private ITimer? _expiryTimer;
     private TaskCompletionSource? _idle;
@@ -661,6 +666,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             lock (_gate)
             {
                 _principal = principal;
+                _principalVersion++;
                 _expiry = expiry;
                 _anonymous = principal is null;
                 _ready = true;
@@ -926,6 +932,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             if (!_closing)
             {
                 _principal = incoming;
+                _principalVersion++;
                 _expiry = nextExpiry;
                 _lastAcceptedRefresh = now;
                 live = [.. _live];
@@ -1340,10 +1347,12 @@ public sealed partial class SessionServer : IAsyncDisposable
 
             SessionPrincipal? principal;
             bool anonymous;
+            long principalVersion;
             lock (_gate)
             {
                 principal = _principal;
                 anonymous = _anonymous;
+                principalVersion = _principalVersion;
             }
 
             if (principal is null || anonymous)
@@ -1390,6 +1399,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                         descriptor,
                         open,
                         principal,
+                        principalVersion,
                         recordHub,
                         created => live = created,
                         cancellationToken

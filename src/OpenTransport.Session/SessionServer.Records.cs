@@ -90,6 +90,7 @@ public sealed partial class SessionServer
         OperationDescriptor descriptor,
         Open open,
         SessionPrincipal principal,
+        long principalVersion,
         IRecordHub hub,
         Action<LiveStream> register,
         CancellationToken cancellationToken
@@ -132,13 +133,15 @@ public sealed partial class SessionServer
             opened = await hub.OpenAsync(requested, principal, _transport.Codec, callStop.Token)
                 .ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (callStop.IsCancellationRequested)
         {
+            // The re-judge, a reset or the end of the session cancelled the call, and the one that did owns the ending.
             return;
         }
         catch (Exception)
         {
-            // Nothing else writes before hub.OpenAsync returns. The session token bounds the write, so a peer
+            // A cancellation the call token did not cause is the hub's own failure (OT-SES-410). Nothing else
+            // writes before hub.OpenAsync returns. The session token bounds the write, so a peer
             // that stopped reading cannot hold the operation slot past the session (OpenTransport.NET-archive#119).
             await WriteProblemOnceAsync(stream, live, ProblemCodes.InternalError, cancellationToken)
                 .ConfigureAwait(false);
@@ -200,13 +203,57 @@ public sealed partial class SessionServer
 
         bool oversized;
         bool overload;
+        SessionPrincipal? latest;
+        long latestVersion;
         lock (_gate)
         {
             live.RecordId = opened.Id;
+            latest = _principal;
+            latestVersion = _principalVersion;
             var box = live.Mailbox ??= new RecordMailbox();
             box.Opening = false;
             oversized = box.OversizedWhileOpening;
             overload = !oversized && !TryChargeOpenedLocked(box, payload);
+        }
+
+        // A refresh that stored after the open read the principal and before the id was set was not seen by the
+        // re-judge as a stream with a record: a create has no id until now, and a stream that joined the set after the
+        // refresh took its snapshot was not in it (OT-SES-253, OT-SES-700). The id is set under the lock that read
+        // the principal, so every refresh stored before it is judged here, and one stored after it finds the id.
+        if (latestVersion != principalVersion)
+        {
+            bool allowed;
+            var read = Task.Run(() =>
+                latest is { } now && now.HoldsAny(descriptor.Roles) && hub.MayRead(opened.Id, now)
+            );
+            try
+            {
+                allowed = await read.WaitAsync(callStop.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (callStop.IsCancellationRequested)
+            {
+                Observe(read);
+                return;
+            }
+            catch (Exception)
+            {
+                Observe(read);
+                await WriteProblemOnceAsync(
+                        stream,
+                        live,
+                        ProblemCodes.InternalError,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            if (!allowed)
+            {
+                await WriteProblemOnceAsync(stream, live, ProblemCodes.Forbidden, cancellationToken)
+                    .ConfigureAwait(false);
+                return;
+            }
         }
 
         if (oversized)

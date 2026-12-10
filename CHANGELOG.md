@@ -4,6 +4,20 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Record hub: a create that outlasts a refresh is read-checked when its id appears; a hub that cancels itself is a 500
+
+- A record `Open` with a null id (a create) has no id while the hub's `OpenAsync` runs, so the re-judge of a refresh could
+  check its role but not its read right (`MayRead` needs an id); the same holds for a stream that joined the re-judge's
+  set after a refresh took its snapshot. When the hub returned the record, it was sent to a principal that may no longer
+  read it. The session now counts the principals it stores; the open reads the principal and the count under the lock
+  that sets the id, and when a refresh was stored since the open read the principal, it runs the role gate and
+  `MayRead` on the one that holds the session before anything is sent. A refusal is the one `PROBLEM` 403, a read check
+  that throws or cancels itself is a 500 (OT-SES-253, OT-SES-410, OT-SES-700) (#42).
+- A hub whose `OpenAsync` throws a cancellation of its own (a timeout it applies itself) while the call token is not
+  cancelled left the stream open with no terminal frame. It is a hub failure now: `PROBLEM` 500 `internal-error`
+  (OT-SES-410). A cancellation the call token caused (the re-judge, a reset, the end of the session) still writes nothing,
+  as that owner writes the ending.
+
 ### The session client and the refresh: a token is never sent twice, an unsolicited answer is refused, `expiresIn` counts from the send
 
 - OT-SES-258: when the token source returns the token of the last `REFRESH` again after the client asked for a new one,
