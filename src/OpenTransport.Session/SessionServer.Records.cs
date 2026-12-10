@@ -434,6 +434,18 @@ public sealed partial class SessionServer
                 OfferStrict(live, [], ends: true, problem: ProblemCodes.InternalError);
                 return;
             }
+
+            // A snapshot and an in-band response are encoded values, and no encoded value is empty. An empty one is a
+            // hub that broke its contract (OT-SES-410); it must not enter the queue as a note that costs nothing.
+            if (
+                applied.Kind is RecordApplyKind.Snapshot or RecordApplyKind.InBand
+                && applied.Payload.IsEmpty
+            )
+            {
+                OfferStrict(live, [], ends: true, problem: ProblemCodes.InternalError);
+                return;
+            }
+
             switch (applied.Kind)
             {
                 case RecordApplyKind.Snapshot:

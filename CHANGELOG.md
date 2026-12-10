@@ -18,6 +18,18 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   (OT-SES-410). A cancellation the call token caused (the re-judge, a reset, the end of the session) still writes nothing,
   as that owner writes the ending.
 
+### Record hub: a refusal has one of four statuses, and an empty answer is a hub fault
+
+- `RecordApplyResult.Fault` refuses a `Problem` whose status is not 400, 403, 409 or 422 with an
+  `ArgumentOutOfRangeException`: OT-SES-703 names those four for the refusal of one client message, and the factory
+  accepted any status (#40).
+- A hub that answers an apply with an empty snapshot or an empty in-band response broke its contract: no encoded value
+  is empty. The note was queued with a charge of zero bytes, so it cost nothing against the queue. The stream ends with
+  `PROBLEM` 500 `internal-error` now (OT-SES-410) (#39). The queue of strict notes is still bounded by bytes only, which
+  is a spec decision (#143).
+- Tests: a create the hub refuses is `PROBLEM` 403 and the session stops reading (OT-SES-700) (#41). An empty payload
+  in `PublishRecord` or in the opened record is not checked yet (#145).
+
 ### The session client and the refresh: a token is never sent twice, an unsolicited answer is refused, `expiresIn` counts from the send
 
 - OT-SES-258: when the token source returns the token of the last `REFRESH` again after the client asked for a new one,

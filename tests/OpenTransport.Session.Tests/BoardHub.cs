@@ -33,6 +33,9 @@ internal sealed class BoardHub : IRecordHub
 
     internal byte[]? InBand { get; set; }
 
+    /// <summary>Every later apply answers with a snapshot that has no bytes (a broken hub).</summary>
+    internal bool EmptySnapshot { get; set; }
+
     internal int SignalAfter { get; set; }
 
     internal TaskCompletionSource? AppliedSignal { get; set; }
@@ -199,6 +202,11 @@ internal sealed class BoardHub : IRecordHub
         if (inBand is not null)
         {
             return RecordApplyResult.InBand(inBand);
+        }
+
+        if (EmptySnapshot)
+        {
+            return RecordApplyResult.Snapshot(ReadOnlyMemory<byte>.Empty);
         }
 
         if (_codec != SessionCodecKind.MessagePack)

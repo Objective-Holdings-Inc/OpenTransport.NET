@@ -102,9 +102,19 @@ public sealed class RecordApplyResult
     /// <summary>Ends the stream with <paramref name="problem"/> (OT-SES-703).</summary>
     /// <param name="problem">The problem. Status 400, 403, 409 or 422.</param>
     /// <returns>The result.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The status of <paramref name="problem"/> is not 400, 403, 409 or 422.</exception>
     public static RecordApplyResult Fault(Problem problem)
     {
         ArgumentNullException.ThrowIfNull(problem);
+        if (problem.Status is not (400 or 403 or 409 or 422))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(problem),
+                problem.Status,
+                "A refusal of one client message is a PROBLEM with status 400, 403, 409 or 422 (OT-SES-703)."
+            );
+        }
+
         return new RecordApplyResult(RecordApplyKind.Fault, default, problem);
     }
 
