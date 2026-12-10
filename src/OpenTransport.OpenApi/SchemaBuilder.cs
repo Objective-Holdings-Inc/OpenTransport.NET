@@ -98,19 +98,54 @@ internal sealed class SchemaBuilder
         Reach(op.Response);
     }
 
+    // The bounds of OT-CAT-022 and OT-CAT-053 that the catalog check holds an expression to: at most 1,024 parts and at most
+    // 64 levels. A catalog the check accepts stays within them, so they refuse nothing it accepts, and a catalog nobody
+    // checked cannot make one closing grow without end (Node<Box<T>>, Dup<Pair<T,T>>) (#89). The breadth of one use site
+    // (512 closed types, OT-CAT-022) is left to that check: `emit-openapi` runs it first.
+    private const int MaxParts = 1024;
+
+    private const int MaxNesting = 64;
+
     private void Reach(TypeExpr expression)
     {
         switch (expression)
         {
-            // A generic over the open parameters of the template being emitted (Box<T> as the parent of
-            // Derived<T>, Page<T> as a member of Foo<T>) is no closed type: Inline refers to the template
-            // schema, and a component for it would hold a $ref to "T" (OpenTransport.NET-archive#115).
+            // A generic that mentions an open parameter of the template being emitted, as a whole argument or inside
+            // one (Box<T> as the parent of Derived<T>, Page<T>, Pair<T,int32> or Page<list<T>> as a member of Foo<T>),
+            // is no closed type: Inline refers to the template schema, and a component for it would hold a $ref to "T"
+            // (OpenTransport.NET-archive#115, #81).
             case NamedExpr named when named.Args.Count > 0 && IsOpen(named):
                 break;
             case NamedExpr named when named.Args.Count > 0:
+                // The parts first, before the expression is walked, named or printed: an argument used twice doubles the
+                // text at every closing (Dup<Pair<T,T>>), and the count stops the walk at the limit.
+                if (TypeExpressions.Parts(named, MaxParts) > MaxParts)
+                {
+                    throw new OpenApiException(
+                        "invalid-catalog",
+                        "generic-instantiation-limit: a closed use of more than "
+                            + MaxParts
+                            + " parts"
+                    );
+                }
+
                 var id = SchemaNamer.Of(named);
                 if (_closed.Add(id))
                 {
+                    // A closing that makes a closed member type nest more than 64 levels (a template whose member closes it
+                    // again with a larger argument, Node<Box<T>>) is refused (OT-CAT-053).
+                    if (TypeExpressions.Depth(named) > MaxNesting)
+                    {
+                        throw new OpenApiException(
+                            "invalid-catalog",
+                            "type-nesting-too-deep: closing '"
+                                + named.Text
+                                + "' nests more than "
+                                + MaxNesting
+                                + " levels"
+                        );
+                    }
+
                     foreach (var arg in named.Args)
                     {
                         Reach(arg);
@@ -134,11 +169,19 @@ internal sealed class SchemaBuilder
         }
     }
 
-    // The same test as Inline's: every argument is a bare open parameter, so the schema is the template's.
-    private bool IsOpen(NamedExpr named) =>
-        named.Args.All(a =>
-            a is NamedExpr n && n.Args.Count == 0 && _openParameters.Contains(n.Name)
-        );
+    // The same test as Inline's: an argument names an open parameter, however deep, so the schema is the template's.
+    private bool IsOpen(NamedExpr named) => named.Args.Any(MentionsOpenParameter);
+
+    private bool MentionsOpenParameter(TypeExpr expression) =>
+        expression switch
+        {
+            NamedExpr named when named.Args.Count == 0 => _openParameters.Contains(named.Name),
+            NamedExpr named => named.Args.Any(MentionsOpenParameter),
+            ListExpr list => MentionsOpenParameter(list.Item),
+            MapExpr map => MentionsOpenParameter(map.Value),
+            NullableExpr nullable => MentionsOpenParameter(nullable.Inner),
+            _ => false,
+        };
 
     private void EmitDeclared(CatalogType type)
     {
@@ -473,11 +516,7 @@ internal sealed class SchemaBuilder
                 );
             case NamedExpr named when named.Args.Count == 0 && _openParameters.Contains(named.Name):
                 return Nodes.Obj(("$dynamicRef", JsonValue.Create("#" + named.Name)));
-            case NamedExpr named
-                when named.Args.Count > 0
-                    && named.Args.All(a =>
-                        a is NamedExpr n && n.Args.Count == 0 && _openParameters.Contains(n.Name)
-                    ):
+            case NamedExpr named when named.Args.Count > 0 && IsOpen(named):
                 return Nodes.Obj(("$ref", JsonValue.Create("#/components/schemas/" + named.Name)));
             case NamedExpr named:
                 return Nodes.Obj(

@@ -56,6 +56,59 @@ internal static class TypeExpressions
         return expression;
     }
 
+    /// <summary>
+    /// The nesting of an expression, counted on its text (OT-CAT-053): a kind and a bare name nest 0 levels, a
+    /// <c>nullable</c> nests as what it wraps, and a list, a map and a closed generic one level more than the deepest of
+    /// their arguments.
+    /// </summary>
+    public static int Depth(TypeExpr expression) =>
+        expression switch
+        {
+            NullableExpr nullable => Depth(nullable.Inner),
+            ListExpr list => 1 + Depth(list.Item),
+            MapExpr map => 1 + Depth(map.Value),
+            NamedExpr { Args.Count: > 0 } named => 1 + named.Args.Max(Depth),
+            _ => 0,
+        };
+
+    /// <summary>
+    /// The parts of an expression (a kind, a name, a container, a generic each count one), counted as the text has them,
+    /// so an argument used twice counts twice. The walk stops once the count passes <paramref name="limit"/>.
+    /// </summary>
+    public static int Parts(TypeExpr expression, int limit)
+    {
+        var count = 0;
+        var pending = new Stack<TypeExpr>();
+        pending.Push(expression);
+        while (pending.Count > 0 && count <= limit)
+        {
+            count++;
+            switch (pending.Pop())
+            {
+                case NullableExpr nullable:
+                    pending.Push(nullable.Inner);
+                    break;
+                case ListExpr list:
+                    pending.Push(list.Item);
+                    break;
+                case MapExpr map:
+                    pending.Push(map.Value);
+                    break;
+                case NamedExpr named:
+                    foreach (var argument in named.Args)
+                    {
+                        pending.Push(argument);
+                    }
+
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        return count;
+    }
+
     public static TypeExpr Substitute(
         TypeExpr expression,
         IReadOnlyDictionary<string, TypeExpr> map
@@ -78,7 +131,30 @@ internal static class TypeExpressions
     {
         public int Position { get; private set; }
 
+        // A guard of the stack, not the rule of OT-CAT-053 (that one counts levels, see Depth): `nullable` and the leaf are
+        // calls too, so a legal expression of 64 levels needs fewer than 130. Deeper is no type expression.
+        private const int MaxDepth = 512;
+
+        private int _depth;
+
         public TypeExpr? ParseExpression()
+        {
+            if (++_depth > MaxDepth)
+            {
+                return null;
+            }
+
+            try
+            {
+                return ParseLevel();
+            }
+            finally
+            {
+                _depth--;
+            }
+        }
+
+        private TypeExpr? ParseLevel()
         {
             var start = Position;
             while (Position < text.Length && char.IsAsciiLetterOrDigit(text[Position]))

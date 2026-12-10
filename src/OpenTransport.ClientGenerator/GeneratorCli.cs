@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Text;
 using OpenTransport.ClientGenerator.Catalog;
 using OpenTransport.ClientGenerator.Config;
 using OpenTransport.ClientGenerator.Emit;
@@ -399,10 +400,10 @@ internal static class GeneratorCli
             );
         }
 
-        string catalog;
+        byte[] catalog;
         if (catalogPath is not null)
         {
-            catalog = File.ReadAllText(catalogPath);
+            catalog = File.ReadAllBytes(catalogPath);
         }
         else
         {
@@ -417,7 +418,16 @@ internal static class GeneratorCli
                 );
             }
 
-            catalog = extracted;
+            catalog = Encoding.UTF8.GetBytes(extracted);
+        }
+
+        // The emitter reads a catalog the generator would accept. The check the generator runs comes first, so a
+        // catalog it refuses is refused here with the same findings and the emitter never meets it (#89).
+        var read = CatalogReader.Read(catalog);
+        if (read.Model is null)
+        {
+            Report(error, Show(catalogPath ?? assembly!, workingDirectory), read.Findings);
+            return REFUSED;
         }
 
         byte[] bytes;

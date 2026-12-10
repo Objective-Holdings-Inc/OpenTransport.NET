@@ -38,8 +38,9 @@ internal sealed class Catalog
                     }
                 ) ?? throw new OpenApiException("invalid-catalog", "the catalog is empty");
         }
-        catch (JsonException e)
+        catch (Exception e) when (e is JsonException or InvalidOperationException)
         {
+            // InvalidOperationException: a property name with a lone surrogate, which the duplicate-key check of the parser reads.
             throw new OpenApiException("invalid-catalog", "the catalog is not JSON: " + e.Message);
         }
 
@@ -48,6 +49,23 @@ internal sealed class Catalog
             throw new OpenApiException("invalid-catalog", "the catalog is not an object");
         }
 
+        try
+        {
+            return Read(root);
+        }
+        catch (Exception e) when (e is InvalidOperationException or FormatException)
+        {
+            // A member of the wrong kind (a number where a string is, text with a lone surrogate) is a refused catalog,
+            // not a defect of the emitter (#89).
+            throw new OpenApiException(
+                "invalid-catalog",
+                "the catalog holds a value of the wrong kind: " + e.Message
+            );
+        }
+    }
+
+    private static Catalog Read(JsonObject root)
+    {
         var format = root["format"]?.GetValue<string>();
         if (format != "1.0")
         {
@@ -63,34 +81,37 @@ internal sealed class Catalog
         var types = new List<CatalogType>();
         foreach (var entry in Array(root["types"]))
         {
-            if (entry is not JsonObject o)
-            {
-                continue;
-            }
-
-            types.Add(ReadType(o));
+            types.Add(ReadType(Entry(entry, "a type")));
         }
 
         var services = new List<CatalogService>();
         foreach (var entry in Array(root["services"]))
         {
-            if (entry is JsonObject o)
-            {
-                services.Add(ReadService(o));
-            }
+            services.Add(ReadService(Entry(entry, "a service")));
         }
 
         var closed = new List<TypeExpr>();
         foreach (var entry in Array(root["closedUses"]))
         {
-            var text = entry is JsonValue v ? v.GetValue<string>() : null;
-            if (text is not null)
+            var text =
+                entry is JsonValue v && v.TryGetValue<string>(out var closedUse)
+                    ? closedUse
+                    : throw new OpenApiException("invalid-catalog", "a closed use is not a string");
+            closed.Add(TypeExpressions.Parse(text));
+        }
+
+        var byName = new Dictionary<string, CatalogType>(StringComparer.Ordinal);
+        foreach (var type in types)
+        {
+            if (!byName.TryAdd(type.Name, type))
             {
-                closed.Add(TypeExpressions.Parse(text));
+                throw new OpenApiException(
+                    "invalid-catalog",
+                    "the catalog declares the type '" + type.Name + "' twice"
+                );
             }
         }
 
-        var byName = types.ToDictionary(t => t.Name, StringComparer.Ordinal);
         return new Catalog
         {
             Title = info["title"]?.GetValue<string>() ?? "",
@@ -101,6 +122,11 @@ internal sealed class Catalog
             ByName = byName,
         };
     }
+
+    // An entry of a list that is not an object is no entry to skip: a reader refuses every form but the one (OT-CAT-001).
+    private static JsonObject Entry(JsonNode? node, string what) =>
+        node as JsonObject
+        ?? throw new OpenApiException("invalid-catalog", what + " is not an object");
 
     private static CatalogType ReadType(JsonObject o)
     {
@@ -116,9 +142,10 @@ internal sealed class Catalog
         {
             foreach (var m in Array(o["members"]))
             {
-                if (m is not JsonObject member || member["value"] is null)
+                var member = Entry(m, "an enum member");
+                if (member["value"] is null)
                 {
-                    continue;
+                    throw new OpenApiException("invalid-catalog", "an enum member has no value");
                 }
 
                 enumMembers.Add(
@@ -136,10 +163,7 @@ internal sealed class Catalog
         {
             foreach (var c in Array(o["cases"]))
             {
-                if (c is not JsonObject kase)
-                {
-                    continue;
-                }
+                var kase = Entry(c, "a union case");
 
                 cases.Add(
                     new CatalogCase(
@@ -185,22 +209,17 @@ internal sealed class Catalog
         var hubs = new List<CatalogHub>();
         foreach (var h in Array(o["hubs"]))
         {
-            if (h is JsonObject hub)
-            {
-                var read = ReadHub(hub);
-                // The effective roles are the hub's own, even when empty, else the service's (catalog.md 8.2).
-                CheckAnonymous(read.Operations, read.Roles ?? serviceRoles, IsRecordHub(hub));
-                hubs.Add(read);
-            }
+            var hub = Entry(h, "a hub");
+            var read = ReadHub(hub);
+            // The effective roles are the hub's own, even when empty, else the service's (catalog.md 8.2).
+            CheckAnonymous(read.Operations, read.Roles ?? serviceRoles, IsRecordHub(hub));
+            hubs.Add(read);
         }
 
         var operations = new List<CatalogOperation>();
         foreach (var op in Array(o["operations"]))
         {
-            if (op is JsonObject body)
-            {
-                operations.Add(ReadOperation(body));
-            }
+            operations.Add(ReadOperation(Entry(op, "an operation")));
         }
 
         CheckAnonymous(operations, serviceRoles, recordHub: false);
@@ -221,10 +240,7 @@ internal sealed class Catalog
         var operations = new List<CatalogOperation>();
         foreach (var op in Array(o["operations"]))
         {
-            if (op is JsonObject body)
-            {
-                operations.Add(ReadOperation(body));
-            }
+            operations.Add(ReadOperation(Entry(op, "an operation")));
         }
 
         return new CatalogHub
@@ -242,10 +258,7 @@ internal sealed class Catalog
         var parameters = new List<CatalogParameter>();
         foreach (var p in Array(o["parameters"]))
         {
-            if (p is not JsonObject param)
-            {
-                continue;
-            }
+            var param = Entry(p, "a parameter");
 
             parameters.Add(
                 new CatalogParameter(
@@ -365,11 +378,7 @@ internal sealed class Catalog
         var members = new List<CatalogMember>();
         foreach (var m in Array(o["members"]))
         {
-            if (m is not JsonObject member)
-            {
-                continue;
-            }
-
+            var member = Entry(m, "a member");
             members.Add(
                 new CatalogMember(
                     member["name"]!.GetValue<string>(),

@@ -59,7 +59,18 @@ public static class OpenApiEmitter
                 )
             )
         );
-        return JsonUtf8.Write(document);
+        try
+        {
+            return JsonUtf8.Write(document);
+        }
+        catch (InvalidOperationException e)
+        {
+            // Text of the catalog that is not valid UTF-16 (a lone surrogate in a name) cannot be written (#89).
+            throw new OpenApiException(
+                "invalid-catalog",
+                "the catalog holds text that is not valid UTF-16: " + e.Message
+            );
+        }
     }
 
     private static JsonArray? Servers(OpenApiEmitOptions options)

@@ -497,7 +497,7 @@ Fix: Rename the operation, hub, or parameter.
 
 ### OTG0014
 
-`unsupported-format` or `invalid-catalog`. `opentransport-gen emit-openapi` refused the catalog: it is not format 1.0, or it is not JSON the OpenAPI emitter can read. Nothing is written. Exit code 1.
+`unsupported-format` or `invalid-catalog`. `opentransport-gen emit-openapi` refused the catalog: it is not format 1.0, or it is not JSON the OpenAPI emitter can read. Nothing is written. Exit code 1. The check `generate` runs comes first: a catalog it refuses is reported with its own finding codes, not with OTG0014.
 
 Fix: Emit from a catalog the serialization generator wrote (format 1.0).
 

@@ -18,6 +18,29 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   told, and `DisposeAsync` stops the reader first and raises nothing on a closed wire (#80). Generated code: regenerate
   the clients.
 
+### OpenAPI and the package gate: partly open generics, the check first, a catalog it refuses
+
+- A generic that holds an open parameter next to a closed one or inside a list (`Pair<T,int32>`, `Page<list<T>>`) as a
+  member of a template left a closed component with a `$ref` to `T`; the document pointed at a schema it did not have.
+  It refers to the template's schema now, as `Page<T>` did (#81).
+- `opentransport-gen emit-openapi` runs the check the generator runs first (on the bytes of the file, as `generate`
+  does) and refuses a catalog with the generator's findings and exit code, writes no document: all 368 cases of the
+  spec's `refusals.json` are refused at once, and the spec's accepted catalogs are still emitted (#89).
+- The emitter, handed a catalog nobody checked, refuses with an `OpenApiException` where it threw something else: a
+  member of the wrong kind (a fractional number, a nested type expression, a lone surrogate), a type declared twice,
+  an enum member with no value, and what would never end: a closed generic that nests more than 64 levels by the count
+  of OT-CAT-053 (a template whose member closes it again with a larger argument), an expression of more than 1,024
+  parts (an argument used twice at every closing doubles the text), and a type expression nested without end. Each
+  filled the memory or overran the stack. A catalog that branches (more than 512 closed types at one use site) is refused
+  by the check that `emit-openapi` runs first, not by the emitter called directly (#159). An entry of a list that
+  is not an object (a service, a hub, an operation, a type, a member, an enum member, a union case, a parameter) and a
+  closed use that is not a string are refused, not skipped (#89, #58 item 2). Unknown keys and a missing required key
+  are still not refused by the emitter itself; the check above refuses them.
+- The banned-package gate reads a project file as XML, so a `>` inside an attribute, any letter case of the element and
+  attribute names, a character reference and an XML comment are read as MSBuild reads them; it scans `*.proj`, and reads
+  `PackageDownload` next to the other package items. A project file that is not XML fails the gate (exit 2) instead of
+  passing it (with a package hit, the hit wins: exit 1). Six cases of the self-test fail on the old gate (#85).
+
 ### The re-judge reaches every stream: a late joiner is judged, the session's own endings claim the stream
 
 - A stream that joined the re-judge's set after a refresh took its snapshot was never judged by the new principal: a

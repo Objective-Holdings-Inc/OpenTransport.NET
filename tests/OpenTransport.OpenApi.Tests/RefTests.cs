@@ -51,6 +51,45 @@ internal sealed class RefTests
         Expect.That(schemas["Foo"] is not null, "Foo");
     }
 
+    /// <summary>
+    /// A generic partly open (an argument that holds an open parameter next to a closed one, or inside a list) leaves no
+    /// dangling <c>$ref</c> either (#81).
+    /// </summary>
+    [Test]
+    [Arguments("Pair<T,int32>")]
+    [Arguments("Page<list<T>>")]
+    [Arguments("Pair<nullable<T>,Page<T>>")]
+    public void EveryRefResolvesWithAGenericThatIsOnlyPartlyOpen(string member)
+    {
+        var catalog = JsonNode.Parse(Workspace.Golden("shapes"))!.AsObject();
+        var types = catalog["types"]!.AsArray();
+        types.Add(
+            JsonNode.Parse(
+                """
+                { "name": "Pair", "entry": "object", "parameters": ["A", "B"],
+                  "members": [
+                    { "name": "first", "type": "A", "position": 0 },
+                    { "name": "second", "type": "B", "position": 1 }] }
+                """u8
+            )
+        );
+        types.Add(
+            JsonNode.Parse(
+                $$"""
+                { "name": "Bar", "entry": "object", "parameters": ["T"],
+                  "members": [{ "name": "member", "type": "{{member}}", "position": 0 }] }
+                """
+            )
+        );
+
+        var document = Workspace.Emit(catalog.ToJsonString());
+        var schemas = document["components"]!["schemas"]!.AsObject();
+        var dangling = new List<string>();
+        Walk(document, schemas, dangling);
+        Expect.That(dangling.Count == 0, "dangling: " + string.Join(", ", dangling.Distinct()));
+        Expect.That(schemas["Bar"] is not null, "Bar");
+    }
+
     private static void Walk(JsonNode? node, JsonObject schemas, List<string> dangling)
     {
         switch (node)

@@ -77,6 +77,42 @@ expect "JsonPointer.Net, lower case, in a props file" "$d" 1 "b/Directory.Packag
 expect "Json.More.Net, as a lock file key" "$d" 1 "c/packages.lock.json:4: banned package Json.More.Net"
 expect "the three json-everything packages" "$d" 1 "banned-packages: 3 hit(s)"
 
+d=$(new_repo gt-in-attribute)
+printf '<Project>\n  <ItemGroup>\n    <PackageReference Condition="$(A) > 1" Include="FluentAssertions" Version="8.0.0" />\n  </ItemGroup>\n</Project>\n' > "$d/A.csproj"
+expect "a > inside an attribute before Include" "$d" 1 "A.csproj:3: banned package FluentAssertions"
+
+d=$(new_repo proj)
+printf '<Project><ItemGroup><PackageReference Include="JsonSchema.Net" Version="9.0.0" /></ItemGroup></Project>\n' > "$d/Build.proj"
+expect "a .proj file" "$d" 1 "Build.proj:1: banned package JsonSchema.Net"
+
+d=$(new_repo packagedownload)
+printf '<Project><ItemGroup><PackageDownload Include="Json.More.Net" Version="[3.0.0]" /></ItemGroup></Project>\n' > "$d/A.csproj"
+expect "a PackageDownload item" "$d" 1 "A.csproj:1: banned package Json.More.Net"
+
+d=$(new_repo lowercase)
+printf '<Project><ItemGroup><packagereference include="FluentAssertions" version="8.0.0" /></ItemGroup></Project>\n' > "$d/A.csproj"
+expect "lower-case element and attribute names" "$d" 1 "A.csproj:1: banned package FluentAssertions"
+
+d=$(new_repo namespace)
+printf '<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003"><ItemGroup><PackageReference Include="FluentAssertions" /></ItemGroup></Project>\n' > "$d/A.csproj"
+expect "a project with the MSBuild xmlns" "$d" 1 "A.csproj:1: banned package FluentAssertions"
+
+d=$(new_repo malformed)
+printf '<Project><ItemGroup><PackageReference Include="FluentAssertions"></ItemGroup></Project>\n' > "$d/A.csproj"
+expect "a project file that cannot be read as XML" "$d" 2 "A.csproj: could not be read as XML"
+
+d=$(new_repo entity)
+printf '<Project><ItemGroup><PackageReference Include="&#70;luentAssertions" /></ItemGroup></Project>\n' > "$d/A.csproj"
+expect "an id written with a character reference" "$d" 1 "A.csproj:1: banned package FluentAssertions"
+
+d=$(new_repo updategp)
+printf '<Project><ItemGroup><GlobalPackageReference Update="JsonPointer.Net" /></ItemGroup></Project>\n' > "$d/Directory.Packages.props"
+expect "an Update attribute on a GlobalPackageReference" "$d" 1 "Directory.Packages.props:1: banned package JsonPointer.Net"
+
+d=$(new_repo comment)
+printf '<Project>\n  <!-- <PackageReference Include="FluentAssertions" /> -->\n</Project>\n' > "$d/A.csproj"
+expect "a reference inside an XML comment is no reference" "$d" 0 "banned-packages: ok"
+
 d=$(new_repo clean)
 printf '<Project><ItemGroup><PackageReference Include="TUnit" Version="1" /><PackageReference Include="Corvus.Text.Json.Validator" Version="[5.8.14]" /></ItemGroup></Project>\n' > "$d/A.csproj"
 expect "a clean repository" "$d" 0 "banned-packages: ok"
