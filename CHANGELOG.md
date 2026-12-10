@@ -4,6 +4,19 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### The pins move to the current `main` of the four other repositories (first beta train, second move)
+
+- `build/release-pins.txt` names the `main` commits of OpenTransport (spec `e67af01`), OpenTransport.Quic (`a07fd5c`),
+  OpenSerializers (`98bbef6`) and OpenEndpoints (`9c765ec`); the OpenTransport.NET line stays `self`.
+  `build/spec-pin.txt` and `build/quic-pin.txt` move to the same two commits in the same change, and the pin named in
+  `docs/design/session-webtransport.md` with them.
+- The spec pin carries the validator depth fix: a document nested 65 to 256 levels no longer crashes the schema engine
+  (OpenTransport#85). It changes no rule and no vector: the case count of `refusals.json` stays 368.
+  The Quic pin carries the close-ordering fix: a client session closes its connection only after the peer closed the
+  CONNECT stream, so the peer reports the close code and reason (OpenTransport.Quic#39). The OpenSerializers and
+  OpenEndpoints pins carry their discovery, merge and refusal fixes and the banned-package gate that reads project files
+  as XML.
+
 ### Small fixes: the refresh hook order is a choice, `SessionClient.Lifetime` is published whole
 
 - The CHANGELOG, the Notes sample and its comments said OT-SES-260 requires the refresh hook to run after `REFRESHED`

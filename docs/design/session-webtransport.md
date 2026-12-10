@@ -32,7 +32,7 @@ repo's own build.
 ## Pin
 
 `build/quic-pin.txt` is the one record of the minimum OpenTransport.Quic commit the binding is
-built and tested against. The current pin is `3a73049835040c215c2d793fa3ee9fba569d252a`. The
+built and tested against. The current pin is `a07fd5cff8d6753b005b902d20a423c4c444b9ab`. The
 binding tests run `git merge-base --is-ancestor` of that commit against `HEAD` of the located
 checkout. A checkout behind the pin fails the test. A missing checkout fails the build, and the
 test does not skip.
