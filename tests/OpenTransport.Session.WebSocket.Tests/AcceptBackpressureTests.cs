@@ -194,7 +194,8 @@ internal sealed class AcceptBackpressureTests
                         TimeProvider.System,
                         TimeSpan.FromSeconds(SessionOptions.DefaultStreamResetDisposeSeconds),
                         TimeProvider.System,
-                        TimeSpan.FromSeconds(SessionLimits.WebSocketPingIntervalSeconds)
+                        TimeSpan.FromSeconds(SessionLimits.WebSocketPingIntervalSeconds),
+                        SessionLimits.SessionBufferedBytes
                     );
                     session.TrySetResult(duplex);
                     await duplex.WhenClosed.ConfigureAwait(false);

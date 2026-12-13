@@ -9,11 +9,11 @@ namespace OpenTransport.Session;
 public static class RefreshSchedule
 {
     /// <summary>
-    /// The longest lifetime the schedule works with, in microseconds: about 7,300 years. A client of this library
-    /// refuses a longer <c>expiresIn</c> (<c>protocol-violation</c>), so a server of this library never sends one
-    /// (<see cref="SessionOptions.MaximumCredentialLifetime"/>).
+    /// The longest <c>expiresIn</c>, in microseconds: 24 hours (OT-SES-111, OT-SES-224). A client refuses a longer one
+    /// (<c>protocol-violation</c>), and a server never sends one (<see cref="SessionOptions.MaximumCredentialLifetime"/>).
     /// </summary>
-    internal const long MaximumLifetimeMicroseconds = long.MaxValue / 40;
+    internal const long MaximumLifetimeMicroseconds =
+        SessionLimits.MaximumCredentialLifetimeCeilingHours * 3_600_000_000L;
 
     /// <summary>The delay from the moment the client read a lifetime <paramref name="lifetime"/>.</summary>
     /// <param name="lifetime">The <c>expiresIn</c> of <c>AUTHENTICATED</c> or <c>REFRESHED</c>.</param>
@@ -43,7 +43,7 @@ public static class RefreshSchedule
     /// <summary>
     /// Converts <paramref name="microseconds"/> into a lifetime the schedule can multiply.
     /// Zero, a negative count, and a count above <see cref="MaximumLifetimeMicroseconds"/> are refused
-    /// (OT-SES-111, OT-SES-258).
+    /// (OT-SES-111).
     /// </summary>
     /// <param name="microseconds">The <c>expiresIn</c> of <c>AUTHENTICATED</c> or <c>REFRESHED</c>.</param>
     /// <param name="lifetime">The lifetime when this returns <see langword="true"/>.</param>

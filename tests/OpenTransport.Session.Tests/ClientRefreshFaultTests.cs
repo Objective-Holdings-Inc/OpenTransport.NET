@@ -13,14 +13,11 @@ namespace OpenTransport.Session.Tests;
 
 /// <summary>
 /// OpenTransport.NET-archive#88: the client closes <c>protocol-violation</c> only for a frame the peer got wrong. A refresh callback that
-/// throws is the application's fault, and a legal lifetime longer than a timer can wait is clamped and re-armed.
-/// The server side is written by hand so it can grant any lifetime.
+/// throws is the application's fault. The server side is written by hand so it can grant any lifetime.
 /// </summary>
 [NotInParallel]
 internal sealed partial class ClientRefreshFaultTests
 {
-    private static readonly TimeSpan Long = TimeSpan.FromDays(100);
-
     // OpenTransport.NET-archive#88 round 2: a refresh callback that throws does not stop the client. The control loop keeps reading (a DRAIN
     // and the next REFRESHED are read), the next RefreshAuthenticationAsync fails at once with the callback's
     // exception and sends nothing, the one after it refreshes, and DisposeAsync raises a fault nobody took. Every
@@ -655,39 +652,6 @@ internal sealed partial class ClientRefreshFaultTests
             )
             .ConfigureAwait(false);
         return await refresh.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-    }
-
-    [Test]
-    public async Task ALegalLifetimeLongerThanATimerWaitIsClampedAndReArmed()
-    {
-        var time = new ManualTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
-        var pair = new MemoryDuplexPair(
-            SessionTransportKind.WebTransport,
-            SessionCodecKind.MessagePack
-        );
-        await using var client = new SessionClient(
-            pair.Client,
-            new SessionClientOptions
-            {
-                CatalogVersion = "2.1",
-                TimeProvider = time,
-                EnableAutoRefresh = true,
-            },
-            (force, _) =>
-                new ValueTask<string>(force ? "member-forced" : "member-" + time.GetUtcNow().Ticks)
-        );
-        await HandshakeAsync(pair, client, Long).ConfigureAwait(false);
-        Expect.That(client.Lifetime == Long, $"{client.Lifetime}");
-        Expect.That(pair.Client.CloseCode is null, $"client closed {pair.Client.CloseCode}");
-
-        // The refresh is due at 80 days (OT-SES-258); a timer waits at most about 49.7 days.
-        time.Advance(TimeSpan.FromDays(60));
-        Expect.That(pair.Client.CloseCode is null, $"client closed {pair.Client.CloseCode}");
-        var early = pair.Server.Control.ReadAsync(CancellationToken.None).AsTask();
-        Expect.That(!early.IsCompleted, "the refresh was sent before it was due");
-        time.Advance(TimeSpan.FromDays(20));
-        var raw = await early.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-        Expect.That(Read(pair, raw).Type == FrameType.Refresh, "no REFRESH at the due time");
     }
 
     // OpenTransport.NET-archive#171: a provider that returns null is refused; it does not quietly open an anonymous session.

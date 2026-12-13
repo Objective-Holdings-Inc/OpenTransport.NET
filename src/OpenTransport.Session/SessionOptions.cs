@@ -10,10 +10,9 @@ public sealed class SessionOptions
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 
     /// <summary>
-    /// The cap of OT-SES-224, default one hour. A token without an expiry gets this lifetime from accept. It is greater
-    /// than zero and at most the longest lifetime a client of this library accepts, about 7,300 years; a value above
-    /// that throws, as the library does not cap it silently. A wait longer than a system timer takes is split into
-    /// several.
+    /// The cap of OT-SES-224, default one hour. A token without an expiry gets this lifetime from accept. It is at
+    /// least 30 seconds, the floor of the refresh schedule, and at most 24 hours; a value outside that range throws,
+    /// as the library does not cap it silently.
     /// </summary>
     public TimeSpan MaximumCredentialLifetime { get; init; } =
         TimeSpan.FromHours(SessionLimits.MaximumCredentialLifetimeHours);
@@ -88,6 +87,15 @@ public sealed class SessionOptions
     public TimeSpan RefreshValidationDeadline { get; init; } =
         TimeSpan.FromSeconds(SessionLimits.RefreshValidationDeadlineSeconds);
 
+    /// <summary>
+    /// The per-session byte budget of OT-SES-930 and section 12, default 16 MiB, in bytes: what a session holds,
+    /// received and queued to send. A server may lower it and never raise it: a value below one or above 16 MiB
+    /// throws, as the library does not cap it silently. Past it the session closes <c>overloaded</c>. Only a server uses
+    /// the option; a client holds 16 MiB. Every frame is charged its payload plus 64 bytes, so a value below the
+    /// handshake frames plus 64 bytes each cannot serve a session.
+    /// </summary>
+    public int SessionBufferBytes { get; init; } = SessionLimits.SessionBufferedBytes;
+
     /// <summary>Check 5 of OT-SES-252. Default: a newer <c>iat</c> when both credentials have one.</summary>
     public IRefreshPolicy RefreshPolicy { get; init; } = DefaultRefreshPolicy.Instance;
 
@@ -122,8 +130,8 @@ public sealed class SessionOptions
     /// The grace is negative or above 30 s, the idle timeout is below 30 s or above one hour, the keep-alive
     /// interval is below 1 s or above 10 s, the WebSocket ping interval is below 1 s or above 15 s, the re-judge
     /// deadline or the refresh validation deadline is not greater than zero and at most 30 s, a lifetime is not
-    /// positive, the maximum credential lifetime is above about 7,300 years, or the stream-reset dispose bound is not
-    /// positive.
+    /// positive, the maximum credential lifetime is below 30 s or above 24 hours, the session buffer is below one byte or
+    /// above 16 MiB, or the stream-reset dispose bound is not positive.
     /// </exception>
     public void Validate()
     {
@@ -141,19 +149,26 @@ public sealed class SessionOptions
             );
         }
 
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(
-            MaximumCredentialLifetime,
-            TimeSpan.Zero
-        );
         if (
-            MaximumCredentialLifetime.Ticks / TimeSpan.TicksPerMicrosecond
-            > RefreshSchedule.MaximumLifetimeMicroseconds
+            MaximumCredentialLifetime
+                < TimeSpan.FromSeconds(SessionLimits.MaximumCredentialLifetimeFloorSeconds)
+            || MaximumCredentialLifetime
+                > TimeSpan.FromHours(SessionLimits.MaximumCredentialLifetimeCeilingHours)
         )
         {
             throw new ArgumentOutOfRangeException(
                 nameof(MaximumCredentialLifetime),
                 MaximumCredentialLifetime,
-                "maximumCredentialLifetime is at most the longest lifetime a client of this library accepts, about 7,300 years (OT-SES-224)."
+                "maximumCredentialLifetime is at least 30 seconds and at most 24 hours (OT-SES-224)."
+            );
+        }
+
+        if (SessionBufferBytes < 1 || SessionBufferBytes > SessionLimits.SessionBufferedBytes)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(SessionBufferBytes),
+                SessionBufferBytes,
+                "sessionBufferBytes is at least one byte and at most 16 MiB (OT-SES-930)."
             );
         }
 

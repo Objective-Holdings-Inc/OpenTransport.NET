@@ -73,7 +73,8 @@ internal sealed class Loopback : IAsyncDisposable
         TimeSpan? keepAliveInterval = null,
         IReadOnlyList<IRecordHub>? recordHubs = null,
         bool allowAnonymous = false,
-        int maxSessions = 64
+        int maxSessions = 64,
+        int sessionBufferBytes = SessionLimits.SessionBufferedBytes
     )
     {
         var certificate = LoopbackCertificate.Create();
@@ -101,6 +102,7 @@ internal sealed class Loopback : IAsyncDisposable
                         IdleTimeout = idle,
                         KeepAliveInterval = keepAlive,
                         AllowAnonymous = allowAnonymous,
+                        SessionBufferBytes = sessionBufferBytes,
                     },
                     new FixtureValidator(),
                     new DeskCatalog(),

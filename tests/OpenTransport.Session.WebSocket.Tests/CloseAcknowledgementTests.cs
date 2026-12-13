@@ -143,7 +143,8 @@ internal sealed class CloseAcknowledgementTests
                 time,
                 TimeSpan.FromSeconds(SessionOptions.DefaultStreamResetDisposeSeconds),
                 time,
-                pingInterval: null
+                pingInterval: null,
+                SessionLimits.SessionBufferedBytes
             );
             var client = WebSocketDuplex.ForClient(
                 WebSocketWire.Create(held, isServer: false, ProtocolTokens.MessagePack, clientTcp),

@@ -55,8 +55,9 @@ and is reported as `going-away`.
 
 ### Byte budget and per-type limits
 
-The per-session buffer is 16 MiB ([OT-SES-950](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md),
-`SessionLimits.SessionBufferedBytes`). It is not a `SessionOptions` property. Past it the session
+The per-session buffer is 16 MiB by default ([OT-SES-930](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md),
+`SessionLimits.SessionBufferedBytes`). `SessionOptions.SessionBufferBytes` lowers it and never raises it: a value
+below one or above 16 MiB is refused before the server serves. Past it the session
 closes `overloaded`. The other ceilings are the section 12 table: a `MESSAGE` or `PUSH` is at most
 4 MiB, control frames 16 KiB, a `PROBLEM` 64 KiB, a token 8 KiB, and 98 operation streams at once
 ([OT-SES-951](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
@@ -602,7 +603,7 @@ The server refuses a null token unless the host sets `SessionOptions.AllowAnonym
 it the client reads a `PROBLEM` 401 `unauthenticated` and the session closes `unauthenticated`, as
 for a bad token. With it the session is ready with no principal (`SessionServer.Principal` is null),
 and its lifetime is `MaximumCredentialLifetime`: `AUTHENTICATED.expiresIn` is exactly that value, and
-the session's expiry is that long after the moment the server sends it. `MaximumCredentialLifetime` is at most about 7,300 years, the longest lifetime a client of this library accepts, and a lifetime longer than a system timer waits, about 49.7 days, is waited in parts. (The `expiresIn` of a token
+the session's expiry is that long after the moment the server sends it. `MaximumCredentialLifetime` is at least 30 s and at most 24 hours (OT-SES-224), and any other value is refused before the server serves; a client of this library refuses an `expiresIn` above 24 hours. (The `expiresIn` of a token
 is its remaining lifetime, OT-SES-221 and 224: for a token without an expiry it is the cap less the
 time the server took between accepting the token and sending the frame, so it can be a little under
 the cap.) The credential validator is never called for a null token, with or without the option. An

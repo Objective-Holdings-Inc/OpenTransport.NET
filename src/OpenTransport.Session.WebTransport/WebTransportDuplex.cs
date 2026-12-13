@@ -42,6 +42,7 @@ internal sealed class WebTransportDuplex : IDuplexSession, IAsyncDisposable
         TimeProvider clock,
         TimeSpan resetDisposeTimeout,
         bool armFrameDeadlines,
+        int sessionBufferBytes,
         WebTransportStream? clientControl
     )
     {
@@ -53,6 +54,7 @@ internal sealed class WebTransportDuplex : IDuplexSession, IAsyncDisposable
             clock,
             resetDisposeTimeout,
             armFrameDeadlines,
+            sessionBufferBytes,
             (code, token) => CloseAsync(code, token)
         );
         _operations = Channel.CreateBounded<IDuplexStream>(
@@ -84,7 +86,8 @@ internal sealed class WebTransportDuplex : IDuplexSession, IAsyncDisposable
         WebTransportSession session,
         SessionCodecKind codec,
         TimeProvider deadlines,
-        TimeSpan resetDisposeTimeout
+        TimeSpan resetDisposeTimeout,
+        int sessionBufferBytes
     ) =>
         new(
             session,
@@ -93,6 +96,7 @@ internal sealed class WebTransportDuplex : IDuplexSession, IAsyncDisposable
             deadlines,
             resetDisposeTimeout,
             armFrameDeadlines: true,
+            sessionBufferBytes,
             clientControl: null
         );
 
@@ -109,6 +113,7 @@ internal sealed class WebTransportDuplex : IDuplexSession, IAsyncDisposable
             clock,
             TimeSpan.FromSeconds(SessionOptions.DefaultStreamResetDisposeSeconds),
             armFrameDeadlines: false,
+            SessionLimits.SessionBufferedBytes,
             control
         );
 

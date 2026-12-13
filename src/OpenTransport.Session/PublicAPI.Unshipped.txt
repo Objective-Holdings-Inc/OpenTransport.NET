@@ -276,6 +276,8 @@ OpenTransport.Session.SessionOptions.RefreshValidationDeadline.get -> System.Tim
 OpenTransport.Session.SessionOptions.RefreshValidationDeadline.init -> void
 OpenTransport.Session.SessionOptions.RejudgeDeadline.get -> System.TimeSpan
 OpenTransport.Session.SessionOptions.RejudgeDeadline.init -> void
+OpenTransport.Session.SessionOptions.SessionBufferBytes.get -> int
+OpenTransport.Session.SessionOptions.SessionBufferBytes.init -> void
 OpenTransport.Session.SessionOptions.SessionOptions() -> void
 OpenTransport.Session.SessionOptions.StreamResetDisposeTimeout.get -> System.TimeSpan
 OpenTransport.Session.SessionOptions.StreamResetDisposeTimeout.init -> void

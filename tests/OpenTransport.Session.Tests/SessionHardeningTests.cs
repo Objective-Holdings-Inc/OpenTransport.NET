@@ -960,6 +960,147 @@ internal sealed class SessionHardeningTests
         );
     }
 
+    /// <summary>OT-SES-111: <c>expiresIn</c> is at most 86,400,000,000 microseconds, the 24 hours of OT-SES-224.</summary>
+    [Test]
+    public async Task OtSes111_AnAuthenticatedLifetimeOneAboveTheCeilingClosesProtocolViolation()
+    {
+        var pair = new MemoryDuplexPair();
+        var time = new ManualTimeProvider(SessionHarness.Start);
+        await using var client = new SessionClient(
+            pair.Client,
+            ClientOptions(time),
+            (_, _) => new ValueTask<string>("member")
+        );
+        var handshake = client.HandshakeAsync(CancellationToken.None).AsTask();
+        await ReadOneAsync(pair.Server.Control).ConfigureAwait(false);
+        await WriteServerFrameAsync(
+                pair.Server,
+                FrameType.Hello,
+                (codec, output) => ProtocolCodec.WriteHello(codec, output, new Hello("2.1"))
+            )
+            .ConfigureAwait(false);
+        await ReadOneAsync(pair.Server.Control).ConfigureAwait(false);
+        await WriteServerFrameAsync(
+                pair.Server,
+                FrameType.Authenticated,
+                (codec, output) =>
+                    ProtocolCodec.WriteAuthenticated(
+                        codec,
+                        output,
+                        new Authenticated(86_400_000_001)
+                    )
+            )
+            .ConfigureAwait(false);
+        await handshake.WaitAsync(Bound).ConfigureAwait(false);
+        Expect.That(
+            client.CloseCode == SessionCloseCode.ProtocolViolation,
+            client.CloseCode?.ToReason() ?? "null"
+        );
+    }
+
+    /// <summary>OT-SES-111: <c>expiresIn</c> is greater than zero.</summary>
+    [Test]
+    public async Task OtSes111_AnAuthenticatedLifetimeOfZeroClosesProtocolViolation()
+    {
+        var pair = new MemoryDuplexPair();
+        var time = new ManualTimeProvider(SessionHarness.Start);
+        await using var client = new SessionClient(
+            pair.Client,
+            ClientOptions(time),
+            (_, _) => new ValueTask<string>("member")
+        );
+        var handshake = client.HandshakeAsync(CancellationToken.None).AsTask();
+        await ReadOneAsync(pair.Server.Control).ConfigureAwait(false);
+        await WriteServerFrameAsync(
+                pair.Server,
+                FrameType.Hello,
+                (codec, output) => ProtocolCodec.WriteHello(codec, output, new Hello("2.1"))
+            )
+            .ConfigureAwait(false);
+        await ReadOneAsync(pair.Server.Control).ConfigureAwait(false);
+        await WriteServerFrameAsync(
+                pair.Server,
+                FrameType.Authenticated,
+                (codec, output) =>
+                    ProtocolCodec.WriteAuthenticated(codec, output, new Authenticated(0))
+            )
+            .ConfigureAwait(false);
+        await handshake.WaitAsync(Bound).ConfigureAwait(false);
+        Expect.That(
+            client.CloseCode == SessionCloseCode.ProtocolViolation,
+            client.CloseCode?.ToReason() ?? "null"
+        );
+    }
+
+    [Test]
+    public async Task OtSes111_AnAuthenticatedLifetimeAtTheCeilingIsAccepted()
+    {
+        await using var client = await HandshakeClientAsync(86_400_000_000).ConfigureAwait(false);
+        Expect.That(client.Client.CloseCode is null, client.Client.CloseCode?.ToReason() ?? "null");
+    }
+
+    [Test]
+    public async Task OtSes111_ARefreshedLifetimeOneAboveTheCeilingClosesProtocolViolation()
+    {
+        await using var client = await HandshakeClientAsync(300_000_000).ConfigureAwait(false);
+        var refresh = await SendRefreshAsync(client).ConfigureAwait(false);
+        await WriteServerFrameAsync(
+                client.Transport,
+                FrameType.Refreshed,
+                (codec, output) =>
+                    ProtocolCodec.WriteRefreshed(codec, output, new Refreshed(86_400_000_001))
+            )
+            .ConfigureAwait(false);
+        await WaitForCloseAsync(client.Client).ConfigureAwait(false);
+        Expect.That(
+            await EndOfAsync(refresh).ConfigureAwait(false) is SessionClosedException,
+            "the refresh did not end with the session"
+        );
+        Expect.That(
+            client.Client.CloseCode == SessionCloseCode.ProtocolViolation,
+            client.Client.CloseCode?.ToReason() ?? "null"
+        );
+    }
+
+    [Test]
+    public async Task OtSes111_ARefreshedLifetimeOfZeroClosesProtocolViolation()
+    {
+        await using var client = await HandshakeClientAsync(300_000_000).ConfigureAwait(false);
+        var refresh = await SendRefreshAsync(client).ConfigureAwait(false);
+        await WriteServerFrameAsync(
+                client.Transport,
+                FrameType.Refreshed,
+                (codec, output) => ProtocolCodec.WriteRefreshed(codec, output, new Refreshed(0))
+            )
+            .ConfigureAwait(false);
+        await WaitForCloseAsync(client.Client).ConfigureAwait(false);
+        Expect.That(
+            await EndOfAsync(refresh).ConfigureAwait(false) is SessionClosedException,
+            "the refresh did not end with the session"
+        );
+        Expect.That(
+            client.Client.CloseCode == SessionCloseCode.ProtocolViolation,
+            client.Client.CloseCode?.ToReason() ?? "null"
+        );
+    }
+
+    [Test]
+    public async Task OtSes111_ARefreshedLifetimeAtTheCeilingIsAccepted()
+    {
+        await using var client = await HandshakeClientAsync(300_000_000).ConfigureAwait(false);
+        var refresh = await SendRefreshAsync(client).ConfigureAwait(false);
+        await WriteServerFrameAsync(
+                client.Transport,
+                FrameType.Refreshed,
+                (codec, output) =>
+                    ProtocolCodec.WriteRefreshed(codec, output, new Refreshed(86_400_000_000))
+            )
+            .ConfigureAwait(false);
+        await refresh.WaitAsync(Bound).ConfigureAwait(false);
+        Expect.That(client.Client.Lifetime == TimeSpan.FromHours(24), $"{client.Client.Lifetime}");
+        Expect.That(client.Client.CloseCode is null, client.Client.CloseCode?.ToReason() ?? "null");
+    }
+
     [Test]
     public async Task ProblemStatusOutsideTheTableIsProtocolViolation()
     {

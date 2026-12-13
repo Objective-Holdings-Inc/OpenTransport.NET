@@ -22,10 +22,6 @@ internal sealed class SessionExpiryClockTests
     // so a slow host can only make the test less sharp, never fail it.
     private static readonly TimeSpan Quiet = TimeSpan.FromMilliseconds(300);
 
-    private static readonly TimeSpan LongestTimerWait = TimeSpan.FromMilliseconds(
-        uint.MaxValue - 1
-    );
-
     [Test]
     public async Task OtSes225_AWallClockStepBackNearTheDeadlineDoesNotExtendTheSession()
     {
@@ -104,34 +100,6 @@ internal sealed class SessionExpiryClockTests
     }
 
     /// <summary>
-    /// A lifetime longer than a system timer waits (about 49.7 days) is waited in parts. Without that the timer throws
-    /// <see cref="ArgumentOutOfRangeException"/> when the handshake arms it.
-    /// </summary>
-    [Test]
-    public async Task OtSes225_ALifetimeLongerThanTheLongestTimerWaitIsWaitedInParts()
-    {
-        var lifetime = TimeSpan.FromDays(100);
-        await using var harness = SessionHarness.StartReady(
-            allowAnonymous: true,
-            maximumCredentialLifetime: lifetime
-        );
-        await harness.HandshakeAsync(token: null).ConfigureAwait(false);
-        var created = harness.Time.TimersCreated;
-
-        harness.Time.Advance(LongestTimerWait);
-        Expect.That(harness.Server.CloseCode is null, "closed before the deadline");
-        Expect.That(
-            harness.Time.TimersCreated == created + 1,
-            $"the first part armed {harness.Time.TimersCreated - created} timers"
-        );
-
-        harness.Time.Advance(lifetime - LongestTimerWait + TimeSpan.FromSeconds(4));
-        Expect.That(harness.Server.CloseCode is null, "closed before the deadline");
-        harness.Time.Advance(TimeSpan.FromSeconds(1));
-        await harness.WaitClosedAsync(SessionCloseCode.AuthExpired).ConfigureAwait(false);
-    }
-
-    /// <summary>
     /// A maximum lifetime that reaches past the last instant a clock value holds ends there; it neither throws in the
     /// handshake nor changes a cap that fits.
     /// </summary>
@@ -159,49 +127,50 @@ internal sealed class SessionExpiryClockTests
     }
 
     /// <summary>
-    /// The longest lifetime a client of this library accepts is the ceiling of the option, and a value above it is
-    /// refused when the server is built, not in the handshake.
+    /// OT-SES-224: the maximum credential lifetime is at least 30 seconds and at most 24 hours, and a server refuses any
+    /// other value when it is built, before it serves a session.
     /// </summary>
     [Test]
-    public void OtSes224_AMaximumLifetimeAboveTheLongestALifetimeTheClientAcceptsIsRefused()
+    public void OtSes224_AMaximumLifetimeOutsideThirtySecondsAndTwentyFourHoursIsRefused()
     {
-        var ceiling = TimeSpan.FromTicks(
-            RefreshSchedule.MaximumLifetimeMicroseconds * TimeSpan.TicksPerMicrosecond
-        );
-        new SessionOptions { MaximumCredentialLifetime = ceiling }.Validate();
-        Expect.Throws<ArgumentOutOfRangeException>(() =>
-            new SessionOptions
-            {
-                MaximumCredentialLifetime = ceiling + TimeSpan.FromTicks(10),
-            }.Validate()
-        );
-        Expect.Throws<ArgumentOutOfRangeException>(() =>
-            new SessionOptions { MaximumCredentialLifetime = TimeSpan.MaxValue }.Validate()
-        );
-        Expect.Throws<ArgumentOutOfRangeException>(() =>
-            SessionHarness.Create(maximumCredentialLifetime: TimeSpan.MaxValue)
-        );
+        new SessionOptions { MaximumCredentialLifetime = TimeSpan.FromSeconds(30) }.Validate();
+        new SessionOptions { MaximumCredentialLifetime = TimeSpan.FromHours(24) }.Validate();
+        TimeSpan[] refused =
+        [
+            TimeSpan.Zero,
+            TimeSpan.FromTicks(-1),
+            TimeSpan.FromSeconds(30) - TimeSpan.FromTicks(1),
+            TimeSpan.FromHours(24) + TimeSpan.FromTicks(1),
+            TimeSpan.MaxValue,
+        ];
+        foreach (var value in refused)
+        {
+            Expect.Throws<ArgumentOutOfRangeException>(() =>
+                new SessionOptions { MaximumCredentialLifetime = value }.Validate()
+            );
+            Expect.Throws<ArgumentOutOfRangeException>(() =>
+                SessionHarness.Create(maximumCredentialLifetime: value)
+            );
+        }
     }
 
-    /// <summary>The lifetime at the ceiling is sent as it is and the session waits for it in parts.</summary>
+    /// <summary>The lifetime at the ceiling is sent as it is, 86,400,000,000 microseconds, and the session lives it.</summary>
     [Test]
-    public async Task OtSes224_ALifetimeAtTheCeilingIsSentAndWaitedInParts()
+    public async Task OtSes224_ALifetimeAtTheCeilingIsSentAndLived()
     {
-        var ceiling = TimeSpan.FromTicks(
-            RefreshSchedule.MaximumLifetimeMicroseconds * TimeSpan.TicksPerMicrosecond
-        );
         await using var harness = SessionHarness.StartReady(
             allowAnonymous: true,
-            maximumCredentialLifetime: ceiling
+            maximumCredentialLifetime: TimeSpan.FromHours(24)
         );
         var authenticated = await harness.HandshakeAsync(token: null).ConfigureAwait(false);
         Expect.That(
-            harness.ReadAuthenticated(authenticated).ExpiresInMicroseconds
-                == RefreshSchedule.MaximumLifetimeMicroseconds,
+            harness.ReadAuthenticated(authenticated).ExpiresInMicroseconds == 86_400_000_000,
             "expiresIn"
         );
-        harness.Time.Advance(LongestTimerWait);
-        Expect.That(harness.Server.CloseCode is null, "closed before the deadline");
+        harness.Time.Advance(TimeSpan.FromHours(24));
+        Expect.That(harness.Server.CloseCode is null, "closed before the grace ended");
+        harness.Time.Advance(TimeSpan.FromSeconds(5));
+        await harness.WaitClosedAsync(SessionCloseCode.AuthExpired).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -332,11 +301,11 @@ internal sealed class SessionExpiryClockTests
     }
 
     /// <summary>
-    /// A stream whose <c>AUTHENTICATED</c> write is still held when its 10 s for the <c>OPEN</c> run out was never read:
-    /// it is reset <c>refused</c>, so the call can be repeated (OT-SES-502).
+    /// A stream whose <c>AUTHENTICATED</c> write is still held when its 10 s for the <c>OPEN</c> run out is reset
+    /// <c>timeout</c> (OT-SES-223), the code of an <c>OPEN</c> that did not arrive in time (OT-SES-510).
     /// </summary>
     [Test]
-    public async Task OtSes223_AStreamWaitingForAHeldAuthenticatedWriteIsRefusedWhenItsOpenBudgetEnds()
+    public async Task OtSes223_AStreamWaitingForAHeldAuthenticatedWriteTimesOutWhenItsOpenBudgetEnds()
     {
         await using var harness = SessionHarness.StartReady();
         await HoldAuthenticatedWriteAsync(harness).ConfigureAwait(false);
@@ -347,7 +316,7 @@ internal sealed class SessionExpiryClockTests
         await armed.Task.WaitAsync(Wait).ConfigureAwait(false);
         harness.Time.Advance(TimeSpan.FromSeconds(SessionLimits.OpenTimeoutSeconds));
 
-        await harness.WaitPeerResetAsync(early, StreamResetCode.Refused).ConfigureAwait(false);
+        await harness.WaitPeerResetAsync(early, StreamResetCode.Timeout).ConfigureAwait(false);
         Expect.That(!harness.Handler.Entered.Task.IsCompleted, "the handler ran before the send");
     }
 

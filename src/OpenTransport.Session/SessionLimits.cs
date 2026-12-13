@@ -66,6 +66,14 @@ public static class SessionLimits
     /// <summary>Default credential lifetime from the moment the server accepted the token, in hours.</summary>
     public const int MaximumCredentialLifetimeHours = 1;
 
+    /// <summary>Floor of <c>maximumCredentialLifetime</c>, in seconds: the floor of the refresh schedule (OT-SES-224).</summary>
+    internal const int MaximumCredentialLifetimeFloorSeconds = 30;
+
+    /// <summary>
+    /// Ceiling of <c>maximumCredentialLifetime</c> and of <c>expiresIn</c>, in hours (OT-SES-224, OT-SES-111).
+    /// </summary>
+    internal const int MaximumCredentialLifetimeCeilingHours = 24;
+
     /// <summary>Default grace after the credential's expiry, in seconds.</summary>
     public const int ExpiryGraceSeconds = 5;
 

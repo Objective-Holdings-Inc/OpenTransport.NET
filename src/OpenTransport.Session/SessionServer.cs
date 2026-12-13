@@ -24,10 +24,6 @@ public sealed partial class SessionServer : IAsyncDisposable
         StringComparer.Ordinal
     );
 
-    // The longest wait a system timer takes, in whole milliseconds (uint.MaxValue - 1, about 49.7 days).
-    private static readonly TimeSpan LongestTimerWait = TimeSpan.FromMilliseconds(
-        uint.MaxValue - 1
-    );
     private readonly SemaphoreSlim _controlWrite = new(1, 1);
     private readonly object _gate = new();
     private readonly List<DateTimeOffset> _refreshReceipts = [];
@@ -44,7 +40,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private bool _closing;
     private bool _channelWaitsEnded;
     private int _openOperations;
-    private ISessionBuffer _buffer = new LocalSessionBuffer(SessionLimits.SessionBufferedBytes);
+    private ISessionBuffer _buffer;
     private int _disposed;
     private long _expiryGeneration;
 
@@ -80,6 +76,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         options.Validate();
         _transport = transport;
         _options = options;
+        _buffer = new LocalSessionBuffer(options.SessionBufferBytes);
         _validator = validator;
         _catalog = catalog;
         _handler = handler;
@@ -1341,7 +1338,6 @@ public sealed partial class SessionServer : IAsyncDisposable
         try
         {
             ReadOnlyMemory<byte> raw;
-            var written = false;
             try
             {
                 using var openDeadline = CancellationTokenSource.CreateLinkedTokenSource(
@@ -1367,21 +1363,21 @@ public sealed partial class SessionServer : IAsyncDisposable
                 OnOpenDeadlineArmed?.Invoke();
 
                 // OT-SES-223: nothing is read from a stream before the write of AUTHENTICATED has completed. A peer
-                // that holds that write keeps the stream waiting, and the budget of the OPEN ends the wait.
+                // that holds that write keeps the stream waiting, and the budget of the OPEN ends the wait: timeout.
                 await _authenticatedWritten
                     .Task.WaitAsync(openDeadline.Token)
                     .ConfigureAwait(false);
-                written = true;
                 raw = await stream.ReadAsync(openDeadline.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                // A stream that was never read is refused, so the call can be repeated (OT-SES-502); one whose
-                // OPEN did not arrive in time is a timeout (OT-SES-510).
-                var code = written ? StreamResetCode.Timeout : StreamResetCode.Refused;
-                if (stream.PeerReset != code)
+                // The budget of the OPEN ended: the stream waited for the write of AUTHENTICATED or the OPEN did not
+                // arrive in time. Both are a timeout (OT-SES-223, OT-SES-510).
+                if (stream.PeerReset != StreamResetCode.Timeout)
                 {
-                    await stream.ResetAsync(code, CancellationToken.None).ConfigureAwait(false);
+                    await stream
+                        .ResetAsync(StreamResetCode.Timeout, CancellationToken.None)
+                        .ConfigureAwait(false);
                 }
 
                 return;
@@ -1791,8 +1787,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <paramref name="deadline"/>. The wait is rounded up to a whole millisecond, the unit of a system timer, which
     /// takes the whole milliseconds of a <see cref="TimeSpan"/> and drops the rest: a wait of 0.4 ms would be a timer
     /// of 0 ms that fires at once and, finding the clock still early, arms again until the clock passes the deadline.
-    /// A wait is also at most the longest wait a system timer takes; the callback arms again for the rest. Call it
-    /// under the lock.
+    /// Call it under the lock.
     /// </summary>
     private void ArmExpiryTimer(long generation, ExpiryDeadline deadline)
     {
@@ -1805,11 +1800,6 @@ public sealed partial class SessionServer : IAsyncDisposable
                         / TimeSpan.TicksPerMillisecond
                         * TimeSpan.TicksPerMillisecond
                 );
-        if (due > LongestTimerWait)
-        {
-            due = LongestTimerWait;
-        }
-
         _expiryTimer = _options.TimeProvider.CreateTimer(
             static state =>
             {
@@ -1835,12 +1825,11 @@ public sealed partial class SessionServer : IAsyncDisposable
                 return;
             }
 
-            // The timer can fire before the deadline (in the resolution of its clock), and a wait is at most the
-            // longest a system timer takes. The session then waits for the remainder: it ends at the deadline
-            // (OT-SES-225) and not at the next event that happens to close it. The deadline counts on the monotonic
-            // clock from the send of the lifetime (OT-SES-224), so a step of the wall clock moves it in neither
-            // direction. Each wait is at least one millisecond, so a timer that is early again waits again and
-            // never spins.
+            // The timer can fire before the deadline (in the resolution of its clock). The session then waits for the
+            // remainder: it ends at the deadline (OT-SES-225) and not at the next event that happens to close it. The
+            // deadline counts on the monotonic clock from the send of the lifetime (OT-SES-224), so a step of the wall
+            // clock moves it in neither direction. Each wait is at least one millisecond, so a timer that is early again
+            // waits again and never spins.
             if (deadline.Value.Remaining(_options.TimeProvider) > TimeSpan.Zero)
             {
                 _expiryTimer?.Dispose();

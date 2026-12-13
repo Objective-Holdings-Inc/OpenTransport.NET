@@ -438,7 +438,8 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
             session,
             codec,
             _options.TimeProvider,
-            _options.StreamResetDisposeTimeout
+            _options.StreamResetDisposeTimeout,
+            _options.SessionBufferBytes
         );
         SessionServer? server = null;
         Activity? activity = null;

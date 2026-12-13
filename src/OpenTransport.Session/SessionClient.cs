@@ -51,13 +51,13 @@ public sealed class SessionClient : IAsyncDisposable
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
     private string? _lastToken;
 
-    // The longest due time a TimeProvider timer takes: 0xFFFFFFFE milliseconds.
-    private static readonly TimeSpan LongestTimerWait = TimeSpan.FromMilliseconds(
-        uint.MaxValue - 1
-    );
     private readonly object _scheduleGate = new();
     private ITimer? _refreshTimer;
-    private DateTimeOffset _refreshDue;
+
+    // The refresh is due this long after this reading of the monotonic clock. The wait never counts on the wall clock,
+    // so a step of that clock neither delays a refresh past its credential nor makes a wait the system timer cannot take.
+    private long _refreshArmedAt;
+    private TimeSpan _refreshDelay;
 
     // Guarded by _scheduleGate: no timer is armed and no auto refresh starts once the client stops (OpenTransport.NET-archive#88).
     private bool _refreshStopped;
@@ -752,12 +752,11 @@ public sealed class SessionClient : IAsyncDisposable
             delay = TimeSpan.Zero;
         }
 
-        // A legal lifetime can put the refresh past the longest wait a timer takes (about 49 days): the
-        // timer waits that long and re-arms for the rest (OpenTransport.NET-archive#88). A system timer takes the whole
-        // milliseconds of the wait and drops the rest, so a wait is rounded up to a whole millisecond: one of 0.4 ms
-        // would be a timer of 0 ms that fires at once, finds the clock still early and arms again until the clock
-        // passes the due time.
-        var due = _options.TimeProvider.GetUtcNow() + delay;
+        // A system timer takes the whole milliseconds of the wait and drops the rest, so a wait is rounded up to a
+        // whole millisecond: one of 0.4 ms would be a timer of 0 ms that fires at once, finds the clock still early
+        // and arms again until the clock passes the due time.
+        var armedAt = _options.TimeProvider.GetTimestamp();
+        var due = delay;
         delay = TimeSpan.FromTicks(
             (delay.Ticks + TimeSpan.TicksPerMillisecond - 1)
                 / TimeSpan.TicksPerMillisecond
@@ -771,11 +770,12 @@ public sealed class SessionClient : IAsyncDisposable
             }
 
             _refreshTimer?.Dispose();
-            _refreshDue = due;
+            _refreshArmedAt = armedAt;
+            _refreshDelay = due;
             _refreshTimer = _options.TimeProvider.CreateTimer(
                 static state => ((SessionClient)state!).OnRefreshTimer(),
                 this,
-                delay > LongestTimerWait ? LongestTimerWait : delay,
+                delay,
                 Timeout.InfiniteTimeSpan
             );
         }
@@ -783,13 +783,12 @@ public sealed class SessionClient : IAsyncDisposable
 
     private void OnRefreshTimer()
     {
-        DateTimeOffset due;
+        TimeSpan rest;
         lock (_scheduleGate)
         {
-            due = _refreshDue;
+            rest = _refreshDelay - _options.TimeProvider.GetElapsedTime(_refreshArmedAt);
         }
 
-        var rest = due - _options.TimeProvider.GetUtcNow();
         if (rest > TimeSpan.Zero)
         {
             Schedule(rest);

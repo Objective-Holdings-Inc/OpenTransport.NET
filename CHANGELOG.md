@@ -4,6 +4,25 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Spec alignment: session limits and credentials (OT-SES-111, 223, 224, 227, 930)
+
+The rules are those of spec 1c6e8f1 and later, ahead of the current pin: this change moves no pin, the catalog alignment that follows does.
+
+- `SessionOptions.MaximumCredentialLifetime` is at least 30 s and at most 24 hours, and `expiresIn` is at most
+  86,400,000,000 microseconds on every frame: a client of this library closes `protocol-violation` on an `AUTHENTICATED` or
+  `REFRESHED` above it (OT-SES-111, OT-SES-224). The 24 hour ceiling leaves no lifetime a system timer cannot wait, so the
+  expiry and refresh timers no longer split a wait (#185, #104).
+- New option `SessionOptions.SessionBufferBytes` (OT-SES-930): the per-session byte budget, 16 MiB by default, never above
+  it, at least one byte; both hosts and the in-memory server use it.
+- A stream that waited for a held `AUTHENTICATED` write is reset `timeout` when the 10 s of its `OPEN` end, not `refused`
+  (OT-SES-223, #188).
+- A validator that answers 9,900 ms after the session was established is judged, not closed (OT-SES-227): tests for both
+  answers.
+- The client counts its refresh wait on the monotonic clock, as the server counts its expiry: a step of the wall clock
+  (a time service, a restored machine) no longer delays the refresh past the credential, and no step can ask the timer
+  for a wait it cannot take. Before, the due time was a wall-clock instant, and with the clamp of the wait gone a backward
+  step of more than about 49.7 days would have thrown inside the timer callback.
+
 ### WebSocket: an oversized message is refused from its header, in both directions
 
 - The receive loop no longer buffers a whole message that declares a `MESSAGE` over the 4 MiB message ceiling or an `OPEN`
@@ -46,19 +65,18 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   WebTransport; `1.1` or `2` for WebSocket, as the host reports it; a protocol string that is none of HTTP/1.0, 1.1, 2 and 3 is `other`). No
   logging dependency, no log line.
 
-### Session server: the expiry deadline is monotonic, long lifetimes are waited in parts, streams wait for `AUTHENTICATED`
+### Session server: the expiry deadline is monotonic, streams wait for `AUTHENTICATED`
 
 - The deadline of a credential is counted on the monotonic clock from the send of its lifetime (`expiresIn`, OT-SES-224),
   not compared with the wall clock: a backward step of the wall clock no longer extends a session past its credential, and
   a forward step no longer ends one early (#186). The cap of the maximum lifetime counts from the acceptance on the same
   clock, so a step during the validation does not stretch it.
-- An expiry wait is at most the longest wait a system timer takes (about 49.7 days); the callback arms the timer again for
-  the rest. `SessionOptions.Validate` refuses a `MaximumCredentialLifetime` above the longest lifetime a client of this
-  library accepts (about 7,300 years), so `TimeSpan.MaxValue` is an option error and not a faulted handshake (#185, #104).
+- `SessionOptions.Validate` refuses a `MaximumCredentialLifetime` outside 30 s to 24 hours (OT-SES-224, spec 1c6e8f1), so
+  `TimeSpan.MaxValue` is an option error and not a faulted handshake (#185, #104).
   `CredentialExpiry.Cap` ends at the last instant a `DateTimeOffset` holds instead of throwing.
 - A stream that arrives after the server handed `AUTHENTICATED` to the control stream and before that write completed is
   admitted and not read until the write completes; a peer that holds the write ends the wait at the 10 s of the `OPEN`
-  with the reset `refused` (OT-SES-223, #188). The accept loop also refuses a stream once the session is closing (#187).
+  with the reset `timeout` (OT-SES-223, #188). The accept loop also refuses a stream once the session is closing (#187).
 - The timers are stopped, and the session marked closing, under the lock when the run ends (a peer close, a failed
   write) and in `DisposeAsync`, so an expiry callback cannot arm a timer on a session that has ended (#187).
 
@@ -521,8 +539,8 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   `InvalidOperationException` and writes nothing. A fault on the control stream closes the session.
 - The client no longer closes `protocol-violation` for its own faults (OpenTransport.NET-archive#88). The control loop mapped any
   `OverflowException` or `ArgumentOutOfRangeException` to `protocol-violation`, so a refresh callback that threw
-  one, or a legal lifetime past the longest wait of a timer (about 49.7 days), closed the session after a legal
-  frame. The refresh timer now waits at most that long and re-arms for the rest. A subscriber of
+  one, or a legal lifetime past the longest wait of a timer, closed the session after a legal
+  frame (the 24 hour ceiling of OT-SES-224 has since removed the longest wait of a timer from every lifetime). A subscriber of
   `AuthenticationRefreshed` or `AuthenticationRefreshFailed` that throws no longer stops anything: the control loop
   keeps reading (`REFRESHED`, `PROBLEM`, `DRAIN`), the refresh it observed still completes, and its exception is
   kept, as is a token-provider or transport failure of the automatic refresh (only the first until it is taken):

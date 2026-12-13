@@ -87,7 +87,7 @@ An answer that names no protocol still reaches the binding, which closes `protoc
 ## Flow control
 
 One session budget counts bytes buffered for receive and still queued to send. The cap is
-16 MiB (section 12, OT-SES-950). A read holds its next chunk before pulling it from QUIC, and
+`SessionOptions.SessionBufferBytes`, 16 MiB by default (section 12, OT-SES-930, OT-SES-950). A read holds its next chunk before pulling it from QUIC, and
 a write holds the frame before handing it to QUIC. Past the cap the session closes
 `overloaded` and those bytes stay in QUIC. A claimed length above that frame's section 12
 limit is refused before the payload is read (OT-SES-101). QUIC stream and connection credit

@@ -66,7 +66,7 @@ a terminal frame. `RESET` (type 20) is WebSocket-only (OT-SES-920). Ids are not 
 The receive loop always reads the socket. Each stream has a bounded inbound queue of 16
 frames. `TryWrite` (not `Wait`) so one unread stream does not stall control. Past the
 per-stream cap or a full queue, that stream resets `overloaded`. The session budget is the
-same `SessionByteBudget` the WebTransport binding uses (16 MiB, OT-SES-950). Past it the
+same `SessionByteBudget` the WebTransport binding uses (`SessionOptions.SessionBufferBytes`, 16 MiB by default, OT-SES-930, OT-SES-950). Past it the
 session closes `overloaded`.
 
 The client assigns a stream id at the first write, under the write lock, so concurrent

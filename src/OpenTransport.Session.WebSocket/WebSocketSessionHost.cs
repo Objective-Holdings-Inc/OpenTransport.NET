@@ -337,7 +337,8 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
                 _options.TimeProvider,
                 _options.StreamResetDisposeTimeout,
                 SilenceClock,
-                _options.WebSocketPingInterval
+                _options.WebSocketPingInterval,
+                _options.SessionBufferBytes
             );
             var server = new SessionServer(
                 duplex,

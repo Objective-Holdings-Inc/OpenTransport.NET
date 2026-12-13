@@ -54,6 +54,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
         TimeProvider clock,
         TimeSpan resetDisposeTimeout,
         bool armFrameDeadlines,
+        int sessionBufferBytes,
         TimeProvider silenceClock,
         TimeSpan? pingInterval
     )
@@ -67,6 +68,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
             clock,
             resetDisposeTimeout,
             armFrameDeadlines,
+            sessionBufferBytes,
             (code, token) => CloseAsync(code, token)
         );
         _operations = Channel.CreateBounded<IDuplexStream>(
@@ -105,7 +107,8 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
         TimeProvider deadlines,
         TimeSpan resetDisposeTimeout,
         TimeProvider silenceClock,
-        TimeSpan? pingInterval
+        TimeSpan? pingInterval,
+        int sessionBufferBytes
     ) =>
         new(
             wire,
@@ -114,6 +117,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
             deadlines,
             resetDisposeTimeout,
             armFrameDeadlines: true,
+            sessionBufferBytes,
             silenceClock,
             pingInterval
         );
@@ -131,6 +135,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
             clock,
             TimeSpan.FromSeconds(SessionOptions.DefaultStreamResetDisposeSeconds),
             armFrameDeadlines: true,
+            SessionLimits.SessionBufferedBytes,
             silenceClock,
             pingInterval: null
         );

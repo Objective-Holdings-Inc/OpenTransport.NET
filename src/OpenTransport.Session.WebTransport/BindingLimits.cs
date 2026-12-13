@@ -14,6 +14,7 @@ internal sealed class BindingLimits
         TimeProvider clock,
         TimeSpan resetDisposeTimeout,
         bool armFrameDeadlines,
+        int sessionBufferBytes,
         Func<SessionCloseCode, CancellationToken, ValueTask> close
     )
     {
@@ -23,7 +24,7 @@ internal sealed class BindingLimits
         ResetDisposeTimeout = resetDisposeTimeout;
         Deadlines = armFrameDeadlines ? clock : null;
         _close = close;
-        Budget = new SessionByteBudget(SessionLimits.SessionBufferedBytes);
+        Budget = new SessionByteBudget(sessionBufferBytes);
     }
 
     internal SessionByteBudget Budget { get; }
