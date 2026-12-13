@@ -173,13 +173,13 @@ internal sealed class HostileTests
             .Bound()
             .ConfigureAwait(false);
         await hold.Started.Bound().ConfigureAwait(false);
-        await connected
-            .Client.Socket.SendAsync(
-                Frames.SocketMessage(1, Convert.FromHexString("200163")),
-                WebSocketMessageType.Binary,
-                endOfMessage: true,
-                CancellationToken.None
-            )
+
+        // The reset goes through the client's own duplex, with the code 0x63 that the table does not hold: the duplex
+        // marks the stream reset and takes the server's answer as the answer to it. Written on the socket beneath the
+        // duplex, the RESET left the duplex unaware of it, so it answered the server's answer with a RESET of its own, and
+        // that late RESET could overwrite the code the server's call had read (#139).
+        await stream
+            .ResetAsync((StreamResetCode)0x63, CancellationToken.None)
             .Bound()
             .ConfigureAwait(false);
         await hold.Cancelled.Bound().ConfigureAwait(false);

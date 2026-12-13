@@ -584,6 +584,11 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
         Volatile.Write(ref _receiveBufferBytes, buffer.Length);
         var count = 0;
         var scratchHeld = 0;
+
+        // True while the rest of a message whose header declares a frame over its limit is read and dropped: the header
+        // was handed to its stream (OT-WIRE-602), and the 30 s of a started frame still bound the wait.
+        var discarding = false;
+        long discarded = 0;
         CancellationTokenSource? frameDeadline = null;
         try
         {
@@ -668,31 +673,74 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
                     return;
                 }
 
-                var next = count + result.Count;
-                if (next > SessionLimits.FrameCeiling + 8)
+                if (discarding)
                 {
-                    await CloseAsync(SessionCloseCode.Overloaded, CancellationToken.None)
-                        .ConfigureAwait(false);
-                    return;
-                }
+                    // The bytes after the header, which its stream has been handed, are read into the buffer and dropped:
+                    // not kept and not charged to the session budget. The message still ends by the bound a buffered
+                    // message has (the frame ceiling) and by the 30 s of a started frame.
+                    discarded += result.Count;
+                    if (discarded > SessionLimits.FrameCeiling + 8)
+                    {
+                        await CloseAsync(SessionCloseCode.Overloaded, CancellationToken.None)
+                            .ConfigureAwait(false);
+                        return;
+                    }
 
-                if (result.Count > 0 && !_limits.Budget.TryHold(result.Count))
-                {
-                    await CloseAsync(SessionCloseCode.Overloaded, CancellationToken.None)
-                        .ConfigureAwait(false);
-                    return;
-                }
+                    if (result.EndOfMessage)
+                    {
+                        Disarm(ref frameDeadline);
+                        discarding = false;
+                        discarded = 0;
+                    }
 
-                scratchHeld += result.Count;
-                if (count == 0 && !result.EndOfMessage)
-                {
-                    frameDeadline ??= ArmStartedFrameDeadline();
-                }
-
-                count = next;
-                if (!result.EndOfMessage)
-                {
                     continue;
+                }
+                else
+                {
+                    var next = count + result.Count;
+                    if (next > SessionLimits.FrameCeiling + 8)
+                    {
+                        await CloseAsync(SessionCloseCode.Overloaded, CancellationToken.None)
+                            .ConfigureAwait(false);
+                        return;
+                    }
+
+                    if (result.Count > 0 && !_limits.Budget.TryHold(result.Count))
+                    {
+                        await CloseAsync(SessionCloseCode.Overloaded, CancellationToken.None)
+                            .ConfigureAwait(false);
+                        return;
+                    }
+
+                    scratchHeld += result.Count;
+                    if (count == 0 && !result.EndOfMessage)
+                    {
+                        frameDeadline ??= ArmStartedFrameDeadline();
+                    }
+
+                    count = next;
+                    if (!result.EndOfMessage)
+                    {
+                        // A header that declares a MESSAGE or an OPEN over its limit is refused from the header, as soon
+                        // as it is read: its stream is handed the header now, and the rest of the message is not
+                        // buffered, however long it is (OT-WIRE-602). A stream the header cannot belong to closes the
+                        // session at once.
+                        if (IsOversizedHeader(buffer.AsSpan(0, count), out var headerEnd))
+                        {
+                            var header = buffer.AsMemory(0, headerEnd);
+                            discarded = count;
+                            count = 0;
+                            _limits.Budget.Release(scratchHeld);
+                            scratchHeld = 0;
+                            discarding = true;
+                            if (!await HandleMessageAsync(header).ConfigureAwait(false))
+                            {
+                                return;
+                            }
+                        }
+
+                        continue;
+                    }
                 }
 
                 Disarm(ref frameDeadline);
@@ -733,6 +781,69 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
             EndStreams();
             _operations.Writer.TryComplete();
         }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="received"/> holds the whole header (stream id, type byte and length) of a <c>MESSAGE</c> or
+    /// <c>OPEN</c> that declares a payload over its limit. False when the header is not complete (yet), and for any other
+    /// frame, which a stream does not get to see (its refusal closes the session).
+    /// </summary>
+    private static bool IsOversizedHeader(ReadOnlySpan<byte> received, out int headerEnd)
+    {
+        if (!TryParseHeader(received, out _, out _, out var type, out var length, out headerEnd))
+        {
+            return false;
+        }
+
+        var limit = SessionLimits.PayloadLimit(type, SessionLimits.MessagePayload);
+        return length > (ulong)limit || length > (ulong)SessionLimits.FrameCeiling;
+    }
+
+    /// <summary>
+    /// Reads the header of a <c>MESSAGE</c> or an <c>OPEN</c> of a stream (not the control stream): the stream id, then
+    /// the type byte and the length. <paramref name="typeStart"/> is where the type byte is and
+    /// <paramref name="headerEnd"/> the end of the length. False when the header is not complete, and for any other
+    /// frame.
+    /// </summary>
+    private static bool TryParseHeader(
+        ReadOnlySpan<byte> message,
+        out ulong streamId,
+        out int typeStart,
+        out FrameType type,
+        out ulong length,
+        out int headerEnd
+    )
+    {
+        type = default;
+        length = 0;
+        headerEnd = 0;
+        typeStart = 0;
+        var offset = 0;
+        if (
+            SessionVarint.TryRead(message, ref offset, out streamId) != FrameReason.None
+            || streamId == 0
+            || offset >= message.Length
+        )
+        {
+            return false;
+        }
+
+        typeStart = offset;
+        var typeByte = message[offset];
+        if (typeByte != (byte)FrameType.Message && typeByte != (byte)FrameType.Open)
+        {
+            return false;
+        }
+
+        offset++;
+        if (SessionVarint.TryRead(message, ref offset, out length) != FrameReason.None)
+        {
+            return false;
+        }
+
+        type = (FrameType)typeByte;
+        headerEnd = offset;
+        return true;
     }
 
     private async ValueTask<ValueWebSocketReceiveResult> ReceiveOnceAsync(
@@ -865,14 +976,14 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
         ReadOnlyMemory<byte> encoded;
         FrameType type;
         if (
-            _server
-            && reason == FrameReason.FrameTooLarge
+            reason == FrameReason.FrameTooLarge
             && TryReadOversizedHeader(message.Span, out streamId, out var header, out type)
         )
         {
-            // OT-SES-340: the message holds the whole header of one frame, so a client MESSAGE over its limit or an OPEN
-            // over 16 KiB is refused on its stream from its length, never by closing the session. The stream gets the header alone, as a
-            // WebTransport stream does, and its reader refuses it from the length (OT-WIRE-602).
+            // OT-SES-340, OT-SES-342: the message holds the whole header of one frame, so a MESSAGE over its limit or an
+            // OPEN over 16 KiB, from a client or from a server, is refused on its stream from its length, never by
+            // closing the session. The stream gets the header alone, as a WebTransport stream does, and its reader
+            // refuses it from the length (OT-WIRE-602).
             encoded = header;
         }
         else if (reason != FrameReason.None || frame is null)
@@ -1005,32 +1116,21 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
     )
     {
         header = default;
-        type = default;
-        var offset = 0;
         if (
-            SessionVarint.TryRead(message, ref offset, out streamId) != FrameReason.None
-            || streamId == 0
-            || offset >= message.Length
+            !TryParseHeader(
+                message,
+                out streamId,
+                out var typeStart,
+                out type,
+                out _,
+                out var headerEnd
+            )
         )
         {
             return false;
         }
 
-        var start = offset;
-        var typeByte = message[offset];
-        if (typeByte != (byte)FrameType.Message && typeByte != (byte)FrameType.Open)
-        {
-            return false;
-        }
-
-        offset++;
-        if (SessionVarint.TryRead(message, ref offset, out _) != FrameReason.None)
-        {
-            return false;
-        }
-
-        type = (FrameType)typeByte;
-        header = message[start..offset].ToArray();
+        header = message[typeStart..headerEnd].ToArray();
         return true;
     }
 

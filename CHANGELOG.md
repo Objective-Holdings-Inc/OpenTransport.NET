@@ -4,6 +4,22 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### WebSocket: an oversized message is refused from its header, in both directions
+
+- The receive loop no longer buffers a whole message that declares a `MESSAGE` over the 4 MiB message ceiling or an `OPEN`
+  over 16 KiB: as soon as the header is read its stream is handed the header (a stream the header cannot belong to closes
+  the session at once), and the rest of the message is read and dropped, charging none of it to the session budget, until it
+  ends, the 30 s of a started frame pass, or it goes past the frame ceiling (the session closes `overloaded`, as a buffered
+  message did) (OT-WIRE-602, OT-SES-340, #168).
+- A `MESSAGE` over the client's limit that a server sends is refused on its stream with a reset `too-large` and the session
+  goes on, as the server side already did for the client's (OT-SES-342, #169).
+- #139 (`HostileTests.OtSes921_UnknownResetCodeIsInternalErrorAndAnswered`): 300 repeated runs inside a full assembly run did
+  not reproduce the failure. The test sent its `RESET` on the socket beneath the client's own duplex, so the duplex did not
+  know it had reset the stream, took the server's answer for a `RESET` of the peer and answered it with a `RESET` of its own;
+  that late `RESET` overwrote the code the server's call had read (`cancel` for `internal-error`), which a call that woke late,
+  under load, could see. The test now resets through the duplex (`ResetAsync` with the code 0x63), which takes the answer as
+  its own. What a receiver does with a `RESET` for an id it has already answered is not in the spec: proposal in #139.
+
 ### Session client: refresh calls honour their token, the REFRESH queue stays at one entry, the generated server-stream client resets on cancel
 
 - `RefreshAuthenticationAsync` returns at once when its token is cancelled, also while the `REFRESH` write is blocked: the
