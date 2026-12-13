@@ -7,7 +7,8 @@ public static class CredentialExpiry
 {
     /// <summary>
     /// The session expiry: the token's expiry, else the cap from <paramref name="acceptedAt"/>, never later than the cap.
-    /// A validator's clock tolerance MUST NOT stretch this (OT-SES-224).
+    /// A validator's clock tolerance MUST NOT stretch this (OT-SES-224). A cap that reaches past the last instant a
+    /// <see cref="DateTimeOffset"/> holds is that instant.
     /// </summary>
     /// <param name="acceptedAt">The moment the server accepted the token.</param>
     /// <param name="tokenExpiry">The token's own expiry, or <see langword="null"/> when it has none.</param>
@@ -20,7 +21,10 @@ public static class CredentialExpiry
     )
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(maximumLifetime, TimeSpan.Zero);
-        var cap = acceptedAt + maximumLifetime;
+        var cap =
+            maximumLifetime >= DateTimeOffset.MaxValue - acceptedAt
+                ? DateTimeOffset.MaxValue
+                : acceptedAt + maximumLifetime;
         if (tokenExpiry is not { } expiry)
         {
             return cap;

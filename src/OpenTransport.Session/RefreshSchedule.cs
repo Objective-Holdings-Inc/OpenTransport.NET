@@ -8,6 +8,13 @@ namespace OpenTransport.Session;
 /// </summary>
 public static class RefreshSchedule
 {
+    /// <summary>
+    /// The longest lifetime the schedule works with, in microseconds: about 7,300 years. A client of this library
+    /// refuses a longer <c>expiresIn</c> (<c>protocol-violation</c>), so a server of this library never sends one
+    /// (<see cref="SessionOptions.MaximumCredentialLifetime"/>).
+    /// </summary>
+    internal const long MaximumLifetimeMicroseconds = long.MaxValue / 40;
+
     /// <summary>The delay from the moment the client read a lifetime <paramref name="lifetime"/>.</summary>
     /// <param name="lifetime">The <c>expiresIn</c> of <c>AUTHENTICATED</c> or <c>REFRESHED</c>.</param>
     /// <param name="refreshBeforeExpiration">The margin; default five minutes.</param>
@@ -35,7 +42,7 @@ public static class RefreshSchedule
 
     /// <summary>
     /// Converts <paramref name="microseconds"/> into a lifetime the schedule can multiply.
-    /// Zero, a negative count, and a count above <see cref="long.MaxValue"/> / 40 are refused
+    /// Zero, a negative count, and a count above <see cref="MaximumLifetimeMicroseconds"/> are refused
     /// (OT-SES-111, OT-SES-258).
     /// </summary>
     /// <param name="microseconds">The <c>expiresIn</c> of <c>AUTHENTICATED</c> or <c>REFRESHED</c>.</param>
@@ -43,13 +50,13 @@ public static class RefreshSchedule
     /// <returns><see langword="false"/> when the count must be a <c>protocol-violation</c>.</returns>
     internal static bool TryLifetime(long microseconds, out TimeSpan lifetime)
     {
-        if (microseconds <= 0 || microseconds > long.MaxValue / 40)
+        if (microseconds <= 0 || microseconds > MaximumLifetimeMicroseconds)
         {
             lifetime = default;
             return false;
         }
 
-        lifetime = TimeSpan.FromTicks(microseconds * 10);
+        lifetime = TimeSpan.FromTicks(microseconds * TimeSpan.TicksPerMicrosecond);
         return true;
     }
 

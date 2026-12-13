@@ -448,7 +448,8 @@ internal sealed class SessionHarness : IAsyncDisposable
         ICredentialValidator? validator = null,
         TimeSpan? refreshValidationDeadline = null,
         bool allowAnonymous = false,
-        ISessionBuffer? buffer = null
+        ISessionBuffer? buffer = null,
+        TimeSpan? maximumCredentialLifetime = null
     )
     {
         var harness = Create(
@@ -461,7 +462,8 @@ internal sealed class SessionHarness : IAsyncDisposable
             recordHubs,
             validator,
             refreshValidationDeadline,
-            allowAnonymous
+            allowAnonymous,
+            maximumCredentialLifetime
         );
         if (buffer is not null)
         {
@@ -482,7 +484,8 @@ internal sealed class SessionHarness : IAsyncDisposable
         IReadOnlyList<IRecordHub>? recordHubs = null,
         ICredentialValidator? validator = null,
         TimeSpan? refreshValidationDeadline = null,
-        bool allowAnonymous = false
+        bool allowAnonymous = false,
+        TimeSpan? maximumCredentialLifetime = null
     )
     {
         var time = new ManualTimeProvider(Start);
@@ -498,6 +501,9 @@ internal sealed class SessionHarness : IAsyncDisposable
                 refreshValidationDeadline
                 ?? TimeSpan.FromSeconds(SessionLimits.RefreshValidationDeadlineSeconds),
             AllowAnonymous = allowAnonymous,
+            MaximumCredentialLifetime =
+                maximumCredentialLifetime
+                ?? TimeSpan.FromHours(SessionLimits.MaximumCredentialLifetimeHours),
         };
         var controlGate = new ControlWriteGateSession(duplex.Server);
         SessionServer? server = null;
@@ -543,9 +549,13 @@ internal sealed class SessionHarness : IAsyncDisposable
     {
         await WriteHelloAsync().ConfigureAwait(false);
         await WriteAuthenticateAsync(token).ConfigureAwait(false);
-        var hello = await ReadControlAsync().ConfigureAwait(false);
+        var hello = await ReadControlAsync()
+            .WaitAsync(TimeSpan.FromSeconds(5))
+            .ConfigureAwait(false);
         Expect.That(hello is { Type: FrameType.Hello }, $"expected HELLO, got {hello?.Type}");
-        var authenticated = await ReadControlAsync().ConfigureAwait(false);
+        var authenticated = await ReadControlAsync()
+            .WaitAsync(TimeSpan.FromSeconds(5))
+            .ConfigureAwait(false);
         Expect.That(
             authenticated is { Type: FrameType.Authenticated },
             $"expected AUTHENTICATED, got {authenticated?.Type}"

@@ -9,7 +9,12 @@ public sealed class SessionOptions
     /// <summary>The clock the handshake, expiry and refresh rate limits use. Tests inject a controllable provider.</summary>
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 
-    /// <summary>The cap of OT-SES-224, default one hour. A token without an expiry gets this lifetime from accept.</summary>
+    /// <summary>
+    /// The cap of OT-SES-224, default one hour. A token without an expiry gets this lifetime from accept. It is greater
+    /// than zero and at most the longest lifetime a client of this library accepts, about 7,300 years; a value above
+    /// that throws, as the library does not cap it silently. A wait longer than a system timer takes is split into
+    /// several.
+    /// </summary>
     public TimeSpan MaximumCredentialLifetime { get; init; } =
         TimeSpan.FromHours(SessionLimits.MaximumCredentialLifetimeHours);
 
@@ -117,7 +122,8 @@ public sealed class SessionOptions
     /// The grace is negative or above 30 s, the idle timeout is below 30 s or above one hour, the keep-alive
     /// interval is below 1 s or above 10 s, the WebSocket ping interval is below 1 s or above 15 s, the re-judge
     /// deadline or the refresh validation deadline is not greater than zero and at most 30 s, a lifetime is not
-    /// positive, or the stream-reset dispose bound is not positive.
+    /// positive, the maximum credential lifetime is above about 7,300 years, or the stream-reset dispose bound is not
+    /// positive.
     /// </exception>
     public void Validate()
     {
@@ -139,6 +145,18 @@ public sealed class SessionOptions
             MaximumCredentialLifetime,
             TimeSpan.Zero
         );
+        if (
+            MaximumCredentialLifetime.Ticks / TimeSpan.TicksPerMicrosecond
+            > RefreshSchedule.MaximumLifetimeMicroseconds
+        )
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(MaximumCredentialLifetime),
+                MaximumCredentialLifetime,
+                "maximumCredentialLifetime is at most the longest lifetime a client of this library accepts, about 7,300 years (OT-SES-224)."
+            );
+        }
+
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(HandshakeTimeout, TimeSpan.Zero);
         if (
             IdleTimeout < TimeSpan.FromSeconds(SessionLimits.IdleTimeoutFloorSeconds)

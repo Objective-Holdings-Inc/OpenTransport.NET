@@ -23,6 +23,11 @@ public sealed partial class SessionServer : IAsyncDisposable
     private readonly Dictionary<string, TaskCompletionSource<bool>> _channelWaits = new(
         StringComparer.Ordinal
     );
+
+    // The longest wait a system timer takes, in whole milliseconds (uint.MaxValue - 1, about 49.7 days).
+    private static readonly TimeSpan LongestTimerWait = TimeSpan.FromMilliseconds(
+        uint.MaxValue - 1
+    );
     private readonly SemaphoreSlim _controlWrite = new(1, 1);
     private readonly object _gate = new();
     private readonly List<DateTimeOffset> _refreshReceipts = [];
@@ -30,6 +35,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private readonly CancellationTokenSource _runCts = new();
     private SessionPrincipal? _principal;
     private DateTimeOffset? _expiry;
+    private ExpiryDeadline? _deadline;
     private DateTimeOffset? _lastAcceptedRefresh;
     private bool _ready;
     private bool _draining;
@@ -144,7 +150,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
     }
 
-    /// <summary>Whether the server has sent <c>AUTHENTICATED</c>.</summary>
+    /// <summary>
+    /// Whether the server has accepted the credential: true from the moment it hands <c>AUTHENTICATED</c> to the control
+    /// stream. A stream that arrives before is reset <c>refused</c>; one that arrives after is not read before that write
+    /// has completed (OT-SES-223).
+    /// </summary>
     public bool IsReady
     {
         get
@@ -158,6 +168,11 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <summary>The close code when the session has closed.</summary>
     public SessionCloseCode? CloseCode => _transport.CloseCode;
+
+    // Completes when the write of AUTHENTICATED has completed. An operation stream is not read before (OT-SES-223).
+    private readonly TaskCompletionSource _authenticatedWritten = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
 
     /// <summary>
     /// Tests block here after an expiry callback has captured its generation and before that callback
@@ -290,28 +305,38 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
         finally
         {
-            _transport.DatagramReceived -= OnDatagram;
-            EndChannelWaits();
-            await linked.CancelAsync().ConfigureAwait(false);
             try
             {
-                await accept.ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                // The accept loop ends with the session.
-            }
+                _transport.DatagramReceived -= OnDatagram;
+                EndChannelWaits();
+                await linked.CancelAsync().ConfigureAwait(false);
 
-            try
-            {
-                await _runCts.CancelAsync().ConfigureAwait(false);
-            }
-            catch (ObjectDisposedException)
-            {
-                // Dispose already released the source.
-            }
+                // The run token is cancelled before the accept loop is awaited, so that a transport failure of the
+                // accept loop cannot leave the watch of the peer's close pending.
+                try
+                {
+                    await _runCts.CancelAsync().ConfigureAwait(false);
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Dispose already released the source.
+                }
 
-            await peerClose.ConfigureAwait(false);
+                try
+                {
+                    await accept.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // The accept loop ends with the session.
+                }
+
+                await peerClose.ConfigureAwait(false);
+            }
+            finally
+            {
+                StopTimers();
+            }
         }
     }
 
@@ -408,22 +433,43 @@ public sealed partial class SessionServer : IAsyncDisposable
 
         EndChannelWaits();
         await _runCts.CancelAsync().ConfigureAwait(false);
-        _handshakeTimer?.Dispose();
-        _expiryTimer?.Dispose();
-        if (_run is not null)
+        try
         {
-            try
+            if (_run is not null)
             {
-                await _run.ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                // The run ends with dispose.
+                try
+                {
+                    await _run.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // The run ends with dispose.
+                }
             }
         }
+        finally
+        {
+            StopTimers();
+            _controlWrite.Dispose();
+            _runCts.Dispose();
+        }
+    }
 
-        _controlWrite.Dispose();
-        _runCts.Dispose();
+    /// <summary>
+    /// Marks the session closing and disposes its timers under the lock, so an expiry callback that is inside the lock
+    /// has armed its timer before this and the timer is disposed here, and one that enters after finds the session
+    /// closing and arms none, as a refresh that stores after it (OT-SES-225). A session whose run ended without a
+    /// close of its own (the peer closed, or the run failed) must not keep a timer that re-arms for the rest of its
+    /// credential.
+    /// </summary>
+    private void StopTimers()
+    {
+        lock (_gate)
+        {
+            _closing = true;
+            _handshakeTimer?.Dispose();
+            _expiryTimer?.Dispose();
+        }
     }
 
     /// <summary>
@@ -578,6 +624,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                 return;
             }
 
+            var acceptedTimestamp = _options.TimeProvider.GetTimestamp();
             var now = _options.TimeProvider.GetUtcNow();
             SessionPrincipal? principal;
             DateTimeOffset expiry = default;
@@ -663,13 +710,18 @@ public sealed partial class SessionServer : IAsyncDisposable
                 await held.ConfigureAwait(false);
             }
 
+            // The monotonic reading comes first, so the deadline is never later than the lifetime that is sent.
+            var startedAt = _options.TimeProvider.GetTimestamp();
             now = _options.TimeProvider.GetUtcNow();
-            if (principal is null)
+            if (token is null)
             {
+                // OT-SES-226: the cap of an anonymous session counts from the send.
+                acceptedTimestamp = startedAt;
                 expiry = CredentialExpiry.Cap(now, null, _options.MaximumCredentialLifetime);
             }
 
-            if (!CredentialExpiry.IsLaterThan(expiry, now))
+            var left = LifetimeLeft(expiry, now, acceptedTimestamp, startedAt);
+            if (left < TimeSpan.FromTicks(TimeSpan.TicksPerMicrosecond))
             {
                 await RefuseAuthenticateAsync().ConfigureAwait(false);
                 return;
@@ -683,13 +735,13 @@ public sealed partial class SessionServer : IAsyncDisposable
                 _anonymous = principal is null;
                 _ready = true;
 
-                // The session serves calls from here on, so the expiry timer runs from here: the write of
-                // AUTHENTICATED below ends only when the peer lets it, and a session must not outlive its
-                // credential while the peer holds that write (OT-SES-225).
-                ScheduleExpiry(expiry);
+                // The expiry timer runs from here: the write of AUTHENTICATED below ends only when the peer lets
+                // it, and a session must not outlive its credential while the peer holds that write (OT-SES-225).
+                // Streams are not served yet: they wait for the write (OT-SES-223).
+                ScheduleExpiry(new ExpiryDeadline(startedAt, left + _options.ExpiryGrace));
             }
 
-            var microseconds = CredentialExpiry.ExpiresInMicroseconds(expiry, now);
+            var microseconds = left.Ticks / TimeSpan.TicksPerMicrosecond;
             var authenticated = FrameBytes.Encode(
                 FrameType.Authenticated,
                 _transport.Codec,
@@ -697,6 +749,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                     ProtocolCodec.WriteAuthenticated(codec, output, new Authenticated(microseconds))
             );
             await WriteControlAsync(authenticated, cancellationToken).ConfigureAwait(false);
+            _authenticatedWritten.TrySetResult();
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -789,6 +842,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             return;
         }
 
+        var receivedTimestamp = _options.TimeProvider.GetTimestamp();
         var now = _options.TimeProvider.GetUtcNow();
         var flooded = false;
         lock (_gate)
@@ -927,8 +981,10 @@ public sealed partial class SessionServer : IAsyncDisposable
         // OT-SES-224: expiresIn is the lifetime left at the send, and the validator and the policy hook have used part
         // of the interval since the receipt, as the wait for the hold does in the handshake. The clock is read again;
         // a token that has no microsecond left is refused instead of written as an expiresIn of zero.
+        var sentTimestamp = _options.TimeProvider.GetTimestamp();
         var sentAt = _options.TimeProvider.GetUtcNow();
-        if (!CredentialExpiry.IsLaterThan(nextExpiry, sentAt))
+        var left = LifetimeLeft(nextExpiry, sentAt, receivedTimestamp, sentTimestamp);
+        if (left < TimeSpan.FromTicks(TimeSpan.TicksPerMicrosecond))
         {
             await WriteProblemAsync(ProblemCodes.Unauthenticated, cancellationToken)
                 .ConfigureAwait(false);
@@ -949,7 +1005,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                 _expiry = nextExpiry;
                 _lastAcceptedRefresh = now;
                 live = [.. _live];
-                ScheduleExpiry(nextExpiry);
+                ScheduleExpiry(new ExpiryDeadline(sentTimestamp, left + _options.ExpiryGrace));
                 stored = true;
             }
         }
@@ -960,7 +1016,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             return;
         }
 
-        var microseconds = CredentialExpiry.ExpiresInMicroseconds(nextExpiry, sentAt);
+        var microseconds = left.Ticks / TimeSpan.TicksPerMicrosecond;
         var refreshed = FrameBytes.Encode(
             FrameType.Refreshed,
             _transport.Codec,
@@ -1209,7 +1265,12 @@ public sealed partial class SessionServer : IAsyncDisposable
             bool refuse;
             lock (_gate)
             {
-                if (!_ready || _draining || _openOperations >= SessionLimits.OperationStreams)
+                if (
+                    !_ready
+                    || _closing
+                    || _draining
+                    || _openOperations >= SessionLimits.OperationStreams
+                )
                 {
                     refuse = true;
                 }
@@ -1253,6 +1314,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         try
         {
             ReadOnlyMemory<byte> raw;
+            var written = false;
             try
             {
                 using var openDeadline = CancellationTokenSource.CreateLinkedTokenSource(
@@ -1276,15 +1338,23 @@ public sealed partial class SessionServer : IAsyncDisposable
                     Timeout.InfiniteTimeSpan
                 );
                 OnOpenDeadlineArmed?.Invoke();
+
+                // OT-SES-223: nothing is read from a stream before the write of AUTHENTICATED has completed. A peer
+                // that holds that write keeps the stream waiting, and the budget of the OPEN ends the wait.
+                await _authenticatedWritten
+                    .Task.WaitAsync(openDeadline.Token)
+                    .ConfigureAwait(false);
+                written = true;
                 raw = await stream.ReadAsync(openDeadline.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                if (stream.PeerReset != StreamResetCode.Timeout)
+                // A stream that was never read is refused, so the call can be repeated (OT-SES-502); one whose
+                // OPEN did not arrive in time is a timeout (OT-SES-510).
+                var code = written ? StreamResetCode.Timeout : StreamResetCode.Refused;
+                if (stream.PeerReset != code)
                 {
-                    await stream
-                        .ResetAsync(StreamResetCode.Timeout, CancellationToken.None)
-                        .ConfigureAwait(false);
+                    await stream.ResetAsync(code, CancellationToken.None).ConfigureAwait(false);
                 }
 
                 return;
@@ -1658,7 +1728,26 @@ public sealed partial class SessionServer : IAsyncDisposable
         CloseFireAndForget(SessionCloseCode.ProtocolViolation);
     }
 
-    private void ScheduleExpiry(DateTimeOffset expiry)
+    /// <summary>
+    /// The lifetime that is left at the send (OT-SES-224): the time to the token's expiry by the wall clock, and never
+    /// more than the maximum lifetime from the moment the credential was accepted, counted on the monotonic clock, so
+    /// a step of the wall clock between the two readings cannot stretch the cap.
+    /// </summary>
+    private TimeSpan LifetimeLeft(
+        DateTimeOffset expiry,
+        DateTimeOffset now,
+        long acceptedTimestamp,
+        long sentTimestamp
+    )
+    {
+        var byExpiry = expiry - now;
+        var byCap =
+            _options.MaximumCredentialLifetime
+            - _options.TimeProvider.GetElapsedTime(acceptedTimestamp, sentTimestamp);
+        return byCap < byExpiry ? byCap : byExpiry;
+    }
+
+    private void ScheduleExpiry(ExpiryDeadline deadline)
     {
         if (_closing)
         {
@@ -1666,19 +1755,21 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
 
         _expiryTimer?.Dispose();
-        ArmExpiryTimer(++_expiryGeneration, expiry);
+        _deadline = deadline;
+        ArmExpiryTimer(++_expiryGeneration, deadline);
     }
 
     /// <summary>
     /// Arms the one-shot expiry timer of <paramref name="generation"/> for the time left until
-    /// <paramref name="expiry"/> plus grace. The wait is rounded up to a whole millisecond, the unit of a system timer,
-    /// which takes the whole milliseconds of a <see cref="TimeSpan"/> and drops the rest: a wait of 0.4 ms would be a
-    /// timer of 0 ms that fires at once and, finding the clock still early, arms again until the clock passes the
-    /// deadline. Call it under the lock.
+    /// <paramref name="deadline"/>. The wait is rounded up to a whole millisecond, the unit of a system timer, which
+    /// takes the whole milliseconds of a <see cref="TimeSpan"/> and drops the rest: a wait of 0.4 ms would be a timer
+    /// of 0 ms that fires at once and, finding the clock still early, arms again until the clock passes the deadline.
+    /// A wait is also at most the longest wait a system timer takes; the callback arms again for the rest. Call it
+    /// under the lock.
     /// </summary>
-    private void ArmExpiryTimer(long generation, DateTimeOffset expiry)
+    private void ArmExpiryTimer(long generation, ExpiryDeadline deadline)
     {
-        var due = expiry + _options.ExpiryGrace - _options.TimeProvider.GetUtcNow();
+        var due = deadline.Remaining(_options.TimeProvider);
         due =
             due <= TimeSpan.Zero
                 ? TimeSpan.Zero
@@ -1687,6 +1778,11 @@ public sealed partial class SessionServer : IAsyncDisposable
                         / TimeSpan.TicksPerMillisecond
                         * TimeSpan.TicksPerMillisecond
                 );
+        if (due > LongestTimerWait)
+        {
+            due = LongestTimerWait;
+        }
+
         _expiryTimer = _options.TimeProvider.CreateTimer(
             static state =>
             {
@@ -1706,20 +1802,22 @@ public sealed partial class SessionServer : IAsyncDisposable
         BeforeExpiryCommit?.Invoke();
         lock (_gate)
         {
-            var expiry = _expiry;
-            if (_closing || _expiryGeneration != generation || expiry is null)
+            var deadline = _deadline;
+            if (_closing || _expiryGeneration != generation || deadline is null)
             {
                 return;
             }
 
-            // The timer can fire before the deadline (it counts on another clock than the wall clock read here,
-            // in the resolution of that clock). The session then waits for the remainder: it ends at the deadline
-            // (OT-SES-225) and not at the next event that happens to close it. Each wait is at least one
-            // millisecond, so a timer that is early again waits again and never spins.
-            if (_options.TimeProvider.GetUtcNow() < expiry.Value + _options.ExpiryGrace)
+            // The timer can fire before the deadline (in the resolution of its clock), and a wait is at most the
+            // longest a system timer takes. The session then waits for the remainder: it ends at the deadline
+            // (OT-SES-225) and not at the next event that happens to close it. The deadline counts on the monotonic
+            // clock from the send of the lifetime (OT-SES-224), so a step of the wall clock moves it in neither
+            // direction. Each wait is at least one millisecond, so a timer that is early again waits again and
+            // never spins.
+            if (deadline.Value.Remaining(_options.TimeProvider) > TimeSpan.Zero)
             {
                 _expiryTimer?.Dispose();
-                ArmExpiryTimer(generation, expiry.Value);
+                ArmExpiryTimer(generation, deadline.Value);
                 return;
             }
 
@@ -1819,6 +1917,16 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
 
         return live;
+    }
+
+    /// <summary>
+    /// The end of a session's credential plus grace, as a length counted on the monotonic clock from <see cref="Start"/>,
+    /// the reading of <see cref="TimeProvider.GetTimestamp"/> taken when the lifetime was sent (OT-SES-224).
+    /// </summary>
+    private readonly record struct ExpiryDeadline(long Start, TimeSpan Length)
+    {
+        /// <summary>The time left, zero or less once the deadline has passed.</summary>
+        internal TimeSpan Remaining(TimeProvider time) => Length - time.GetElapsedTime(Start);
     }
 
     private sealed class LiveStream

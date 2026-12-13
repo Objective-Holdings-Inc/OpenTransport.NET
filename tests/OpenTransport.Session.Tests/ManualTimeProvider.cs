@@ -11,6 +11,7 @@ internal sealed class ManualTimeProvider : TimeProvider
     private readonly object _gate = new();
     private readonly List<ManualTimer> _timers = [];
     private DateTimeOffset _utcNow;
+    private TimeSpan _wallStep;
 
     internal ManualTimeProvider(DateTimeOffset utcNow) => _utcNow = utcNow;
 
@@ -35,9 +36,21 @@ internal sealed class ManualTimeProvider : TimeProvider
     {
         lock (_gate)
         {
-            var now = _utcNow;
+            var now = _utcNow + _wallStep;
             _utcNow += ReadStep;
             return now;
+        }
+    }
+
+    /// <summary>
+    /// Moves the wall clock alone, as an operator or a time service does: the monotonic clock
+    /// (<see cref="GetTimestamp"/>) and the timers stay where they are. A negative step puts the wall clock back.
+    /// </summary>
+    internal void StepWallClock(TimeSpan step)
+    {
+        lock (_gate)
+        {
+            _wallStep += step;
         }
     }
 

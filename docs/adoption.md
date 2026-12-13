@@ -602,7 +602,7 @@ The server refuses a null token unless the host sets `SessionOptions.AllowAnonym
 it the client reads a `PROBLEM` 401 `unauthenticated` and the session closes `unauthenticated`, as
 for a bad token. With it the session is ready with no principal (`SessionServer.Principal` is null),
 and its lifetime is `MaximumCredentialLifetime`: `AUTHENTICATED.expiresIn` is exactly that value, and
-the session's expiry is that long after the moment the server sends it. (The `expiresIn` of a token
+the session's expiry is that long after the moment the server sends it. `MaximumCredentialLifetime` is at most about 7,300 years, the longest lifetime a client of this library accepts, and a lifetime longer than a system timer waits, about 49.7 days, is waited in parts. (The `expiresIn` of a token
 is its remaining lifetime, OT-SES-221 and 224: for a token without an expiry it is the cap less the
 time the server took between accepting the token and sending the frame, so it can be a little under
 the cap.) The credential validator is never called for a null token, with or without the option. An

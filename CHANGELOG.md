@@ -4,6 +4,22 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Session server: the expiry deadline is monotonic, long lifetimes are waited in parts, streams wait for `AUTHENTICATED`
+
+- The deadline of a credential is counted on the monotonic clock from the send of its lifetime (`expiresIn`, OT-SES-224),
+  not compared with the wall clock: a backward step of the wall clock no longer extends a session past its credential, and
+  a forward step no longer ends one early (#186). The cap of the maximum lifetime counts from the acceptance on the same
+  clock, so a step during the validation does not stretch it.
+- An expiry wait is at most the longest wait a system timer takes (about 49.7 days); the callback arms the timer again for
+  the rest. `SessionOptions.Validate` refuses a `MaximumCredentialLifetime` above the longest lifetime a client of this
+  library accepts (about 7,300 years), so `TimeSpan.MaxValue` is an option error and not a faulted handshake (#185, #104).
+  `CredentialExpiry.Cap` ends at the last instant a `DateTimeOffset` holds instead of throwing.
+- A stream that arrives after the server handed `AUTHENTICATED` to the control stream and before that write completed is
+  admitted and not read until the write completes; a peer that holds the write ends the wait at the 10 s of the `OPEN`
+  with the reset `refused` (OT-SES-223, #188). The accept loop also refuses a stream once the session is closing (#187).
+- The timers are stopped, and the session marked closing, under the lock when the run ends (a peer close, a failed
+  write) and in `DisposeAsync`, so an expiry callback cannot arm a timer on a session that has ended (#187).
+
 ### Session server: a session ends at its credential's expiry plus grace
 
 - `SessionServer.OnExpiry` read the clock when the expiry timer fired and, finding it before the deadline, neither
