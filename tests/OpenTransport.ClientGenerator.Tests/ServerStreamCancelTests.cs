@@ -37,6 +37,28 @@ internal sealed class ServerStreamCancelTests
         Expect.That(failures.Count == 0, string.Join("\n", failures));
     }
 
+    /// <summary>
+    /// The generated client of the same operation: the caller cancels its token while the call is open, or stops
+    /// enumerating, and the client resets the stream with <c>cancel</c> (OT-SES-351), so the server's stub is cancelled
+    /// and its enumerator disposed (#182).
+    /// </summary>
+    [Test]
+    public async Task ACallerCancelOfAnOpenGeneratedServerStreamCallResetsTheStream()
+    {
+        var (assembly, problems) = S2Compiler.Load(
+            Workspace.GenerateServices(Workspace.GoldenCatalog("shapes"), NAMESPACE),
+            Scenario
+        );
+        Expect.That(assembly is not null, string.Join("\n", problems.Take(20)));
+        var run = assembly!
+            .GetType(NAMESPACE + ".ServerStreamCancelScenario")!
+            .GetMethod("RunCallerCancelAsync", BindingFlags.NonPublic | BindingFlags.Static)!;
+        var failures = await (
+            (Task<IReadOnlyList<string>>)run.Invoke(null, [CancellationToken.None])!
+        ).ConfigureAwait(false);
+        Expect.That(failures.Count == 0, string.Join("\n", failures));
+    }
+
     private const string Scenario = """
         using System;
         using System.Buffers;
@@ -64,6 +86,255 @@ internal sealed class ServerStreamCancelTests
                     }
 
                     return failures;
+                }
+
+                internal static async Task<IReadOnlyList<string>> RunCallerCancelAsync(CancellationToken cancellationToken)
+                {
+                    var failures = new List<string>();
+                    foreach (var codec in new[] { SessionCodecKind.MessagePack, SessionCodecKind.Json })
+                    {
+                        foreach (var how in new[] { "token", "dispose" })
+                        {
+                            await ACallerCancelEndsTheStubAsync(codec, how, failures, cancellationToken).ConfigureAwait(false);
+                        }
+
+                        await ACancelWhileTheRequestWriteIsBlockedResetsTheCallAsync(codec, failures, cancellationToken).ConfigureAwait(false);
+                        foreach (var throwing in new[] { false, true })
+                        {
+                            await ACallerCancelOfADuplexCallEndsTheStubAsync(codec, throwing, failures, cancellationToken).ConfigureAwait(false);
+                        }
+                    }
+
+                    return failures;
+                }
+
+                /// <summary>The server takes no data on the call's stream: the request write blocks, and the caller cancels.</summary>
+                private static async Task ACancelWhileTheRequestWriteIsBlockedResetsTheCallAsync(
+                    SessionCodecKind codec,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    var label = codec + " blocked request write";
+                    var pair = new MemoryDuplexPair(SessionTransportKind.WebTransport, codec);
+                    var blocking = new BlockingSession(pair.Client);
+                    await using var server = new SessionServer(
+                        pair.Server,
+                        new SessionOptions(),
+                        new Tokens(),
+                        new DemoCatalog(),
+                        new DemoDispatcher(new WatchStub()),
+                        null
+                    );
+                    await using var client = new SessionClient(
+                        blocking,
+                        new SessionClientOptions { CatalogVersion = DemoCatalog.Version, EnableAutoRefresh = false },
+                        (_, _) => ValueTask.FromResult("reader")
+                    );
+                    server.Start();
+                    await client.HandshakeAsync(cancellationToken).ConfigureAwait(false);
+
+                    using var cancel = new CancellationTokenSource();
+                    var hub = new CallsHubClient(client);
+                    await using var enumerator = hub.WatchAsync(CallId, new Empty(), cancel.Token).GetAsyncEnumerator(cancel.Token);
+                    var moving = enumerator.MoveNextAsync().AsTask();
+                    try
+                    {
+                        await blocking.WriteBlocked.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (TimeoutException)
+                    {
+                        failures.Add($"{label}: the request write was not reached");
+                        return;
+                    }
+
+                    await cancel.CancelAsync().ConfigureAwait(false);
+                    try
+                    {
+                        await moving.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+                        failures.Add($"{label}: the call did not fail when cancelled");
+                    }
+                    catch (OperationCanceledException)
+                    {
+                    }
+
+                    if (blocking.Resets.Count != 1 || blocking.Resets[0] != StreamResetCode.Cancel)
+                    {
+                        failures.Add($"{label}: the stream was reset with [{string.Join(",", blocking.Resets)}], not with one cancel");
+                    }
+                }
+
+                /// <summary>The generated duplex client gives its call up with a reset when the caller cancels (OT-SES-351).</summary>
+                private static async Task ACallerCancelOfADuplexCallEndsTheStubAsync(
+                    SessionCodecKind codec,
+                    bool throwing,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    var label = codec + (throwing ? " duplex with a request sequence that throws" : " duplex");
+                    var stub = new WatchStub();
+                    var pair = new MemoryDuplexPair(SessionTransportKind.WebTransport, codec);
+                    await using var server = new SessionServer(
+                        pair.Server,
+                        new SessionOptions(),
+                        new Tokens(),
+                        new DemoCatalog(),
+                        new DemoDispatcher(stub),
+                        null
+                    );
+                    await using var client = new SessionClient(
+                        pair.Client,
+                        new SessionClientOptions { CatalogVersion = DemoCatalog.Version, EnableAutoRefresh = false },
+                        (_, _) => ValueTask.FromResult("reader")
+                    );
+                    server.Start();
+                    await client.HandshakeAsync(cancellationToken).ConfigureAwait(false);
+
+                    using var cancel = new CancellationTokenSource();
+                    var hub = new CallsHubClient(client);
+                    var request = throwing ? ThrowingAfterOne(cancel.Token) : NeverEnding(cancel.Token);
+                    var enumerator = hub.ChatAsync(CallId, request, cancel.Token).GetAsyncEnumerator(cancel.Token);
+                    var ended = false;
+                    try
+                    {
+                        if (!await enumerator.MoveNextAsync().ConfigureAwait(false))
+                        {
+                            failures.Add($"{label}: the call ended before the first note");
+                            return;
+                        }
+                    }
+                    catch (InvalidOperationException) when (throwing)
+                    {
+                        // The caller's own sequence threw and its exception surfaced at once, unchanged: the call is
+                        // given up with a reset all the same.
+                        ended = true;
+                    }
+
+                    if (!ended)
+                    {
+                        await cancel.CancelAsync().ConfigureAwait(false);
+                        try
+                        {
+                            while (await enumerator.MoveNextAsync().ConfigureAwait(false))
+                            {
+                            }
+
+                            failures.Add($"{label}: the cancelled call ended without an exception");
+                        }
+                        catch (OperationCanceledException)
+                        {
+                        }
+                        catch (InvalidOperationException) when (throwing)
+                        {
+                        }
+                    }
+
+                    try
+                    {
+                        await enumerator.DisposeAsync().ConfigureAwait(false);
+                    }
+                    catch (InvalidOperationException) when (throwing)
+                    {
+                        // The caller's own sequence threw: its exception surfaces from the dispose, unchanged.
+                    }
+
+                    try
+                    {
+                        await stub.Finished.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (TimeoutException)
+                    {
+                        failures.Add($"{label}: the stub's enumerator was not disposed after the caller's cancel");
+                        return;
+                    }
+
+                    if (!stub.TokenWasCancelled)
+                    {
+                        failures.Add($"{label}: the enumerator was disposed but the stub's token was not cancelled");
+                    }
+                }
+
+                private static async IAsyncEnumerable<Note> ThrowingAfterOne([EnumeratorCancellation] CancellationToken cancellationToken)
+                {
+                    yield return new Note { Id = CallId, Text = "request" };
+                    await Task.Yield();
+                    throw new InvalidOperationException("the caller's own sequence threw");
+                }
+
+                private static async IAsyncEnumerable<Note> NeverEnding([EnumeratorCancellation] CancellationToken cancellationToken)
+                {
+                    await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+                    yield break;
+                }
+
+                private static async Task ACallerCancelEndsTheStubAsync(
+                    SessionCodecKind codec,
+                    string how,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    var label = codec + " " + how;
+                    var stub = new WatchStub();
+                    var pair = new MemoryDuplexPair(SessionTransportKind.WebTransport, codec);
+                    await using var server = new SessionServer(
+                        pair.Server,
+                        new SessionOptions(),
+                        new Tokens(),
+                        new DemoCatalog(),
+                        new DemoDispatcher(stub),
+                        null
+                    );
+                    await using var client = new SessionClient(
+                        pair.Client,
+                        new SessionClientOptions { CatalogVersion = DemoCatalog.Version, EnableAutoRefresh = false },
+                        (_, _) => ValueTask.FromResult("reader")
+                    );
+                    server.Start();
+                    await client.HandshakeAsync(cancellationToken).ConfigureAwait(false);
+
+                    using var cancel = new CancellationTokenSource();
+                    var hub = new CallsHubClient(client);
+                    var enumerator = hub.WatchAsync(CallId, new Empty(), cancel.Token).GetAsyncEnumerator(cancel.Token);
+                    if (!await enumerator.MoveNextAsync().ConfigureAwait(false))
+                    {
+                        failures.Add($"{label}: the call ended before the first note");
+                        return;
+                    }
+
+                    if (how == "token")
+                    {
+                        await cancel.CancelAsync().ConfigureAwait(false);
+                        try
+                        {
+                            while (await enumerator.MoveNextAsync().ConfigureAwait(false))
+                            {
+                            }
+
+                            failures.Add($"{label}: the cancelled call ended without an exception");
+                        }
+                        catch (OperationCanceledException)
+                        {
+                        }
+                    }
+
+                    await enumerator.DisposeAsync().ConfigureAwait(false);
+
+                    try
+                    {
+                        await stub.Finished.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (TimeoutException)
+                    {
+                        failures.Add($"{label}: the stub's enumerator was not disposed after the caller's cancel");
+                        return;
+                    }
+
+                    if (!stub.TokenWasCancelled)
+                    {
+                        failures.Add($"{label}: the enumerator was disposed but the stub's token was not cancelled");
+                    }
                 }
 
                 private static async Task APeerCancelEndsTheStubAsync(
@@ -175,6 +446,76 @@ internal sealed class ServerStreamCancelTests
                         );
                 }
 
+                /// <summary>A client session whose operation streams block the write after the OPEN until its token is cancelled.</summary>
+                private sealed class BlockingSession(IDuplexSession inner) : IDuplexSession
+                {
+                    internal TaskCompletionSource WriteBlocked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+                    internal List<StreamResetCode> Resets { get; } = [];
+
+                    public SessionTransportKind Transport => inner.Transport;
+
+                    public SessionCodecKind Codec => inner.Codec;
+
+                    public IDuplexStream Control => inner.Control;
+
+                    public SessionCloseCode? CloseCode => inner.CloseCode;
+
+                    public Task WhenClosed => inner.WhenClosed;
+
+                    public event Action<ReadOnlyMemory<byte>>? DatagramReceived
+                    {
+                        add => inner.DatagramReceived += value;
+                        remove => inner.DatagramReceived -= value;
+                    }
+
+                    public async ValueTask<IDuplexStream> OpenStreamAsync(CancellationToken cancellationToken) =>
+                        new BlockingStream(await inner.OpenStreamAsync(cancellationToken).ConfigureAwait(false), this);
+
+                    public IAsyncEnumerable<IDuplexStream> AcceptStreamsAsync(CancellationToken cancellationToken) => inner.AcceptStreamsAsync(cancellationToken);
+
+                    public ValueTask SendDatagramAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken) => inner.SendDatagramAsync(payload, cancellationToken);
+
+                    public void ObservePeerClose(SessionCloseCode code) => inner.ObservePeerClose(code);
+
+                    public ValueTask CloseAsync(SessionCloseCode code, CancellationToken cancellationToken) => inner.CloseAsync(code, cancellationToken);
+                }
+
+                private sealed class BlockingStream(IDuplexStream inner, BlockingSession session) : IDuplexStream
+                {
+                    private int _writes;
+
+                    public StreamResetCode? PeerReset => inner.PeerReset;
+
+                    public async ValueTask WriteAsync(ReadOnlyMemory<byte> frame, CancellationToken cancellationToken)
+                    {
+                        // The first write is the OPEN; the next one, the request, finds the server taking no data.
+                        if (Interlocked.Increment(ref _writes) == 2)
+                        {
+                            session.WriteBlocked.TrySetResult();
+                            await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+                        }
+
+                        await inner.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    public ValueTask<ReadOnlyMemory<byte>> ReadAsync(CancellationToken cancellationToken) => inner.ReadAsync(cancellationToken);
+
+                    public ValueTask FinishAsync(CancellationToken cancellationToken) => inner.FinishAsync(cancellationToken);
+
+                    public ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken)
+                    {
+                        lock (session.Resets)
+                        {
+                            session.Resets.Add(code);
+                        }
+
+                        return inner.ResetAsync(code, cancellationToken);
+                    }
+
+                    public ValueTask StopSendingAsync(StreamResetCode code, CancellationToken cancellationToken) => inner.StopSendingAsync(code, cancellationToken);
+                }
+
                 /// <summary>Yields a note every 10 ms until its token is cancelled, and says when its enumerator was disposed.</summary>
                 private sealed class WatchStub : CallsHub
                 {
@@ -201,7 +542,19 @@ internal sealed class ServerStreamCancelTests
 
                     public override Task<Empty> AtAsync(int index, DateOnly day, OperationCall call, CancellationToken cancellationToken) => throw new NotImplementedException();
 
-                    public override IAsyncEnumerable<Note> ChatAsync(Guid id, IAsyncEnumerable<Note> request, OperationCall call, CancellationToken cancellationToken) => throw new NotImplementedException();
+                    public override async IAsyncEnumerable<Note> ChatAsync(Guid id, IAsyncEnumerable<Note> request, OperationCall call, [EnumeratorCancellation] CancellationToken cancellationToken)
+                    {
+                        try
+                        {
+                            yield return new Note { Id = id, Text = "chat" };
+                            await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            TokenWasCancelled = cancellationToken.IsCancellationRequested;
+                            _ = Finished.TrySetResult();
+                        }
+                    }
 
                     public override Task<Note> GetAsync(Guid id, OperationCall call, CancellationToken cancellationToken) => throw new NotImplementedException();
 

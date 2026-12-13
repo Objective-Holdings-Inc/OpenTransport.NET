@@ -171,12 +171,13 @@ internal sealed partial class ClientRefreshFaultTests
         Expect.That(events.Refreshed == 1, $"refreshed events {events.Refreshed}");
     }
 
-    // The answer of a REFRESH whose caller stopped waiting is that REFRESH's: it must not complete the wait of the next
-    // refresh, which would return success for a token the server has not judged yet (OT-SES-262).
+    // The answer of a REFRESH whose caller stopped waiting is that REFRESH's. A call that comes while it is still due its
+    // answer waits for it and writes no second REFRESH (a token the server judged is the answer to that token), and the
+    // call after the answer writes its own: its answer is not the one before (OT-SES-262).
     [Test]
     [Arguments(SessionTransportKind.WebTransport)]
     [Arguments(SessionTransportKind.WebSocket)]
-    public async Task OtSes262_TheAnswerOfACancelledRefreshDoesNotCompleteTheNextRefresh(
+    public async Task OtSes262_ACallWhileACancelledRefreshIsUnansweredWaitsForItsAnswerAndTheNextOneWritesItsOwn(
         SessionTransportKind transport
     )
     {
@@ -192,19 +193,23 @@ internal sealed partial class ClientRefreshFaultTests
         var cancelled = await Catch(first).ConfigureAwait(false);
         Expect.That(cancelled is OperationCanceledException, $"the refresh ended with {cancelled}");
 
+        // The second call waits for the answer of the first REFRESH and writes none of its own (the next frame the
+        // server reads is the third call's, below).
         var second = client.RefreshAuthenticationAsync(CancellationToken.None).AsTask();
-        var sentSecond = await ReadServerControlAsync(pair).ConfigureAwait(false);
-        Expect.That(sentSecond.Type == FrameType.Refresh, $"got {sentSecond.Type}");
-
-        // The server answers the first REFRESH, then refuses the second.
         await WriteRefreshedAsync(pair, 300_000_000).ConfigureAwait(false);
         await events.FirstRefreshed.Task.WaitAsync(UnsolicitedBound).ConfigureAwait(false);
-        await WriteProblemAsync(pair).ConfigureAwait(false);
+        var lifetime = await second.WaitAsync(UnsolicitedBound).ConfigureAwait(false);
+        Expect.That(lifetime == TimeSpan.FromSeconds(300), $"{lifetime}");
 
-        var ended = await Catch(second).ConfigureAwait(false);
+        // The next call writes its own REFRESH, and the server refuses it: the answer before was not this one's.
+        var third = client.RefreshAuthenticationAsync(CancellationToken.None).AsTask();
+        var sentThird = await ReadServerControlAsync(pair).ConfigureAwait(false);
+        Expect.That(sentThird.Type == FrameType.Refresh, $"got {sentThird.Type}");
+        await WriteProblemAsync(pair).ConfigureAwait(false);
+        var ended = await Catch(third).ConfigureAwait(false);
         Expect.That(
             ended is InvalidOperationException,
-            $"the second refresh ended with {ended?.GetType().Name ?? "success"}"
+            $"the third refresh ended with {ended?.GetType().Name ?? "success"}"
         );
         Expect.That(events.Failed == 1, $"failed events {events.Failed}");
         Expect.That(pair.Client.CloseCode is null, $"closed {pair.Client.CloseCode}");
@@ -262,12 +267,12 @@ internal sealed partial class ClientRefreshFaultTests
         Expect.That(events.Refreshed == 1, $"refreshed events {events.Refreshed}");
     }
 
-    // The write of a REFRESH follows the session, not the caller, so a caller that cancelled while it is blocked and a
-    // session that ends are told the end of the session, not their own cancellation (OT-SES-262).
+    // The write of a REFRESH follows the session, not the caller: a caller that waits for it while the session ends is
+    // told the end of the session (OT-SES-262). A caller that cancels is told its own cancellation at once.
     [Test]
     [Arguments(SessionTransportKind.WebTransport)]
     [Arguments(SessionTransportKind.WebSocket)]
-    public async Task OtSes262_ACallerThatCancelledWhileTheRefreshIsWrittenIsToldTheSessionEnded(
+    public async Task OtSes262_ACallerWaitingForTheRefreshWriteIsToldTheSessionEnded(
         SessionTransportKind transport
     )
     {
@@ -293,7 +298,6 @@ internal sealed partial class ClientRefreshFaultTests
         var refresh = client.RefreshAuthenticationAsync(cancel.Token).AsTask();
         await gate.WriteEntered.Task.WaitAsync(UnsolicitedBound).ConfigureAwait(false);
 
-        await cancel.CancelAsync().ConfigureAwait(false);
         await client.CloseAsync().ConfigureAwait(false);
 
         var ended = await Catch(refresh).ConfigureAwait(false);

@@ -244,13 +244,15 @@ public sealed class SessionClient : IAsyncDisposable
     }
 
     /// <summary>
-    /// Sends one <c>REFRESH</c> and waits for <c>REFRESHED</c> (appendix A <c>refreshAuthentication()</c>).
+    /// Sends one <c>REFRESH</c> and waits for <c>REFRESHED</c> (appendix A <c>refreshAuthentication()</c>), or, while a
+    /// <c>REFRESH</c> is still due its answer, waits for that answer and sends none.
     /// </summary>
     /// <param name="cancellationToken">
-    /// Cancels the fetch of the token and the wait for the answer. A <c>REFRESH</c> whose write has started is not
-    /// aborted: its answer is still due, and the client reads it (OT-SES-262), and it answers that <c>REFRESH</c> only,
-    /// never the next call. The write follows the session, not this token: while the control stream does not take the
-    /// frame, the call returns when the write ends or the client is closed or disposed.
+    /// Cancels the fetch of the token, the wait for the write and the wait for the answer: the call returns at once
+    /// when the token is cancelled. A <c>REFRESH</c> whose write has started is not aborted, as a frame that may be on
+    /// the wire cannot be taken back: the write goes on and no other <c>REFRESH</c> is written before it ends, its
+    /// answer is still due and the client reads it (OT-SES-262), and it answers that <c>REFRESH</c> only. A call that
+    /// comes while a <c>REFRESH</c> is still due its answer waits for that answer and writes none of its own.
     /// </param>
     /// <returns>The new remaining lifetime.</returns>
     /// <exception cref="InvalidOperationException">
@@ -306,9 +308,8 @@ public sealed class SessionClient : IAsyncDisposable
             }
         }
 
-        var wait = new TaskCompletionSource<TimeSpan>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
+        TaskCompletionSource<TimeSpan>? wait = null;
+        Task? writing = null;
         try
         {
             if (Volatile.Read(ref _ended) != 0)
@@ -317,11 +318,27 @@ public sealed class SessionClient : IAsyncDisposable
                 throw new SessionClosedException(EndedCode);
             }
 
-            await SendRefreshAsync(_tokens, wait, cancellationToken).ConfigureAwait(false);
-            using var linked = cancellationToken.Register(() =>
-                wait.TrySetCanceled(cancellationToken)
+            // A REFRESH that was written and has no answer yet is still due one (OT-SES-262). A new call waits for that
+            // answer instead of writing another REFRESH, so a server that never answers costs one entry, not one per
+            // call.
+            if (TryGetOutstandingRefresh(out var outstanding))
+            {
+                OnWaitingForOutstandingRefresh?.Invoke();
+                return await outstanding
+                    .Wait.Task.WaitAsync(cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            wait = new TaskCompletionSource<TimeSpan>(
+                TaskCreationOptions.RunContinuationsAsynchronously
             );
-            return await wait.Task.ConfigureAwait(false);
+            writing = await SendRefreshAsync(_tokens, wait, cancellationToken)
+                .ConfigureAwait(false);
+
+            // The caller stops waiting here; the write goes on, as a frame that may be on the wire cannot be taken back,
+            // and the gate stays held until it ends.
+            await writing.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return await wait.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (automatic)
         {
@@ -332,11 +349,32 @@ public sealed class SessionClient : IAsyncDisposable
         }
         finally
         {
-            _refreshGate.Release();
+            if (writing is { IsCompleted: false })
+            {
+                // The write outlives this call: the gate is released when it ends, and its outcome is read here so
+                // that a failure nobody awaits is observed (the end of the session reports it).
+                _ = writing.ContinueWith(
+                    static (task, gate) =>
+                    {
+                        _ = task.Exception;
+                        ((SemaphoreSlim)gate!).Release();
+                    },
+                    _refreshGate,
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                );
+            }
+            else
+            {
+                // A write that failed after the caller stopped waiting is read here, so it is never unobserved.
+                _ = writing?.Exception;
+                _refreshGate.Release();
+            }
 
             // The end of the session may have failed the wait while this call left before awaiting it (the
             // provider was still running): reading the exception observes it, so it never reaches the finalizer.
-            _ = wait.Task.Exception;
+            _ = wait?.Task.Exception;
         }
     }
 
@@ -559,6 +597,12 @@ public sealed class SessionClient : IAsyncDisposable
             {
                 if (!TryTakeRefreshAnswer(out var answered))
                 {
+                    if (Volatile.Read(ref _ended) != 0)
+                    {
+                        // The session ended while this frame was read: there is nothing to refuse.
+                        return;
+                    }
+
                     // OT-SES-262: no REFRESH of ours awaits an answer (an anonymous session has none), so the frame is
                     // refused as frame-order, and no lifetime is applied and no event is raised.
                     await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
@@ -709,8 +753,16 @@ public sealed class SessionClient : IAsyncDisposable
         }
 
         // A legal lifetime can put the refresh past the longest wait a timer takes (about 49 days): the
-        // timer waits that long and re-arms for the rest (OpenTransport.NET-archive#88).
+        // timer waits that long and re-arms for the rest (OpenTransport.NET-archive#88). A system timer takes the whole
+        // milliseconds of the wait and drops the rest, so a wait is rounded up to a whole millisecond: one of 0.4 ms
+        // would be a timer of 0 ms that fires at once, finds the clock still early and arms again until the clock
+        // passes the due time.
         var due = _options.TimeProvider.GetUtcNow() + delay;
+        delay = TimeSpan.FromTicks(
+            (delay.Ticks + TimeSpan.TicksPerMillisecond - 1)
+                / TimeSpan.TicksPerMillisecond
+                * TimeSpan.TicksPerMillisecond
+        );
         lock (_scheduleGate)
         {
             if (_refreshStopped)
@@ -809,7 +861,7 @@ public sealed class SessionClient : IAsyncDisposable
             );
     }
 
-    private async ValueTask SendRefreshAsync(
+    private async ValueTask<Task> SendRefreshAsync(
         AccessTokenProvider tokens,
         TaskCompletionSource<TimeSpan> wait,
         CancellationToken cancellationToken
@@ -841,70 +893,173 @@ public sealed class SessionClient : IAsyncDisposable
             _transport.Codec,
             (codec, output) => ProtocolCodec.WriteRefresh(codec, output, new Refresh(token))
         );
-        // Queued before the write, as the answer can be read before the write returns; a write that failed sent no
-        // REFRESH, so its entry is marked unsent and takes no answer (OT-SES-262). The write follows the session, not the
-        // caller: a caller that stops waiting must not abort a frame that may already be on the wire, which would
-        // leave an answer that is still due without its entry. The end is read after the entry is queued: the enqueue is
-        // a full fence (an interlocked operation), and EndSession sets the end with a full fence, then drains the queue,
-        // so at least one side sees the other and the wait cannot be left pending (OpenTransport.NET-archive#176).
+        // Queued before the write, as the answer can be read before the write returns; it takes no answer until its
+        // write begins (an answer read before that answers nothing, OT-SES-262), and a write that failed sent no
+        // REFRESH, so its entry takes none either. The write follows the session, not the caller: a caller that stops
+        // waiting must not abort a frame that may already be on the wire, which would leave an answer that is still
+        // due without its entry. The end is read after the entry is queued: the enqueue is a full fence (an
+        // interlocked operation), and EndSession sets the end with a full fence, then drains the queue, so at least
+        // one side sees the other and the wait cannot be left pending (OpenTransport.NET-archive#176).
         var pending = new PendingRefresh(wait);
         _pendingRefreshes.Enqueue(pending);
+        if (Volatile.Read(ref _ended) != 0)
+        {
+            pending.MarkFailed();
+            throw new SessionClosedException(EndedCode);
+        }
+
+        return WriteRefreshAsync(refresh, token, pending);
+    }
+
+    /// <summary>
+    /// Tests run here after a <c>REFRESH</c> is queued and before its write begins. Production leaves it null.
+    /// </summary>
+    internal Action? BeforeRefreshWrite;
+
+    /// <summary>
+    /// Tests run here when a refresh call has found a <c>REFRESH</c> that is still due its answer and is about to wait
+    /// for it. Production leaves it null.
+    /// </summary>
+    internal Action? OnWaitingForOutstandingRefresh;
+
+    private async Task WriteRefreshAsync(
+        ReadOnlyMemory<byte> refresh,
+        string token,
+        PendingRefresh pending
+    )
+    {
         var written = false;
+        var begun = false;
         try
         {
-            if (Volatile.Read(ref _ended) != 0)
+            BeforeRefreshWrite?.Invoke();
+            await _controlWrite.WaitAsync(_runCts.Token).ConfigureAwait(false);
+            try
             {
-                throw new SessionClosedException(EndedCode);
+                pending.MarkSent();
+                begun = true;
+                await _transport.Control.WriteAsync(refresh, _runCts.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _controlWrite.Release();
             }
 
-            await WriteControlAsync(refresh, _runCts.Token).ConfigureAwait(false);
             written = true;
             _lastToken = token;
         }
         catch (Exception ex)
             when (ex is not SessionClosedException
-                && (Volatile.Read(ref _ended) != 0 || _transport.CloseCode is not null)
+                && (begun || Volatile.Read(ref _ended) != 0 || _transport.CloseCode is not null)
             )
         {
+            // A write that began and failed leaves the control stream's framing unknown, so the session ends: the entry
+            // stays marked sent until the end drains it, and no later REFRESH is written to credit an answer to.
+            if (begun && Volatile.Read(ref _ended) == 0 && _transport.CloseCode is null)
+            {
+                CloseFireAndForget(SessionCloseCode.GoingAway);
+            }
+
             // The session ended while the REFRESH was written: the transport's failure is that end (OpenTransport.NET-archive#176), also
             // when the client is stopping and the transport fails with something other than its cancellation, so an
             // automatic refresh drops it instead of keeping it for DisposeAsync. The write does not follow the
             // caller's token, so a cancellation here is the session's.
-            throw new SessionClosedException(EndedCode ?? _transport.CloseCode, ex);
+            throw new SessionClosedException(
+                EndedCode ?? (begun ? SessionCloseCode.GoingAway : null),
+                ex
+            );
         }
         finally
         {
-            if (!written)
+            if (!written && !begun)
             {
-                pending.MarkUnsent();
+                pending.MarkFailed();
             }
         }
     }
 
     // OT-SES-262: a REFRESHED or a control PROBLEM answers the oldest REFRESH sent and not yet answered, and nothing else.
-    // An entry whose caller stopped waiting is still due its answer; an entry whose write failed is not.
+    // An entry whose caller stopped waiting is still due its answer; an entry whose write failed is not, and an entry
+    // whose write has not begun is not either: a frame read before it is not an answer to it.
     private bool TryTakeRefreshAnswer([NotNullWhen(true)] out PendingRefresh? answered)
     {
-        while (_pendingRefreshes.TryDequeue(out answered))
+        // The end of the session drains the queue: no answer is taken after it, and an entry that the drain took is
+        // never credited here.
+        while (Volatile.Read(ref _ended) == 0 && _pendingRefreshes.TryPeek(out answered))
         {
-            if (!answered.IsUnsent)
+            if (answered.IsFailed)
             {
+                if (
+                    _pendingRefreshes.TryDequeue(out var dropped)
+                    && !ReferenceEquals(dropped, answered)
+                )
+                {
+                    // The end of the session drained the failed entry, and this one is the next: the end fails its wait.
+                    FailWait(dropped.Wait, new SessionClosedException(EndedCode));
+                    answered = null;
+                    return false;
+                }
+
+                continue;
+            }
+
+            if (!answered.IsSent)
+            {
+                answered = null;
+                return false;
+            }
+
+            if (_pendingRefreshes.TryDequeue(out var taken))
+            {
+                if (ReferenceEquals(taken, answered))
+                {
+                    return true;
+                }
+
+                // The end of the session drained the peeked entry: this one belongs to the end, which fails its wait.
+                FailWait(taken.Wait, new SessionClosedException(EndedCode));
+            }
+
+            answered = null;
+            return false;
+        }
+
+        answered = null;
+        return false;
+    }
+
+    // The oldest REFRESH that was written and has no answer yet, if there is one.
+    private bool TryGetOutstandingRefresh([NotNullWhen(true)] out PendingRefresh? outstanding)
+    {
+        foreach (var entry in _pendingRefreshes)
+        {
+            if (entry.IsSent)
+            {
+                outstanding = entry;
                 return true;
             }
         }
 
+        outstanding = null;
         return false;
     }
 
     private sealed class PendingRefresh(TaskCompletionSource<TimeSpan> wait)
     {
-        private int _unsent;
+        private const int Queued = 0;
+        private const int Sent = 1;
+        private const int Failed = 2;
+        private int _state;
 
         internal TaskCompletionSource<TimeSpan> Wait { get; } = wait;
 
-        internal bool IsUnsent => Volatile.Read(ref _unsent) != 0;
+        internal bool IsSent => Volatile.Read(ref _state) == Sent;
 
-        internal void MarkUnsent() => Volatile.Write(ref _unsent, 1);
+        internal bool IsFailed => Volatile.Read(ref _state) == Failed;
+
+        internal void MarkSent() => Interlocked.CompareExchange(ref _state, Sent, Queued);
+
+        internal void MarkFailed() => Volatile.Write(ref _state, Failed);
     }
 
     private async ValueTask WriteControlAsync(

@@ -1446,16 +1446,43 @@ internal static partial class ServiceEmitter
                     $"public async {Coll}.IAsyncEnumerable<{CSharpType(op.Model, op.Operation.Response)}> {name}({string.Join(", ", parameters)})"
                 );
                 OpenCall(code, catalogName, op);
+                code.Line(
+                    "// The call is open until the server's END or a failure that already ended it: a caller that cancels or stops enumerating gives it up with a reset (OT-SES-351)."
+                );
+                code.Line("var open = true;");
+                code.Open("try");
+                code.Open("try");
                 EncodeWrite(code, "request", guarded: true);
                 GuardedEnd(code);
-                code.Open("while (true)");
-                code.Line(
-                    "var frame = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);"
+                code.Close();
+                code.Open(
+                    $"catch ({Sys}.Exception ex) when (ex is not {Sys}.OperationCanceledException || !cancellationToken.IsCancellationRequested)"
                 );
+                code.Line(
+                    "// The server answered with its PROBLEM, a refusal reset the stream, or the transport failed: the call has ended."
+                );
+                code.Line("open = false;");
+                code.Line("throw;");
+                code.Close();
+                code.Open("while (true)");
+                code.Line($"{S}.SessionFrame frame;");
+                code.Open("try");
+                code.Line(
+                    "frame = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);"
+                );
+                code.Close();
+                code.Open(
+                    $"catch ({Sys}.Exception ex) when (ex is not {Sys}.OperationCanceledException || !cancellationToken.IsCancellationRequested)"
+                );
+                code.Line("open = false;");
+                code.Line("throw;");
+                code.Close();
                 code.Open($"if (frame.Type == {S}.FrameType.End)");
+                code.Line("open = false;");
                 code.Line("yield break;");
                 code.Close();
                 code.Open($"if (frame.Type != {S}.FrameType.Message)");
+                code.Line("open = false;");
                 code.Line(
                     "throw await RefusedAsync(stream, frame.Type.ToString()).ConfigureAwait(false);"
                 );
@@ -1464,11 +1491,20 @@ internal static partial class ServiceEmitter
                 code.Open(
                     $"if (Read(_session.Codec, frame.Payload.Span, out item) != {Ser}.WireReason.None)"
                 );
+                code.Line("open = false;");
                 code.Line(
                     "throw await RefusedAsync(stream, \"invalid-data\").ConfigureAwait(false);"
                 );
                 code.Close();
                 code.Line("yield return item;");
+                code.Close();
+                code.Close();
+                code.Open("finally");
+                code.Open("if (open)");
+                code.Line(
+                    $"await ResetOnTheWireAsync(stream, {S}.StreamResetCode.Cancel).ConfigureAwait(false);"
+                );
+                code.Close();
                 code.Close();
                 code.Close();
                 break;
@@ -1527,15 +1563,33 @@ internal static partial class ServiceEmitter
                 code.Close();
                 code.Line($"{Tasks}.Task send = SendAsync(request);");
                 code.Line("var sendAwaited = false;");
+                code.Line(
+                    "// The call is open until the server's END or a failure that already ended it: a caller that cancels or stops enumerating gives it up with a reset (OT-SES-351)."
+                );
+                code.Line("var open = true;");
                 code.Open("try");
                 code.Open("while (true)");
+                code.Line($"{S}.SessionFrame frame;");
+                code.Open("try");
                 code.Line(
-                    "var frame = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);"
+                    "frame = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);"
                 );
+                code.Close();
+                code.Open(
+                    $"catch ({Sys}.Exception ex) when (ex is not {Sys}.OperationCanceledException || !cancellationToken.IsCancellationRequested)"
+                );
+                code.Line(
+                    "// The server's PROBLEM, a refusal that reset the stream, a transport that failed: the call has ended."
+                );
+                code.Line("open = false;");
+                code.Line("throw;");
+                code.Close();
                 code.Open($"if (frame.Type == {S}.FrameType.End)");
+                code.Line("open = false;");
                 code.Line("break;");
                 code.Close();
                 code.Open($"if (frame.Type != {S}.FrameType.Message)");
+                code.Line("open = false;");
                 code.Line(
                     "throw await RefusedAsync(stream, frame.Type.ToString()).ConfigureAwait(false);"
                 );
@@ -1544,6 +1598,7 @@ internal static partial class ServiceEmitter
                 code.Open(
                     $"if (Read(_session.Codec, frame.Payload.Span, out item) != {Ser}.WireReason.None)"
                 );
+                code.Line("open = false;");
                 code.Line(
                     "throw await RefusedAsync(stream, \"invalid-data\").ConfigureAwait(false);"
                 );
@@ -1554,6 +1609,7 @@ internal static partial class ServiceEmitter
                 code.Line("await send.ConfigureAwait(false);");
                 code.Close();
                 code.Open("finally");
+                code.Open("try");
                 code.Open("if (!sendAwaited)");
                 code.Line("sendCancellation.Cancel();");
                 code.Open("try");
@@ -1562,6 +1618,14 @@ internal static partial class ServiceEmitter
                 code.Line(
                     $"catch ({Sys}.OperationCanceledException) when (sendCancellation.IsCancellationRequested) {{ }}"
                 );
+                code.Close();
+                code.Close();
+                code.Open("finally");
+                code.Open("if (open)");
+                code.Line(
+                    $"await ResetOnTheWireAsync(stream, {S}.StreamResetCode.Cancel).ConfigureAwait(false);"
+                );
+                code.Close();
                 code.Close();
                 code.Close();
                 code.Close();

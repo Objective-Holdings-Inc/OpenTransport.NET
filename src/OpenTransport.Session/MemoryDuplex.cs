@@ -194,6 +194,7 @@ public sealed class MemoryDuplexPair
         );
         private MemoryStream? _peer;
         private StreamResetCode? _peerReset;
+        private int _reset;
 
         [SuppressMessage(
             "Design",
@@ -226,9 +227,17 @@ public sealed class MemoryDuplexPair
 
         public async ValueTask<ReadOnlyMemory<byte>> ReadAsync(CancellationToken cancellationToken)
         {
+            // A reset is a RESET_STREAM and a STOP_SENDING (OT-SES-500): this side has abandoned what the peer sent, so
+            // a frame that was already queued is not delivered after it.
+            if (Volatile.Read(ref _reset) != 0)
+            {
+                return ReadOnlyMemory<byte>.Empty;
+            }
+
             if (
                 await _inbound.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false)
                 && _inbound.Reader.TryRead(out var frame)
+                && Volatile.Read(ref _reset) == 0
             )
             {
                 return frame;
@@ -254,6 +263,7 @@ public sealed class MemoryDuplexPair
         public ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken)
         {
             _ = cancellationToken;
+            Volatile.Write(ref _reset, 1);
             if (_peer is not null)
             {
                 _peer.NoteReset(code);

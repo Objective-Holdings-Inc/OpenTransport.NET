@@ -33,22 +33,37 @@ public sealed class ConnectorsHubClient
         }
         global::System.Threading.Tasks.Task send = SendAsync(request);
         var sendAwaited = false;
+        // The call is open until the server's END or a failure that already ended it: a caller that cancels or stops enumerating gives it up with a reset (OT-SES-351).
+        var open = true;
         try
         {
             while (true)
             {
-                var frame = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);
+                global::OpenTransport.Session.SessionFrame frame;
+                try
+                {
+                    frame = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);
+                }
+                catch (global::System.Exception ex) when (ex is not global::System.OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    // The server's PROBLEM, a refusal that reset the stream, a transport that failed: the call has ended.
+                    open = false;
+                    throw;
+                }
                 if (frame.Type == global::OpenTransport.Session.FrameType.End)
                 {
+                    open = false;
                     break;
                 }
                 if (frame.Type != global::OpenTransport.Session.FrameType.Message)
                 {
+                    open = false;
                     throw await RefusedAsync(stream, frame.Type.ToString()).ConfigureAwait(false);
                 }
                 AccountStreamMessage item;
                 if (Read(_session.Codec, frame.Payload.Span, out item) != global::OpenTransport.Serialization.WireReason.None)
                 {
+                    open = false;
                     throw await RefusedAsync(stream, "invalid-data").ConfigureAwait(false);
                 }
                 yield return item;
@@ -58,14 +73,24 @@ public sealed class ConnectorsHubClient
         }
         finally
         {
-            if (!sendAwaited)
+            try
             {
-                sendCancellation.Cancel();
-                try
+                if (!sendAwaited)
                 {
-                    await send.ConfigureAwait(false);
+                    sendCancellation.Cancel();
+                    try
+                    {
+                        await send.ConfigureAwait(false);
+                    }
+                    catch (global::System.OperationCanceledException) when (sendCancellation.IsCancellationRequested) { }
                 }
-                catch (global::System.OperationCanceledException) when (sendCancellation.IsCancellationRequested) { }
+            }
+            finally
+            {
+                if (open)
+                {
+                    await ResetOnTheWireAsync(stream, global::OpenTransport.Session.StreamResetCode.Cancel).ConfigureAwait(false);
+                }
             }
         }
     }

@@ -4,6 +4,23 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Session client: refresh calls honour their token, the REFRESH queue stays at one entry, the generated server-stream client resets on cancel
+
+- `RefreshAuthenticationAsync` returns at once when its token is cancelled, also while the `REFRESH` write is blocked: the
+  write goes on and the refresh gate stays held until it ends, so no second `REFRESH` is written meanwhile (#133).
+- A call that comes while a `REFRESH` is written and unanswered waits for that answer instead of writing another one, so a
+  server that never answers costs one queue entry and not one per cancelled call (OT-SES-262, #170).
+- An entry takes an answer only once its write has begun: a `REFRESHED` or control `PROBLEM` read before that answers nothing
+  and closes the session `protocol-violation` (OT-SES-262, #171).
+- The refresh timer's re-armed wait is rounded up to a whole millisecond, as the server's expiry timer's is, so a timer that
+  fires early does not spin (#189).
+- The generated client of a server-stream or duplex operation resets the stream with `cancel` when its caller cancels the
+  token (also while the request is written) or stops enumerating before the server's `END` (OT-SES-351, #182).
+- A `REFRESH` whose write began and failed ends the session (going-away): the control stream's framing is unknown, so no
+  later `REFRESH` could be told from the answer of this one (OT-SES-262).
+- An in-memory stream that was reset by this side reads the end at once: frames queued before the reset are not delivered, as a QUIC stream whose read side was aborted delivers none (OT-SES-500). That was the cause of the flake
+  of `ServerStreamCancelTests.APeerCancelOfAGeneratedServerStreamCancelsTheStubAndDisposesItsEnumerator` (#194).
+
 ### Session server: the expiry deadline is monotonic, long lifetimes are waited in parts, streams wait for `AUTHENTICATED`
 
 - The deadline of a credential is counted on the monotonic clock from the send of its lifetime (`expiresIn`, OT-SES-224),
