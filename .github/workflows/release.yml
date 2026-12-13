@@ -116,6 +116,14 @@ jobs:
           dotnet OpenTransport.NET/Scripts/ReleaseTrain.cs pack --version "$VERSION"
           --net OpenTransport.NET --spec OpenTransport --quic OpenTransport.Quic
           --serializers OpenSerializers --endpoints OpenEndpoints --output packages
+      # The licence guard: a publish stops here, before the approval and before the upload, while a licence text of a
+      # checkout or of a package still holds a placeholder marker or says "DRAFT, not yet in force". A dry run does not run it.
+      - name: Licence guard (publish only)
+        if: ${{ steps.plan.outputs.mode == 'publish' }}
+        run: >
+          dotnet OpenTransport.NET/Scripts/ReleaseTrain.cs licence
+          --net OpenTransport.NET --spec OpenTransport --quic OpenTransport.Quic
+          --serializers OpenSerializers --endpoints OpenEndpoints --packages packages
       - name: Show what is released
         run: cat packages/release-manifest.md >> "$GITHUB_STEP_SUMMARY"
       - name: Upload the packages

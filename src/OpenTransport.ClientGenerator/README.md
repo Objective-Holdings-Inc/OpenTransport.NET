@@ -207,3 +207,20 @@ Steps: keep the catalog next to the API, add the config file, run the command be
 generator's package with the two packages above, and let the compiler list the call sites (`required` members and read-only
 collections are the usual errors). Serialization through `JsonSerializer` or `MessagePackSerializer.Serialize` becomes a call of
 the generated `Codec`.
+
+## License
+
+`OpenTransport.ClientGenerator` is **source-available** under the
+[Objective Holdings Source-Available License 1.0](https://github.com/Objective-Holdings-Inc/OpenTransport.NET/blob/main/LICENSE.md) (`LicenseRef-Objective-Holdings-SAL-1.0`). It is not open
+source.
+
+- **Free to use** as a dependency of your own product or service, for individuals and for organizations whose group
+  (the organization plus every company it controls, is controlled by, or shares control with), in its last completed
+  fiscal year, had gross revenue of US$30 million or less **and** raised US$30 million or less in equity or debt
+  financing.
+- **Commercial license required** if either figure is above US$30 million. You have 90 days after the end of the fiscal
+  year in which you crossed it. Contact `licensing@<DOMAIN — PLACEHOLDER, James to fill>`.
+- **No forks, ports or competing libraries**, for anyone, except a temporary fork used only to send us a pull request.
+- **Contributions welcome** under our [Contributor License Agreement](https://github.com/Objective-Holdings-Inc/OpenTransport.NET/blob/main/CLA.md). See [CONTRIBUTING.md](https://github.com/Objective-Holdings-Inc/OpenTransport.NET/blob/main/CONTRIBUTING.md).
+
+This summary is not the license. [LICENSE.md](https://github.com/Objective-Holdings-Inc/OpenTransport.NET/blob/main/LICENSE.md) is the binding text.

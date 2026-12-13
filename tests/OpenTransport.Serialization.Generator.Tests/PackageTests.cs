@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 using System;
 using System.Diagnostics;
 using System.IO;
@@ -144,6 +147,18 @@ internal sealed class PackageTests
             Expect.That(
                 !nuspec.Contains("<dependencies>", StringComparison.Ordinal),
                 "no dependencies"
+            );
+            Expect.That(
+                nuspec.Contains(
+                    "<license type=\"file\">LICENSE.md</license>",
+                    StringComparison.Ordinal
+                )
+                    && nuspec.Contains(
+                        "<requireLicenseAcceptance>true</requireLicenseAcceptance>",
+                        StringComparison.Ordinal
+                    )
+                    && generatorEntries.Contains("LICENSE.md"),
+                "the licence file is declared, packed and must be accepted"
             );
         }
 
