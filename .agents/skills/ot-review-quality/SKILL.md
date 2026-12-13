@@ -8,7 +8,9 @@ description: Quality review of a change in this repo: correctness, tests that pr
 Review the diff against `AGENTS.md` and `DESIGN-LOCK.md`. Report findings with file:line, a
 concrete failure scenario and the fix. Check, in order:
 
-1. The change does what its description says and nothing more (no scope growth).
+1. The change does what its description says and nothing more (no scope growth); fixes for
+   findings surfaced while making or reviewing it belong to the change (`AGENTS.md`, "Findings are
+   fixed, not deferred").
 2. New behaviour has a test that fails without the change; the test asserts the one wire form
    and that every other form is refused where a wire form is involved.
 3. No hack: no swallowed exception, no weakened assertion, no disabled analyzer or test, no sleep
@@ -20,5 +22,5 @@ concrete failure scenario and the fix. Check, in order:
 7. Design lock: a change to a locked decision is a lock change (version bump, record, owner quote).
 
 Output: a ledger posted as one COMMENT review (never a GitHub review bot, never Copilot):
-APPROVE, or the numbered findings. Round 1 is full; round 2 re-checks the fixes only; after
-that only blockers hold the merge and the rest is filed as issues.
+APPROVE, or the numbered findings, each with a concrete fix. Rounds and what holds a merge:
+`AGENTS.md`, "Findings are fixed, not deferred".

@@ -15,4 +15,5 @@ than guessing; no certificate or hostname check is disabled or weakened (a test 
 pinned by thumbprint, never trusted blindly); secrets never appear in logs, errors, URLs or
 test fixtures; handles are released on every path (including cancellation); unmanaged memory
 outlives every native use; no stringly-typed security decisions. A finding names the bytes or
-state that triggers it. A vulnerability is fixed in the same change, never deferred.
+state that triggers it, with a concrete fix. Findings, rounds and merging: `AGENTS.md`,
+"Findings are fixed, not deferred".

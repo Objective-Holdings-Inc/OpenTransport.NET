@@ -17,6 +17,24 @@ second wire form; configuration points in serialization; copies of third-party c
 licence header and an entry in `THIRD-PARTY-NOTICES.md`; special cases for tests in product code;
 killing processes you did not start.
 
+## Findings are fixed, not deferred (binding)
+
+1. Every finding from a review, test run or investigation (blocker, should, nit or task) is fixed
+   inline in the change that surfaced it, before that change counts as done.
+2. Filing an issue records a finding; it never defers one. Deferring an item needs the
+   maintainer's express, quoted permission for that specific item. "Out of scope", "pre-existing",
+   "nit" and "follow-up" are not reasons.
+3. A feature, for the version being worked on, is done when no bugs and no outstanding tasks remain
+   for it. A slice, milestone, beta or release is not reported done while issues against that
+   version are open.
+4. Review loop: round 1 is a full review and the author fixes all findings; round 2 re-reads the
+   fixes only, and findings that surface in round 2 are fixed too (a security or wire-format fix
+   gets a reviewer re-read). A change merges only when no finding is open. A reviewer gives each
+   finding a concrete fix and never recommends filing an issue instead.
+5. Issues are still opened to track work, with the issue type and labels this repository already
+   uses (`docs/agents/issue-tracker.md`, `docs/agents/triage-labels.md`), and the change that fixes
+   an issue closes it.
+
 ## What this repository is
 
 The .NET implementation of OpenTransport: the strict serialization (MessagePack and JSON, generated
@@ -36,7 +54,8 @@ layer lives in `OpenTransport.Quic`.
    readers refuse every form but the one.
 3. **Anti-slop.** No filler layers, no helper whose only job is to forward a call with the same
    signature, no speculative abstraction. Put `[EnumeratorCancellation]` on the public iterator.
-4. **Anti-complexity.** The smallest change that matches the existing pattern.
+4. **Anti-complexity.** The smallest change that matches the existing pattern. Fixes for findings
+   are part of the change ("Findings are fixed, not deferred").
 5. **Evidence first.** Prove behaviour with a test that fails without the change; a test run that
    reports no test count is a failure. Wire behaviour is proven by the shared vectors.
 6. **Public API visibility.** `PublicAPI.Shipped.txt` / `PublicAPI.Unshipped.txt` change in the same
@@ -81,9 +100,10 @@ than one heavy job per agent.
 
 Internal and agent-driven: a quality review (`ot-review-quality`) and a security review
 (`ot-review-security`, on a different and stronger model) per PR; ledgers are posted as COMMENT
-reviews. No GitHub review bot, no Copilot review. Round 1 is a full review, round 2 re-checks the
-fixes, after that only blockers hold a merge and everything else becomes an issue. A change merges
-after green local gates and an APPROVE ledger.
+reviews. No GitHub review bot, no Copilot review. Rounds and findings follow "Findings are fixed,
+not deferred", and so do the reports of the vendored skills (`code-review`, `diagnosing-bugs`): a
+label such as "scope creep", "judgement call" or "note it" never excuses leaving a finding unfixed.
+A change merges after green local gates and an APPROVE ledger.
 
 ## Process hygiene
 
