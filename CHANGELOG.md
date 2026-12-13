@@ -20,6 +20,23 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 - The timers are stopped, and the session marked closing, under the lock when the run ends (a peer close, a failed
   write) and in `DisposeAsync`, so an expiry callback cannot arm a timer on a session that has ended (#187).
 
+### Session server: one stream's failed ending no longer skips the others; the gate owns the one ending
+
+- A reset that throws inside the re-judge of one stream (the transport failed) no longer ends the walk: each stream is judged
+  on its own, and the session closes `internal-error` after the last one, since a stream whose ending the transport refused
+  may still be open for a principal that lost it (OT-SES-253, #162).
+- The `PROBLEM` 403 that follows a denied read check at the open of a created record is written inside the re-judge deadline
+  (OT-SES-259, #163), and that check no longer runs a second time after a late join gave the hub the principal that holds the
+  session (#165).
+- The stream gate refuses every write and finish after a terminal frame or reset the handler wrote itself with one
+  `OperationCanceledException` on every transport, and ignores a reset after it; a handler's own reset claims the ending so
+  a re-judge writes nothing after it (OT-SES-330, #164).
+- A terminal frame (`END`, `PROBLEM`) that the transport failed ends the stream with the reset `internal-error` of OT-SES-259;
+  a failed write of a client channel is observed and ends its stream the same way (#166).
+- #137: the `PROBLEM` that follows the open-time read check of a created record is inside the re-judge deadline (#163), the
+  session's own resets claim the ending first (6c9b92b8), and the bound on a refusal written at open that a peer that never
+  reads blocks needs a spec decision (proposal in the issue).
+
 ### Session server: a session ends at its credential's expiry plus grace
 
 - `SessionServer.OnExpiry` read the clock when the expiry timer fired and, finding it before the deadline, neither

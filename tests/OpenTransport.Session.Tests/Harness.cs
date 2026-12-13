@@ -437,6 +437,33 @@ internal sealed class SessionHarness : IAsyncDisposable
         set => _controlGate.FailNextOperationWrite = value;
     }
 
+    /// <summary>
+    /// The next server operation write waits for this task and observes its token, as a transport does when the peer
+    /// gives the stream no flow-control credit: a deadline that cancels the token ends the wait.
+    /// </summary>
+    internal TaskCompletionSource? HoldNextOperationWrite
+    {
+        get => _controlGate.HoldNextOperationWrite;
+        set => _controlGate.HoldNextOperationWrite = value;
+    }
+
+    /// <summary>Completes when a held operation write (<see cref="HoldNextOperationWrite"/>) is reached.</summary>
+    internal TaskCompletionSource? HeldOperationWriteEntered
+    {
+        get => _controlGate.HeldOperationWriteEntered;
+        set => _controlGate.HeldOperationWriteEntered = value;
+    }
+
+    /// <summary>The next server reset of an operation stream throws this exception, as a failed transport would.</summary>
+    internal Exception? FailNextOperationReset
+    {
+        get => _controlGate.FailNextOperationReset;
+        set => _controlGate.FailNextOperationReset = value;
+    }
+
+    /// <summary>How many resets of an operation stream the server has attempted.</summary>
+    internal int OperationResetCount => Volatile.Read(ref _controlGate.OperationResetCount);
+
     internal static SessionHarness StartReady(
         IRefreshPolicy? policy = null,
         Task? holdAuthentication = null,
@@ -751,6 +778,14 @@ internal sealed class ControlWriteGateSession : IDuplexSession
 
     internal Exception? FailNextOperationWrite;
 
+    internal TaskCompletionSource? HoldNextOperationWrite;
+
+    internal TaskCompletionSource? HeldOperationWriteEntered;
+
+    internal Exception? FailNextOperationReset;
+
+    internal int OperationResetCount;
+
     /// <summary>
     /// When set, an operation stream's <c>StopSendingAsync</c> and <c>FinishAsync</c> observe their token, as the
     /// WebSocket and WebTransport streams do. The memory stream ignores it.
@@ -867,6 +902,19 @@ internal sealed class OperationWriteGateStream : IDuplexStream, IResetObservable
             throw fault;
         }
 
+        TaskCompletionSource? hold;
+        lock (_session.WriteGate)
+        {
+            hold = _session.HoldNextOperationWrite;
+            _session.HoldNextOperationWrite = null;
+        }
+
+        if (hold is not null)
+        {
+            _session.HeldOperationWriteEntered?.TrySetResult();
+            await hold.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         if (block is not null)
         {
             _session.OperationWriteEntered?.TrySetResult();
@@ -896,6 +944,7 @@ internal sealed class OperationWriteGateStream : IDuplexStream, IResetObservable
     public async ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken)
     {
         TaskCompletionSource? block;
+        Exception? resetFault;
         lock (_session.WriteGate)
         {
             block = _session.BlockOperationReset;
@@ -903,6 +952,15 @@ internal sealed class OperationWriteGateStream : IDuplexStream, IResetObservable
             {
                 _session.BlockOperationReset = null;
             }
+
+            resetFault = _session.FailNextOperationReset;
+            _session.FailNextOperationReset = null;
+        }
+
+        Interlocked.Increment(ref _session.OperationResetCount);
+        if (resetFault is not null)
+        {
+            throw resetFault;
         }
 
         if (block is not null)

@@ -63,6 +63,7 @@ internal sealed class DeskCatalog : IOperationCatalog
             ),
             ["v1/alerts/alert"] = Op("v1/alerts/alert", CallShape.Push, [], ["admin"], "v1/alerts"),
             ["v1/alerts/raise"] = Op("v1/alerts/raise", CallShape.Unary, [], ["admin"]),
+            ["v1/alerts/watch"] = Op("v1/alerts/watch", CallShape.ServerStream, [], ["admin"]),
             ["v1/boards/open/{id}"] = Op(
                 "v1/boards/open/{id}",
                 CallShape.Duplex,

@@ -303,6 +303,13 @@ public sealed partial class SessionServer
         {
             await WriteChannelAsync(opened, callStop.Token).ConfigureAwait(false);
         }
+        catch (Exception ex) when (ex is not OperationCanceledException && opened.ServerEnded)
+        {
+            // The transport failed the terminal frame or a later step of it, and the stream gate has ended the stream
+            // (the reset of OT-SES-259, or the frame that went out): the stream has its one ending, and the failure is
+            // observed here instead of faulting the operation task, which nobody awaits. An exception from the queue's
+            // own invariants finds the stream not ended and goes on.
+        }
         finally
         {
             await tailStop.CancelAsync().ConfigureAwait(false);
@@ -469,6 +476,14 @@ public sealed partial class SessionServer
                 await live
                     .Gated.WriteChargedAsync(frame, note.Charge, cancellationToken)
                     .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (live.NoOneElseEnds(ex))
+            {
+                // The transport failed a write of the channel (an invariant of the queue is not caught here). The
+                // stream ends with the reset of OT-SES-259, which is its one ending (OT-SES-330), and the writer
+                // stops: the failure is handled, so it is not left to the operation task, which nobody observes.
+                await live.ResetAbandonedAsync().ConfigureAwait(false);
+                return;
             }
             finally
             {

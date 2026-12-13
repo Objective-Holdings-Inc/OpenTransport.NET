@@ -127,7 +127,16 @@ public sealed partial class SessionServer
 
         register(live);
         BeforeLiveJoin?.Invoke();
-        if (!TryJoinLive(live, descriptor, principalVersion, principal, out var joined))
+        if (
+            !TryJoinLive(
+                live,
+                descriptor,
+                principalVersion,
+                principal,
+                out var joined,
+                out var joinedVersion
+            )
+        )
         {
             // OT-SES-253: a refresh stored since the open was judged took the role away, and its snapshot of the set
             // did not hold this stream. The hub is not asked to create or open anything for that principal.
@@ -232,13 +241,18 @@ public sealed partial class SessionServer
         // re-judge as a stream with a record: a create has no id until now, and a stream that joined the set after the
         // refresh took its snapshot was not in it (OT-SES-253, OT-SES-700). The id is set under the lock that read
         // the principal, so every refresh stored before it is judged here, and one stored after it finds the id.
-        if (latestVersion != principalVersion)
+        if (latestVersion != joinedVersion)
         {
             bool allowed;
             // This check is the re-judge of this stream, so the one deadline of OT-SES-259 bounds it, from before the
-            // check starts.
-            using var readStop = CancellationTokenSource.CreateLinkedTokenSource(callStop.Token);
-            using var deadline = ArmRejudgeDeadline(readStop);
+            // check starts, and the PROBLEM that follows a denial: `bound` is the session token and that deadline, and
+            // not the call token, which the claim of the ending cancels.
+            using var bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            using var deadline = ArmRejudgeDeadline(bound);
+            using var readStop = CancellationTokenSource.CreateLinkedTokenSource(
+                callStop.Token,
+                bound.Token
+            );
             var read = Task.Run(() =>
                 latest is { } now && now.HoldsAny(descriptor.Roles) && hub.MayRead(opened.Id, now)
             );
@@ -274,7 +288,7 @@ public sealed partial class SessionServer
 
             if (!allowed)
             {
-                await WriteProblemOnceAsync(stream, live, ProblemCodes.Forbidden, cancellationToken)
+                await WriteProblemOnceAsync(stream, live, ProblemCodes.Forbidden, bound.Token)
                     .ConfigureAwait(false);
                 return;
             }

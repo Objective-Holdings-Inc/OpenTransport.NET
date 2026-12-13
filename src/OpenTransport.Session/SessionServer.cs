@@ -33,6 +33,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private readonly List<DateTimeOffset> _refreshReceipts = [];
     private readonly List<LiveStream> _live = [];
     private readonly CancellationTokenSource _runCts = new();
+    private CancellationToken _sessionToken;
     private SessionPrincipal? _principal;
     private DateTimeOffset? _expiry;
     private ExpiryDeadline? _deadline;
@@ -283,6 +284,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             _runCts.Token
         );
         _transport.DatagramReceived += OnDatagram;
+        _sessionToken = linked.Token;
         var accept = AcceptLoopAsync(linked.Token);
         var peerClose = WatchPeerCloseAsync();
         try
@@ -373,7 +375,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     public void Start() => _run = Task.Run(() => RunAsync(_runCts.Token));
 
     /// <summary>Writes <c>DRAIN</c>, refuses new operation streams, then closes <c>going-away</c> (OT-SES-230).</summary>
-    /// <param name="cancellationToken">Cancels the drain write.</param>
+    /// <param name="cancellationToken">Cancels the drain write. A close whose token is cancelled still ends the run; the transport is then left for the host to close.</param>
     public async ValueTask DrainAsync(CancellationToken cancellationToken)
     {
         Task idle;
@@ -419,7 +421,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     }
 
     /// <summary>Closes at once as <c>auth-expired</c> (OT-SES-225 revocation).</summary>
-    /// <param name="cancellationToken">Cancels the close.</param>
+    /// <param name="cancellationToken">Cancels the close. A close whose token is cancelled still ends the run; the transport is then left for the host to close.</param>
     public ValueTask RevokeAsync(CancellationToken cancellationToken) =>
         CloseAsync(SessionCloseCode.AuthExpired, cancellationToken);
 
@@ -1061,12 +1063,18 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
     }
 
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "OT-SES-259, OT-SES-253: the re-judge of one stream ends on its own. A transport that failed an ending (a reset that throws) must not skip the streams after it, so the failure is observed here, the exception text is not a wire value, and the session closes internal-error after the last stream."
+    )]
     private async Task RejudgeLiveAsync(
         IReadOnlyList<LiveStream> live,
         SessionPrincipal next,
         CancellationToken cancellationToken
     )
     {
+        var failed = false;
         foreach (var stream in live)
         {
             bool stillLive;
@@ -1080,18 +1088,37 @@ public sealed partial class SessionServer : IAsyncDisposable
                 continue;
             }
 
+            bool checkRead;
             if (!next.HoldsAny(stream.Descriptor.Roles))
             {
-                await RejudgeOneAsync(stream, next, checkRead: false, cancellationToken)
-                    .ConfigureAwait(false);
+                checkRead = false;
+            }
+            else if (stream.RecordHub is not null && stream.RecordId is Guid)
+            {
+                checkRead = true;
+            }
+            else
+            {
                 continue;
             }
 
-            if (stream.RecordHub is not null && stream.RecordId is Guid)
+            try
             {
-                await RejudgeOneAsync(stream, next, checkRead: true, cancellationToken)
+                await RejudgeOneAsync(stream, next, checkRead, cancellationToken)
                     .ConfigureAwait(false);
             }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                failed = true;
+            }
+        }
+
+        if (failed)
+        {
+            // A stream whose ending the transport refused may still be open for a principal that lost it. Every other
+            // stream has been judged; the session ends, since no other ending reaches that stream.
+            await CloseAsync(SessionCloseCode.InternalError, cancellationToken)
+                .ConfigureAwait(false);
         }
     }
 
@@ -1537,7 +1564,7 @@ public sealed partial class SessionServer : IAsyncDisposable
 
             live = CreateLive(descriptor, stream);
             BeforeLiveJoin?.Invoke();
-            if (!TryJoinLive(live, descriptor, principalVersion, principal, out principal))
+            if (!TryJoinLive(live, descriptor, principalVersion, principal, out principal, out _))
             {
                 await WriteStreamProblemAsync(stream, ProblemCodes.Forbidden, cancellationToken)
                     .ConfigureAwait(false);
@@ -1846,8 +1873,16 @@ public sealed partial class SessionServer : IAsyncDisposable
 
         _handshakeTimer?.Dispose();
         _expiryTimer?.Dispose();
-        await _transport.CloseAsync(code, cancellationToken).ConfigureAwait(false);
-        await _runCts.CancelAsync().ConfigureAwait(false);
+        try
+        {
+            await _transport.CloseAsync(code, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            // A close that was started ends the run, also when the transport failed it: the session is marked closing and
+            // must not go on serving streams that nobody ends (OT-SES-241).
+            await _runCts.CancelAsync().ConfigureAwait(false);
+        }
     }
 
     /// <summary>
@@ -1857,13 +1892,16 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// that holds the session: false when that principal lost the role, and the stream does not join. A stream that
     /// joins after such a refresh runs with the principal that holds the session, so <paramref name="principal"/> is
     /// that one and not <paramref name="judged"/>, the principal its open was judged against (OT-SES-253).
+    /// <paramref name="joinedVersion"/> is the version of the principal the stream joined with: a refresh that stores
+    /// after it is one the re-judge has to cover for this stream, and one that stored before it is not.
     /// </summary>
     private bool TryJoinLive(
         LiveStream live,
         OperationDescriptor descriptor,
         long judgedVersion,
         SessionPrincipal? judged,
-        [NotNullIfNotNull(nameof(judged))] out SessionPrincipal? principal
+        [NotNullIfNotNull(nameof(judged))] out SessionPrincipal? principal,
+        out long joinedVersion
     )
     {
         lock (_gate)
@@ -1872,10 +1910,12 @@ public sealed partial class SessionServer : IAsyncDisposable
             if (stored is not null && !stored.HoldsAny(descriptor.Roles))
             {
                 principal = judged;
+                joinedVersion = judgedVersion;
                 return false;
             }
 
             principal = stored ?? judged;
+            joinedVersion = stored is null ? judgedVersion : _principalVersion;
             _live.Add(live);
             return true;
         }
@@ -1896,9 +1936,17 @@ public sealed partial class SessionServer : IAsyncDisposable
         StoredSinceLocked(descriptor, judgedVersion) is { } stored
         && !stored.HoldsAny(descriptor.Roles);
 
+    // The session is closing, its run has been cancelled or its transport is closed: the end of the session ends every
+    // stream (OT-SES-241).
+    private bool IsEnding() =>
+        Volatile.Read(ref _closing)
+        || _runCts.IsCancellationRequested
+        || _sessionToken.IsCancellationRequested
+        || _transport.CloseCode is not null;
+
     private LiveStream CreateLive(OperationDescriptor descriptor, IDuplexStream inner)
     {
-        var live = new LiveStream(descriptor, inner);
+        var live = new LiveStream(descriptor, inner) { SessionEnding = IsEnding };
         if (inner is IResetObservable resets)
         {
             live.ObserveReset(resets);
@@ -2091,6 +2139,19 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
 
         /// <summary>
+        /// Whether a failure of a write of this stream leaves it with no ending, so the writer ends it with the reset of
+        /// OT-SES-259. A cancellation of the call token is the owner's of the ending (a re-judge, a claim, a peer's
+        /// reset); a peer's reset has ended it; a session that is ending ends every stream. A cancellation that no
+        /// owner caused (the handler's own token, a transport that aborted) and any other failure leave nobody to end it.
+        /// </summary>
+        internal bool NoOneElseEnds(Exception failure) =>
+            (failure is not OperationCanceledException || !CallCts.IsCancellationRequested)
+            && Inner.PeerReset is null
+            && SessionEnding?.Invoke() != true;
+
+        internal Func<bool>? SessionEnding { get; set; }
+
+        /// <summary>
         /// Claims the one terminal for a handler or hub failure that no re-judge is ending (OT-SES-410).
         /// A demote or a deadline that already owns the stream returns false (OT-SES-259, OT-SES-501).
         /// After the claim the gate refuses every later write, reset and finish from the application,
@@ -2129,7 +2190,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             lock (_sync)
             {
-                if (Stopping || _abandoned || _disposed || _terminalClaimed)
+                if (Stopping || ServerEnded || _abandoned || _disposed || _terminalClaimed)
                 {
                     return false;
                 }
@@ -2224,7 +2285,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             lock (_sync)
             {
-                return Stopping || _abandoned || _disposed || _terminalClaimed;
+                return Stopping || ServerEnded || _abandoned || _disposed || _terminalClaimed;
             }
         }
 
@@ -2378,7 +2439,9 @@ public sealed partial class SessionServer : IAsyncDisposable
                 {
                     await _live.WriteLock.WaitAsync(cancellationToken).ConfigureAwait(false);
                     held = true;
-                    if (_live.RefuseWrite())
+                    // The handler's own reset is the stream's one ending (OT-SES-330, OT-SES-501): it is claimed
+                    // under the lock, so a later write is refused and a re-judge writes no PROBLEM after it.
+                    if (!_live.TryClaimIdleTerminal())
                     {
                         return;
                     }
@@ -2446,6 +2509,14 @@ public sealed partial class SessionServer : IAsyncDisposable
                             .Inner.StopSendingAsync(code, cancellationToken)
                             .ConfigureAwait(false);
                     }
+                }
+                catch (Exception ex) when (_live.NoOneElseEnds(ex))
+                {
+                    // The terminal frame failed, so the stream has no ending: it ends with the reset of OT-SES-259 and
+                    // the failure goes on to the caller (see LiveStream.NoOneElseEnds). A reset that fails in turn
+                    // replaces the exception: the stream is marked ended before it is sent.
+                    await _live.ResetAbandonedAsync().ConfigureAwait(false);
+                    throw;
                 }
                 finally
                 {

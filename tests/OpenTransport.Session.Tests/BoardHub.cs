@@ -257,9 +257,15 @@ internal sealed class BoardHub : IRecordHub
         }
     }
 
+    /// <summary>How many times the server asked <see cref="MayRead"/>.</summary>
+    internal int MayReadCalls => Volatile.Read(ref _mayReadCalls);
+
+    private int _mayReadCalls;
+
     public bool MayRead(Guid id, SessionPrincipal principal)
     {
         _ = principal;
+        Interlocked.Increment(ref _mayReadCalls);
         MayReadEntered?.TrySetResult();
         if (MayReadGate is { } gate)
         {
