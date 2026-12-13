@@ -21,6 +21,15 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 - An in-memory stream that was reset by this side reads the end at once: frames queued before the reset are not delivered, as a QUIC stream whose read side was aborted delivers none (OT-SES-500). That was the cause of the flake
   of `ServerStreamCancelTests.APeerCancelOfAGeneratedServerStreamCancelsTheStubAndDisposesItsEnumerator` (#194).
 
+### Session server: a built-in signal, one activity and one counter per session (System.Diagnostics only)
+
+- One `ActivitySource` and one `Meter`, both named `OpenTransport.Session` (`SessionTelemetry.Name`, the only public
+  name added besides its type). The activity `opentransport.session` (server kind, a new trace) runs from the establishment
+  of a session to the close of its transport, and the counter `opentransport.session.established` (unit `{session}`) counts
+  the sessions established. Both are tagged `transport` (`webtransport` or `websocket`) and `http.version` (`3` for
+  WebTransport; `1.1` or `2` for WebSocket, as the host reports it; a protocol string that is none of HTTP/1.0, 1.1, 2 and 3 is `other`). No
+  logging dependency, no log line.
+
 ### Session server: the expiry deadline is monotonic, long lifetimes are waited in parts, streams wait for `AUTHENTICATED`
 
 - The deadline of a credential is counted on the monotonic clock from the send of its lifetime (`expiresIn`, OT-SES-224),

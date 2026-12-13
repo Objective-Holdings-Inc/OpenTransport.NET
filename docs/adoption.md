@@ -645,6 +645,30 @@ Do not log bearer tokens, refresh tokens, or the placeholder spelling. Log the s
 name when a session ends. A throwing `OnCredentialRefreshed` must not put the exception text on
 the wire (OT-SES-260).
 
+### Diagnostics: the session signal
+
+A server session is observable with `System.Diagnostics` alone: the library has no logging dependency and writes no log
+line. One `ActivitySource` and one `Meter` carry the same name, `OpenTransport.Session`
+(`SessionTelemetry.Name`); subscribe with `AddSource("OpenTransport.Session")` and `AddMeter("OpenTransport.Session")`
+(OpenTelemetry) or an `ActivityListener` and a `MeterListener`.
+
+| Signal | Name | Kind | Unit |
+| --- | --- | --- | --- |
+| activity | `opentransport.session` | `Server`, a new trace (no parent) | |
+| counter | `opentransport.session.established` | `Counter<long>`, one per session established | `{session}` |
+
+The activity starts when the session is established (the host accepted the upgrade or the CONNECT and started the
+session) and stops when its transport closes. It is not the current activity of the code that accepted the session. The
+counter and the activity carry the same two tags:
+
+| Tag key | Values |
+| --- | --- |
+| `transport` | `webtransport` or `websocket` |
+| `http.version` | the HTTP version of the request that carried the session, as a plain string: `3` for WebTransport (HTTP/3); for WebSocket, as the host reports it: `1.1` or `2` (`1.0` for HTTP/1.0; any other protocol string is `other`, so the tag has a bounded set of values) |
+
+The tags hold no address, path, token, subject or other identifier. Nothing in the signal needs reflection, so it is
+Native AOT compatible.
+
 ## Migration from a SignalR-style hub
 
 The spec's appendix A is the parity table. It adds no rule. A practical cut:

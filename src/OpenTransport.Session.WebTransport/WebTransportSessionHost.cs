@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -440,8 +441,12 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
             _options.StreamResetDisposeTimeout
         );
         SessionServer? server = null;
+        Activity? activity = null;
         try
         {
+            // The activity of the session runs until its transport closes (SessionTelemetry). WebTransport runs over
+            // HTTP/3.
+            activity = SessionTelemetry.Establish(SessionTransportKind.WebTransport, "3");
             server = new SessionServer(
                 duplex,
                 _options,
@@ -459,11 +464,16 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
                 _tracked.Add(wrapped);
             }
 
-            duplex.AttachClosed(() => Forget(wrapped));
+            duplex.AttachClosed(() =>
+            {
+                Forget(wrapped);
+                SessionTelemetry.End(activity);
+            });
             return wrapped;
         }
         catch
         {
+            SessionTelemetry.End(activity);
             if (server is not null)
             {
                 server.DisposeAsync().AsTask().GetAwaiter().GetResult();

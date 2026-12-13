@@ -243,7 +243,11 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         WebSocketServerSession wrapped;
         try
         {
-            wrapped = StartServer(wire, codec);
+            wrapped = StartServer(
+                wire,
+                codec,
+                SessionTelemetry.HttpVersion(context.Request.Protocol)
+            );
             wire = null;
         }
         catch (ArgumentException)
@@ -317,43 +321,61 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         "CA2000:Dispose objects before losing scope",
         Justification = "WebSocketServerSession.DisposeAsync disposes the server and the duplex."
     )]
-    private WebSocketServerSession StartServer(WebSocketWire wire, SessionCodecKind codec)
+    private WebSocketServerSession StartServer(
+        WebSocketWire wire,
+        SessionCodecKind codec,
+        string httpVersion
+    )
     {
-        var duplex = WebSocketDuplex.ForServer(
-            wire,
-            codec,
-            _options.TimeProvider,
-            _options.StreamResetDisposeTimeout,
-            SilenceClock,
-            _options.WebSocketPingInterval
-        );
-        var server = new SessionServer(
-            duplex,
-            _options,
-            _validator,
-            _catalog,
-            _handler,
-            _recordHubs
-        );
-        server.UseSessionBuffer(duplex.Budget);
-        server.Start();
-        var wrapped = new WebSocketServerSession(
-            server,
-            duplex,
-            ended =>
-            {
-                Interlocked.Decrement(ref _live);
-                Forget(ended);
-            }
-        );
-        Interlocked.Increment(ref _live);
-        lock (_tracked)
+        // The activity of the session runs until its transport closes (SessionTelemetry).
+        var activity = SessionTelemetry.Establish(SessionTransportKind.WebSocket, httpVersion);
+        try
         {
-            _tracked.Add(wrapped);
-        }
+            var duplex = WebSocketDuplex.ForServer(
+                wire,
+                codec,
+                _options.TimeProvider,
+                _options.StreamResetDisposeTimeout,
+                SilenceClock,
+                _options.WebSocketPingInterval
+            );
+            var server = new SessionServer(
+                duplex,
+                _options,
+                _validator,
+                _catalog,
+                _handler,
+                _recordHubs
+            );
+            server.UseSessionBuffer(duplex.Budget);
+            server.Start();
+            var wrapped = new WebSocketServerSession(
+                server,
+                duplex,
+                ended =>
+                {
+                    Interlocked.Decrement(ref _live);
+                    Forget(ended);
+                }
+            );
+            Interlocked.Increment(ref _live);
+            lock (_tracked)
+            {
+                _tracked.Add(wrapped);
+            }
 
-        duplex.AttachClosed(() => Forget(wrapped));
-        return wrapped;
+            duplex.AttachClosed(() =>
+            {
+                Forget(wrapped);
+                SessionTelemetry.End(activity);
+            });
+            return wrapped;
+        }
+        catch
+        {
+            SessionTelemetry.End(activity);
+            throw;
+        }
     }
 
     private void Forget(WebSocketServerSession session)
