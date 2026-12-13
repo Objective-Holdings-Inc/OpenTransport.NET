@@ -493,7 +493,7 @@ The proxy must pass the upgrade through unchanged for the checks above to mean w
 ### Base address
 
 Listeners bind port 0 and report the bound URI. C# clients take that URI. There is no default host
-or port. The injection names, coordinated with OpenProxy:
+or port. The injection names, coordinated with the proxy project:
 
 | Source | Name | Shape |
 | --- | --- | --- |
@@ -503,7 +503,7 @@ or port. The injection names, coordinated with OpenProxy:
 | Session | connect URI passed into `WebTransportSessionConnector.ConnectAsync` / `WebSocketSessionConnector.ConnectAsync` | `Uri`; the only address the library uses |
 
 `OT_BASE_ADDRESS` overrides `OpenTransport:BaseAddress`. A `Uri` passed in overrides both. A missing
-value fails closed. Discovery names (`<session>.local`) are OpenProxy's; this repository consumes
+value fails closed. Discovery names (`<session>.local`) belong to the proxy project; this repository consumes
 the injected URI only.
 
 Plain `ws` is for a loopback host only: an IP literal that `IPAddress.IsLoopback` accepts
