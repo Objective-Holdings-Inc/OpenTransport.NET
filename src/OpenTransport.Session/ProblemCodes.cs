@@ -26,6 +26,49 @@ public static class ProblemCodes
         return new Problem(detail, errors ?? [], status, code, TypePrefix + code);
     }
 
+    // The codes of the table of section 6.2.
+    private static readonly HashSet<string> TableCodes = new(StringComparer.Ordinal)
+    {
+        "invalid-data",
+        "unsupported-media-type",
+        "query-not-allowed",
+        "token-in-url",
+        "unauthenticated",
+        "subject-changed",
+        "forbidden",
+        "unknown-operation",
+        "record-not-found",
+        "not-allowed",
+        "client-already-open",
+        "stale-credential",
+        "payload-too-large",
+        "validation",
+        "too-many-calls",
+        "internal-error",
+        "client-too-slow",
+        "unavailable",
+    };
+
+    /// <summary>
+    /// The text a client composes about a problem it read (OT-SES-404): the status and, when <c>type</c> is the protocol
+    /// prefix followed by a code of the table of section 6.2, that code. Never a <c>title</c>, a <c>detail</c>, a message,
+    /// a path or another <c>type</c>: they are text of the peer.
+    /// </summary>
+    internal static string Describe(Problem problem)
+    {
+        ArgumentNullException.ThrowIfNull(problem);
+        var status = problem.Status.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (
+            problem.Type.StartsWith(TypePrefix, StringComparison.Ordinal)
+            && TableCodes.TryGetValue(problem.Type[TypePrefix.Length..], out var code)
+        )
+        {
+            return status + " " + code;
+        }
+
+        return status;
+    }
+
     /// <summary>401 <c>unauthenticated</c>, <c>detail</c> null (OT-SES-221).</summary>
     public static Problem Unauthenticated { get; } = Create(401, "unauthenticated");
 

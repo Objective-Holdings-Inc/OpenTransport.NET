@@ -1151,7 +1151,17 @@ internal sealed class ClientProblemTests
                         }
                     }
 
-                    if (caught.Message != "The server answered the call with the problem " + expected.Status + ".")
+                    // OT-SES-404: the status and, for a protocol type, its table code; nothing else of the problem. The one
+                    // protocol problem these scenarios send is 401 unauthenticated.
+                    var named = expected.Type switch
+                    {
+                        ProblemCodes.TypePrefix + "unauthenticated" => " unauthenticated",
+                        ProblemCodes.TypePrefix + "forbidden" => " forbidden",
+                        ProblemCodes.TypePrefix + "internal-error" => " internal-error",
+                        ProblemCodes.TypePrefix + "record-not-found" => " record-not-found",
+                        _ => "",
+                    };
+                    if (caught.Message != "The server answered the call with the problem " + expected.Status + named + ".")
                     {
                         failures.Add(name + ": the exception message is " + caught.Message);
                     }
@@ -1252,9 +1262,11 @@ internal sealed class ClientProblemTests
                     }
                 }
 
-                // A request the writer refuses (a lone surrogate in a string) leaves no opened call behind: the client gives
+                // A message the writer refuses (a lone surrogate in a string) leaves no opened call behind: the client gives
                 // the call up with cancel before it raises (the reset table of section 7.1). On the duplex the send task
-                // resets and the reader may too; the caller is told invalid-data either way.
+                // resets and the reader may too; the caller is told the reason code of the write refusal either way (OT-SES-343).
+                // A unary call and a server stream encode their request before they open a stream: that is the order of the
+                // generated code, checked in HubGeneratorTests.
                 private static async Task RefusedRequestAsync(
                     SessionCodecKind codec,
                     List<string> failures,
@@ -1275,9 +1287,9 @@ internal sealed class ClientProblemTests
                     {
                         var label = codec + " " + shape + " ";
                         var fault = await CaughtWithin(call, failures, label + "refused request").ConfigureAwait(false);
-                        if (fault is not InvalidOperationException { Message: "invalid-data" })
+                        if (fault is not InvalidOperationException { Message: "unpaired-surrogate" })
                         {
-                            failures.Add(label + "raised " + (fault?.GetType().Name ?? "nothing"));
+                            failures.Add(label + "raised " + (fault?.GetType().Name ?? "nothing") + " " + fault?.Message);
                         }
                     }
 

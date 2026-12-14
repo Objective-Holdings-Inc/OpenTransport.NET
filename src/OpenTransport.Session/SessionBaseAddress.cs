@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Net;
 
 namespace OpenTransport.Session;
@@ -77,13 +78,102 @@ public static class SessionBaseAddress
         }
     }
 
-    // An IP literal is loopback when IPAddress.IsLoopback says so (127.0.0.0/8, ::1, ::ffff:127.x): Uri.IsLoopback
-    // is wider and also accepts the deprecated IPv4-compatible IPv6 forms. The one name accepted is exactly
-    // localhost (the Uri has already lower-cased the host), so localhost. and localhost.example are refused.
-    private static bool IsLoopbackHost(Uri address) =>
-        IPAddress.TryParse(address.DnsSafeHost, out var ip)
-            ? IPAddress.IsLoopback(ip)
-            : string.Equals(address.DnsSafeHost, "localhost", StringComparison.Ordinal);
+    // OT-SES-031: the host is judged as the RFC 3986 grammar reads it from the text of the address, not as Uri
+    // normalizes it (Uri turns 127.1, 0x7f.0.0.1 and 2130706433 into 127.0.0.1, and those are names, not addresses).
+    // Loopback is an IPv4address of 127.0.0.0/8 (four decimal octets without a leading zero), an IPv6 literal that is
+    // ::1 or the IPv4-mapped form of such an address in any spelling (a zone identifier makes it remote, and so does
+    // the deprecated IPv4-compatible form), or exactly the name localhost in any ASCII case.
+    private static bool IsLoopbackHost(Uri address)
+    {
+        var host = HostText(address.OriginalString);
+        if (host.Length > 1 && host[0] == '[' && host[^1] == ']')
+        {
+            var literal = host[1..^1];
+
+            // A zone identifier makes the address remote, whatever the parser takes of it, and so does a dotted tail
+            // that is not an RFC 3986 IPv4address ([::ffff:127.1]).
+            var dotted = literal.LastIndexOf(':', StringComparison.Ordinal) + 1;
+            return literal.IndexOf('%', StringComparison.Ordinal) < 0
+                && (
+                    literal.IndexOf('.', StringComparison.Ordinal) < 0
+                    || IsStrictIPv4(literal[dotted..], out _)
+                )
+                && IPAddress.TryParse(literal, out var ip)
+                && ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6
+                && IPAddress.IsLoopback(ip)
+                && IPAddress.TryParse(address.DnsSafeHost, out var connected)
+                && ip.Equals(connected);
+        }
+
+        if (IsStrictIPv4(host, out var first))
+        {
+            // The connector connects to Uri.Host: the host it judged is the host it reaches.
+            return first == 127 && string.Equals(address.Host, host, StringComparison.Ordinal);
+        }
+
+        return string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(address.Host, "localhost", StringComparison.OrdinalIgnoreCase);
+    }
+
+    // The host of the authority of an absolute address: after the scheme and "//", before the path, query or fragment,
+    // after the user information, before the port. An IPv6 literal keeps its brackets.
+    private static string HostText(string text)
+    {
+        var start = text.IndexOf("://", StringComparison.Ordinal);
+        var authority = start < 0 ? text : text[(start + 3)..];
+        var end = authority.IndexOfAny(['/', '?', '#']);
+        if (end >= 0)
+        {
+            authority = authority[..end];
+        }
+
+        authority = authority[(authority.LastIndexOf('@', StringComparison.Ordinal) + 1)..];
+        if (authority.Length > 0 && authority[0] == '[')
+        {
+            var close = authority.IndexOf(']', StringComparison.Ordinal);
+            return close < 0 ? authority : authority[..(close + 1)];
+        }
+
+        var colon = authority.IndexOf(':', StringComparison.Ordinal);
+        return colon < 0 ? authority : authority[..colon];
+    }
+
+    // The RFC 3986 IPv4address: four decimal octets, each 0 to 255, none with a leading zero.
+    private static bool IsStrictIPv4(string host, out int first)
+    {
+        first = -1;
+        var parts = host.Split('.');
+        if (parts.Length != 4)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < 4; i++)
+        {
+            var part = parts[i];
+            if (
+                part.Length is 0 or > 3
+                || (part.Length > 1 && part[0] == '0')
+                || !part.All(char.IsAsciiDigit)
+            )
+            {
+                return false;
+            }
+
+            var octet = int.Parse(part, System.Globalization.CultureInfo.InvariantCulture);
+            if (octet > 255)
+            {
+                return false;
+            }
+
+            if (i == 0)
+            {
+                first = octet;
+            }
+        }
+
+        return true;
+    }
 
     private static Uri Parse(string text, string source)
     {

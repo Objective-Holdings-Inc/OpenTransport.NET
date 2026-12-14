@@ -24,7 +24,9 @@ internal static class FrameBytes
         var reason = writePayload(codec, payload);
         if (reason != WireReason.None)
         {
-            throw new InvalidOperationException($"The payload of {type} did not encode: {reason}.");
+            throw new InvalidOperationException(
+                $"The payload of {type} did not encode: {reason.ToCode()}."
+            );
         }
 
         return Encode(new SessionFrame(type, payload.WrittenMemory));

@@ -69,13 +69,22 @@ internal sealed partial class ClientRefreshFaultTests
     }
 
     /// <summary>A session whose control stream holds one write, then fails it with an <see cref="IOException"/>.</summary>
-    private sealed class HeldWriteSession(IDuplexSession inner, int heldWrite) : IDuplexSession
+    private sealed class HeldWriteSession(IDuplexSession inner, int heldWrite)
+        : IDuplexSession,
+            ILostConnection
     {
         private readonly HeldWriteStream _control = new(inner.Control, heldWrite);
 
         internal Task Holding => _control.Holding.Task;
 
         internal void FailHeldWrite() => _control.Release.TrySetResult();
+
+        /// <summary>The transport loses the control stream: the pending read and every later one fail.</summary>
+        internal void LoseControl(Exception? fault = null)
+        {
+            _control.LostReadFault = fault;
+            _control.LostRead.TrySetResult();
+        }
 
         public SessionTransportKind Transport => inner.Transport;
 
@@ -93,8 +102,15 @@ internal sealed partial class ClientRefreshFaultTests
             remove => inner.DatagramReceived -= value;
         }
 
-        public ValueTask<IDuplexStream> OpenStreamAsync(CancellationToken cancellationToken) =>
-            inner.OpenStreamAsync(cancellationToken);
+        internal int StreamsOpened => Volatile.Read(ref _streamsOpened);
+
+        private int _streamsOpened;
+
+        public ValueTask<IDuplexStream> OpenStreamAsync(CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _streamsOpened);
+            return inner.OpenStreamAsync(cancellationToken);
+        }
 
         public IAsyncEnumerable<IDuplexStream> AcceptStreamsAsync(
             CancellationToken cancellationToken
@@ -106,6 +122,16 @@ internal sealed partial class ClientRefreshFaultTests
         ) => inner.SendDatagramAsync(payload, cancellationToken);
 
         public void ObservePeerClose(SessionCloseCode code) => inner.ObservePeerClose(code);
+
+        internal int LostConnections => Volatile.Read(ref _lostConnections);
+
+        private int _lostConnections;
+
+        public void LoseConnection()
+        {
+            Interlocked.Increment(ref _lostConnections);
+            (inner as ILostConnection)?.LoseConnection();
+        }
 
         public ValueTask CloseAsync(SessionCloseCode code, CancellationToken cancellationToken) =>
             inner.CloseAsync(code, cancellationToken);
@@ -139,8 +165,22 @@ internal sealed partial class ClientRefreshFaultTests
             await inner.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
         }
 
-        public ValueTask<ReadOnlyMemory<byte>> ReadAsync(CancellationToken cancellationToken) =>
-            inner.ReadAsync(cancellationToken);
+        internal Exception? LostReadFault { get; set; }
+
+        internal TaskCompletionSource LostRead { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async ValueTask<ReadOnlyMemory<byte>> ReadAsync(CancellationToken cancellationToken)
+        {
+            var read = inner.ReadAsync(cancellationToken).AsTask();
+            var lost = LostRead.Task;
+            if (await Task.WhenAny(read, lost).ConfigureAwait(false) == lost)
+            {
+                throw LostReadFault ?? new IOException("The transport lost the control stream.");
+            }
+
+            return await read.ConfigureAwait(false);
+        }
 
         public ValueTask FinishAsync(CancellationToken cancellationToken) =>
             inner.FinishAsync(cancellationToken);

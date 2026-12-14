@@ -436,8 +436,9 @@ internal sealed partial class ClientRefreshFaultTests
         }
     }
 
-    // OpenTransport.NET-archive#88 round 4: a provider failure of the automatic refresh is kept and raised once, not dropped: a null token, an
-    // InvalidOperationException of the provider, and a timeout of the provider (a cancellation of its own token).
+    // OT-SES-263 (it replaces the keeping of OpenTransport.NET-archive#88 round 4): a provider failure of the automatic refresh is a
+    // failed attempt, reported once and not kept for DisposeAsync: a null token, an InvalidOperationException of the
+    // provider, and a timeout of the provider (a cancellation of its own token).
     [Test]
     [Arguments("null")]
     [Arguments("invalid")]
@@ -452,7 +453,7 @@ internal sealed partial class ClientRefreshFaultTests
         "CA2000:Dispose objects before losing scope",
         Justification = "The test disposes the client itself, which is what it observes."
     )]
-    public async Task AnAutomaticRefreshProviderFailureIsKeptAndRaisedByDispose(string failure)
+    public async Task AnAutomaticRefreshProviderFailureIsReportedOnceAndNotKept(string failure)
     {
         var time = new ManualTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         var pair = new MemoryDuplexPair(
@@ -497,12 +498,20 @@ internal sealed partial class ClientRefreshFaultTests
                 };
             }
         );
+        var reported = 0;
+        client.AuthenticationRefreshFailed += problem =>
+        {
+            if (problem.Title == "token-provider-failed")
+            {
+                Interlocked.Increment(ref reported);
+            }
+        };
         await HandshakeAsync(pair, client, TimeSpan.FromSeconds(300)).ConfigureAwait(false);
         time.Advance(TimeSpan.FromSeconds(150));
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
 
         // A user refresh passes its check for a kept fault and waits for the gate the automatic one holds. The
-        // automatic refresh then fails and keeps its failure before it lets the gate go; the user refresh completes,
+        // automatic refresh then fails and reports its failure before it lets the gate go; the user refresh completes,
         // and only then does the client stop, so the failure is never the client's own stop.
         var user = client.RefreshAuthenticationAsync(CancellationToken.None).AsTask();
         proceed.TrySetResult();
@@ -529,14 +538,11 @@ internal sealed partial class ClientRefreshFaultTests
             raised = ex;
         }
 
-        var expected =
-            failure == "timeout"
-                ? typeof(TaskCanceledException)
-                : typeof(InvalidOperationException);
         Expect.That(
-            raised?.GetType() == expected,
+            raised is null,
             $"{failure}: dispose raised {raised?.GetType().Name}: {raised?.Message}"
         );
+        Expect.That(Volatile.Read(ref reported) == 1, $"{failure}: reported {reported}");
     }
 
     [SuppressMessage(

@@ -14,7 +14,7 @@ using NetWebSocket = System.Net.WebSockets.WebSocket;
 namespace OpenTransport.Session.WebSocket;
 
 /// <summary>A WebSocket connection as an <see cref="IDuplexSession"/> (spec/session.md section 11).</summary>
-internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
+internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncDisposable
 {
     private const int ReceiveStart = 16 * 1024;
 
@@ -891,6 +891,12 @@ internal sealed class WebSocketDuplex : IDuplexSession, IAsyncDisposable
         );
 
     private Task OnSilenceAsync() => CloseSilentAsync().AsTask();
+
+    /// <summary>
+    /// OT-SES-264: the close frame carries no status code, as for a silent peer (OT-SES-940): the code is recorded
+    /// <c>going-away</c> before this returns, and the streams end.
+    /// </summary>
+    public void LoseConnection() => _ = OnSilenceAsync();
 
     /// <summary>
     /// Sends the keep-alive ping (OT-SES-940). It takes the write lock so that it checks the close

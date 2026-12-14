@@ -4,6 +4,35 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Spec alignment: the client (OT-SES-030, 031, 263, 264, 343, 404)
+
+- **Behaviour change of `AuthenticationRefreshFailed`:** a token provider that throws or returns no token (null or
+  empty) in an automatic refresh is a failed attempt (OT-SES-263): no `REFRESH` is sent, the event is raised once with a
+  client-built problem (503 `token-provider-failed`, `detail` null, nothing of the exception) after the refresh gate is let
+  go, and the client tries again after 5, 10, 20 and 40 s, then every 60 s, counted together with the refusals of a
+  `REFRESH`. It used to be kept for `DisposeAsync` or the next `RefreshAuthenticationAsync`; only a failure that comes while
+  the client is stopping is still kept. An automatic refresh that meets a lost connection raises it once too (503
+  `connection-lost`). The two problems are built in the client, never written, and their types are in the protocol's
+  namespace without being in the table of section 6.2 (the spec says nothing about them).
+- A client whose control stream is lost to a failure of its own transport, or whose `REFRESH` write fails, ends the session
+  as a lost connection (OT-SES-264): the transport closes its side with no session close code (an internal capability of the
+  WebSocket, WebTransport and in-memory duplexes) and the close is recorded as `going-away`, a refresh waiting for
+  its answer fails with `SessionClosedException` (`going-away`) and not with the write error, and a call opened afterwards
+  fails at once and opens no stream.
+- `OpenCallAsync` encodes the `OPEN` frame before it opens a stream, and the generated unary and server-stream clients
+  encode their request before they open the call: a value that cannot be encoded opens no stream and writes no `OPEN`
+  (OT-SES-343). The failure names the reason code of the write refusal (`flags-mask`, `non-canonical-text`, ...) and not
+  `invalid-data`.
+- The message of a `RemoteProblemException` and of a refused refresh holds the status and, when `type` is the protocol
+  prefix and a code of the table of section 6.2, that code: no `title`, `detail`, message, path or other `type`
+  (OT-SES-404). The refresh refusal used to put `title` in its message, and the message of a refused WebSocket upgrade
+  used to carry the server's status line. The client decides on the `type` of a refusal (`stale-credential`,
+  `subject-changed`), not on its `title` (OT-SES-403).
+- The cleartext rule judges the host as the RFC 3986 grammar reads it from the text of the address: `127.1`, `0x7f.0.0.1`,
+  `0127.0.0.1` and `2130706433` are names and so remote, an IPv6 literal with a zone identifier is remote, and
+  `localhost` is connected at `127.0.0.1` or `::1` without asking a resolver (OT-SES-031). The WebSocket client opens its own
+  connection, so it asks no proxy and follows no redirect.
+
 ### Spec alignment: session limits and credentials (OT-SES-111, 223, 224, 227, 930)
 
 The rules are those of spec 1c6e8f1 and later, ahead of the current pin: this change moves no pin, the catalog alignment that follows does.

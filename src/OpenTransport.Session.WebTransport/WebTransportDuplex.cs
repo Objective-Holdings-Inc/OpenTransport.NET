@@ -11,7 +11,7 @@ using OpenTransport.WebTransport;
 namespace OpenTransport.Session.WebTransport;
 
 /// <summary>A WebTransport session as an <see cref="IDuplexSession"/>.</summary>
-internal sealed class WebTransportDuplex : IDuplexSession, IAsyncDisposable
+internal sealed class WebTransportDuplex : IDuplexSession, ILostConnection, IAsyncDisposable
 {
     private readonly WebTransportSession _session;
     private readonly bool _server;
@@ -28,6 +28,7 @@ internal sealed class WebTransportDuplex : IDuplexSession, IAsyncDisposable
     private readonly Task _accept;
     private readonly Task _datagrams;
     private readonly Task _watch;
+    private Task? _release;
     private readonly WebTransportFrameStream? _clientControl;
     private readonly BindingLimits _limits;
     private SessionCloseCode? _closeCode;
@@ -268,6 +269,40 @@ internal sealed class WebTransportDuplex : IDuplexSession, IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// OT-SES-264: the session is released at once, which closes it with error code 0 and no reason, the form that maps to
+    /// <c>going-away</c> (OT-SES-242), and the streams end. The code is recorded before this returns.
+    /// </summary>
+    public void LoseConnection()
+    {
+        ObservePeerClose(SessionCloseCode.GoingAway);
+        lock (_gate)
+        {
+            // Joined by DisposeAsync, so the release is never left running behind it and its failure is observed.
+            _release ??= ReleaseSessionAsync();
+        }
+    }
+
+    private async Task ReleaseSessionAsync()
+    {
+        try
+        {
+            await _session.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (WebTransportException)
+        {
+            // The peer or the network ended the session first: it is released.
+        }
+        catch (ObjectDisposedException)
+        {
+            // The connection is already released.
+        }
+
+        PublishFromClosed();
+        AbandonPendingControl();
+        _operations.Writer.TryComplete();
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -285,6 +320,17 @@ internal sealed class WebTransportDuplex : IDuplexSession, IAsyncDisposable
         AbandonPendingControl();
         _operations.Writer.TryComplete();
         await _run.CancelAsync().ConfigureAwait(false);
+        Task? release;
+        lock (_gate)
+        {
+            release = _release;
+        }
+
+        if (release is not null)
+        {
+            await release.ConfigureAwait(false);
+        }
+
         await _session.DisposeAsync().ConfigureAwait(false);
         await Join(_accept).ConfigureAwait(false);
         await Join(_datagrams).ConfigureAwait(false);

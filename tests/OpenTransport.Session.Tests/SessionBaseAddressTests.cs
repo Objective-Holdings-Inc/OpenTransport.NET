@@ -166,6 +166,17 @@ internal sealed class SessionBaseAddressTests
         Throws(() => SessionBaseAddress.Resolve(null, "not a uri", NoEnvironment));
     }
 
+    // OT-SES-031: a zone identifier makes an IPv6 literal remote, a backslash ends the authority as a slash does (the client
+    // connects to the host before it, so that host is the one judged), and a dotted tail of a mapped address is an RFC 3986
+    // IPv4address or none. Whether the Uri reader refuses the text or reads it, the address is refused.
+    [Test]
+    [Arguments("ws://[::1%25lo]/m")]
+    [Arguments("ws://evil.example\\@localhost/m")]
+    [Arguments("ws://203.0.113.5\\@127.0.0.1/m")]
+    [Arguments("ws://[::ffff:127.1]/m")]
+    public void AnAddressWhoseHostIsNotTheOneJudgedLoopbackIsRefused(string text) =>
+        Throws(() => SessionBaseAddress.Resolve(null, text, NoEnvironment));
+
     [Test]
     public void AnAddressTheConnectorsWouldRefuseIsRefusedAtResolution()
     {
@@ -243,9 +254,10 @@ internal sealed class SessionBaseAddressTests
     [Arguments("ws://localhost:1/m")]
     [Arguments("ws://LOCALHOST:1/m")]
     [Arguments("ws://LocalHost:1/m")]
-    [Arguments("ws://127.1:1/m")]
-    [Arguments("ws://2130706433:1/m")]
+    [Arguments("ws://127.255.255.254:1/m")]
     [Arguments("ws://[::ffff:127.0.0.1]:1/m")]
+    [Arguments("ws://[::ffff:7f00:1]:1/m")]
+    [Arguments("ws://[0:0:0:0:0:0:0:1]:1/m")]
     public void PlainWsIsAcceptedOnlyForALoopbackHost(string text)
     {
         var uri = SessionBaseAddress.Resolve(null, text, NoEnvironment);
@@ -266,6 +278,13 @@ internal sealed class SessionBaseAddressTests
     [Arguments("ws://[::ffff:203.0.113.5]/m")]
     [Arguments("ws://[::127.0.0.1]/m")]
     [Arguments("ws://[::7f00:1]/m")]
+    [Arguments("ws://foo.localhost/m")]
+    [Arguments("ws://128.0.0.1/m")]
+    [Arguments("ws://127.1:1/m")]
+    [Arguments("ws://0x7f.0.0.1/m")]
+    [Arguments("ws://0127.0.0.1/m")]
+    [Arguments("ws://2130706433:1/m")]
+    [Arguments("ws://localhost@session.example/m")]
     public void PlainWsIsRefusedForEveryHostThatIsNotLoopback(string text)
     {
         var error = Throws(() => SessionBaseAddress.Resolve(null, text, NoEnvironment));

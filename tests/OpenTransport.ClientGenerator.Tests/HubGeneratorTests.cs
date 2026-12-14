@@ -187,6 +187,36 @@ internal sealed class HubGeneratorTests
         }
     }
 
+    /// <summary>
+    /// OT-SES-343: the generated client of a unary call and of a server stream encodes its request before it opens a
+    /// stream, so a value that cannot be encoded opens no stream and writes no <c>OPEN</c>.
+    /// </summary>
+    [Test]
+    public void TheRequestOfAUnaryAndOfAServerStreamIsEncodedBeforeTheCallIsOpened()
+    {
+        var files = Workspace.GenerateServices(Shapes(), "Acme.Shapes");
+        var client = files.Single(f => f.Name == "CallsHubClient.g.cs").Text;
+        foreach (var method in new[] { "PutAsync(", "WatchAsync(" })
+        {
+            var start = client.IndexOf(" " + method, StringComparison.Ordinal);
+            Expect.That(start >= 0, method + " is not generated");
+            var body = client[start..client.IndexOf("\n    }\n", start, StringComparison.Ordinal)];
+            var encode = body.IndexOf(
+                "Write(_session.Codec, payload, request)",
+                StringComparison.Ordinal
+            );
+            var open = body.IndexOf("_session.OpenCallAsync(", StringComparison.Ordinal);
+            Expect.That(
+                encode >= 0 && open > encode,
+                method + " does not encode its request before it opens the call"
+            );
+            Expect.That(
+                !body.Contains("giveUp", StringComparison.Ordinal),
+                method + " gives the call up after the open for a request that did not encode"
+            );
+        }
+    }
+
     [Test]
     public void TheShapesOutputCompilesWithTheSerializationGenerator()
     {

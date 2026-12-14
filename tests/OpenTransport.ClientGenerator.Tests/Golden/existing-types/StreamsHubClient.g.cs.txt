@@ -23,9 +23,10 @@ public sealed class StreamsHubClient
             await foreach (var outgoingItem in global::System.Threading.Tasks.TaskAsyncEnumerableExtensions.WithCancellation(outgoing, sendCancellation.Token))
             {
                 var payload = new global::System.Buffers.ArrayBufferWriter<byte>();
-                if (Write(_session.Codec, payload, outgoingItem) != global::OpenTransport.Serialization.WireReason.None)
+                var encoding = Write(_session.Codec, payload, outgoingItem);
+                if (encoding != global::OpenTransport.Serialization.WireReason.None)
                 {
-                    throw await RefusedAsync(stream, "invalid-data", giveUp: global::OpenTransport.Session.StreamResetCode.Cancel).ConfigureAwait(false);
+                    throw await RefusedAsync(stream, global::OpenTransport.Serialization.WireReasonExtensions.ToCode(encoding), giveUp: global::OpenTransport.Session.StreamResetCode.Cancel).ConfigureAwait(false);
                 }
                 await WriteEncodedAsync(stream, payload.WrittenMemory, sendCancellation.Token).ConfigureAwait(false);
             }
@@ -97,6 +98,12 @@ public sealed class StreamsHubClient
     /// <summary>Calls <c>Watch</c>.</summary>
     public async global::System.Collections.Generic.IAsyncEnumerable<global::Acme.Links.Contracts.LinkEvent> WatchAsync(global::Acme.Links.Contracts.LinkEntryDto request, [global::System.Runtime.CompilerServices.EnumeratorCancellation] global::System.Threading.CancellationToken cancellationToken)
     {
+        var payload = new global::System.Buffers.ArrayBufferWriter<byte>();
+        var encoding = Write(_session.Codec, payload, request);
+        if (encoding != global::OpenTransport.Serialization.WireReason.None)
+        {
+            throw new global::System.InvalidOperationException(global::OpenTransport.Serialization.WireReasonExtensions.ToCode(encoding));
+        }
         var stream = await _session.OpenCallAsync(new global::OpenTransport.Session.Open(LinksCatalog.Op_Streams_Watch, []), cancellationToken).ConfigureAwait(false);
         // The call is open until the server's END or a failure that already ended it: a caller that cancels or stops enumerating gives it up with a reset (OT-SES-351).
         var open = true;
@@ -104,11 +111,6 @@ public sealed class StreamsHubClient
         {
             try
             {
-                var payload = new global::System.Buffers.ArrayBufferWriter<byte>();
-                if (Write(_session.Codec, payload, request) != global::OpenTransport.Serialization.WireReason.None)
-                {
-                    throw await RefusedAsync(stream, "invalid-data", giveUp: global::OpenTransport.Session.StreamResetCode.Cancel).ConfigureAwait(false);
-                }
                 try
                 {
                     await WriteEncodedAsync(stream, payload.WrittenMemory, cancellationToken).ConfigureAwait(false);

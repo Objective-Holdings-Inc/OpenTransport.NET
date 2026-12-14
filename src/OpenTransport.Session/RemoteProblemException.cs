@@ -11,7 +11,8 @@ namespace OpenTransport.Session;
 /// Every member of <see cref="Problem"/> (title, type, detail, each error) is text the server chose, and the client
 /// does not check it: treat it as untrusted. Encode it before it goes to a log or to a screen, and never write it
 /// into the problem of another call. OT-SES-402 binds a server, not the client that reads it. The message holds the
-/// status only, which the client has checked against OT-SES-401.
+/// status, which the client has checked against OT-SES-401, and the code of <c>type</c> when that is the protocol
+/// prefix followed by a code of the table of section 6.2 (OT-SES-404).
 /// </summary>
 [SuppressMessage(
     "Design",
@@ -30,7 +31,8 @@ public sealed class RemoteProblemException : Exception
 
     private static string Describe(Problem problem)
     {
-        ArgumentNullException.ThrowIfNull(problem);
-        return "The server answered the call with the problem " + problem.Status + ".";
+        return "The server answered the call with the problem "
+            + ProblemCodes.Describe(problem)
+            + ".";
     }
 }

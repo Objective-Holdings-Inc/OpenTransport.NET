@@ -85,9 +85,10 @@ public sealed class NotesHubClient
             try
             {
                 var payload = new global::System.Buffers.ArrayBufferWriter<byte>();
-                if (WritePatch(_codec, payload, patch) != global::OpenTransport.Serialization.WireReason.None)
+                var encoding = WritePatch(_codec, payload, patch);
+                if (encoding != global::OpenTransport.Serialization.WireReason.None)
                 {
-                    throw new global::System.InvalidOperationException("invalid-data");
+                    throw new global::System.InvalidOperationException(global::OpenTransport.Serialization.WireReasonExtensions.ToCode(encoding));
                 }
                 var frame = new global::System.Buffers.ArrayBufferWriter<byte>();
                 global::OpenTransport.Session.FrameCodec.Write(frame, new global::OpenTransport.Session.SessionFrame(global::OpenTransport.Session.FrameType.Message, payload.WrittenMemory));

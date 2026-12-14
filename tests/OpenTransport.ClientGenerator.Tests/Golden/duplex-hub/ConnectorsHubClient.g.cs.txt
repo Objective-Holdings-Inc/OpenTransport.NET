@@ -23,9 +23,10 @@ public sealed class ConnectorsHubClient
             await foreach (var outgoingItem in global::System.Threading.Tasks.TaskAsyncEnumerableExtensions.WithCancellation(outgoing, sendCancellation.Token))
             {
                 var payload = new global::System.Buffers.ArrayBufferWriter<byte>();
-                if (Write(_session.Codec, payload, outgoingItem) != global::OpenTransport.Serialization.WireReason.None)
+                var encoding = Write(_session.Codec, payload, outgoingItem);
+                if (encoding != global::OpenTransport.Serialization.WireReason.None)
                 {
-                    throw await RefusedAsync(stream, "invalid-data", giveUp: global::OpenTransport.Session.StreamResetCode.Cancel).ConfigureAwait(false);
+                    throw await RefusedAsync(stream, global::OpenTransport.Serialization.WireReasonExtensions.ToCode(encoding), giveUp: global::OpenTransport.Session.StreamResetCode.Cancel).ConfigureAwait(false);
                 }
                 await WriteEncodedAsync(stream, payload.WrittenMemory, sendCancellation.Token).ConfigureAwait(false);
             }

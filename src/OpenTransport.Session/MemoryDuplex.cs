@@ -65,7 +65,7 @@ public sealed class MemoryDuplexPair
     /// <summary>The server side.</summary>
     public IDuplexSession Server { get; }
 
-    private sealed class MemorySession : IDuplexSession
+    private sealed class MemorySession : IDuplexSession, ILostConnection
     {
         private readonly MemoryStream _control;
         private readonly Channel<IDuplexStream> _incoming;
@@ -173,6 +173,21 @@ public sealed class MemoryDuplexPair
             _incoming.Writer.TryComplete();
             _peerIncoming.Writer.TryComplete();
             // A closed session ends both directions of its control stream.
+            _control.EndBothDirections();
+        }
+
+        public void LoseConnection()
+        {
+            lock (_gate)
+            {
+                _closeCode ??= SessionCloseCode.GoingAway;
+            }
+
+            _closed.TrySetResult();
+            // The peer sees the connection end with no session close code, which is going-away (OT-SES-242).
+            Peer?.ObservePeerClose(SessionCloseCode.GoingAway);
+            _incoming.Writer.TryComplete();
+            _peerIncoming.Writer.TryComplete();
             _control.EndBothDirections();
         }
 

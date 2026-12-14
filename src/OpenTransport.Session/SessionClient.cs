@@ -2,6 +2,9 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.IO;
+using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -71,6 +74,12 @@ public sealed class SessionClient : IAsyncDisposable
 
     // The code of a local CloseAsync, before the transport reports it, so every path names the same code (OpenTransport.NET-archive#176).
     private SessionCloseCode? _localClose;
+    private int _lostConnection;
+    private int _lostReported;
+
+    // The problem an automatic refresh has to report, set while it holds the refresh gate and raised after the gate is let
+    // go, so a handler that waits for a refresh cannot deadlock the refresh that reported to it.
+    private Problem? _pendingReport;
 
     private SessionCloseCode? EndedCode => _transport.CloseCode ?? _localClose;
     private int _refusalCount;
@@ -118,7 +127,15 @@ public sealed class SessionClient : IAsyncDisposable
     )]
     public event Action<TimeSpan>? AuthenticationRefreshed;
 
-    /// <summary>Raised when the client reads a <c>PROBLEM</c> that refuses a <c>REFRESH</c>.</summary>
+    /// <summary>
+    /// Raised when the client reads a <c>PROBLEM</c> that refuses a <c>REFRESH</c>, and once for each attempt of an
+    /// automatic refresh whose token provider threw or returned no token (OT-SES-263). For a provider that failed the
+    /// problem is built here: 503 <c>token-provider-failed</c>, <c>detail</c> null. Nothing of the provider's exception
+    /// is in it, and it never travels on the wire; the client sends no <c>REFRESH</c> for that attempt and tries again
+    /// after 5, 10, 20 and 40 seconds, then every 60 seconds, counting refusals and failures of the provider together.
+    /// An automatic refresh that meets a lost connection (OT-SES-264) raises it once with 503 <c>connection-lost</c>,
+    /// built here as well, and the session is then closed <c>going-away</c>.
+    /// </summary>
     [SuppressMessage(
         "Design",
         "CA1003:Use generic EventHandler",
@@ -262,8 +279,10 @@ public sealed class SessionClient : IAsyncDisposable
     /// </exception>
     /// <remarks>
     /// A subscriber of <see cref="AuthenticationRefreshed"/> or <see cref="AuthenticationRefreshFailed"/> that threw
-    /// does not stop the session: its exception is kept, as is a failure of the token provider or of the transport
-    /// in an automatic refresh. Only the first is kept until it is taken; a later one before then is not. The next
+    /// does not stop the session: its exception is kept, as is a failure of the token provider that comes while the client
+    /// is stopping (a failure of the provider before that is reported by <see cref="AuthenticationRefreshFailed"/>,
+    /// OT-SES-263, and a failure of the transport ends the session, OT-SES-264). Only the first is kept until it is taken;
+    /// a later one before then is not. The next
     /// call of this method fails with it (sending
     /// nothing) or, when none comes, <see cref="DisposeAsync"/> raises it.
     /// </remarks>
@@ -332,7 +351,7 @@ public sealed class SessionClient : IAsyncDisposable
             wait = new TaskCompletionSource<TimeSpan>(
                 TaskCreationOptions.RunContinuationsAsynchronously
             );
-            writing = await SendRefreshAsync(_tokens, wait, cancellationToken)
+            writing = await SendRefreshAsync(_tokens, wait, automatic, cancellationToken)
                 .ConfigureAwait(false);
 
             // The caller stops waiting here; the write goes on, as a frame that may be on the wire cannot be taken back,
@@ -344,6 +363,16 @@ public sealed class SessionClient : IAsyncDisposable
         {
             // The automatic refresh classifies its failure before it lets the gate go, so a refresh that takes the
             // gate next, or a DisposeAsync after that, sees the failure kept (OpenTransport.NET-archive#88).
+            if (
+                ex is SessionClosedException
+                && Volatile.Read(ref _lostConnection) != 0
+                && Interlocked.Exchange(ref _lostReported, 1) == 0
+            )
+            {
+                // OT-SES-264: it reports the failed attempt once, and the closed session is the report after it.
+                Volatile.Write(ref _pendingReport, ConnectionLost);
+            }
+
             KeepAutomaticFailure(ex);
             return TimeSpan.Zero;
         }
@@ -404,12 +433,20 @@ public sealed class SessionClient : IAsyncDisposable
     )
     {
         ArgumentNullException.ThrowIfNull(open);
-        var stream = await _transport.OpenStreamAsync(cancellationToken).ConfigureAwait(false);
+        if (Volatile.Read(ref _ended) != 0 || _transport.CloseCode is not null)
+        {
+            // OT-SES-264: no call is opened on a session that ended; it fails at once with the report and writes nothing.
+            throw new SessionClosedException(EndedCode);
+        }
+
+        // OT-SES-343: the OPEN is encoded before a stream is opened, so parameters that cannot be encoded open no stream
+        // and write nothing.
         var bytes = FrameBytes.Encode(
             FrameType.Open,
             _transport.Codec,
             (codec, output) => ProtocolCodec.WriteOpen(codec, output, open)
         );
+        var stream = await _transport.OpenStreamAsync(cancellationToken).ConfigureAwait(false);
         await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
         return stream;
     }
@@ -564,6 +601,11 @@ public sealed class SessionClient : IAsyncDisposable
         }
     }
 
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "A failure of the client's own transport is the end of the session as a lost connection (OT-SES-264): the closed session is the report. A failure of an unknown kind is kept for DisposeAsync, never lost."
+    )]
     private async Task ReadControlFramesAsync(CancellationToken cancellationToken)
     {
         // The loop reads until the stream ends, past a close it already saw, so a PROBLEM the server wrote before
@@ -575,8 +617,31 @@ public sealed class SessionClient : IAsyncDisposable
             {
                 frame = await ReadControlAsync(cancellationToken).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
+                return;
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                // A failure of this side's transport, not a reset or a FIN of the server (that is a null frame below):
+                // the connection is lost (OT-SES-264) and the closed session is the report, not a rethrown error. A
+                // failure that is not one a transport reports for a lost connection is a defect of the binding: it is
+                // kept for DisposeAsync as well, so it is never lost.
+                if (
+                    ex
+                    is not (
+                        IOException
+                        or ObjectDisposedException
+                        or SocketException
+                        or WebSocketException
+                        or OperationCanceledException
+                    )
+                )
+                {
+                    Keep(ex);
+                }
+
+                EndAsLostConnection();
                 return;
             }
 
@@ -665,7 +730,7 @@ public sealed class SessionClient : IAsyncDisposable
             return;
         }
 
-        _refusalCount = 0;
+        Volatile.Write(ref _refusalCount, 0);
         _forceNext = false;
         ApplyLifetime(lifetime);
         // The event runs first, as before. A subscriber that throws does not end the control loop (OpenTransport.NET-archive#88).
@@ -687,23 +752,30 @@ public sealed class SessionClient : IAsyncDisposable
             return;
         }
 
-        if (problem.Title == "stale-credential")
+        // OT-SES-403: the client decides on status and type, never on a text.
+        if (IsProtocolProblem(problem, "stale-credential"))
         {
             _forceNext = true;
         }
 
-        if (problem.Title != "subject-changed")
+        if (!IsProtocolProblem(problem, "subject-changed"))
         {
-            _refusalCount++;
+            var refusals = Interlocked.Increment(ref _refusalCount);
             if (_options.EnableAutoRefresh)
             {
-                Schedule(RefreshSchedule.Backoff(_refusalCount));
+                Schedule(RefreshSchedule.Backoff(refusals));
             }
         }
 
         RaiseCallback(() => AuthenticationRefreshFailed?.Invoke(problem));
-        FailWait(answered, new RefreshRefusedException($"REFRESH refused: {problem.Title}"));
+        FailWait(
+            answered,
+            new RefreshRefusedException($"REFRESH refused: {ProblemCodes.Describe(problem)}")
+        );
     }
+
+    private static bool IsProtocolProblem(Problem problem, string code) =>
+        string.Equals(problem.Type, ProblemCodes.TypePrefix + code, StringComparison.Ordinal);
 
     private void ApplyLifetime(TimeSpan lifetime)
     {
@@ -810,7 +882,7 @@ public sealed class SessionClient : IAsyncDisposable
     [SuppressMessage(
         "Design",
         "CA1031:Do not catch general exception types",
-        Justification = "Nobody awaits the automatic refresh but DisposeAsync: a provider or transport failure is kept and raised by the next RefreshAuthenticationAsync or by DisposeAsync, never lost and never thrown past the loop (OpenTransport.NET-archive#88)."
+        Justification = "Nobody awaits the automatic refresh but DisposeAsync: a failure that is neither a reported failed attempt (OT-SES-263) nor the end of the session (OT-SES-264) is kept and raised by the next RefreshAuthenticationAsync or by DisposeAsync, never lost and never thrown past the loop (OpenTransport.NET-archive#88)."
     )]
     private async Task AutoRefreshAsync(CancellationToken cancellationToken)
     {
@@ -820,6 +892,10 @@ public sealed class SessionClient : IAsyncDisposable
         {
             // The core: a refresh callback's exception stays for the application's own call or DisposeAsync.
             await RefreshCoreAsync(automatic: true, cancellationToken).ConfigureAwait(false);
+            if (Interlocked.Exchange(ref _pendingReport, null) is { } report)
+            {
+                RaiseCallback(() => AuthenticationRefreshFailed?.Invoke(report));
+            }
         }
         catch (Exception ex)
         {
@@ -828,9 +904,10 @@ public sealed class SessionClient : IAsyncDisposable
         }
     }
 
-    // The automatic refresh drops its own stop (a cancellation while the client is stopping), a refusal (reported by
-    // AuthenticationRefreshFailed) and the end of the session (reported by every later call); any other failure of
-    // the token provider or the transport is kept, as nobody awaits this refresh (OpenTransport.NET-archive#88).
+    // The automatic refresh drops its own stop (a cancellation while the client is stopping), a refusal or a failed token
+    // provider (both reported by AuthenticationRefreshFailed) and the end of the session (reported by every later call);
+    // any other failure, such as a provider that fails while the client stops, is kept, as nobody awaits this refresh
+    // (OpenTransport.NET-archive#88).
     private void KeepAutomaticFailure(Exception failure)
     {
         if (
@@ -854,29 +931,68 @@ public sealed class SessionClient : IAsyncDisposable
     )
     {
         var token = await tokens(forceRefresh, cancellationToken).ConfigureAwait(false);
-        return token
-            ?? throw new InvalidOperationException(
-                "The access token provider returned null; an anonymous session passes no provider."
-            );
+        return string.IsNullOrEmpty(token)
+            ? throw new InvalidOperationException(
+                "The access token provider returned no token; an anonymous session passes no provider."
+            )
+            : token;
+    }
+
+    // The problem an automatic refresh reports when its token provider failed (OT-SES-263). It carries nothing of the
+    // provider's exception and is never written.
+    private static readonly Problem TokenProviderFailed = ProblemCodes.Create(
+        503,
+        "token-provider-failed"
+    );
+
+    private async ValueTask<string> NextTokenAsync(
+        AccessTokenProvider tokens,
+        bool automatic,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            var token = await ProvideAsync(tokens, _forceNext, cancellationToken)
+                .ConfigureAwait(false);
+            if (string.Equals(token, _lastToken, StringComparison.Ordinal))
+            {
+                token = await ProvideAsync(tokens, true, cancellationToken).ConfigureAwait(false);
+                if (string.Equals(token, _lastToken, StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException(
+                        "The access token provider returned the token of the last REFRESH again when asked for a new one; a token is never sent twice (OT-SES-258)."
+                    );
+                }
+            }
+
+            return token;
+        }
+        catch (Exception ex)
+            when (automatic
+                && ex is not SessionClosedException
+                && !_runCts.IsCancellationRequested
+                && Volatile.Read(ref _ended) == 0
+            )
+        {
+            // A failed attempt like a refused REFRESH of another status than subject-changed: counted with the
+            // refusals, reported once, tried again on the same schedule (OT-SES-263).
+            var failures = Interlocked.Increment(ref _refusalCount);
+            Schedule(RefreshSchedule.Backoff(failures));
+            Volatile.Write(ref _pendingReport, TokenProviderFailed);
+            throw new RefreshRefusedException("The access token provider failed.");
+        }
     }
 
     private async ValueTask<Task> SendRefreshAsync(
         AccessTokenProvider tokens,
         TaskCompletionSource<TimeSpan> wait,
+        bool automatic,
         CancellationToken cancellationToken
     )
     {
-        var token = await ProvideAsync(tokens, _forceNext, cancellationToken).ConfigureAwait(false);
-        if (string.Equals(token, _lastToken, StringComparison.Ordinal))
-        {
-            token = await ProvideAsync(tokens, true, cancellationToken).ConfigureAwait(false);
-            if (string.Equals(token, _lastToken, StringComparison.Ordinal))
-            {
-                throw new InvalidOperationException(
-                    "The access token provider returned the token of the last REFRESH again when asked for a new one; a token is never sent twice (OT-SES-258)."
-                );
-            }
-        }
+        var token = await NextTokenAsync(tokens, automatic, cancellationToken)
+            .ConfigureAwait(false);
 
         // The session may have ended while the provider ran: no REFRESH goes out (OpenTransport.NET-archive#176).
         if (_runCts.IsCancellationRequested || Volatile.Read(ref _ended) != 0)
@@ -956,7 +1072,7 @@ public sealed class SessionClient : IAsyncDisposable
             // stays marked sent until the end drains it, and no later REFRESH is written to credit an answer to.
             if (begun && Volatile.Read(ref _ended) == 0 && _transport.CloseCode is null)
             {
-                CloseFireAndForget(SessionCloseCode.GoingAway);
+                EndAsLostConnection();
             }
 
             // The session ended while the REFRESH was written: the transport's failure is that end (OpenTransport.NET-archive#176), also
@@ -1106,6 +1222,31 @@ public sealed class SessionClient : IAsyncDisposable
     {
         _ = payload;
         CloseFireAndForget(SessionCloseCode.ProtocolViolation);
+    }
+
+    // The problem an automatic refresh reports when the connection was lost under it (OT-SES-264). It carries nothing of
+    // the transport's exception and is never written.
+    private static readonly Problem ConnectionLost = ProblemCodes.Create(503, "connection-lost");
+
+    /// <summary>
+    /// OT-SES-264: the control stream was lost to a failure of this side's transport, or a write on it failed. The session
+    /// ends as a lost connection: the transport closes its side with no session close code and the close is recorded as
+    /// <c>going-away</c> (a transport that cannot is only told of it), every wait that had not ended fails with it, and a
+    /// call opened afterwards fails at once.
+    /// </summary>
+    private void EndAsLostConnection()
+    {
+        Interlocked.Exchange(ref _lostConnection, 1);
+        if (_transport is ILostConnection lost)
+        {
+            lost.LoseConnection();
+        }
+        else
+        {
+            _transport.ObservePeerClose(SessionCloseCode.GoingAway);
+        }
+
+        EndSession();
     }
 
     private void CloseFireAndForget(SessionCloseCode code) =>

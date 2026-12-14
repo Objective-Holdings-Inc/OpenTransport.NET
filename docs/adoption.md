@@ -629,12 +629,30 @@ client throws `InvalidOperationException`; pass no provider for an anonymous ses
 ### Refresh callbacks
 
 A subscriber of `AuthenticationRefreshed` or `AuthenticationRefreshFailed` that throws does not stop the client
-(OpenTransport.NET-archive#88): the control loop keeps reading and the refresh it observed still completes. The exception is kept, and so is a failure of the token provider or the transport in an automatic refresh. Only
+(OpenTransport.NET-archive#88): the control loop keeps reading and the refresh it observed still completes. The exception is kept, and so is a failure of the token provider that comes while the client is stopping. Only
 the first is kept until it is taken; a later one before then is not. The next `RefreshAuthenticationAsync` fails
 with it at once and sends nothing; when no call takes it, `DisposeAsync` raises it. The automatic refresh does not
-take it. It keeps every failure of its token provider (a null token, an exception, a timeout of the provider's own)
-and of the transport; it drops only its own stop (a cancellation while the client is stopping), a refusal (reported by `AuthenticationRefreshFailed`) and the end
-of the session (reported by every later call). `CloseAsync` and `DisposeAsync` do nothing after the first of them.
+take it. It drops its own stop (a cancellation while the client is stopping), a refusal or a failed token provider (reported by
+`AuthenticationRefreshFailed`) and the end of the session (reported by every later call); a failure of the transport ends
+the session as a lost connection (OT-SES-264). `AuthenticationRefreshFailed` is raised after the refresh gate is let go,
+so a handler may wait for another refresh.
+
+A token provider that fails in an automatic refresh (a null token, an exception, a timeout of the provider's own) is
+not kept ([OT-SES-263](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)). The client
+sends no `REFRESH` for that attempt and raises `AuthenticationRefreshFailed` once, with a problem built in the client:
+503 `token-provider-failed`, `detail` null. Nothing of the provider's exception is in it, and it never goes on the wire.
+It then tries again after 5 s, 10 s, 20 s and 40 s, and every 60 s from the fifth on; refusals of a `REFRESH` and
+failures of the provider are counted together, and a refresh that succeeds starts the schedule again. A call of
+`RefreshAuthenticationAsync` gets the provider's own exception and reports nothing. A provider that returns an empty
+token is a provider that returned no token.
+
+A client whose control stream is lost to a failure of its own transport, or whose `REFRESH` write fails, ends the session
+as a lost connection ([OT-SES-264](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)):
+the transport closes its side with no session close code, the session is reported closed `going-away`
+(`SessionClient.CloseCode`), a refresh that waits for its answer fails with `SessionClosedException` and not with the
+error of the write, and a call opened afterwards fails at once with the same report and opens no stream. An automatic
+refresh raises `AuthenticationRefreshFailed` once for it, with a problem built in the client: 503 `connection-lost`,
+`detail` null. `CloseAsync` and `DisposeAsync` do nothing after the first of them.
 
 A refresh that is pending when the session ends fails with `SessionClosedException`, whose `CloseCode` is the
 session's close code (OpenTransport.NET-archive#176). A refresh of another subject can end that way instead of with the `PROBLEM` 403
@@ -770,6 +788,21 @@ source address never gets a place in the listener's backlog.
   captured.
 - **Details:** OpenTransport.Quic `docs/design/webtransport-lift.md`, section 4.4 ("Always Retry"
   and "The cap and address validation").
+
+### The WebTransport listener behind a reverse proxy
+
+The listener sees every client at the proxy's address, so the per-address limits of OpenTransport.Quic count all clients
+together. At the default (`WebTransportListenerOptions.MaxHandshakesPerAddress = 16`) the 17th concurrent handshake is
+refused with a TLS alert and the proxy reports a failed upstream. For a hub that receives nothing but the proxy's traffic
+(bound to an internal address or firewalled), set `MaxHandshakesPerAddress` above the number of handshakes the proxy has
+in progress at once (for example 128), or to 0, and leave `MaxConnectionsPerAddress` at its default of 0. The limit applies
+to every address the listener sees, not to the proxy alone: serve direct clients on another listener with the defaults.
+The clients behind the proxy share the handshake places, so one misbehaving client can hold them until `HandshakeTimeout`
+(10 s by default); per-client limits belong in the proxy. `MaxConnections`, `HandshakeTimeout` and the 512 places of the
+QUIC accept backlog still bound the listener whatever these values are. A proxy that spreads one client's packets over
+several instances or source ports needs the Retry opt-out (the AppContext switch `OpenTransport.Quic.AlwaysRetry` set to
+`false`) and the limit at 0, and then the network must keep everything but the proxy away from the listener. Details and
+numbers: OpenTransport.Quic `docs/design/webtransport-lift.md` section 4.4, "Behind a reverse proxy".
 
 ### Which feed
 

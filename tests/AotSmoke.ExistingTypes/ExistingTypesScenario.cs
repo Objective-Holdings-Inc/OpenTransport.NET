@@ -134,7 +134,7 @@ internal static class ExistingTypesScenario
                         )
                         .ConfigureAwait(false);
                 }
-                catch (InvalidOperationException ex) when (ex.Message == "invalid-data")
+                catch (InvalidOperationException ex) when (ex.Message == "flags-mask")
                 {
                     refused = true;
                 }

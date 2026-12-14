@@ -24,6 +24,14 @@ namespace OpenTransport.Session.WebSocket;
 internal sealed class WebSocketWire : IAsyncDisposable
 {
     private const string Magic = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+    // OT-SES-031: the name localhost is connected at these two addresses and never asked of a resolver.
+    private static readonly System.Net.IPAddress[] LoopbackAddresses =
+    [
+        System.Net.IPAddress.Loopback,
+        System.Net.IPAddress.IPv6Loopback,
+    ];
+
     private readonly ConnectionStream _stream;
     private int _disposed;
 
@@ -88,7 +96,17 @@ internal sealed class WebSocketWire : IAsyncDisposable
         Stream? raw = null;
         try
         {
-            await tcp.ConnectAsync(uri.Host, port, cancellationToken).ConfigureAwait(false);
+            // OT-SES-031: the name localhost is connected at 127.0.0.1 or ::1 and never asked of a resolver.
+            if (string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase))
+            {
+                await tcp.ConnectAsync(LoopbackAddresses, port, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                await tcp.ConnectAsync(uri.Host, port, cancellationToken).ConfigureAwait(false);
+            }
+
             raw = tcp.GetStream();
             if (wss)
             {
@@ -247,8 +265,20 @@ internal sealed class WebSocketWire : IAsyncDisposable
 
             if (!header.StartsWith("HTTP/1.1 101", StringComparison.Ordinal))
             {
-                var line = header.Split("\r\n")[0];
-                throw new InvalidOperationException($"The upgrade was not 101: {line}");
+                // The rest of the line is the server's text: only a three-digit status code goes into the message (OT-SES-404).
+                var status =
+                    header.StartsWith("HTTP/1.1 ", StringComparison.Ordinal)
+                    && header.Length >= 12
+                    && char.IsAsciiDigit(header[9])
+                    && char.IsAsciiDigit(header[10])
+                    && char.IsAsciiDigit(header[11])
+                        ? header.Substring(9, 3)
+                        : null;
+                throw new InvalidOperationException(
+                    status is null
+                        ? "The upgrade was not 101."
+                        : $"The upgrade was not 101: status {status}."
+                );
             }
 
             string? protocol = null;

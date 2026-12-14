@@ -1419,10 +1419,15 @@ internal static partial class ServiceEmitter
                 code.Open(
                     $"public async {Tasks}.Task<{CSharpType(op.Model, op.Operation.Response)}> {name}({string.Join(", ", parameters)})"
                 );
+                if (op.Operation.Request is not null)
+                {
+                    EncodeBeforeOpen(code, "request");
+                }
+
                 OpenCall(code, catalogName, op);
                 if (op.Operation.Request is not null)
                 {
-                    EncodeWrite(code, "request", guarded: true);
+                    WriteEncoded(code, guarded: true);
                 }
 
                 GuardedEnd(code);
@@ -1445,6 +1450,7 @@ internal static partial class ServiceEmitter
                 code.Open(
                     $"public async {Coll}.IAsyncEnumerable<{CSharpType(op.Model, op.Operation.Response)}> {name}({string.Join(", ", parameters)})"
                 );
+                EncodeBeforeOpen(code, "request");
                 OpenCall(code, catalogName, op);
                 code.Line(
                     "// The call is open until the server's END or a failure that already ended it: a caller that cancels or stops enumerating gives it up with a reset (OT-SES-351)."
@@ -1452,7 +1458,7 @@ internal static partial class ServiceEmitter
                 code.Line("var open = true;");
                 code.Open("try");
                 code.Open("try");
-                EncodeWrite(code, "request", guarded: true);
+                WriteEncoded(code, guarded: true);
                 GuardedEnd(code);
                 code.Close();
                 code.Open(
@@ -1657,6 +1663,25 @@ internal static partial class ServiceEmitter
     private static void GuardedEnd(CodeBuilder code) =>
         GuardedWrite(code, "await WriteEndAsync(stream, cancellationToken).ConfigureAwait(false);");
 
+    /// <summary>
+    /// OT-SES-343: the request of a unary or a server-stream call is encoded before any stream is opened, so a value that
+    /// cannot be encoded opens no stream, writes no <c>OPEN</c> and fails the call with the refusal.
+    /// </summary>
+    private static void EncodeBeforeOpen(CodeBuilder code, string value)
+    {
+        code.Line($"var payload = new {Buffers}.ArrayBufferWriter<byte>();");
+        code.Line($"var encoding = Write(_session.Codec, payload, {value});");
+        code.Open($"if (encoding != {Ser}.WireReason.None)");
+        code.Line(
+            $"throw new {Sys}.InvalidOperationException({Ser}.WireReasonExtensions.ToCode(encoding));"
+        );
+        code.Close();
+    }
+
+    /// <summary>
+    /// OT-SES-343: a later message of a client stream or a duplex that cannot be encoded writes nothing of it, resets the
+    /// stream with <c>cancel</c> and fails the call with the reason code of the write refusal; then the encoded message is written.
+    /// </summary>
     private static void EncodeWrite(
         CodeBuilder code,
         string value,
@@ -1665,11 +1690,22 @@ internal static partial class ServiceEmitter
     )
     {
         code.Line($"var payload = new {Buffers}.ArrayBufferWriter<byte>();");
-        code.Open($"if (Write(_session.Codec, payload, {value}) != {Ser}.WireReason.None)");
+        code.Line($"var encoding = Write(_session.Codec, payload, {value});");
+        code.Open($"if (encoding != {Ser}.WireReason.None)");
         code.Line(
-            $"throw await RefusedAsync(stream, \"invalid-data\", giveUp: {S}.StreamResetCode.Cancel).ConfigureAwait(false);"
+            $"throw await RefusedAsync(stream, {Ser}.WireReasonExtensions.ToCode(encoding), giveUp: {S}.StreamResetCode.Cancel).ConfigureAwait(false);"
         );
         code.Close();
+        WriteEncoded(code, guarded, sendToken);
+    }
+
+    /// <summary>Writes the request that <see cref="EncodeBeforeOpen"/> encoded.</summary>
+    private static void WriteEncoded(
+        CodeBuilder code,
+        bool guarded,
+        string sendToken = "cancellationToken"
+    )
+    {
         var write =
             $"await WriteEncodedAsync(stream, payload.WrittenMemory, {sendToken}).ConfigureAwait(false);";
         if (guarded)
@@ -1887,8 +1923,11 @@ internal static partial class ServiceEmitter
         code.Line("await _write.WaitAsync(cancellationToken).ConfigureAwait(false);");
         code.Open("try");
         code.Line($"var payload = new {Buffers}.ArrayBufferWriter<byte>();");
-        code.Open($"if (WritePatch(_codec, payload, patch) != {Ser}.WireReason.None)");
-        code.Line($"throw new {Sys}.InvalidOperationException(\"invalid-data\");");
+        code.Line($"var encoding = WritePatch(_codec, payload, patch);");
+        code.Open($"if (encoding != {Ser}.WireReason.None)");
+        code.Line(
+            $"throw new {Sys}.InvalidOperationException({Ser}.WireReasonExtensions.ToCode(encoding));"
+        );
         code.Close();
         code.Line($"var frame = new {Buffers}.ArrayBufferWriter<byte>();");
         code.Line(
