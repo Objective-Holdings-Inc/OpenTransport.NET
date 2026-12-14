@@ -74,7 +74,8 @@ internal sealed class Loopback : IAsyncDisposable
         IReadOnlyList<IRecordHub>? recordHubs = null,
         bool allowAnonymous = false,
         int maxSessions = 64,
-        int sessionBufferBytes = SessionLimits.SessionBufferedBytes
+        int sessionBufferBytes = SessionLimits.SessionBufferedBytes,
+        Action<WebTransportListenerOptions>? tuneListener = null
     )
     {
         var certificate = LoopbackCertificate.Create();
@@ -91,6 +92,7 @@ internal sealed class Loopback : IAsyncDisposable
                 ListenEndPoint = new IPEndPoint(IPAddress.Loopback, 0),
                 ServerCertificate = certificate,
             };
+            tuneListener?.Invoke(listenerOptions);
             var host = await WebTransportSessionHost
                 .ListenAsync(
                     listenerOptions,

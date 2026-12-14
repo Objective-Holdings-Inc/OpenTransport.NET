@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
@@ -18,16 +19,24 @@ namespace OpenTransport.Session.WebTransport;
 /// A FIN completes the reading side only after the data is read and does not fault it. The first peer abort,
 /// whichever path sees it, is the one reset raised.
 /// </summary>
-internal sealed class WebTransportFrameStream : IDuplexStream, IPrechargedWrite, IResetObservable
+internal sealed class WebTransportFrameStream
+    : IDuplexStream,
+        IPrechargedWrite,
+        IResetObservable,
+        IReleasableStream
 {
     private const int StartCapacity = 256;
     private const int CompactAt = 4096;
     private const int Chunk = 16 * 1024;
+    private const int FinishedByUs = 1;
+    private const int EndedByPeer = 2;
+    private static readonly ReadOnlyMemory<byte> EndFrame = FrameBytes.Encode(SessionFrame.End);
     private readonly WebTransportStream _stream;
     private readonly WebTransportSession _session;
     private readonly Action _publishSessionEnd;
     private readonly BindingLimits _limits;
     private readonly bool _frameDeadlineClosesSession;
+    private readonly StreamRole _role;
     private readonly object _resetSync = new();
     private byte[] _buffer = new byte[StartCapacity];
     private int _count;
@@ -38,13 +47,21 @@ internal sealed class WebTransportFrameStream : IDuplexStream, IPrechargedWrite,
     private Action<StreamResetCode>? _resetObserved;
     private bool _watchingResets;
     private bool _resetRaised;
+    private int _directionsEnded;
+    private int _released;
+    private int _readWaiting;
+    private int _watchingWrites;
+    private readonly TaskCompletionSource _readReturned = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
 
     internal WebTransportFrameStream(
         WebTransportStream stream,
         WebTransportSession session,
         Action publishSessionEnd,
         BindingLimits limits,
-        bool frameDeadlineClosesSession
+        bool frameDeadlineClosesSession,
+        StreamRole role
     )
     {
         _stream = stream;
@@ -52,6 +69,7 @@ internal sealed class WebTransportFrameStream : IDuplexStream, IPrechargedWrite,
         _publishSessionEnd = publishSessionEnd;
         _limits = limits;
         _frameDeadlineClosesSession = frameDeadlineClosesSession;
+        _role = role;
     }
 
     public StreamResetCode? PeerReset
@@ -236,10 +254,12 @@ internal sealed class WebTransportFrameStream : IDuplexStream, IPrechargedWrite,
             {
                 if (TryTake(out var frame))
                 {
+                    NotePeerFrame(frame);
                     return frame;
                 }
 
-                if (_peerFinished)
+                // A released stream has nothing more to read: it was released when the call was over.
+                if (_peerFinished || Volatile.Read(ref _released) != 0)
                 {
                     return _count == _offset ? ReadOnlyMemory<byte>.Empty : TakeRemainder();
                 }
@@ -282,11 +302,21 @@ internal sealed class WebTransportFrameStream : IDuplexStream, IPrechargedWrite,
                     readToken = linked.Token;
                 }
 
+                // The release looks at this flag after it set `_released`, and this read looks at `_released` after it set
+                // the flag: one of the two sees the other, so the release never reads beside a read.
+                Interlocked.Exchange(ref _readWaiting, 1);
+                if (Volatile.Read(ref _released) != 0)
+                {
+                    ReadReturned();
+                    linked?.Dispose();
+                    Uncharge(want);
+                    continue;
+                }
+
                 int read;
                 try
                 {
-                    read = await _stream
-                        .ReadAsync(_buffer.AsMemory(_count, want), readToken)
+                    read = await ReadQuicAsync(_buffer.AsMemory(_count, want), readToken)
                         .ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
@@ -320,7 +350,20 @@ internal sealed class WebTransportFrameStream : IDuplexStream, IPrechargedWrite,
                     _peerFinished = true;
                     var buffered = _count == _offset ? ReadOnlyMemory<byte>.Empty : TakeRemainder();
                     ObservePeerReset(ex);
+                    ClientStreamStopped();
                     return buffered;
+                }
+                catch (WebTransportException) when (Volatile.Read(ref _released) != 0)
+                {
+                    // The call is over and the release stopped this read (STOP_SENDING with cancel, OT-SES-332):
+                    // the stream ends here, and the session does not.
+                    DropBuffered();
+                    return ReadOnlyMemory<byte>.Empty;
+                }
+                catch (ObjectDisposedException) when (Volatile.Read(ref _released) != 0)
+                {
+                    DropBuffered();
+                    return ReadOnlyMemory<byte>.Empty;
                 }
                 catch (WebTransportException)
                 {
@@ -343,6 +386,12 @@ internal sealed class WebTransportFrameStream : IDuplexStream, IPrechargedWrite,
                 {
                     Uncharge(want);
                     _peerFinished = true;
+                    if (_role == StreamRole.ClientOperation)
+                    {
+                        // The server finished without a terminal frame it could have sent: its direction is over.
+                        DirectionEnded(EndedByPeer);
+                    }
+
                     continue;
                 }
 
@@ -356,11 +405,262 @@ internal sealed class WebTransportFrameStream : IDuplexStream, IPrechargedWrite,
         }
     }
 
+    /// <summary>
+    /// The QUIC read, and the word to a release that waits for it that it returned. The error handling of the caller is
+    /// no wait for the release.
+    /// </summary>
+    private async ValueTask<int> ReadQuicAsync(
+        Memory<byte> buffer,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            return await _stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            ReadReturned();
+        }
+    }
+
     public ValueTask FinishAsync(CancellationToken cancellationToken)
     {
         _ = cancellationToken;
-        _stream.CompleteWrites();
+        if (Volatile.Read(ref _released) != 0)
+        {
+            // The release finished this direction.
+            return ValueTask.CompletedTask;
+        }
+
+        try
+        {
+            _stream.CompleteWrites();
+        }
+        catch (ObjectDisposedException) when (Volatile.Read(ref _released) != 0)
+        {
+            // The release disposed the stream between the check and the finish.
+            return ValueTask.CompletedTask;
+        }
+
+        DirectionEnded(FinishedByUs);
         return ValueTask.CompletedTask;
+    }
+
+    /// <summary>
+    /// Says the read returned, to a release that waits for it. The release sets <c>_released</c> before it looks at
+    /// <c>_readWaiting</c>, and this clears <c>_readWaiting</c> before it looks at <c>_released</c>: one of the two sees
+    /// the other, and the read never runs beside the drain.
+    /// </summary>
+    private void ReadReturned()
+    {
+        Interlocked.Exchange(ref _readWaiting, 0);
+        if (Volatile.Read(ref _released) != 0)
+        {
+            _readReturned.TrySetResult();
+        }
+    }
+
+    /// <summary>
+    /// What the peer's frame means for the call. A client stream is over when both directions have ended (OT-SES-333):
+    /// the server's <c>END</c> after the client finished, or a <c>PROBLEM</c>, which ends the stream and stops the
+    /// client's own sending (OT-SES-332). Only a whole, valid frame counts: a refused header or a frame the peer may not
+    /// send ends nothing. A server stream is never over by what the client sends: its owner releases it.
+    /// </summary>
+    private void NotePeerFrame(ReadOnlyMemory<byte> frame)
+    {
+        if (_role != StreamRole.ClientOperation)
+        {
+            return;
+        }
+
+        var bytes = frame.Span;
+        if (bytes.SequenceEqual(EndFrame.Span))
+        {
+            DirectionEnded(EndedByPeer);
+        }
+        else if (
+            bytes[0] == (byte)FrameType.Problem
+            && FrameCodec.TryRead(
+                bytes,
+                SessionTransportKind.WebTransport,
+                SessionLimits.MessagePayload,
+                out _,
+                out var consumed
+            ) == FrameReason.None
+            && consumed == bytes.Length
+        )
+        {
+            // The PROBLEM stops the client's own sending, which the server's STOP_SENDING (cancel) reports as the
+            // peer's reset (OT-SES-332): the stream is released only when our direction has closed, so the reset is
+            // seen before the stream is gone.
+            DirectionEnded(EndedByPeer);
+            ClientStreamStopped();
+        }
+    }
+
+    /// <summary>
+    /// The server ended a client stream and stops the client's sending: it sent a <c>PROBLEM</c>, or reset the stream.
+    /// Our direction is over when its side closes, which the server's STOP_SENDING (reported as the peer's reset,
+    /// OT-SES-332), our own finish or the end of the session does; the stream is released then, so the reset is seen
+    /// before the stream is gone. One watcher per stream.
+    /// </summary>
+    private void ClientStreamStopped()
+    {
+        if (
+            _role == StreamRole.ClientOperation
+            && Interlocked.Exchange(ref _watchingWrites, 1) == 0
+        )
+        {
+            DirectionEnded(EndedByPeer);
+            _ = EndWhenWritesClosedAsync();
+        }
+    }
+
+    private async Task EndWhenWritesClosedAsync()
+    {
+        try
+        {
+            await _stream.WritesClosed.ConfigureAwait(false);
+        }
+        catch (WebTransportException)
+        {
+            // The server stopped our sending, or the session ended: either way our direction is over.
+        }
+
+        DirectionEnded(FinishedByUs);
+    }
+
+    /// <summary>
+    /// A QUIC stream that is over returns its stream credit and its slot in the session only when it is disposed
+    /// (OT-SES-951). The two events of a client stream are the finish of its direction and the end of the peer's; the
+    /// second of them releases the stream.
+    /// </summary>
+    private void DirectionEnded(int direction)
+    {
+        var before = Interlocked.Or(ref _directionsEnded, direction);
+        const int both = FinishedByUs | EndedByPeer;
+        if (_role == StreamRole.ClientOperation && (before | direction) == both && before != both)
+        {
+            _ = ReleaseAsync().AsTask();
+        }
+    }
+
+    public async ValueTask ReleaseAsync()
+    {
+        if (Interlocked.Exchange(ref _released, 1) != 0)
+        {
+            return;
+        }
+
+        using var bound = new CancellationTokenSource(_limits.ResetDisposeTimeout, _limits.Clock);
+        _limits.ReleaseBoundArmed?.Invoke();
+        try
+        {
+            // A read that is waiting cannot share the stream with the drain: it returns first, with the frame or the end
+            // the peer sends, and the bound ends the wait by stopping it.
+            var drain = true;
+            if (Volatile.Read(ref _readWaiting) != 0)
+            {
+                try
+                {
+                    await _readReturned.Task.WaitAsync(bound.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (bound.IsCancellationRequested)
+                {
+                    StopReading(_stream);
+                    drain = false;
+                }
+            }
+
+            // The peer's direction is let end first, up to its FIN: the dispose aborts a read side that is not finished,
+            // and a client that is still writing its END would see its write fail (OT-SES-333).
+            if (drain && PeerReset is null && !_stream.ReadsClosed.IsCompleted)
+            {
+                await DrainPeerAsync(bound.Token).ConfigureAwait(false);
+            }
+
+            // What the peer still sends is stopped with cancel (OT-SES-332), not with the session-gone code that the
+            // dispose would use. A direction of ours that did not finish is aborted, not finished: a FIN would pass for
+            // a stream that ended with no terminal frame (OT-SES-331).
+            StopReading(_stream);
+            if ((Volatile.Read(ref _directionsEnded) & FinishedByUs) == 0)
+            {
+                _stream.Abort(QuicAbortDirection.Write, (uint)StreamResetCode.Cancel);
+            }
+
+            // Our direction is delivered, or the bound passes and it is aborted: a peer that does not read must not hold
+            // the stream (OT-SES-951).
+            if (!await SendSideClosedAsync(bound.Token).ConfigureAwait(false))
+            {
+                _stream.Abort(QuicAbortDirection.Both, (uint)StreamResetCode.Cancel);
+            }
+        }
+        catch (QuicException)
+        {
+            // The connection is already gone, and the stream with it.
+        }
+        catch (WebTransportException)
+        {
+            // The session is already gone, and the stream with it.
+        }
+        catch (ObjectDisposedException)
+        {
+            // A reset disposed the stream first.
+        }
+
+        await DisposeStreamAsync(bound.Token).ConfigureAwait(false);
+        _limits.StreamReleased?.Invoke();
+    }
+
+    /// <summary>STOP_SENDING with <c>cancel</c> (OT-SES-332) in place of the session-gone default of the QUIC stream.</summary>
+    private static void StopReading(WebTransportStream stream)
+    {
+        try
+        {
+            stream.Abort(QuicAbortDirection.Read, (uint)StreamResetCode.Cancel);
+        }
+        catch (QuicException)
+        {
+            // The connection is already gone, and the stream with it.
+        }
+        catch (ObjectDisposedException)
+        {
+            // A reset disposed the stream first.
+        }
+    }
+
+    private async ValueTask DrainPeerAsync(CancellationToken bound)
+    {
+        var scratch = ArrayPool<byte>.Shared.Rent(Chunk);
+        // The bound stops the read with cancel. A cancelled QUIC read would abort with the session-gone default.
+        using var stop = bound.Register(
+            static state => StopReading((WebTransportStream)state!),
+            _stream
+        );
+        try
+        {
+            while (
+                await _stream
+                    .ReadAsync(scratch.AsMemory(0, Chunk), CancellationToken.None)
+                    .ConfigureAwait(false) > 0
+            )
+            {
+                // The call is over: what the peer still sends is dropped, not held.
+            }
+        }
+        catch (WebTransportException)
+        {
+            // The peer reset the stream, the bound stopped the read, or the session ended: the direction is over.
+        }
+        catch (ObjectDisposedException)
+        {
+            // The stream was disposed by a reset.
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(scratch);
+        }
     }
 
     public ValueTask StopSendingAsync(StreamResetCode code, CancellationToken cancellationToken)
@@ -389,13 +689,18 @@ internal sealed class WebTransportFrameStream : IDuplexStream, IPrechargedWrite,
             return;
         }
 
+        await DisposeStreamAsync(bound.Token).ConfigureAwait(false);
+    }
+
+    private async ValueTask DisposeStreamAsync(CancellationToken bound)
+    {
         try
         {
-            await _stream.DisposeAsync().AsTask().WaitAsync(bound.Token).ConfigureAwait(false);
+            await _stream.DisposeAsync().AsTask().WaitAsync(bound).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (bound.IsCancellationRequested)
         {
-            // The abort was already sent. The accept loop and the operation slot do not wait out the peer.
+            // The abort or the finish was already sent. The accept loop and the operation slot do not wait out the peer.
         }
         catch (WebTransportException)
         {

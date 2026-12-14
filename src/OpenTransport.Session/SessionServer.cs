@@ -40,6 +40,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private bool _closing;
     private bool _channelWaitsEnded;
     private int _openOperations;
+    private int _releasing;
     private ISessionBuffer _buffer;
     private int _disposed;
     private long _expiryGeneration;
@@ -243,6 +244,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     internal Action? RecordStreamReleased;
 
+    /// <summary>Tests observe that the bound of a stream a finished call still holds was armed. Production leaves it null.</summary>
+    internal Action? HeldBoundArmed;
+
     /// <summary>
     /// Tests observe that the held write has entered. Production leaves it null. Copied onto the next stream only.
     /// </summary>
@@ -268,6 +272,18 @@ public sealed partial class SessionServer : IAsyncDisposable
             lock (_gate)
             {
                 return _openOperations;
+            }
+        }
+    }
+
+    /// <summary>Transport streams of finished calls that are being released; they count with the cap (OT-SES-951).</summary>
+    internal int ReleasingStreams
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _releasing;
             }
         }
     }
@@ -1293,7 +1309,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                     !_ready
                     || _closing
                     || _draining
-                    || _openOperations >= SessionLimits.OperationStreams
+                    || _openOperations + _releasing >= SessionLimits.OperationStreams
                 )
                 {
                     refuse = true;
@@ -1630,6 +1646,10 @@ public sealed partial class SessionServer : IAsyncDisposable
             live?.Completed.TrySetResult();
             var channelEnded = live?.Channel is not null;
             var releasedRecord = false;
+
+            // The transport stream of the call stays with the cap until it is released: it leaves the open operations
+            // and enters the releasing ones in one step, so it is never in neither count (OT-SES-951).
+            var releasing = (live is null ? stream : live.Inner) is IReleasableStream;
             lock (_gate)
             {
                 if (live is not null)
@@ -1648,6 +1668,11 @@ public sealed partial class SessionServer : IAsyncDisposable
                 }
 
                 _openOperations = Math.Max(0, _openOperations - 1);
+                if (releasing)
+                {
+                    _releasing++;
+                }
+
                 if (_openOperations == 0)
                 {
                     _idle?.TrySetResult();
@@ -1663,6 +1688,35 @@ public sealed partial class SessionServer : IAsyncDisposable
             if (channelEnded)
             {
                 ChannelEnded?.TrySetResult();
+            }
+
+            // The transport stream goes with its call, or its stream credit never returns to the peer (OT-SES-951). A call
+            // with a live stream is released when the live stream disposes, after the last writer of its ending is done.
+            if (live is null && stream is IReleasableStream releasable)
+            {
+                await ReleaseTransportAsync(releasable).ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Releases a transport stream whose call is over. The release waits on the peer for at most
+    /// <see cref="SessionOptions.StreamResetDisposeTimeout"/>, then stops waiting, so a peer that does not end its
+    /// direction cannot hold it for longer. Until it returns the stream counts with the operation streams of the cap
+    /// (OT-SES-951), so the protocol layer refuses with <c>refused</c> before the transport has to refuse with its own
+    /// limit. The stream was counted as releasing when its call ended, in the step that freed the slot of the call.
+    /// </summary>
+    private async Task ReleaseTransportAsync(IReleasableStream stream)
+    {
+        try
+        {
+            await stream.ReleaseAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                _releasing--;
             }
         }
     }
@@ -1935,7 +1989,17 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     private LiveStream CreateLive(OperationDescriptor descriptor, IDuplexStream inner)
     {
-        var live = new LiveStream(descriptor, inner) { SessionEnding = IsEnding };
+        var live = new LiveStream(
+            descriptor,
+            inner,
+            ReleaseTransportAsync,
+            _options.TimeProvider,
+            _options.StreamResetDisposeTimeout,
+            () => HeldBoundArmed?.Invoke()
+        )
+        {
+            SessionEnding = IsEnding,
+        };
         if (inner is IResetObservable resets)
         {
             live.ObserveReset(resets);
@@ -1981,10 +2045,27 @@ public sealed partial class SessionServer : IAsyncDisposable
         private TaskCompletionSource? _blockWrite;
         private TaskCompletionSource? _writeEntered;
 
-        internal LiveStream(OperationDescriptor descriptor, IDuplexStream inner)
+        private readonly Func<IReleasableStream, Task> _release;
+        private readonly TimeProvider _clock;
+        private readonly TimeSpan _heldBound;
+        private readonly Action _heldBoundArmed;
+        private ITimer? _heldTimer;
+
+        internal LiveStream(
+            OperationDescriptor descriptor,
+            IDuplexStream inner,
+            Func<IReleasableStream, Task> release,
+            TimeProvider clock,
+            TimeSpan heldBound,
+            Action heldBoundArmed
+        )
         {
             Descriptor = descriptor;
             Inner = inner;
+            _release = release;
+            _clock = clock;
+            _heldBound = heldBound;
+            _heldBoundArmed = heldBoundArmed;
             Gated = new GatedStream(this);
             CallCts = new CancellationTokenSource();
             WriteLock = new SemaphoreSlim(1, 1);
@@ -2252,21 +2333,99 @@ public sealed partial class SessionServer : IAsyncDisposable
         internal void Dispose()
         {
             var disposeNow = false;
+            var held = false;
             lock (_sync)
             {
                 _disposeRequested = true;
-                if (_users > 0 || _disposed)
+                if (_disposed)
                 {
                     return;
                 }
 
-                _disposed = true;
-                disposeNow = true;
+                if (_users > 0)
+                {
+                    held = Inner is IReleasableStream;
+                }
+                else
+                {
+                    _disposed = true;
+                    disposeNow = true;
+                }
             }
 
             if (disposeNow)
             {
                 DisposeCore();
+            }
+            else if (held)
+            {
+                ArmHeldBound();
+            }
+        }
+
+        /// <summary>
+        /// The call is over and a user still holds the stream: a write the handler left running to a peer that does not
+        /// read. That write is ended by nothing but the peer's flow control, and until it ends the stream is not released
+        /// and counts with the cap (OT-SES-951). The same bound as the release of a stream applies: past it the stream
+        /// is reset with <c>cancel</c>, which fails the write, and its user lets go.
+        /// </summary>
+        private void ArmHeldBound()
+        {
+            var timer = _clock.CreateTimer(
+                static state => ((LiveStream)state!).ResetHeld(),
+                this,
+                _heldBound,
+                Timeout.InfiniteTimeSpan
+            );
+            bool gone;
+            lock (_sync)
+            {
+                gone = _disposed;
+                if (!gone)
+                {
+                    _heldTimer = timer;
+                }
+            }
+
+            if (gone)
+            {
+                timer.Dispose();
+            }
+            else
+            {
+                _heldBoundArmed();
+            }
+        }
+
+        private void ResetHeld()
+        {
+            lock (_sync)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+            }
+
+            _ = ResetHeldAsync();
+        }
+
+        [SuppressMessage(
+            "Design",
+            "CA1031:Do not catch general exception types",
+            Justification = "The stream is reset because a leaked write holds it. A transport that is already gone has no stream left to reset, and the failure is no wire value."
+        )]
+        private async Task ResetHeldAsync()
+        {
+            try
+            {
+                await Inner
+                    .ResetAsync(StreamResetCode.Cancel, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // The write that holds the stream fails with the transport, and its user lets go.
             }
         }
 
@@ -2285,8 +2444,23 @@ public sealed partial class SessionServer : IAsyncDisposable
                 _resets.ResetObserved -= _onReset;
             }
 
+            ITimer? held;
+            lock (_sync)
+            {
+                held = _heldTimer;
+                _heldTimer = null;
+            }
+
+            held?.Dispose();
             CallCts.Dispose();
             WriteLock.Dispose();
+
+            // No user is left: the call and every writer of its ending are done. The transport stream goes with it,
+            // or its stream credit never returns to the peer (OT-SES-951).
+            if (Inner is IReleasableStream releasable)
+            {
+                _ = _release(releasable);
+            }
         }
 
         internal sealed class GatedStream : IDuplexStream, ITerminalStream

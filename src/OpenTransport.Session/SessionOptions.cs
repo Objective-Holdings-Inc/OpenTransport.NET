@@ -60,8 +60,9 @@ public sealed class SessionOptions
     public const int DefaultStreamResetDisposeSeconds = 5;
 
     /// <summary>
-    /// How long disposal of an aborted stream may wait. Zero or less throws. The library does not pick a
-    /// specification limit: none exists.
+    /// How long disposal of an aborted stream may wait, and how long the release of an operation stream whose call is
+    /// over may wait for the peer to end its direction and to receive ours before the stream is aborted with
+    /// <c>cancel</c> and disposed. Zero or less throws. The library does not pick a specification limit: none exists.
     /// </summary>
     public TimeSpan StreamResetDisposeTimeout { get; init; } =
         TimeSpan.FromSeconds(DefaultStreamResetDisposeSeconds);

@@ -4,6 +4,21 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### WebTransport: a finished call returns its stream, so one session carries more than 98 calls
+
+- A session stopped completing calls after 98 operation streams (OT-SES-951, one per session), however many calls had
+  finished: the stream of a call that ended normally was never disposed, so the QUIC stream credit and the stream count of
+  the session never came back. The binding now releases the stream of every call that is over: a client stream when both
+  directions have ended (our finish, and the server's `END` or `PROBLEM`, a reset or the end of its direction), a server
+  stream when its call ends. The release lets the peer's direction end up to its FIN, stops what the peer still sends with
+  `cancel`, aborts a direction of ours that did not finish, and disposes the stream, all within
+  `StreamResetDisposeTimeout`; the control stream is never released alone.
+- A stream being released counts with the operation cap until it is gone, so the protocol layer refuses with `refused`
+  before the transport refuses with its own limit. A write a handler leaves running to a peer that does not read no longer
+  holds the stream and its slot past that bound: the stream is reset with `cancel`.
+- Tests: 300 sequential unary, server-stream, duplex, `PROBLEM`-ended and cancelled calls, and 300 unary calls in waves of
+  90, on one loopback session; none of them completed past call 98 before.
+
 ### Spec alignment: the client (OT-SES-030, 031, 263, 264, 343, 404)
 
 - **Behaviour change of `AuthenticationRefreshFailed`:** a token provider that throws or returns no token (null or

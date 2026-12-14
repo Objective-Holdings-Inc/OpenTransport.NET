@@ -74,7 +74,8 @@ internal sealed class WebTransportDuplex : IDuplexSession, ILostConnection, IAsy
                 session,
                 PublishFromClosed,
                 _limits,
-                frameDeadlineClosesSession: false
+                frameDeadlineClosesSession: false,
+                role: StreamRole.Control
             );
         }
 
@@ -123,6 +124,20 @@ internal sealed class WebTransportDuplex : IDuplexSession, ILostConnection, IAsy
     {
         get => _limits.FrameDeadlineArmed;
         set => _limits.FrameDeadlineArmed = value;
+    }
+
+    /// <summary>Tests count the streams that were released. Production leaves it null.</summary>
+    internal Action? StreamReleased
+    {
+        get => _limits.StreamReleased;
+        set => _limits.StreamReleased = value;
+    }
+
+    /// <summary>Tests observe that a release armed its dispose bound. Production leaves it null.</summary>
+    internal Action? ReleaseBoundArmed
+    {
+        get => _limits.ReleaseBoundArmed;
+        set => _limits.ReleaseBoundArmed = value;
     }
 
     /// <summary>Tests hold the reset watches of later streams until this completes. Production leaves it null.</summary>
@@ -199,7 +214,8 @@ internal sealed class WebTransportDuplex : IDuplexSession, ILostConnection, IAsy
             _session,
             PublishFromClosed,
             _limits,
-            frameDeadlineClosesSession: false
+            frameDeadlineClosesSession: false,
+            role: StreamRole.ClientOperation
         );
     }
 
@@ -400,7 +416,8 @@ internal sealed class WebTransportDuplex : IDuplexSession, ILostConnection, IAsy
             _session,
             PublishFromClosed,
             _limits,
-            frameDeadlineClosesSession: false
+            frameDeadlineClosesSession: false,
+            role: StreamRole.ServerOperation
         );
         try
         {
@@ -593,7 +610,8 @@ internal sealed class WebTransportDuplex : IDuplexSession, ILostConnection, IAsy
                 _duplex._session,
                 _duplex.PublishFromClosed,
                 _duplex._limits,
-                frameDeadlineClosesSession: true
+                frameDeadlineClosesSession: true,
+                role: StreamRole.Control
             );
             return _inner;
         }
