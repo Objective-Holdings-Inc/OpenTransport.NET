@@ -12,10 +12,6 @@ namespace OpenTransport.ClientGenerator.Catalog;
 /// </summary>
 internal static class ClientDefaultRules
 {
-    private const int MaxSteps = 8192;
-    private const int MaxDepth = 64;
-    private const int MaxText = 4096;
-
     private static readonly HashSet<string> IntegerKinds = new(StringComparer.Ordinal)
     {
         "int8",
@@ -47,11 +43,17 @@ internal static class ClientDefaultRules
     };
 
     /// <summary>Reports every <c>clientDefault</c> fault of a schema-valid catalog.</summary>
-    public static void Check(CatalogModel model, JsonValue catalog, List<Finding> findings)
+    public static void Check(
+        CatalogModel model,
+        JsonValue catalog,
+        List<Finding> findings,
+        TypeRules types
+    )
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(catalog);
         ArgumentNullException.ThrowIfNull(findings);
+        ArgumentNullException.ThrowIfNull(types);
         var marked = MarkedMembers(model);
         if (marked.Count == 0)
         {
@@ -91,17 +93,12 @@ internal static class ClientDefaultRules
             CheckValue(member, enums, unionNames, caseNames, findings);
         }
 
-        var walk = new Walker(objects, enums, unions);
+        var walk = new Walker(objects, enums, unions, types);
         walk.Run(catalog);
         if (walk.Limited)
         {
-            findings.Add(
-                new Finding(
-                    "generic-instantiation-limit",
-                    "/types",
-                    "the client-default reachability walk hit its bound and stopped, so every clientDefault is treated as reachable from a read (OT-CAT-111)"
-                )
-            );
+            // The walk reached a closed use that OT-CAT-022 refused or did not close: every clientDefault is treated as
+            // reachable from a read (OT-CAT-111). The finding of the limit is that of OT-CAT-022, and the walk adds none.
             foreach (var name in objects.Keys)
             {
                 walk.ReadNames.Add(name);
@@ -472,24 +469,28 @@ internal static class ClientDefaultRules
         private readonly Dictionary<string, ObjectDecl> _objects;
         private readonly Dictionary<string, EnumDecl> _enums;
         private readonly Dictionary<string, UnionDecl> _unions;
+        private readonly TypeRules _types;
         private readonly HashSet<string> _expanded = new(StringComparer.Ordinal);
-        private int _steps;
+        private readonly Stack<(TypeExpr Expression, bool AsValue, bool Request)> _pending = new();
 
         public Walker(
             Dictionary<string, ObjectDecl> objects,
             Dictionary<string, EnumDecl> enums,
-            Dictionary<string, UnionDecl> unions
+            Dictionary<string, UnionDecl> unions,
+            TypeRules types
         )
         {
             _objects = objects;
             _enums = enums;
             _unions = unions;
+            _types = types;
         }
 
         public HashSet<string> RequestNames { get; } = new(StringComparer.Ordinal);
 
         public HashSet<string> ReadNames { get; } = new(StringComparer.Ordinal);
 
+        /// <summary>True when the walk reached a closed use that OT-CAT-022 refused or did not close, and stopped.</summary>
         public bool Limited { get; private set; }
 
         public void Run(JsonValue catalog)
@@ -548,52 +549,42 @@ internal static class ClientDefaultRules
             var expression = TypeExpressions.TryParse(text, out _);
             if (expression is not null)
             {
-                Walk(expression, asValue: true, request, depth: 0);
+                _pending.Push((expression, true, request));
+                Drain();
             }
         }
 
-        private void Walk(TypeExpr expression, bool asValue, bool request, int depth)
+        // The walk has no count of steps and no depth: every declared type and every closed use is expanded once per set, so its
+        // work is bounded by the types, their members and the closed uses OT-CAT-022 counted, and the depth to which types name
+        // types costs no stack (an explicit one).
+        private void Drain()
         {
-            if (Limited)
+            while (_pending.Count > 0 && !Limited)
             {
-                return;
+                var (expression, asValue, request) = _pending.Pop();
+                switch (expression)
+                {
+                    case ListExpr list:
+                        _pending.Push((list.Item, true, request));
+                        break;
+                    case MapExpr map:
+                        _pending.Push((map.Value, true, request));
+                        break;
+                    case NullableExpr nullable:
+                        _pending.Push((nullable.Inner, true, request));
+                        break;
+                    case NamedExpr named:
+                        WalkNamed(named, asValue, request);
+                        break;
+                    default:
+                        break;
+                }
             }
 
-            if (depth > MaxDepth || expression.Text.Length > MaxText)
-            {
-                Limited = true;
-                return;
-            }
-
-            _steps++;
-            if (_steps > MaxSteps)
-            {
-                Limited = true;
-                return;
-            }
-
-            switch (expression)
-            {
-                case ListExpr list:
-                    Walk(list.Item, asValue: true, request, depth + 1);
-                    return;
-                case MapExpr map:
-                    Walk(map.Value, asValue: true, request, depth + 1);
-                    return;
-                case NullableExpr nullable:
-                    Walk(nullable.Inner, asValue: true, request, depth + 1);
-                    return;
-                case KindExpr:
-                    return;
-                case NamedExpr named:
-                    WalkNamed(named, asValue, request, depth);
-                    return;
-                default:
-                    return;
-            }
+            _pending.Clear();
         }
 
-        private void WalkNamed(NamedExpr named, bool asValue, bool request, int depth)
+        private void WalkNamed(NamedExpr named, bool asValue, bool request)
         {
             if (_enums.ContainsKey(named.Name))
             {
@@ -604,7 +595,7 @@ internal static class ClientDefaultRules
             {
                 if (named.Args.Count == 0)
                 {
-                    WalkUnion(union, asValue, request, depth);
+                    WalkUnion(union, asValue, request);
                 }
 
                 return;
@@ -612,13 +603,13 @@ internal static class ClientDefaultRules
 
             if (_objects.TryGetValue(named.Name, out var obj))
             {
-                WalkObject(obj, named, request, depth);
+                WalkObject(obj, named, request);
             }
         }
 
-        private void WalkObject(ObjectDecl obj, NamedExpr named, bool request, int depth)
+        private void WalkObject(ObjectDecl obj, NamedExpr named, bool request)
         {
-            if (!_expanded.Add(Side(request) + "obj:" + named.Text))
+            if (!_expanded.Add(Side(request) + "obj:" + KeyOf(named)))
             {
                 return;
             }
@@ -630,18 +621,24 @@ internal static class ClientDefaultRules
                 return;
             }
 
+            // a use that names a type that is not declared is no closed use, as an unknown name: another rule reports it
+            if (obj.Parameters.Count > 0 && _types.HasFreeName(named))
+            {
+                return;
+            }
+
+            if (obj.Parameters.Count > 0 && !_types.WasClosed(named))
+            {
+                Limited = true;
+                return;
+            }
+
             foreach (var member in obj.Members)
             {
                 var parsed = TypeExpressions.TryParse(member.Type, out _);
-                if (parsed is null)
+                if (parsed is not null)
                 {
-                    continue;
-                }
-
-                Walk(Apply(parsed, subst), asValue: true, request, depth + 1);
-                if (Limited)
-                {
-                    return;
+                    _pending.Push((Apply(parsed, subst), true, request));
                 }
             }
 
@@ -653,11 +650,11 @@ internal static class ClientDefaultRules
             var parent = TypeExpressions.TryParse(obj.Parent, out _);
             if (parent is not null)
             {
-                Walk(Apply(parent, subst), asValue: false, request, depth + 1);
+                _pending.Push((Apply(parent, subst), false, request));
             }
         }
 
-        private void WalkUnion(UnionDecl union, bool asValue, bool request, int depth)
+        private void WalkUnion(UnionDecl union, bool asValue, bool request)
         {
             var side = Side(request);
             if (asValue)
@@ -668,14 +665,10 @@ internal static class ClientDefaultRules
                 }
 
                 Names(request).Add(union.Name);
-                WalkUnionMembers(union, request, depth);
+                WalkUnionMembers(union, request);
                 foreach (var c in union.Cases)
                 {
-                    Walk(new NamedExpr(c.Type, []), asValue: true, request, depth + 1);
-                    if (Limited)
-                    {
-                        return;
-                    }
+                    _pending.Push((new NamedExpr(c.Type, []), true, request));
                 }
 
                 return;
@@ -687,10 +680,10 @@ internal static class ClientDefaultRules
             }
 
             Names(request).Add(union.Name);
-            WalkUnionMembers(union, request, depth);
+            WalkUnionMembers(union, request);
         }
 
-        private void WalkUnionMembers(UnionDecl union, bool request, int depth)
+        private void WalkUnionMembers(UnionDecl union, bool request)
         {
             if (!_expanded.Add(Side(request) + "umem:" + union.Name))
             {
@@ -700,17 +693,30 @@ internal static class ClientDefaultRules
             foreach (var member in union.Members)
             {
                 var parsed = TypeExpressions.TryParse(member.Type, out _);
-                if (parsed is null)
+                if (parsed is not null)
                 {
-                    continue;
-                }
-
-                Walk(parsed, asValue: true, request, depth + 1);
-                if (Limited)
-                {
-                    return;
+                    _pending.Push((parsed, true, request));
                 }
             }
+        }
+
+        // A closed use is expanded once per set, by structure: its key is its index in this dictionary of structures, never
+        // its text (which can be millions of characters long).
+        private readonly Dictionary<TypeExpr, int> _keys = new(StructuralComparer.Instance);
+
+        private string KeyOf(NamedExpr named)
+        {
+            if (named.Args.Count == 0)
+            {
+                return named.Name;
+            }
+
+            if (!_keys.TryGetValue(named, out var key))
+            {
+                _keys[named] = key = _keys.Count;
+            }
+
+            return named.Name + "#" + key.ToString(CultureInfo.InvariantCulture);
         }
 
         private HashSet<string> Names(bool request) => request ? RequestNames : ReadNames;

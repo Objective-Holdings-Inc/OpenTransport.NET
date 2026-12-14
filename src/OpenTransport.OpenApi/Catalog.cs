@@ -303,7 +303,7 @@ internal sealed class Catalog
             Name = Required(o, "name"),
             Pattern = o["pattern"]?.GetValue<string>() ?? "",
             Shape = Required(o, "shape"),
-            Method = Required(o, "method"),
+            Method = transports.Contains("rest") ? Required(o, "method") : null,
             Transports = transports,
             Parameters = parameters,
             Request = request is null ? null : TypeExpressions.Parse(request),
@@ -571,7 +571,7 @@ internal sealed class CatalogOperation
 
     public required string Shape { get; init; }
 
-    public required string Method { get; init; }
+    public string? Method { get; init; }
 
     public required IReadOnlyList<string> Transports { get; init; }
 

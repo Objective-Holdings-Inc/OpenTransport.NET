@@ -79,7 +79,6 @@ internal sealed class SessionOnlyHubTests
                           "name": "Latest",
                           "pattern": "latest",
                           "shape": "unary",
-                          "method": "GET",
                           "transports": ["websocket", "webtransport"],
                           "parameters": [],
                           "response": "Reading",

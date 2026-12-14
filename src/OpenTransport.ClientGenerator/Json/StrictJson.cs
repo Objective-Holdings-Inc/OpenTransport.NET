@@ -86,7 +86,11 @@ internal static class StrictJson
             case JsonTokenType.String:
                 return ReadString(ref reader, path);
             case JsonTokenType.Number:
-                return IsCanonicalInteger(reader.ValueSpan)
+                // A token of more than MaxIntegerCharacters has no legal value and is refused before it is turned into a big
+                // integer, which takes time in proportion to the square of its length (OT-CAT-001).
+                return
+                    reader.ValueSpan.Length <= MaxIntegerCharacters
+                    && IsCanonicalInteger(reader.ValueSpan)
                     ? JsonValue.IntegerOf(
                         path,
                         BigInteger.Parse(
@@ -168,6 +172,12 @@ internal static class StrictJson
 
         return JsonValue.ArrayOf(path, items);
     }
+
+    /// <summary>
+    /// The most characters of an integer token, sign included: <c>-170141183460469231731687303715884105728</c>, the minimum
+    /// of an <c>int128</c> (OT-CAT-001).
+    /// </summary>
+    internal const int MaxIntegerCharacters = 40;
 
     /// <summary>An integer without fraction, exponent or leading zero; <c>-0</c> is not one (<c>catalog.md</c> section 1).</summary>
     private static bool IsCanonicalInteger(ReadOnlySpan<byte> text)

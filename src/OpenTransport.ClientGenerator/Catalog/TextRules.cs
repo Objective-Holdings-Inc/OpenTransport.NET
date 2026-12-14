@@ -75,7 +75,13 @@ internal static class TextRules
                 return $"has a lone surrogate at index {index.ToString(CultureInfo.InvariantCulture)} (OT-CAT-011)";
             }
 
-            if (Refusal(rune.Value, singleLine, allowTab) is { } reason)
+            if (
+                Refusal(rune.Value, singleLine, allowTab) is { } reason
+                && !(
+                    rune.Value is JoinerContexts.NonJoiner or JoinerContexts.Joiner
+                    && JoinerContexts.IsAllowed(text, index)
+                )
+            )
             {
                 return $"has U+{rune.Value.ToString("X4", CultureInfo.InvariantCulture)} at index {index.ToString(CultureInfo.InvariantCulture)}, {reason} (OT-CAT-011)";
             }
@@ -86,7 +92,10 @@ internal static class TextRules
         return null;
     }
 
-    /// <summary>Why a code point may not occur in a free text, or null when it may.</summary>
+    /// <summary>
+    /// Why a code point may not occur in a free text, or null when it may. U+200C and U+200D are refused here as any format
+    /// character is: <see cref="Fault"/> lets them stand where <see cref="JoinerContexts"/> allows them.
+    /// </summary>
     public static string? Refusal(int codePoint, bool singleLine, bool allowTab = true) =>
         codePoint switch
         {

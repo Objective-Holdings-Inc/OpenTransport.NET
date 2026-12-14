@@ -41,11 +41,134 @@ internal sealed record NullableExpr(TypeExpr Inner) : TypeExpr
 }
 
 /// <summary>A declared type or a type parameter, with the arguments of a closed generic.</summary>
-internal sealed record NamedExpr(string Name, IReadOnlyList<TypeExpr> Args) : TypeExpr
+internal sealed record NamedExpr : TypeExpr
 {
+    private string _name;
+
+    /// <summary>Creates the use of <paramref name="name"/> with <paramref name="args"/>; the name is interned.</summary>
+    public NamedExpr(string name, IReadOnlyList<TypeExpr> args)
+    {
+        _name = string.Intern(name);
+        Args = args;
+    }
+
+    /// <summary>The name, interned: <see cref="StructuralComparer"/> compares and hashes names by reference.</summary>
+    public string Name
+    {
+        get => _name;
+        init => _name = string.Intern(value);
+    }
+
+    /// <summary>The type arguments of a closed generic, empty for a plain name.</summary>
+    public IReadOnlyList<TypeExpr> Args { get; init; }
+
     /// <inheritdoc/>
     public override string Text =>
         Args.Count == 0 ? Name : Name + "<" + string.Join(",", Args.Select(a => a.Text)) + ">";
+}
+
+/// <summary>
+/// The structural equality of type expressions: a closed use is kept by its structure and never by its text, which can be
+/// millions of characters long when each of a thousand arguments is a name of four thousand (OT-CAT-022). The names of
+/// every <see cref="NamedExpr"/> are interned, so they are compared and hashed by reference.
+/// </summary>
+internal sealed class StructuralComparer : IEqualityComparer<TypeExpr>
+{
+    /// <summary>The one instance.</summary>
+    public static readonly StructuralComparer Instance = new();
+
+    /// <inheritdoc/>
+    public bool Equals(TypeExpr? x, TypeExpr? y)
+    {
+        // An explicit stack: the depth of an expression costs no stack.
+        var pending = new Stack<(TypeExpr, TypeExpr)>();
+        pending.Push((x!, y!));
+        while (pending.Count > 0)
+        {
+            var (a, b) = pending.Pop();
+            if (ReferenceEquals(a, b))
+            {
+                continue;
+            }
+
+            switch (a, b)
+            {
+                case (KindExpr ka, KindExpr kb)
+                    when string.Equals(ka.Kind, kb.Kind, StringComparison.Ordinal):
+                    break;
+                case (ListExpr la, ListExpr lb):
+                    pending.Push((la.Item, lb.Item));
+                    break;
+                case (NullableExpr na, NullableExpr nb):
+                    pending.Push((na.Inner, nb.Inner));
+                    break;
+                case (MapExpr ma, MapExpr mb) when ma.UuidKeys == mb.UuidKeys:
+                    pending.Push((ma.Value, mb.Value));
+                    break;
+                case (NamedExpr xa, NamedExpr xb)
+                    when ReferenceEquals(xa.Name, xb.Name) && xa.Args.Count == xb.Args.Count:
+                    for (var i = 0; i < xa.Args.Count; i++)
+                    {
+                        pending.Push((xa.Args[i], xb.Args[i]));
+                    }
+
+                    break;
+                default:
+                    return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <inheritdoc/>
+    public int GetHashCode(TypeExpr obj)
+    {
+        var hash = new HashCode();
+        // One stack per thread, emptied after each use: a hash is asked for everywhere and never calls back.
+        var pending = _hashStack ??= new Stack<TypeExpr>();
+        pending.Clear();
+        pending.Push(obj);
+        while (pending.Count > 0)
+        {
+            switch (pending.Pop())
+            {
+                case KindExpr kind:
+                    hash.Add(kind.Kind, StringComparer.Ordinal);
+                    break;
+                case ListExpr list:
+                    hash.Add(1);
+                    pending.Push(list.Item);
+                    break;
+                case NullableExpr nullable:
+                    hash.Add(2);
+                    pending.Push(nullable.Inner);
+                    break;
+                case MapExpr map:
+                    hash.Add(map.UuidKeys ? 3 : 4);
+                    pending.Push(map.Value);
+                    break;
+                case NamedExpr named:
+                    hash.Add(
+                        System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(named.Name)
+                    );
+                    hash.Add(named.Args.Count);
+                    foreach (var argument in named.Args)
+                    {
+                        pending.Push(argument);
+                    }
+
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        return hash.ToHashCode();
+    }
+
+    [ThreadStatic]
+    private static Stack<TypeExpr>? _hashStack;
 }
 
 /// <summary>A fault of a type expression: the catalog code and the message.</summary>
@@ -188,7 +311,32 @@ internal static class TypeExpressions
 
         public ExpressionFault? Fault { get; private set; }
 
+        private int _depth;
+
+        /// <summary>The most syntactic levels the parser follows: 64 levels of a value, with a <c>nullable</c> between each (OT-CAT-053).</summary>
+        private const int MAX_PARSE_DEPTH = 129;
+
         public TypeExpr? ParseExpression()
+        {
+            if (++_depth > MAX_PARSE_DEPTH)
+            {
+                return Fail(
+                    "type-nesting-too-deep",
+                    $"the type expression nests more than {MAX_PARSE_DEPTH.ToString(System.Globalization.CultureInfo.InvariantCulture)} levels, and the most is 64 (OT-CAT-053, OT-WIRE-600)"
+                );
+            }
+
+            try
+            {
+                return ParseLevel();
+            }
+            finally
+            {
+                _depth--;
+            }
+        }
+
+        private TypeExpr? ParseLevel()
         {
             var start = Position;
             while (Position < text.Length && char.IsAsciiLetterOrDigit(text[Position]))

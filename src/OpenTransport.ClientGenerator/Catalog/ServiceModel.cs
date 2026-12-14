@@ -13,7 +13,7 @@ internal sealed record OperationDecl(
     string Pattern,
     string ComposedPath,
     string Shape,
-    string Method,
+    string? Method,
     IReadOnlyList<string> Transports,
     IReadOnlyList<ParameterDecl> Parameters,
     string? Request,
@@ -138,7 +138,7 @@ internal static class ServiceModel
             pattern,
             Join(servicePattern, hubPattern, pattern),
             operation.Get("shape")!.Text,
-            operation.Get("method")!.Text,
+            operation.Get("method")?.Text,
             [.. operation.Get("transports")!.Items.Select(t => t.Text)],
             [
                 .. operation

@@ -58,13 +58,14 @@ internal sealed partial class TypeRules
 
     /// <summary>The root of the parent chain of <paramref name="o"/>, or null when the chain has a cycle or a parent that does not resolve.</summary>
     public ObjectDecl? RootOf(ObjectDecl o) =>
-        Chain(o) is { } chain && chain[0].Parent is null ? chain[0] : null;
+        ChainInfoOf(o) is { Depth: >= 0 } info && info.Root.Parent is null ? info.Root : null;
 
     /// <summary>Runs every type rule.</summary>
     public void Run()
     {
         Declare();
         CheckRegularGenerics();
+        BuildChainDetails();
         foreach (var o in _model.Objects)
         {
             CheckObject(o);
@@ -207,8 +208,8 @@ internal sealed partial class TypeRules
         }
 
         CheckOwnMembers(o, path);
-        var chain = Chain(o);
-        if (chain is null)
+        var depth = ChainInfoOf(o).Depth;
+        if (depth < 0)
         {
             Report(
                 "parent-cycle",
@@ -218,21 +219,69 @@ internal sealed partial class TypeRules
             return;
         }
 
-        CheckChain(o, chain, path);
+        // OT-CAT-021: a type has at most 64 ancestors. The first type over the limit of its chain is the one reported, at its
+        // parent, so a chain is reported once, however deep it goes.
+        if (depth == MAX_PARENT_CHAIN + 1)
+        {
+            Report(
+                "parent-chain-too-deep",
+                path + "/parent",
+                $"'{o.Name}' has {MAX_PARENT_CHAIN + 1} ancestors and the most is {MAX_PARENT_CHAIN}: a generator writes the members of the whole chain into each leaf type, and a value nests at most {MAX_PARENT_CHAIN} levels (OT-CAT-021, OT-CAT-053)"
+            );
+        }
+
+        CheckChain(o, path);
+        if (depth > MAX_PARENT_CHAIN + 1)
+        {
+            // refused with the type that first passed the limit; the levels of a chain that deep are not walked again for each
+            // type, so only the root of the chain is asked for the union it may be
+            if (
+                !o.Abstract
+                && ChainInfoOf(o).Root is { } root
+                && !ReferenceEquals(root, o)
+                && _unionBases.Contains(root.Name)
+                && !CaseTypesOf(root.Name).Contains(o.Name)
+            )
+            {
+                ReportUnionSubtype(o, root, path);
+            }
+
+            return;
+        }
+
+        var chain = Chain(o)!;
         if (!o.Abstract)
         {
             foreach (var level in chain.Where(l => l != o && _unionBases.Contains(l.Name)))
             {
-                if (_unions[level.Name].Cases.All(c => c.Type != o.Name))
+                if (!CaseTypesOf(level.Name).Contains(o.Name))
                 {
-                    Report(
-                        "union-subtype-not-case",
-                        path + "/parent",
-                        $"'{o.Name}' derives from the union '{level.Name}' and is not one of its cases: a slot of the union that holds it has no tag to write (OT-CAT-040)"
-                    );
+                    ReportUnionSubtype(o, level, path);
                 }
             }
         }
+    }
+
+    private void ReportUnionSubtype(ObjectDecl o, ObjectDecl union, string path) =>
+        Report(
+            "union-subtype-not-case",
+            path + "/parent",
+            $"'{o.Name}' derives from the union '{union.Name}' and is not one of its cases: a slot of the union that holds it has no tag to write (OT-CAT-040)"
+        );
+
+    private readonly Dictionary<string, HashSet<string>> _caseTypeSets = new(
+        StringComparer.Ordinal
+    );
+
+    /// <summary>The case types of the union <paramref name="union"/>, as a set built once.</summary>
+    private HashSet<string> CaseTypesOf(string union)
+    {
+        if (!_caseTypeSets.TryGetValue(union, out var set))
+        {
+            _caseTypeSets[union] = set = [.. _unions[union].Cases.Select(c => c.Type)];
+        }
+
+        return set;
     }
 
     private void CheckParent(ObjectDecl o, string path, HashSet<string> parameters)
@@ -263,15 +312,25 @@ internal sealed partial class TypeRules
         }
     }
 
-    /// <summary>The names of the chain from a type upward, stopping when a name repeats.</summary>
+    /// <summary>The most names a message about a loop of parents lists.</summary>
+    private const int MAX_LOOP_NAMES = 16;
+
+    /// <summary>The names of the chain from a type upward, stopping when a name repeats, and never more than 16 of them.</summary>
     private List<string> WalkNames(ObjectDecl o)
     {
         var names = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         for (var current = o; current is not null; current = ParentOf(current))
         {
             names.Add(current.Name);
-            if (names.Count(n => n == current.Name) > 1)
+            if (!seen.Add(current.Name))
             {
+                break;
+            }
+
+            if (names.Count == MAX_LOOP_NAMES)
+            {
+                names.Add("...");
                 break;
             }
         }
@@ -279,6 +338,11 @@ internal sealed partial class TypeRules
         return names;
     }
 
+    private readonly Dictionary<ObjectDecl, ObjectDecl?> _parents = new(
+        ReferenceEqualityComparer.Instance
+    );
+
+    /// <summary>The object type that <paramref name="o"/> names as its parent, or null; parsed once.</summary>
     private ObjectDecl? ParentOf(ObjectDecl o)
     {
         if (o.Parent is null)
@@ -286,26 +350,123 @@ internal sealed partial class TypeRules
             return null;
         }
 
-        return TypeExpressions.TryParse(o.Parent, out _) is NamedExpr named
-            ? _objects.GetValueOrDefault(named.Name)
-            : null;
-    }
-
-    /// <summary>The chain from the root down to <paramref name="o"/>, or null when it has a cycle.</summary>
-    private List<ObjectDecl>? Chain(ObjectDecl o)
-    {
-        var chain = new List<ObjectDecl>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        for (var current = o; current is not null; current = ParentOf(current))
+        if (!_parents.TryGetValue(o, out var parent))
         {
-            if (!seen.Add(current.Name))
-            {
-                return null;
-            }
-
-            chain.Insert(0, current);
+            parent = TypeExpressions.TryParse(o.Parent, out _) is NamedExpr named
+                ? _objects.GetValueOrDefault(named.Name)
+                : null;
+            _parents[o] = parent;
         }
 
+        return parent;
+    }
+
+    /// <summary>The most ancestors a type has (OT-CAT-021): the depth limit of OT-CAT-053 and of a value.</summary>
+    private const int MAX_PARENT_CHAIN = 64;
+
+    private readonly Dictionary<ObjectDecl, (int Depth, ObjectDecl Root)> _chains = new(
+        ReferenceEqualityComparer.Instance
+    );
+
+    /// <summary>
+    /// The number of ancestors of <paramref name="o"/> (0 for a root, -1 for a chain that has a cycle, or leads into one) and
+    /// the first class of its chain. Judged once per type, with the answers of the types above it, so that all the chains of
+    /// a catalog cost the sum of their lengths once and no stack.
+    /// </summary>
+    private (int Depth, ObjectDecl Root) ChainInfoOf(ObjectDecl o)
+    {
+        if (_chains.TryGetValue(o, out var known))
+        {
+            return known;
+        }
+
+        if (_objects.TryGetValue(o.Name, out var declared) && !ReferenceEquals(declared, o))
+        {
+            return ChainInfoOfDuplicate(o);
+        }
+
+        var path = new List<ObjectDecl>();
+        var onPath = new HashSet<string>(StringComparer.Ordinal);
+        var cyclic = false;
+        var depth = -1;
+        ObjectDecl? root = null;
+        for (var current = o; ; current = ParentOf(current))
+        {
+            if (current is null)
+            {
+                root = path[^1];
+                break;
+            }
+
+            if (_chains.TryGetValue(current, out var above))
+            {
+                cyclic = above.Depth < 0;
+                depth = above.Depth;
+                root = above.Root;
+                break;
+            }
+
+            if (!onPath.Add(current.Name))
+            {
+                cyclic = true;
+                break;
+            }
+
+            path.Add(current);
+        }
+
+        for (var i = path.Count - 1; i >= 0; i--)
+        {
+            depth = cyclic ? -1 : depth + 1;
+            _chains[path[i]] = (depth, cyclic ? path[0] : root!);
+        }
+
+        return _chains[o];
+    }
+
+    /// <summary>
+    /// The chain of a type that repeats the name of another declaration (refused as <c>duplicate-type-name</c>): a walk of its
+    /// own, by name, that is not remembered, as its parent may name its own name, which is a cycle. It stops after 66 steps,
+    /// which is over the limit of the chain whatever comes next.
+    /// </summary>
+    private (int Depth, ObjectDecl Root) ChainInfoOfDuplicate(ObjectDecl o)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal) { o.Name };
+        var depth = 0;
+        var root = o;
+        for (var current = ParentOf(o); current is not null; current = ParentOf(current))
+        {
+            if (!names.Add(current.Name))
+            {
+                return (-1, o);
+            }
+
+            depth++;
+            root = current;
+            if (depth > MAX_PARENT_CHAIN + 1)
+            {
+                break;
+            }
+        }
+
+        return (depth, root);
+    }
+
+    /// <summary>The chain from the root down to <paramref name="o"/>, or null when it has a cycle or is over the limit of 65 ancestors.</summary>
+    private List<ObjectDecl>? Chain(ObjectDecl o)
+    {
+        if (ChainInfoOf(o).Depth is var depth && (depth < 0 || depth > MAX_PARENT_CHAIN + 1))
+        {
+            return null;
+        }
+
+        var chain = new List<ObjectDecl>(depth + 1);
+        for (var current = o; current is not null; current = ParentOf(current))
+        {
+            chain.Add(current);
+        }
+
+        chain.Reverse();
         return chain;
     }
 
@@ -377,60 +538,170 @@ internal sealed partial class TypeRules
         }
     }
 
-    private void CheckChain(ObjectDecl o, List<ObjectDecl> chain, string path)
+    /// <summary>What the levels above a type declare, for the members of the type (OT-WIRE-523).</summary>
+    private sealed record ChainDetails(
+        int AncestorMembers,
+        int LevelMembers,
+        bool FaultAtOrAbove,
+        bool RootHasParent,
+        List<(MemberDecl Member, string Level)> Hidden
+    );
+
+    private readonly Dictionary<ObjectDecl, ChainDetails> _details = new(
+        ReferenceEqualityComparer.Instance
+    );
+
+    /// <summary>
+    /// Walks the forest of the parent links once, from each root down with an explicit stack, so that the members of all the
+    /// levels above a type are never gathered again for each type: for each type, the members of the levels above it, the
+    /// members of its own that hide one of them, and whether a level declares a wire name or an order twice. A type that
+    /// no walk from a root reaches is in a loop of parents, or below one, and is refused as such.
+    /// </summary>
+    private void BuildChainDetails()
     {
-        var inherited = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var level in chain.Take(chain.Count - 1))
+        var universe = new List<ObjectDecl>(_model.Objects);
+        universe.AddRange(_unionBases.Select(name => _objects[name]));
+        var seen = new HashSet<ObjectDecl>(ReferenceEqualityComparer.Instance);
+        var children = new Dictionary<ObjectDecl, List<ObjectDecl>>(
+            ReferenceEqualityComparer.Instance
+        );
+        var roots = new List<ObjectDecl>();
+        foreach (var o in universe.Where(seen.Add))
         {
-            foreach (var m in level.Members)
+            if (ParentOf(o) is { } parent)
             {
-                inherited.TryAdd(m.Name, level.Name);
+                if (!children.TryGetValue(parent, out var list))
+                {
+                    children[parent] = list = [];
+                }
+
+                list.Add(o);
+            }
+            else
+            {
+                roots.Add(o);
             }
         }
 
-        var hidden = false;
-        foreach (var m in o.Members.Where(m => inherited.ContainsKey(m.Name)))
+        var declarers = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var stack = new Stack<(ObjectDecl Node, ChainDetails? Above, bool Leaving)>();
+        for (var i = roots.Count - 1; i >= 0; i--)
         {
-            hidden = true;
+            stack.Push((roots[i], null, false));
+        }
+
+        while (stack.Count > 0)
+        {
+            var (node, above, leaving) = stack.Pop();
+            if (leaving)
+            {
+                foreach (var m in node.Members)
+                {
+                    var levels = declarers[m.Name];
+                    levels.RemoveAt(levels.Count - 1);
+                }
+
+                continue;
+            }
+
+            var hidden = new List<(MemberDecl, string)>();
+            foreach (var m in node.Members)
+            {
+                if (declarers.TryGetValue(m.Name, out var levels) && levels.Count > 0)
+                {
+                    hidden.Add((m, levels[0]));
+                }
+            }
+
+            var details = new ChainDetails(
+                above is null ? 0 : above.AncestorMembers + above.LevelMembers,
+                node.Members.Count,
+                (above?.FaultAtOrAbove ?? false) || HasLocalFault(node),
+                above?.RootHasParent ?? node.Parent is not null,
+                hidden
+            );
+            _details[node] = details;
+            foreach (var m in node.Members)
+            {
+                if (!declarers.TryGetValue(m.Name, out var levels))
+                {
+                    declarers[m.Name] = levels = [];
+                }
+
+                levels.Add(node.Name);
+            }
+
+            stack.Push((node, details, true));
+            if (children.TryGetValue(node, out var below))
+            {
+                for (var i = below.Count - 1; i >= 0; i--)
+                {
+                    stack.Push((below[i], details, false));
+                }
+            }
+        }
+    }
+
+    private void CheckChain(ObjectDecl o, string path)
+    {
+        if (!_details.TryGetValue(o, out var details))
+        {
+            return;
+        }
+
+        foreach (var (m, level) in details.Hidden)
+        {
             Report(
                 "duplicate-member-name",
                 $"{path}/members/{Ordinal(m.Index)}/name",
-                $"'{o.Name}.{m.Name}' hides the member of '{inherited[m.Name]}': a wire name occurs once in a chain (OT-WIRE-523)"
+                $"'{o.Name}.{m.Name}' hides the member of '{level}': a wire name occurs once in a chain (OT-WIRE-523)"
             );
         }
 
-        if (hidden || chain[0].Parent is not null || chain.Any(HasLocalFault))
+        if (details.Hidden.Count > 0 || details.RootHasParent || details.FaultAtOrAbove)
         {
             // a fault is already reported, or the chain ends at a parent that does not resolve
             return;
         }
 
+        // the key puts the level first, so the rank of a member is the members of the levels above plus its rank in its own level
         var ranked = MemberOrder.Rank([
-            .. chain.Select(level =>
-                (IReadOnlyList<(string, int?)>)[.. level.Members.Select(m => (m.Name, m.Order))]
-            ),
+            (IReadOnlyList<(string, int?)>)[.. o.Members.Select(m => (m.Name, m.Order))],
         ]);
-        var ownLevel = chain.Count - 1;
-        foreach (var m in o.Members)
+        var rankOf = new int[o.Members.Count];
+        for (var k = 0; k < ranked.Count; k++)
         {
-            var rank = ranked.ToList().IndexOf((ownLevel, m.Index));
-            if (m.Position != rank)
+            rankOf[ranked[k].Index] = details.AncestorMembers + k;
+        }
+
+        for (var i = 0; i < o.Members.Count; i++)
+        {
+            var m = o.Members[i];
+            if (m.Position != rankOf[i])
             {
                 Report(
                     "invalid-position",
                     $"{path}/members/{Ordinal(m.Index)}/position",
-                    $"'{o.Name}.{m.Name}' has the position {m.Position}, its rank under OT-WIRE-523 is {rank}"
+                    $"'{o.Name}.{m.Name}' has the position {m.Position}, its rank under OT-WIRE-523 is {rankOf[i]}"
                 );
             }
         }
     }
 
-    private static bool HasLocalFault(ObjectDecl level) =>
-        level.Members.GroupBy(m => m.Name, StringComparer.Ordinal).Any(g => g.Count() > 1)
-        || level
-            .Members.Where(m => m.Order is not null)
-            .GroupBy(m => m.Order)
-            .Any(g => g.Count() > 1);
+    private static bool HasLocalFault(ObjectDecl level)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        var orders = new HashSet<int>();
+        foreach (var m in level.Members)
+        {
+            if (!names.Add(m.Name) || (m.Order is { } order && !orders.Add(order)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private void CheckEnum(EnumDecl e)
     {
@@ -578,12 +849,18 @@ internal sealed partial class TypeRules
             .Cases.Select(c => c.Id)
             .OrderBy(id => id, Comparer<string>.Create(MemberOrder.CompareBytes))
             .ToList();
-        foreach (var c in u.Cases.Where(c => c.Tag != byRank.IndexOf(c.Id)))
+        var rankOf = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var rank = 0; rank < byRank.Count; rank++)
+        {
+            rankOf[byRank[rank]] = rank;
+        }
+
+        foreach (var c in u.Cases.Where(c => c.Tag != rankOf[c.Id]))
         {
             Report(
                 "union-tag",
                 $"{path}/cases/{Ordinal(c.Index)}/tag",
-                $"'{u.Name}.{c.Id}' has the tag {c.Tag}, the rank of its id by UTF-8 bytes is {byRank.IndexOf(c.Id)} (OT-WIRE-530)"
+                $"'{u.Name}.{c.Id}' has the tag {c.Tag}, the rank of its id by UTF-8 bytes is {rankOf[c.Id]} (OT-WIRE-530)"
             );
         }
 

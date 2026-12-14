@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using OpenTransport.ClientGenerator.Json;
 
 namespace OpenTransport.ClientGenerator.Catalog;
@@ -10,7 +11,9 @@ internal sealed record CatalogResult(CatalogModel? Model, IReadOnlyList<Finding>
 
 /// <summary>
 /// Reads and checks one catalog: strict JSON, the shape of the schema, the format version, the type rules, then the
-/// semantic rules of services, hubs and operations unless <see cref="ServicesMode.Ignored"/>.
+/// semantic rules of services, hubs and operations. With <see cref="ServicesMode.Ignored"/> the service rules still run,
+/// as the closed uses the services write count toward the limits of OT-CAT-022, and every finding of them but that limit
+/// is dropped.
 /// </summary>
 internal static class CatalogReader
 {
@@ -62,13 +65,22 @@ internal static class CatalogReader
         var model = CatalogModel.Read(document);
         var rules = new TypeRules(model, findings);
         rules.Run();
-        if (services != ServicesMode.Ignored)
+        var before = findings.Count;
+        new ServiceRules(document, rules, findings).Run();
+        if (services == ServicesMode.Ignored)
         {
-            new ServiceRules(document, rules, findings).Run();
+            // Services are ignored: what they say is not judged. The closed uses they write still count toward the limits of
+            // OT-CAT-022, which bound the work of every later rule in every mode, so the only finding kept is that limit.
+            var limits = findings
+                .Skip(before)
+                .Where(f => f.Code == "generic-instantiation-limit")
+                .ToList();
+            findings.RemoveRange(before, findings.Count - before);
+            findings.AddRange(limits);
         }
 
         rules.CheckClosedUses(model.ClosedUses, model.ServiceExpressions);
-        ClientDefaultRules.Check(model, document, findings);
+        ClientDefaultRules.Check(model, document, findings, rules);
         if (findings.Count > 0)
         {
             return new CatalogResult(null, CatalogShape.Sort(findings));
@@ -98,7 +110,7 @@ internal static class CatalogReader
                     new Finding(
                         "schema",
                         value.Path,
-                        "a number of a catalog is an integer in canonical text: no fraction, exponent or leading zero (OT-CAT-001)"
+                        "a number of a catalog is an integer in canonical text of at most 40 characters: no fraction, exponent or leading zero (OT-CAT-001)"
                     )
                 );
                 break;

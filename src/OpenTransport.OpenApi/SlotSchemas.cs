@@ -56,7 +56,7 @@ internal static class SlotSchemas
         ["date"] =
             """{"type":"string","format":"date","pattern":"^[0-9]{4}-[0-9]{2}-[0-9]{2}$","x-opentransport-kind":"date"}""",
         ["time"] =
-            """{"type":"string","format":"time","pattern":"^[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}$","x-opentransport-kind":"time"}""",
+            """{"type":"string","pattern":"^[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}$","x-opentransport-kind":"time"}""",
         ["duration"] =
             """{"type":"integer","format":"int64","minimum":-9223372036854775808,"maximum":9223372036854775807,"x-opentransport-kind":"duration","x-opentransport-exact":true}""",
         ["json"] = """{"x-opentransport-kind":"json"}""",
@@ -70,6 +70,10 @@ internal static class SlotSchemas
     /// <summary>Whether <paramref name="kind"/> is one of the 27 leaf kinds.</summary>
     public static bool IsLeaf(string kind) => LeafJson.ContainsKey(kind);
 
-    /// <summary>The uuid pattern from the slot table, used as map propertyNames.</summary>
-    public static JsonNode UuidPropertyNames() => Leaf("uuid").DeepClone();
+    /// <summary>
+    /// The propertyNames of a map with uuid keys: an object with the <c>pattern</c> member of the uuid row and no other
+    /// member (the key kind of a map is the presence of propertyNames and nothing else, point P85).
+    /// </summary>
+    public static JsonNode UuidPropertyNames() =>
+        new JsonObject { ["pattern"] = Leaf("uuid")["pattern"]!.DeepClone() };
 }

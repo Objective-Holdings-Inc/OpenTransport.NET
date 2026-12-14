@@ -1,0 +1,467 @@
+using System;
+using System.Buffers;
+using System.Text;
+
+namespace OpenTransport.ClientGenerator.Catalog;
+
+/// <summary>
+/// OT-CAT-011: where the zero-width non-joiner (U+200C) and the zero-width joiner (U+200D) may occur in a free text. They are
+/// format characters, which a free text refuses, except in the places where a script needs them: a non-joiner after a virama
+/// or between two letters of a cursive script that join, a joiner after a virama or inside an emoji sequence (UAX 29, rule
+/// GB11). The sets are those of <c>spec/free-text-joiners.json</c> of the pinned specification (a test compares them).
+/// </summary>
+/// <remarks>
+/// The sets are derived from the Unicode Character Database 17.0.0 (UnicodeData.txt: Canonical_Combining_Class 9;
+/// extracted/DerivedJoiningType.txt: Joining_Type; emoji/emoji-data.txt: Extended_Pictographic) under the Unicode License V3
+/// (SPDX Unicode-3.0). Its copyright and permission notice is in <c>THIRD-PARTY-NOTICES.md</c>. Copyright (c) 1991-2026 Unicode,
+/// Inc.
+/// </remarks>
+internal static class JoinerContexts
+{
+    /// <summary>U+200C, the zero-width non-joiner.</summary>
+    internal const int NonJoiner = 0x200C;
+
+    /// <summary>U+200D, the zero-width joiner.</summary>
+    internal const int Joiner = 0x200D;
+
+    /// <summary>The emoji presentation selector, U+FE0F.</summary>
+    internal const int PresentationSelector = 0xFE0F;
+
+    /// <summary>The viramas: code points with the canonical combining class 9.</summary>
+    internal static readonly (int First, int Last)[] Virama =
+    [
+        (0x094D, 0x094D),
+        (0x09CD, 0x09CD),
+        (0x0A4D, 0x0A4D),
+        (0x0ACD, 0x0ACD),
+        (0x0B4D, 0x0B4D),
+        (0x0BCD, 0x0BCD),
+        (0x0C4D, 0x0C4D),
+        (0x0CCD, 0x0CCD),
+        (0x0D3B, 0x0D3C),
+        (0x0D4D, 0x0D4D),
+        (0x0DCA, 0x0DCA),
+        (0x0E3A, 0x0E3A),
+        (0x0EBA, 0x0EBA),
+        (0x0F84, 0x0F84),
+        (0x1039, 0x103A),
+        (0x1714, 0x1715),
+        (0x1734, 0x1734),
+        (0x17D2, 0x17D2),
+        (0x1A60, 0x1A60),
+        (0x1B44, 0x1B44),
+        (0x1BAA, 0x1BAB),
+        (0x1BF2, 0x1BF3),
+        (0x2D7F, 0x2D7F),
+        (0xA806, 0xA806),
+        (0xA82C, 0xA82C),
+        (0xA8C4, 0xA8C4),
+        (0xA953, 0xA953),
+        (0xA9C0, 0xA9C0),
+        (0xAAF6, 0xAAF6),
+        (0xABED, 0xABED),
+        (0x10A3F, 0x10A3F),
+        (0x11046, 0x11046),
+        (0x11070, 0x11070),
+        (0x1107F, 0x1107F),
+        (0x110B9, 0x110B9),
+        (0x11133, 0x11134),
+        (0x111C0, 0x111C0),
+        (0x11235, 0x11235),
+        (0x112EA, 0x112EA),
+        (0x1134D, 0x1134D),
+        (0x113CE, 0x113D0),
+        (0x11442, 0x11442),
+        (0x114C2, 0x114C2),
+        (0x115BF, 0x115BF),
+        (0x1163F, 0x1163F),
+        (0x116B6, 0x116B6),
+        (0x1172B, 0x1172B),
+        (0x11839, 0x11839),
+        (0x1193D, 0x1193E),
+        (0x119E0, 0x119E0),
+        (0x11A34, 0x11A34),
+        (0x11A47, 0x11A47),
+        (0x11A99, 0x11A99),
+        (0x11C3F, 0x11C3F),
+        (0x11D44, 0x11D45),
+        (0x11D97, 0x11D97),
+        (0x11F41, 0x11F42),
+        (0x1612F, 0x1612F),
+    ];
+
+    /// <summary>The letters that join to the next letter: joining type left or dual.</summary>
+    internal static readonly (int First, int Last)[] JoinsToNext =
+    [
+        (0x0620, 0x0620),
+        (0x0626, 0x0626),
+        (0x0628, 0x0628),
+        (0x062A, 0x062E),
+        (0x0633, 0x063F),
+        (0x0641, 0x0647),
+        (0x0649, 0x064A),
+        (0x066E, 0x066F),
+        (0x0678, 0x0687),
+        (0x069A, 0x06BF),
+        (0x06C1, 0x06C2),
+        (0x06CC, 0x06CC),
+        (0x06CE, 0x06CE),
+        (0x06D0, 0x06D1),
+        (0x06FA, 0x06FC),
+        (0x06FF, 0x06FF),
+        (0x0712, 0x0714),
+        (0x071A, 0x071D),
+        (0x071F, 0x0727),
+        (0x0729, 0x0729),
+        (0x072B, 0x072B),
+        (0x072D, 0x072E),
+        (0x074E, 0x0758),
+        (0x075C, 0x076A),
+        (0x076D, 0x0770),
+        (0x0772, 0x0772),
+        (0x0775, 0x0777),
+        (0x077A, 0x077F),
+        (0x07CA, 0x07EA),
+        (0x0841, 0x0845),
+        (0x0848, 0x0848),
+        (0x084A, 0x0853),
+        (0x0855, 0x0855),
+        (0x0860, 0x0860),
+        (0x0862, 0x0865),
+        (0x0868, 0x0868),
+        (0x0886, 0x0886),
+        (0x0889, 0x088D),
+        (0x088F, 0x088F),
+        (0x08A0, 0x08A9),
+        (0x08AF, 0x08B0),
+        (0x08B3, 0x08B8),
+        (0x08BA, 0x08C8),
+        (0x1807, 0x1807),
+        (0x1820, 0x1878),
+        (0x1887, 0x18A8),
+        (0x18AA, 0x18AA),
+        (0xA840, 0xA872),
+        (0x10AC0, 0x10AC4),
+        (0x10ACD, 0x10ACD),
+        (0x10AD3, 0x10ADC),
+        (0x10ADE, 0x10AE0),
+        (0x10AEB, 0x10AEE),
+        (0x10B80, 0x10B80),
+        (0x10B82, 0x10B82),
+        (0x10B86, 0x10B88),
+        (0x10B8A, 0x10B8B),
+        (0x10B8D, 0x10B8D),
+        (0x10B90, 0x10B90),
+        (0x10BAD, 0x10BAE),
+        (0x10D00, 0x10D21),
+        (0x10D23, 0x10D23),
+        (0x10EC3, 0x10EC4),
+        (0x10EC6, 0x10EC7),
+        (0x10F30, 0x10F32),
+        (0x10F34, 0x10F44),
+        (0x10F51, 0x10F53),
+        (0x10F70, 0x10F73),
+        (0x10F76, 0x10F81),
+        (0x10FB0, 0x10FB0),
+        (0x10FB2, 0x10FB3),
+        (0x10FB8, 0x10FB8),
+        (0x10FBB, 0x10FBC),
+        (0x10FBE, 0x10FBF),
+        (0x10FC1, 0x10FC1),
+        (0x10FC4, 0x10FC4),
+        (0x10FCA, 0x10FCB),
+        (0x1E900, 0x1E943),
+    ];
+
+    /// <summary>The letters that join to the previous letter: joining type right or dual.</summary>
+    internal static readonly (int First, int Last)[] JoinsToPrevious =
+    [
+        (0x0620, 0x0620),
+        (0x0622, 0x063F),
+        (0x0641, 0x064A),
+        (0x066E, 0x066F),
+        (0x0671, 0x0673),
+        (0x0675, 0x06D3),
+        (0x06D5, 0x06D5),
+        (0x06EE, 0x06EF),
+        (0x06FA, 0x06FC),
+        (0x06FF, 0x06FF),
+        (0x0710, 0x0710),
+        (0x0712, 0x072F),
+        (0x074D, 0x077F),
+        (0x07CA, 0x07EA),
+        (0x0840, 0x0858),
+        (0x0860, 0x0860),
+        (0x0862, 0x0865),
+        (0x0867, 0x086A),
+        (0x0870, 0x0882),
+        (0x0886, 0x0886),
+        (0x0889, 0x088F),
+        (0x08A0, 0x08AC),
+        (0x08AE, 0x08C8),
+        (0x1807, 0x1807),
+        (0x1820, 0x1878),
+        (0x1887, 0x18A8),
+        (0x18AA, 0x18AA),
+        (0xA840, 0xA871),
+        (0x10AC0, 0x10AC5),
+        (0x10AC7, 0x10AC7),
+        (0x10AC9, 0x10ACA),
+        (0x10ACE, 0x10AD6),
+        (0x10AD8, 0x10AE1),
+        (0x10AE4, 0x10AE4),
+        (0x10AEB, 0x10AEF),
+        (0x10B80, 0x10B91),
+        (0x10BA9, 0x10BAE),
+        (0x10D01, 0x10D23),
+        (0x10EC2, 0x10EC4),
+        (0x10EC6, 0x10EC7),
+        (0x10F30, 0x10F44),
+        (0x10F51, 0x10F54),
+        (0x10F70, 0x10F81),
+        (0x10FB0, 0x10FB0),
+        (0x10FB2, 0x10FB6),
+        (0x10FB8, 0x10FBF),
+        (0x10FC1, 0x10FC4),
+        (0x10FC9, 0x10FCA),
+        (0x1E900, 0x1E943),
+    ];
+
+    /// <summary>The emoji: Extended_Pictographic.</summary>
+    internal static readonly (int First, int Last)[] Pictographic =
+    [
+        (0x00A9, 0x00A9),
+        (0x00AE, 0x00AE),
+        (0x203C, 0x203C),
+        (0x2049, 0x2049),
+        (0x2122, 0x2122),
+        (0x2139, 0x2139),
+        (0x2194, 0x2199),
+        (0x21A9, 0x21AA),
+        (0x231A, 0x231B),
+        (0x2328, 0x2328),
+        (0x23CF, 0x23CF),
+        (0x23E9, 0x23F3),
+        (0x23F8, 0x23FA),
+        (0x24C2, 0x24C2),
+        (0x25AA, 0x25AB),
+        (0x25B6, 0x25B6),
+        (0x25C0, 0x25C0),
+        (0x25FB, 0x25FE),
+        (0x2600, 0x2604),
+        (0x260E, 0x260E),
+        (0x2611, 0x2611),
+        (0x2614, 0x2615),
+        (0x2618, 0x2618),
+        (0x261D, 0x261D),
+        (0x2620, 0x2620),
+        (0x2622, 0x2623),
+        (0x2626, 0x2626),
+        (0x262A, 0x262A),
+        (0x262E, 0x262F),
+        (0x2638, 0x263A),
+        (0x2640, 0x2640),
+        (0x2642, 0x2642),
+        (0x2648, 0x2653),
+        (0x265F, 0x2660),
+        (0x2663, 0x2663),
+        (0x2665, 0x2666),
+        (0x2668, 0x2668),
+        (0x267B, 0x267B),
+        (0x267E, 0x267F),
+        (0x2692, 0x2697),
+        (0x2699, 0x2699),
+        (0x269B, 0x269C),
+        (0x26A0, 0x26A1),
+        (0x26A7, 0x26A7),
+        (0x26AA, 0x26AB),
+        (0x26B0, 0x26B1),
+        (0x26BD, 0x26BE),
+        (0x26C4, 0x26C5),
+        (0x26C8, 0x26C8),
+        (0x26CE, 0x26CF),
+        (0x26D1, 0x26D1),
+        (0x26D3, 0x26D4),
+        (0x26E9, 0x26EA),
+        (0x26F0, 0x26F5),
+        (0x26F7, 0x26FA),
+        (0x26FD, 0x26FD),
+        (0x2702, 0x2702),
+        (0x2705, 0x2705),
+        (0x2708, 0x270D),
+        (0x270F, 0x270F),
+        (0x2712, 0x2712),
+        (0x2714, 0x2714),
+        (0x2716, 0x2716),
+        (0x271D, 0x271D),
+        (0x2721, 0x2721),
+        (0x2728, 0x2728),
+        (0x2733, 0x2734),
+        (0x2744, 0x2744),
+        (0x2747, 0x2747),
+        (0x274C, 0x274C),
+        (0x274E, 0x274E),
+        (0x2753, 0x2755),
+        (0x2757, 0x2757),
+        (0x2763, 0x2764),
+        (0x2795, 0x2797),
+        (0x27A1, 0x27A1),
+        (0x27B0, 0x27B0),
+        (0x27BF, 0x27BF),
+        (0x2934, 0x2935),
+        (0x2B05, 0x2B07),
+        (0x2B1B, 0x2B1C),
+        (0x2B50, 0x2B50),
+        (0x2B55, 0x2B55),
+        (0x3030, 0x3030),
+        (0x303D, 0x303D),
+        (0x3297, 0x3297),
+        (0x3299, 0x3299),
+        (0x1F004, 0x1F004),
+        (0x1F02C, 0x1F02F),
+        (0x1F094, 0x1F09F),
+        (0x1F0AF, 0x1F0B0),
+        (0x1F0C0, 0x1F0C0),
+        (0x1F0CF, 0x1F0D0),
+        (0x1F0F6, 0x1F0FF),
+        (0x1F170, 0x1F171),
+        (0x1F17E, 0x1F17F),
+        (0x1F18E, 0x1F18E),
+        (0x1F191, 0x1F19A),
+        (0x1F1AE, 0x1F1E5),
+        (0x1F201, 0x1F20F),
+        (0x1F21A, 0x1F21A),
+        (0x1F22F, 0x1F22F),
+        (0x1F232, 0x1F23A),
+        (0x1F23C, 0x1F23F),
+        (0x1F249, 0x1F25F),
+        (0x1F266, 0x1F321),
+        (0x1F324, 0x1F393),
+        (0x1F396, 0x1F397),
+        (0x1F399, 0x1F39B),
+        (0x1F39E, 0x1F3F0),
+        (0x1F3F3, 0x1F3F5),
+        (0x1F3F7, 0x1F3FA),
+        (0x1F400, 0x1F4FD),
+        (0x1F4FF, 0x1F53D),
+        (0x1F549, 0x1F54E),
+        (0x1F550, 0x1F567),
+        (0x1F56F, 0x1F570),
+        (0x1F573, 0x1F57A),
+        (0x1F587, 0x1F587),
+        (0x1F58A, 0x1F58D),
+        (0x1F590, 0x1F590),
+        (0x1F595, 0x1F596),
+        (0x1F5A4, 0x1F5A5),
+        (0x1F5A8, 0x1F5A8),
+        (0x1F5B1, 0x1F5B2),
+        (0x1F5BC, 0x1F5BC),
+        (0x1F5C2, 0x1F5C4),
+        (0x1F5D1, 0x1F5D3),
+        (0x1F5DC, 0x1F5DE),
+        (0x1F5E1, 0x1F5E1),
+        (0x1F5E3, 0x1F5E3),
+        (0x1F5E8, 0x1F5E8),
+        (0x1F5EF, 0x1F5EF),
+        (0x1F5F3, 0x1F5F3),
+        (0x1F5FA, 0x1F64F),
+        (0x1F680, 0x1F6C5),
+        (0x1F6CB, 0x1F6D2),
+        (0x1F6D5, 0x1F6E5),
+        (0x1F6E9, 0x1F6E9),
+        (0x1F6EB, 0x1F6F0),
+        (0x1F6F3, 0x1F6FF),
+        (0x1F7DA, 0x1F7FF),
+        (0x1F80C, 0x1F80F),
+        (0x1F848, 0x1F84F),
+        (0x1F85A, 0x1F85F),
+        (0x1F888, 0x1F88F),
+        (0x1F8AE, 0x1F8AF),
+        (0x1F8BC, 0x1F8BF),
+        (0x1F8C2, 0x1F8CF),
+        (0x1F8D9, 0x1F8FF),
+        (0x1F90C, 0x1F93A),
+        (0x1F93C, 0x1F945),
+        (0x1F947, 0x1F9FF),
+        (0x1FA58, 0x1FA5F),
+        (0x1FA6E, 0x1FAFF),
+        (0x1FC00, 0x1FFFD),
+    ];
+
+    /// <summary>The emoji modifiers.</summary>
+    internal static readonly (int First, int Last)[] EmojiModifiers = [(0x1F3FB, 0x1F3FF)];
+
+    /// <summary>Whether the joiner at <paramref name="index"/> of <paramref name="text"/> is in a place where it is allowed.</summary>
+    internal static bool IsAllowed(string text, int index)
+    {
+        var joiner = text[index];
+        var before = text.AsSpan(0, index);
+        var after = text.AsSpan(index + 1);
+        var previous =
+            Rune.DecodeLastFromUtf16(before, out var previousRune, out _) == OperationStatus.Done
+                ? previousRune.Value
+                : -1;
+        var next =
+            Rune.DecodeFromUtf16(after, out var nextRune, out _) == OperationStatus.Done
+                ? nextRune.Value
+                : -1;
+        if (previous >= 0 && Contains(Virama, previous))
+        {
+            return true;
+        }
+
+        return joiner == NonJoiner
+            ? previous >= 0
+                && next >= 0
+                && Contains(JoinsToNext, previous)
+                && Contains(JoinsToPrevious, next)
+            : next >= 0 && Contains(Pictographic, next) && EmojiBefore(before);
+    }
+
+    /// <summary>An emoji, then any number of emoji modifiers and variation selectors 16 (UAX 29 rule GB11).</summary>
+    private static bool EmojiBefore(ReadOnlySpan<char> before)
+    {
+        while (
+            Rune.DecodeLastFromUtf16(before, out var rune, out var consumed) == OperationStatus.Done
+        )
+        {
+            if (Contains(Pictographic, rune.Value))
+            {
+                return true;
+            }
+
+            if (rune.Value != PresentationSelector && !Contains(EmojiModifiers, rune.Value))
+            {
+                return false;
+            }
+
+            before = before[..^consumed];
+        }
+
+        return false;
+    }
+
+    private static bool Contains((int First, int Last)[] ranges, int codePoint)
+    {
+        var low = 0;
+        var high = ranges.Length - 1;
+        while (low <= high)
+        {
+            var middle = (low + high) >>> 1;
+            if (codePoint < ranges[middle].First)
+            {
+                high = middle - 1;
+            }
+            else if (codePoint > ranges[middle].Last)
+            {
+                low = middle + 1;
+            }
+            else
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+}

@@ -17,6 +17,9 @@ internal sealed partial class CatalogShape
     private const string SCHEMA = "schema";
     private const string INVALID_NAME = "invalid-name";
     private const int MAX_EXPRESSION_LENGTH = 4096;
+
+    /// <summary>OT-CAT-071: the most code points of the <c>pattern</c> of a service, a hub and an operation.</summary>
+    private const int MAX_PATTERN_LENGTH = 8192;
     private const int MAX_CLOSED_USES = 1024;
 
     private static readonly string[] _transports = ["rest", "websocket", "webtransport"];
@@ -458,7 +461,10 @@ internal sealed partial class CatalogShape
                         "an id ^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
                     );
                     break;
-                case "pattern" or "mount":
+                case "pattern":
+                    Text(value, 1, MAX_PATTERN_LENGTH);
+                    break;
+                case "mount":
                     Text(value, 1);
                     break;
                 case "security":
@@ -547,7 +553,7 @@ internal sealed partial class CatalogShape
                     );
                     break;
                 case "pattern":
-                    Text(value, 1);
+                    Text(value, 1, MAX_PATTERN_LENGTH);
                     break;
                 case "security":
                     Security(value);
@@ -593,16 +599,7 @@ internal sealed partial class CatalogShape
         if (
             !Closed(
                 operation,
-                [
-                    "name",
-                    "pattern",
-                    "shape",
-                    "method",
-                    "transports",
-                    "parameters",
-                    "response",
-                    "problems",
-                ],
+                ["name", "pattern", "shape", "transports", "parameters", "response", "problems"],
                 out var keys
             )
         )
@@ -623,7 +620,7 @@ internal sealed partial class CatalogShape
                     );
                     break;
                 case "pattern":
-                    Text(value, 0);
+                    Text(value, 0, MAX_PATTERN_LENGTH);
                     break;
                 case "shape":
                     OneOf(value, _shapes);
@@ -832,7 +829,7 @@ internal sealed partial class CatalogShape
         }
     }
 
-    private void Text(JsonValue value, int minLength)
+    private void Text(JsonValue value, int minLength, int maxCodePoints = int.MaxValue)
     {
         if (value.Kind != JsonValueKind.String)
         {
@@ -842,6 +839,20 @@ internal sealed partial class CatalogShape
         {
             Add(SCHEMA, value.Path, "must not be empty");
         }
+        else if (value.Text.Length > maxCodePoints && CodePoints(value.Text) > maxCodePoints)
+        {
+            // A surrogate pair is one code point, as maxLength of JSON Schema counts (OT-CAT-071).
+            Add(
+                SCHEMA,
+                value.Path,
+                $"is at most {maxCodePoints.ToString(CultureInfo.InvariantCulture)} code points (OT-CAT-071)"
+            );
+        }
+    }
+
+    private static int CodePoints(string text)
+    {
+        return text.EnumerateRunes().Count();
     }
 
     private void Pattern(JsonValue value, Regex pattern, string code, string described)

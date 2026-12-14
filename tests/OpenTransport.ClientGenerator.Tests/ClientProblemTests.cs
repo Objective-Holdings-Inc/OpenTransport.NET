@@ -94,7 +94,6 @@ internal sealed class ClientProblemTests
                       "name": "Chat",
                       "pattern": "chat/{id}",
                       "shape": "duplex",
-                      "method": "GET",
                       "transports": ["websocket", "webtransport"],
                       "parameters": [{ "name": "id", "type": "uuid" }],
                       "request": "Note",
@@ -105,10 +104,8 @@ internal sealed class ClientProblemTests
                       "name": "Notify",
                       "pattern": "notify",
                       "shape": "push",
-                      "method": "GET",
                       "transports": ["websocket", "webtransport"],
                       "parameters": [],
-                      "request": "Empty",
                       "response": "string",
                       "problems": []
                     }
@@ -123,7 +120,6 @@ internal sealed class ClientProblemTests
                       "name": "Open",
                       "pattern": "open/{id}",
                       "shape": "duplex",
-                      "method": "GET",
                       "transports": ["websocket", "webtransport"],
                       "parameters": [{ "name": "id", "type": "uuid" }],
                       "request": "NotePatch",

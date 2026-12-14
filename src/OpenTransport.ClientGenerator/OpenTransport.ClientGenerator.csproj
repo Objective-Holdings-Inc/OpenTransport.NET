@@ -13,10 +13,13 @@
     <ToolCommandName>opentransport-gen</ToolCommandName>
     <PackageId>OpenTransport.ClientGenerator</PackageId>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <!-- The generated free-text joiner table carries Unicode data (THIRD-PARTY-NOTICES.md). -->
+    <PackageLicenseExpression>MIT AND Unicode-3.0</PackageLicenseExpression>
     <Description>Reads an OpenTransport catalog and writes immutable C# contract types (sealed records with the contract attributes) that the OpenTransport.Serialization.Generator package turns into strict JSON and MessagePack codecs. One command, one config file, deterministic output.</Description>
   </PropertyGroup>
   <ItemGroup>
     <None Include="README.md" Pack="true" PackagePath="/" />
+    <None Include="..\..\THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="/" />
     <InternalsVisibleTo Include="OpenTransport.ClientGenerator.Tests" />
     <ProjectReference Include="..\OpenTransport.OpenApi\OpenTransport.OpenApi.csproj" />
   </ItemGroup>

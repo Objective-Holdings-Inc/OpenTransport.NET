@@ -405,8 +405,9 @@ internal sealed class HubRound1Tests
         }
     }
 
+    // The parameters every generated method adds itself (request, cancellationToken, call, session) are refused by the catalog
+    // rules (reserved-parameter-name, OT-CAT-095), before the generator; the others are names the generated code uses.
     [Test]
-    [Arguments("call")]
     [Arguments("bytes")]
     [Arguments("message")]
     [Arguments("end")]

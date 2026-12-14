@@ -11,9 +11,6 @@ internal sealed partial class TypeRules
         StringComparer.Ordinal
     );
 
-    private int _reachWork;
-    private bool _reachReported;
-
     /// <summary>
     /// Checks the <c>closedUses</c> of a catalog (OT-CAT-004): each is a type expression that closes a declared template,
     /// no other expression of the catalog names or reaches it, and they are ascending by the bytes of their text.
@@ -77,14 +74,18 @@ internal sealed partial class TypeRules
             return;
         }
 
-        var named = new HashSet<string>(StringComparer.Ordinal);
-        var expanded = new HashSet<string>(StringComparer.Ordinal);
+        // A closed use is an integer id, given once by its structure and never by its text, which can be millions of
+        // characters long (OT-CAT-022). What a use leads to is found once per use, and each walk marks the ids it meets with
+        // its own stamp, so no walk allocates a set of uses.
+        var named = new List<int>();
+        var marks = new List<int>();
+        var roots = new List<int>();
         foreach (var o in _objects.Values)
         {
             var parameters = new HashSet<string>(o.Parameters, StringComparer.Ordinal);
             foreach (var (_, expression) in TemplateExpressions(o))
             {
-                CollectUses(expression, parameters, named, expanded);
+                roots.AddRange(DirectUseIds(expression, parameters));
             }
         }
 
@@ -92,23 +93,27 @@ internal sealed partial class TypeRules
         {
             if (TypeExpressions.TryParse(text, out _) is { } expression)
             {
-                CollectUses(expression, _noParameters, named, expanded);
+                roots.AddRange(DirectUseIds(expression, _noParameters));
             }
         }
 
-        var reached = usable.ToDictionary(
-            u => u.Index,
-            u =>
-            {
-                var set = new HashSet<string>(StringComparer.Ordinal);
-                CollectUses(u.Use, _noParameters, set, new HashSet<string>(StringComparer.Ordinal));
-                return set;
-            }
-        );
-        foreach (var (index, use) in usable)
+        Mark(roots, named, 1);
+        var entryIds = usable.Select(u => IdOf(u.Use)).ToList();
+        // reaches[k][j]: the entry k names or reaches the use of the entry j (an entry reaches its own use).
+        var reaches = new bool[usable.Count][];
+        for (var k = 0; k < usable.Count; k++)
         {
+            var stamp = k + 2;
+            // the entry itself and every closed use in its arguments, and what closing each leads to
+            Mark(DirectUseIds(usable[k].Use, _noParameters), marks, stamp);
+            reaches[k] = [.. entryIds.Select(id => id < marks.Count && marks[id] == stamp)];
+        }
+
+        for (var k = 0; k < usable.Count; k++)
+        {
+            var (index, use) = usable[k];
             var path = "/closedUses/" + Ordinal(index);
-            if (named.Contains(use.Text))
+            if (entryIds[k] < named.Count && named[entryIds[k]] == 1)
             {
                 Report(
                     "redundant-closed-use",
@@ -118,18 +123,17 @@ internal sealed partial class TypeRules
                 continue;
             }
 
-            var other = usable.FirstOrDefault(o =>
-                o.Index != index
-                && reached[o.Index].Contains(use.Text)
-                && (o.Index < index || !reached[index].Contains(o.Use.Text))
-            );
-            if (other.Use is not null)
+            for (var j = 0; j < usable.Count; j++)
             {
-                Report(
-                    "redundant-closed-use",
-                    path,
-                    $"'{use.Text}' is named or reached by the entry '{uses[other.Index]}': closedUses lists only the closed uses nothing else names (OT-CAT-004)"
-                );
+                if (j != k && reaches[j][k] && (j < k || !reaches[k][j]))
+                {
+                    Report(
+                        "redundant-closed-use",
+                        path,
+                        $"'{use.Text}' is named or reached by the entry '{uses[usable[j].Index]}': closedUses lists only the closed uses nothing else names (OT-CAT-004)"
+                    );
+                    break;
+                }
             }
         }
     }
@@ -140,66 +144,97 @@ internal sealed partial class TypeRules
         && obj.Parameters.Count == arity
         && arity > 0;
 
-    /// <summary>
-    /// Adds the closed uses of <paramref name="expression"/> to <paramref name="reached"/> (every closed generic in it that
-    /// mentions none of <paramref name="parameters"/>), and those that closing each of them leads to.
-    /// </summary>
-    private void CollectUses(
-        TypeExpr expression,
-        IReadOnlySet<string> parameters,
-        HashSet<string> reached,
-        HashSet<string> expanded
-    )
+    private readonly Dictionary<TypeExpr, int> _useIds = new(StructuralComparer.Instance);
+    private readonly List<NamedExpr> _usesById = [];
+    private readonly List<int[]?> _leadsTo = [];
+
+    /// <summary>The id of the closed use <paramref name="use"/>: the same for every use of the same structure.</summary>
+    private int IdOf(NamedExpr use)
     {
-        foreach (
-            var use in NamedUses(expression)
-                .Where(n =>
-                    n.Args.Count > 0 && IsTemplate(n.Name, n.Args.Count) && !Mentions(n, parameters)
-                )
-        )
+        if (!_useIds.TryGetValue(use, out var id))
         {
-            reached.Add(use.Text);
-            if (expanded.Add(use.Text))
+            id = _usesById.Count;
+            _useIds[use] = id;
+            _usesById.Add(use);
+            _leadsTo.Add(null);
+        }
+
+        return id;
+    }
+
+    /// <summary>The ids of the closed generics in <paramref name="expression"/> that mention none of <paramref name="parameters"/>.</summary>
+    private IEnumerable<int> DirectUseIds(TypeExpr expression, IReadOnlySet<string> parameters) =>
+        NamedUses(expression)
+            .Where(n =>
+                n.Args.Count > 0 && IsTemplate(n.Name, n.Args.Count) && !Mentions(n, parameters)
+            )
+            .Select(IdOf);
+
+    /// <summary>
+    /// Marks every id of <paramref name="roots"/> and every id that closing leads to with <paramref name="stamp"/>. An id
+    /// that has the stamp already has been followed. An explicit stack: the depth of the closings costs no stack.
+    /// </summary>
+    private void Mark(IEnumerable<int> roots, List<int> marks, int stamp)
+    {
+        var pending = new Stack<int>();
+        void Visit(int id)
+        {
+            while (marks.Count <= id)
             {
-                Expand(use, reached, expanded);
+                marks.Add(0);
+            }
+
+            if (marks[id] != stamp)
+            {
+                marks[id] = stamp;
+                pending.Push(id);
+            }
+        }
+
+        foreach (var id in roots)
+        {
+            Visit(id);
+        }
+
+        while (pending.Count > 0)
+        {
+            foreach (var next in LeadsTo(pending.Pop()))
+            {
+                Visit(next);
             }
         }
     }
 
-    private void Expand(NamedExpr use, HashSet<string> reached, HashSet<string> expanded)
+    /// <summary>
+    /// The ids of the closed uses that closing <paramref name="id"/> leads to, found once per use. They are those OT-CAT-022
+    /// closed: one it refused, or did not close, reaches none.
+    /// </summary>
+    private int[] LeadsTo(int id)
     {
-        if (
-            _nonRegular.Contains(use.Name)
-            || _closureRefused.Contains(use.Name)
-            || Size(use) > MAX_NODES
-        )
+        if (_leadsTo[id] is { } known)
         {
-            return;
+            return known;
         }
 
-        if (++_reachWork > MAX_WORK)
+        var use = _usesById[id];
+        var found = new List<int>();
+        if (WasClosed(use) && !_closingStopped)
         {
-            if (!_reachReported)
+            var template = _objects[use.Name];
+            var bindings = template
+                .Parameters.Zip(use.Args)
+                .ToDictionary(p => p.First, p => p.Second, StringComparer.Ordinal);
+            foreach (var (_, expression) in TemplateExpressionsOf(template))
             {
-                _reachReported = true;
-                Report(
-                    "generic-instantiation-limit",
-                    "/closedUses",
-                    $"the check of closedUses has closed {MAX_WORK} closed uses in this catalog and stops: the closures are too many to check (OT-CAT-022)"
+                found.AddRange(
+                    NamedUses(Substitute(expression, bindings))
+                        .Where(n => n.Args.Count > 0 && IsTemplate(n.Name, n.Args.Count))
+                        .Select(IdOf)
                 );
             }
-
-            return;
         }
 
-        var template = _objects[use.Name];
-        var bindings = template
-            .Parameters.Zip(use.Args)
-            .ToDictionary(p => p.First, p => p.Second, StringComparer.Ordinal);
-        foreach (var (_, expression) in TemplateExpressions(template))
-        {
-            CollectUses(Substitute(expression, bindings), _noParameters, reached, expanded);
-        }
+        return _leadsTo[id] = [.. found.Distinct()];
     }
 
     private static bool Mentions(TypeExpr expression, IReadOnlySet<string> parameters) =>

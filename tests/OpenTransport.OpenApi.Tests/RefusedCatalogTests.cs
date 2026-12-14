@@ -130,7 +130,7 @@ internal sealed class RefusedCatalogTests
         """{ "format": "1.0", "info": { "title": "t", "version": "1" }, "types": [], "services": [{ "id": "s", "operations": [{ "name": "o", "method": "GET", "response": "string" }] }] }"""
     )]
     [Arguments(
-        """{ "format": "1.0", "info": { "title": "t", "version": "1" }, "types": [], "services": [{ "id": "s", "operations": [{ "name": "o", "shape": "unary", "response": "string" }] }] }"""
+        """{ "format": "1.0", "info": { "title": "t", "version": "1" }, "types": [], "services": [{ "id": "s", "operations": [{ "name": "o", "shape": "unary", "transports": ["rest"], "response": "string" }] }] }"""
     )]
     [Arguments(
         """{ "format": "1.0", "info": { "title": "t", "version": "1" }, "types": [], "services": [{ "id": "s", "operations": [{ "name": "o", "shape": "unary", "method": "GET" }] }] }"""
@@ -205,7 +205,7 @@ internal sealed class RefusedCatalogTests
             failures.Count == 0,
             failures.Count + " cases:\n" + string.Join("\n", failures)
         );
-        Expect.That(count == 368, "refusals.json holds " + count + " cases");
+        Expect.That(count == 449, "refusals.json holds " + count + " cases");
     }
 
     private static string FirstFrames(Exception e) =>

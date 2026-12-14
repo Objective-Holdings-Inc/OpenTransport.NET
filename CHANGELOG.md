@@ -32,6 +32,43 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   and by the server's `RESET` after the request ended leave no stream routed on either side, a `RESET` for a forgotten
   id does not close the session and a frame for one still does, from either side; they fail without the change.
 
+### Spec alignment: the catalog rules, the validator and the derived names (pin 91583a7)
+
+- `build/spec-pin.txt` and the `OpenTransport` line of `build/release-pins.txt` move together to
+  `91583a7536cb9185349582a1585fe66a402f37f0`. The counts the tests expect change with it: 449 refusal cases (the
+  catalog reader, in both services modes, and the OpenAPI emitter), 118 decimal-arithmetic vectors, 683 wire vectors, 34 generator
+  diagnostics, 83 session vectors, 11 `invalid-map-key` cases (two of them with a type parameter as a key, checked by the
+  catalog reader only). The time schema has no `format`, and the uuid `propertyNames` is the pattern alone.
+- **Behaviour change of the catalog reader and the generators** (a catalog they accepted before is refused now):
+  - `method` is optional: an operation that lists `rest` needs one, an operation that does not has none (`invalid-method`);
+    a `push` has no `request` (`request-not-allowed`, OT-CAT-060); `nullable-operation-type`; `roles-order`;
+    `problems-order`; hub roots count for `duplicate-path`; the generated parameter names `request`, `cancellationToken`,
+    `call` and `session` are `reserved-parameter-name`; an operation named `session`, and `OpenClientChannel` in a hub with
+    a push, are `generated-name-collision`. The catalogs of the samples, the golden files and the tests lost the `method` of
+    their session-only operations and the `request` of their pushes.
+  - A `pattern` is at most 8192 code points, an integer token at most 40 characters (a longer one is a schema finding), a
+    parent chain at most 64 (`parent-chain-too-deep`, OT-CAT-021).
+  - Closed generic uses are counted once for the whole catalog by their structure (`generic-instantiation-limit` is
+    reported once), also with the services ignored, where the uses the services write still count and nothing else they say
+    is judged. The finite-value check, the `clientDefault` walk and the redundancy check of `closedUses` follow the spec's
+    rewritten rules, key a closed use by its structure and never by its text, and use no stack for the depth of a type; a
+    `clientDefault` walk stops at a closed use that was refused or not closed. A type expression nests at most 129
+    syntactic levels before it is built (`type-nesting-too-deep`), and the parent chains of a catalog are judged once each,
+    so a catalog of any number of chained types costs their number. The other checks are linear in the size of the
+    catalog too: the members a type hides and its positions are judged from the forest of parents once, the cases of a
+    union, the mounts and the reserved routes of the services are looked up and not searched, the regular-generic check
+    follows the strongly connected components of the graph of uses, and a use that names an undeclared type is no closed
+    use. A chain of nullables is one `nested-nullable` finding at its outermost level.
+  - Free text accepts U+200C and U+200D in the contexts the spec lists (`spec/free-text-joiners.json`, Unicode 17.0); the
+    generated table carries the Unicode License V3 notice (`THIRD-PARTY-NOTICES.md`, packed with the generator).
+- `SchemaNamer.Of` is tested against `derived-names.json` (OT-CAT-096), every `conformance/catalog/*.catalog.json` is
+  accepted, and the joiner table is tested against the spec file. The refusal test prints every mismatch and not the first
+  twenty.
+- The conformance classification: the scenarios of this slice (the client refresh and lost-connection scenarios among
+  them) are in the implemented lists; the later slices are named in the tests: the terminal write deadline and the
+  record-hub open races, and the WebSocket queue, frame-charge, close and `ws-reset-*` scenarios (OT-SES-922).
+- The generator package declares `MIT AND Unicode-3.0`. A message about a pattern shows at most 64 characters of it.
+
 ### WebTransport: a finished call returns its stream, so one session carries more than 98 calls
 
 - A session stopped completing calls after 98 operation streams (OT-SES-951, one per session), however many calls had

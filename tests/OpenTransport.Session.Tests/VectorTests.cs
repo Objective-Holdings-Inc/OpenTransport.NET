@@ -24,7 +24,7 @@ internal sealed class VectorTests
             ran++;
         }
 
-        Expect.That(ran == 81, $"expected 81 session.json cases, ran {ran}");
+        Expect.That(ran == 83, $"expected 83 session.json cases, ran {ran}");
     }
 
     [Test]

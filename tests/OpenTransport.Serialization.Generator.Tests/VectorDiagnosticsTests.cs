@@ -143,9 +143,16 @@ internal sealed class VectorDiagnosticsTests
             }
         }
 
-        Expect.That(count == 30, $"generator-diagnostics.json holds {count} cases, expected 30");
+        Expect.That(count == 34, $"generator-diagnostics.json holds {count} cases, expected 34");
         Expect.That(failures.Count == 0, string.Join("\n", failures));
     }
+
+    /// <summary>The refusals whose refused member is a type parameter used as a map key: the generator sees no open generic.</summary>
+    private static readonly HashSet<string> OpenGenericRefusals = new(StringComparer.Ordinal)
+    {
+        "invalid-map-key.type-parameter",
+        "invalid-map-key.type-parameter-closed-with-uuid",
+    };
 
     [Test]
     public void TheRoslynGeneratorAnswersEveryCaseACSharpContractCanSpell()
@@ -157,12 +164,16 @@ internal sealed class VectorDiagnosticsTests
         foreach (var e in document.RootElement.GetProperty("cases").EnumerateArray())
         {
             var id = e.GetProperty("id").GetString()!;
-            var source = Translate(Types(e), out var spellable);
-            // The generator computes every position, so a C# contract cannot state a wrong one: catalog-only.
+            var types = Types(e);
+            var source = Translate(types, out var spellable);
+            // The generator computes every position, so a C# contract cannot state a wrong one: catalog-only. It sees closed
+            // generics only, so the refusal of a member of an open generic (a type parameter as a map key) is the catalog's:
+            // catalog-only too, and only for the cases that say so.
             if (
                 !spellable
                 || e.TryGetProperty("diagnostic", out var fault)
                     && fault.GetString() == "invalid-position"
+                || OpenGenericRefusals.Contains(id)
             )
             {
                 catalogOnly.Add(id);
@@ -202,7 +213,7 @@ internal sealed class VectorDiagnosticsTests
             if (run.OtsIds.Count > 0)
             {
                 failures.Add(
-                    $"{id}: expected to accept, got {string.Join(", ", run.OtsIds)}\n{source}"
+                    $"{id}: expected to accept, got {string.Join(", ", run.OtsIds)}: {string.Join(" | ", run.GeneratorDiagnostics.Select(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture)))}\n{source}"
                 );
                 continue;
             }
@@ -251,11 +262,12 @@ internal sealed class VectorDiagnosticsTests
                 .EnumerateArray()
                 .Count(c =>
                     c.TryGetProperty("diagnostic", out var d) && d.GetString() == "invalid-map-key"
-                ) == 8
-                && catalogOnly.All(id =>
-                    !id.StartsWith("invalid-map-key", StringComparison.Ordinal)
-                ),
-            "every invalid-map-key case runs through the generator"
+                ) == 11
+                && catalogOnly
+                    .Where(id => id.StartsWith("invalid-map-key", StringComparison.Ordinal))
+                    .Order(StringComparer.Ordinal)
+                    .SequenceEqual(OpenGenericRefusals.Order(StringComparer.Ordinal)),
+            "every invalid-map-key case runs through the generator but the two whose refused member is in an open generic"
         );
         Expect.That(failures.Count == 0, string.Join("\n", failures));
     }
@@ -327,6 +339,9 @@ internal sealed class VectorDiagnosticsTests
                                     c.GetProperty("type").GetString()!
                                 )),
                         ]
+                        : [],
+                    t.TryGetProperty("parameters", out var parameters)
+                        ? [.. parameters.EnumerateArray().Select(x => x.GetString()!)]
                         : []
                 )),
         ];
@@ -365,6 +380,11 @@ internal sealed class VectorDiagnosticsTests
                 .Append(isBase ? "abstract " : "sealed ")
                 .Append("record ")
                 .Append(type.Name);
+            if (type.Parameters.Count > 0)
+            {
+                text.Append('<').Append(string.Join(", ", type.Parameters)).Append('>');
+            }
+
             if (type.Parent is not null)
             {
                 text.Append(" : ").Append(type.Parent);
@@ -430,7 +450,7 @@ internal sealed class VectorDiagnosticsTests
             "map" when arguments.Count == 1 =>
                 $"IReadOnlyDictionary<string, {CSharpType(arguments[0])}>",
             "map" => $"IReadOnlyDictionary<{CSharpType(arguments[0])}, {CSharpType(arguments[1])}>",
-            _ => expression,
+            _ => $"{name}<{string.Join(", ", arguments.Select(CSharpType))}>",
         };
     }
 
@@ -519,6 +539,7 @@ internal sealed class VectorDiagnosticsTests
         string? Parent,
         bool IsUnion,
         List<CatalogMemberInfo> Members,
-        List<CatalogCaseInfo> Cases
+        List<CatalogCaseInfo> Cases,
+        List<string> Parameters
     );
 }

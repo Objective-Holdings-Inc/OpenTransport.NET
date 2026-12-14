@@ -127,9 +127,9 @@ internal sealed class VectorRunnerTests
             ["ieee.json"] = 488,
             ["decimal.json"] = 180,
             ["json-numbers.json"] = 170,
-            // 117 with the System.Decimal amendment (P81): three fixed96 conversion cases.
-            ["decimal-arith.json"] = 117,
-            ["wire.json"] = 671,
+            // 117 with the System.Decimal amendment (P81): three fixed96 conversion cases; 118 at spec 91583a7.
+            ["decimal-arith.json"] = 118,
+            ["wire.json"] = 683,
             // 295 at spec 5d4fdcb (work package V1: 109 flags cases, 3 new fixture types); 192 at spec 2d81d3a.
             ["objects.json"] = 295,
         };
@@ -328,7 +328,7 @@ internal sealed class VectorRunnerTests
     {
         var (total, failures) = DiagnosticsRunner.Run(_run.Value.Spec);
         Console.WriteLine($"generator-diagnostics.json total {total} failed {failures.Count}");
-        Expect.That(total == 30, $"generator-diagnostics.json holds {total} cases, expected 30");
+        Expect.That(total == 34, $"generator-diagnostics.json holds {total} cases, expected 34");
         Expect.That(failures.Count == 0, Describe(failures));
     }
 

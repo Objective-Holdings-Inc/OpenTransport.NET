@@ -103,10 +103,10 @@ internal sealed class AnonymousTests
 
     private static string Operation(string name, string security, string shape = "unary")
     {
-        var request = shape == "push" ? ", \"request\": \"string\"" : string.Empty;
         var transports = shape == "push" ? "\"websocket\"" : "\"rest\"";
+        var method = shape == "push" ? string.Empty : ", \"method\": \"GET\"";
         return $$"""
-            { "name": "{{name}}", "pattern": "op", "shape": "{{shape}}", "method": "GET", "transports": [{{transports}}], "parameters": []{{request}}, "response": "string", "problems": []{{security}} }
+            { "name": "{{name}}", "pattern": "op", "shape": "{{shape}}"{{method}}, "transports": [{{transports}}], "parameters": [], "response": "string", "problems": []{{security}} }
             """;
     }
 

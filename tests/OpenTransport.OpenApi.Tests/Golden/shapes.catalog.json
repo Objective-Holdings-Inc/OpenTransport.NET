@@ -163,7 +163,6 @@
               "name": "Open",
               "pattern": "open/{id}",
               "shape": "duplex",
-              "method": "GET",
               "transports": ["websocket", "webtransport"],
               "parameters": [{ "name": "id", "type": "uuid" }],
               "request": "NotePatch",
@@ -174,10 +173,8 @@
               "name": "Changed",
               "pattern": "changed",
               "shape": "push",
-              "method": "GET",
               "transports": ["websocket", "webtransport"],
               "parameters": [],
-              "request": "Empty",
               "response": "string",
               "problems": []
             }

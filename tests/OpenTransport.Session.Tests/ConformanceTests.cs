@@ -49,12 +49,29 @@ internal sealed class ConformanceTests
         "anonymous-operation",
         "anonymous-operation-on-authenticated-session",
         "anonymous-expiry-from-authenticated",
+        "connect-over-the-session-cap-is-503",
+        "connect-while-the-host-drains-is-503",
+        "max-sessions-below-one-refused",
+        "max-sessions-unset-refused",
+        "handshake-validation-returns-near-the-deadline-accepted",
+        "handshake-validation-returns-near-the-deadline-refused",
+        "session-buffer-bytes-above-16-mib-refused",
+        "maximum-credential-lifetime-below-30-seconds-refused",
+        "maximum-credential-lifetime-above-24-hours-refused",
+        "stream-after-authenticated-is-served-when-the-write-completes-late",
+        "authenticated-expires-in-at-the-ceiling-is-read",
+        "authenticated-expires-in-above-the-ceiling-closes",
+        "authenticated-expires-in-zero-closes",
     };
 
     private static readonly HashSet<string> SessionLaterSlice = new(System.StringComparer.Ordinal)
     {
         "unidirectional-stream-refused",
         "server-opened-stream-refused",
+        "terminal-write-deadline-zero-refused",
+        "terminal-write-deadline-negative-refused",
+        "terminal-write-deadline-above-30-seconds-refused",
+        "terminal-write-deadline-at-30-seconds-accepted",
     };
 
     private static readonly HashSet<string> RefreshInSlice = new(System.StringComparer.Ordinal)
@@ -96,6 +113,10 @@ internal sealed class ConformanceTests
         "client-refreshed-on-anonymous-session",
         "client-second-refreshed-after-the-answer",
         "client-refreshed-after-a-refused-refresh",
+        "client-refreshed-above-the-ceiling-closes",
+        "client-token-provider-throws-on-automatic-refresh",
+        "client-loses-its-control-stream-and-ends-the-session",
+        "client-refresh-write-fails-ends-the-session",
     };
 
     private static readonly HashSet<string> RefreshLaterSlice = new(System.StringComparer.Ordinal);
@@ -135,7 +156,14 @@ internal sealed class ConformanceTests
         "stop-watching",
     };
 
-    private static readonly HashSet<string> RecordLaterSlice = new(System.StringComparer.Ordinal);
+    private static readonly HashSet<string> RecordLaterSlice = new(System.StringComparer.Ordinal)
+    {
+        "open-race-change-during-the-open",
+        "open-race-delete-during-the-open",
+        "open-race-refused-open-reveals-nothing",
+        "record-client-stops-listening-and-keeps-following",
+        "record-open-refusal-the-peer-never-reads-resets-internal-error",
+    };
 
     private static readonly HashSet<string> WebSocketInSlice = new(System.StringComparer.Ordinal)
     {
@@ -152,9 +180,20 @@ internal sealed class ConformanceTests
         "ws-unknown-reset-code",
     };
 
-    private static readonly HashSet<string> WebSocketLaterSlice = new(
-        System.StringComparer.Ordinal
-    );
+    private static readonly HashSet<string> WebSocketLaterSlice = new(System.StringComparer.Ordinal)
+    {
+        "ws-accept-queue-full-closes-overloaded",
+        "ws-control-queue-over-cap-closes-overloaded",
+        "ws-close-answered-while-a-frame-write-is-held",
+        "ws-frame-the-peer-does-not-take-ends-the-session",
+        "ws-cancel-does-not-abandon-a-frame-on-the-wire",
+        "ws-small-frames-are-charged-their-overhead",
+        "ws-partial-message-is-no-activity",
+        "ws-reset-after-its-answer-is-dropped",
+        "ws-reset-after-the-end-of-the-call-is-dropped",
+        "ws-reset-for-an-id-never-opened-closes-the-server",
+        "ws-reset-for-an-id-never-opened-closes-the-client",
+    };
 
     // limits.json: the scenario of a MESSAGE over the operation's limit is run against the generated dispatcher, with the
     // length header of the WebTransport framing, in OpenTransport.ClientGenerator.Tests

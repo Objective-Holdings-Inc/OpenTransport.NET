@@ -103,7 +103,7 @@ internal sealed class PathBuilder
 
         if (projected)
         {
-            item[HttpMethod(op.Method)] = Operation(service, hub, op, composed);
+            item[HttpMethod(op.Method!)] = Operation(service, hub, op, composed);
         }
         else
         {

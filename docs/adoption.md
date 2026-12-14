@@ -119,7 +119,6 @@ Declare it in the catalog with `"transports": ["websocket", "webtransport"]`, wi
   "name": "Latest",
   "pattern": "latest",
   "shape": "unary",
-  "method": "GET",
   "transports": ["websocket", "webtransport"],
   "parameters": [],
   "response": "Reading",
@@ -129,6 +128,8 @@ Declare it in the catalog with `"transports": ["websocket", "webtransport"]`, wi
 
 The same shapes outside a hub still list `rest` (`invalid-transports`; the message says "outside a hub"), and
 the list stays `[websocket, webtransport]`, never `[websocket]` alone. A `duplex` and a `push` are unchanged.
+An operation that does not list `rest` has no `method` (`invalid-method` otherwise), and an operation that lists `rest`
+has one.
 
 The generator writes it like an operation that also lists `rest`: a descriptor in the generated catalog, an
 abstract method on the hub stub, a branch of the dispatcher, and a call on the generated hub client. Its

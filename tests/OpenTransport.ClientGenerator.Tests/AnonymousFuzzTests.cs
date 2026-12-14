@@ -174,13 +174,13 @@ internal sealed class AnonymousFuzzTests
         string Op(string head) => "{ " + head + Security(Pick(OperationSecurity, 6)) + " }";
 
         var open = Op(
-            "\"name\": \"Open\", \"pattern\": \"open/{id}\", \"shape\": \"duplex\", \"method\": \"GET\", \"transports\": [\"websocket\", \"webtransport\"], \"parameters\": [{ \"name\": \"id\", \"type\": \"uuid\" }], \"request\": \"ItemPatch\", \"response\": \"Item\", \"problems\": [401]"
+            "\"name\": \"Open\", \"pattern\": \"open/{id}\", \"shape\": \"duplex\", \"transports\": [\"websocket\", \"webtransport\"], \"parameters\": [{ \"name\": \"id\", \"type\": \"uuid\" }], \"request\": \"ItemPatch\", \"response\": \"Item\", \"problems\": [401]"
         );
         var get = Op(
             "\"name\": \"Get\", \"pattern\": \"get\", \"shape\": \"unary\", \"method\": \"GET\", \"transports\": [\"rest\", \"websocket\", \"webtransport\"], \"parameters\": [], \"response\": \"string\", \"problems\": []"
         );
         var tell = Op(
-            "\"name\": \"Tell\", \"pattern\": \"tell\", \"shape\": \"push\", \"method\": \"GET\", \"transports\": [\"websocket\", \"webtransport\"], \"parameters\": [], \"request\": \"string\", \"response\": \"string\", \"problems\": []"
+            "\"name\": \"Tell\", \"pattern\": \"tell\", \"shape\": \"push\", \"transports\": [\"websocket\", \"webtransport\"], \"parameters\": [], \"response\": \"string\", \"problems\": []"
         );
         var ping = Op(
             "\"name\": \"Ping\", \"pattern\": \"ping\", \"shape\": \"unary\", \"method\": \"GET\", \"transports\": [\"rest\"], \"parameters\": [], \"response\": \"string\", \"problems\": []"
