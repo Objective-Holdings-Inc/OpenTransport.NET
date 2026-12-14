@@ -332,7 +332,12 @@ public sealed class CallsHubClient
         var frame = await channel.ReadAsync(cancellationToken).ConfigureAwait(false);
         if (frame is { Type: global::OpenTransport.Session.FrameType.Problem })
         {
-            throw ProblemFault(_session.Codec, frame);
+            var fault = ProblemFault(_session.Codec, frame);
+            if (fault is not global::OpenTransport.Session.RemoteProblemException)
+            {
+                throw await RefusedAsync(channel.Stream, fault.Message).ConfigureAwait(false);
+            }
+            throw fault;
         }
         if (frame is not { Type: global::OpenTransport.Session.FrameType.Push })
         {

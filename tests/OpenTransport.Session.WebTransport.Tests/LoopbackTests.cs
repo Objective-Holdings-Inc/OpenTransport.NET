@@ -69,7 +69,7 @@ internal sealed class LoopbackTests
         // The server answers PROBLEM 403 subject-changed and closes the session subject-changed (OT-SES-252 to
         // OT-SES-254). On WebTransport the close can reach the client before the PROBLEM is read (OpenTransport.NET-archive#176), so the
         // refresh ends either with the refusal or with the close; the close code is asserted either way.
-        var refused = new List<Problem>(1);
+        var refused = new List<Problem?>(1);
         connected.Client.Client.AuthenticationRefreshFailed += refused.Add;
         InvalidOperationException? ended = null;
         try
@@ -99,9 +99,7 @@ internal sealed class LoopbackTests
                 ended.Message
             );
             Expect.That(
-                refused.Count == 1
-                    && refused[0].Status == 403
-                    && refused[0].Title == "subject-changed",
+                refused.Count == 1 && refused[0] is { Status: 403, Title: "subject-changed" },
                 $"{refused.Count} problems"
             );
         }
@@ -942,7 +940,7 @@ internal sealed class LoopbackTests
 
     private static async Task<Problem> ExpectRefused(WebTransportClientSession client, string title)
     {
-        var refused = new List<Problem>(1);
+        var refused = new List<Problem?>(1);
         client.Client.AuthenticationRefreshFailed += refused.Add;
         InvalidOperationException? error = null;
         try
@@ -961,8 +959,8 @@ internal sealed class LoopbackTests
             error is not null && error.Message.Contains(title, StringComparison.Ordinal),
             error?.Message ?? "the refresh was accepted"
         );
-        Expect.That(refused.Count == 1 && refused[0].Title == title, $"{refused.Count} problems");
-        return refused[0];
+        Expect.That(refused.Count == 1 && refused[0]?.Title == title, $"{refused.Count} problems");
+        return refused[0] ?? throw new InvalidOperationException("the refusal carried no problem");
     }
 
     private static async Task WriteOrClosedAsync(WebTransportStream stream)

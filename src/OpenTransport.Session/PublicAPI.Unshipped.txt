@@ -179,7 +179,7 @@ OpenTransport.Session.RemoteProblemException
 OpenTransport.Session.RemoteProblemException.Problem.get -> OpenTransport.Session.Problem!
 OpenTransport.Session.RemoteProblemException.RemoteProblemException(OpenTransport.Session.Problem! problem) -> void
 OpenTransport.Session.SessionClient
-OpenTransport.Session.SessionClient.AuthenticationRefreshFailed -> System.Action<OpenTransport.Session.Problem!>?
+OpenTransport.Session.SessionClient.AuthenticationRefreshFailed -> System.Action<OpenTransport.Session.Problem?>?
 OpenTransport.Session.SessionClient.AuthenticationRefreshed -> System.Action<System.TimeSpan>?
 OpenTransport.Session.SessionClient.CloseAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.SessionClient.CloseCode.get -> OpenTransport.Session.SessionCloseCode?

@@ -657,6 +657,18 @@ error of the write, and a call opened afterwards fails at once with the same rep
 refresh raises `AuthenticationRefreshFailed` once for it, with a problem built in the client: 503 `connection-lost`,
 `detail` null. `CloseAsync` and `DisposeAsync` do nothing after the first of them.
 
+The two types of these problems, `https://opentransport.dev/problems/token-provider-failed` and
+`https://opentransport.dev/problems/connection-lost`, are reserved
+([OT-SES-412](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)): a server never sends
+either, and the comparison is byte for byte on `type`, whatever the status, the title and the other members (a fragment,
+a trailing path or another case is another type and is an ordinary problem). A client that reads a `PROBLEM` of a
+reserved type refuses it as one with a status outside the table: `Problem.HasAllowedStatus` is false for it. An answer
+to a `REFRESH` closes the session `protocol-violation`, a `RefreshAuthenticationAsync` that waits for it fails with
+`SessionClosedException`, and an automatic refresh raises `AuthenticationRefreshFailed` once with a `null` problem (the
+event's argument is `Problem?`: the closed session, `SessionClient.CloseCode`, is the report) and keeps no retry
+schedule. On an operation stream the generated client resets the stream `frame-error` and fails the call. A handler that raises a
+problem of a reserved type gets 500 `internal-error` on the wire, even when its operation lists 503.
+
 A refresh that is pending when the session ends fails with `SessionClosedException`, whose `CloseCode` is the
 session's close code (OpenTransport.NET-archive#176). A refresh of another subject can end that way instead of with the `PROBLEM` 403
 `subject-changed`, when the close reaches the client first; the close code is `subject-changed` either way.

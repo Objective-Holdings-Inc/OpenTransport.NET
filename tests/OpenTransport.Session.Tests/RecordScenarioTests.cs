@@ -119,6 +119,40 @@ internal sealed class RecordScenarioTests
     }
 
     /// <summary>
+    /// A fault whose type OT-SES-412 reserves for the problems a client builds itself, with a status a record fault may have,
+    /// is answered with 500 <c>internal-error</c>, as any handler's problem of such a type is (OT-SES-410).
+    /// </summary>
+    [Test]
+    public async Task OtSes412_ARecordFaultOfAReservedTypeIsAnsweredWithInternalError()
+    {
+        var hub = SeededHub();
+        await using var harness = SessionHarness.StartReady(recordHubs: [hub]);
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Server.RecordStreamReleased = () => released.TrySetResult();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        var stream = await LongLivedTests
+            .OpenBoardAsync(harness, BoardHub.PlanId)
+            .ConfigureAwait(false);
+        await ExpectPlanAsync(harness, stream).ConfigureAwait(false);
+        hub.Fault = new Problem(
+            null,
+            [],
+            422,
+            "connection-lost",
+            "https://opentransport.dev/problems/connection-lost"
+        );
+        await LongLivedTests
+            .WriteMessageAsync(stream, LongLivedTests.Patch(null, -1))
+            .ConfigureAwait(false);
+        var problem = await ReadProblemAsync(harness, stream).ConfigureAwait(false);
+        Expect.That(
+            problem is { Status: 500, Title: "internal-error", Detail: null },
+            $"{problem.Status} {problem.Title}"
+        );
+        await ExpectStoppedAsync(released, stream).ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// Scenario <c>record-hub.json::deleted-by-another-writer</c>: the deletion case, <c>END</c>, and the server stops
     /// reading, so a later patch is not applied (OT-SES-704, OT-SES-332).
     /// </summary>

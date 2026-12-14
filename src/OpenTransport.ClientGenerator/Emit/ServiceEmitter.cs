@@ -1791,7 +1791,13 @@ internal static partial class ServiceEmitter
                 "var frame = await channel.ReadAsync(cancellationToken).ConfigureAwait(false);"
             );
             code.Open($"if (frame is {{ Type: {S}.FrameType.Problem }})");
-            code.Line("throw ProblemFault(_session.Codec, frame);");
+            code.Line("var fault = ProblemFault(_session.Codec, frame);");
+            code.Open($"if (fault is not {S}.RemoteProblemException)");
+            code.Line(
+                "throw await RefusedAsync(channel.Stream, fault.Message).ConfigureAwait(false);"
+            );
+            code.Close();
+            code.Line("throw fault;");
             code.Close();
             code.Open($"if (frame is not {{ Type: {S}.FrameType.Push }})");
             code.Line(

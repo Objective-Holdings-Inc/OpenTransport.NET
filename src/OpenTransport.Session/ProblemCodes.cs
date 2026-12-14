@@ -9,6 +9,12 @@ public static class ProblemCodes
     /// <summary>The type URI prefix.</summary>
     public const string TypePrefix = "https://opentransport.dev/problems/";
 
+    /// <summary>The code of the local problem of a token provider that failed on an automatic refresh (OT-SES-263, OT-SES-412).</summary>
+    internal const string TokenProviderFailedCode = "token-provider-failed";
+
+    /// <summary>The code of the local problem of an automatic refresh that met a lost connection (OT-SES-264, OT-SES-412).</summary>
+    internal const string ConnectionLostCode = "connection-lost";
+
     /// <summary>Builds a protocol problem whose <c>title</c> is the code and whose <c>type</c> is the prefix plus the code.</summary>
     /// <param name="status">The HTTP status.</param>
     /// <param name="code">The code, such as <c>unauthenticated</c>.</param>

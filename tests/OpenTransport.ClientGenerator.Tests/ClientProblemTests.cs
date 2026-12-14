@@ -934,9 +934,11 @@ internal sealed class ClientProblemTests
                 {
                     var teapot = Encode(codec, new Problem(null, [], 418, "teapot", "https://example.org/problems/teapot"));
                     var garbage = codec == SessionCodecKind.Json ? new byte[] { (byte)'{' } : new byte[] { 0xC1 };
+                    var reserved = Encode(codec, new Problem(null, [], 503, "token-provider-failed", "https://opentransport.dev/problems/token-provider-failed"));
                     var refused = new[]
                     {
                         (Name: "status 418", Payload: teapot, Reason: WireReason.Range),
+                        (Name: "reserved type (OT-SES-412)", Payload: reserved, Reason: WireReason.Range),
                         (Name: "unreadable", Payload: garbage, Reason: Reason(codec, garbage)),
                     };
                     foreach (var refusal in refused)
@@ -969,6 +971,32 @@ internal sealed class ClientProblemTests
                         }
 
                         ExpectFrameErrorReset(failures, label, probe);
+
+                        // The same payload as the PROBLEM that answers the open of the client channel, read by the
+                        // generated push read: refused as well, and the channel stream is reset frame-error.
+                        var pushProbe = new Probe { ReplaceProblem = refusal.Payload };
+                        await using var pushGuest = await ConnectAsync(
+                                codec,
+                                "guest",
+                                new Calls(),
+                                new Notes(),
+                                cancellationToken,
+                                pushProbe
+                            )
+                            .ConfigureAwait(false);
+                        var pushLabel = label + " (push read)";
+                        var pushCaught = await Caught(() => ReadNotify(new CallsHubClient(pushGuest.Client), cancellationToken))
+                            .ConfigureAwait(false);
+                        if (pushCaught is null || pushCaught.GetType() != typeof(InvalidOperationException))
+                        {
+                            failures.Add(pushLabel + ": " + (pushCaught?.GetType().Name ?? "no exception"));
+                        }
+                        else if (pushCaught.Message != refusal.Reason.ToString())
+                        {
+                            failures.Add(pushLabel + ": the reason is " + pushCaught.Message + ", not " + refusal.Reason);
+                        }
+
+                        ExpectFrameErrorReset(failures, pushLabel, pushProbe);
                     }
 
                     // OT-SES-342: a MESSAGE whose value does not read is refused the same way, on a call and on an

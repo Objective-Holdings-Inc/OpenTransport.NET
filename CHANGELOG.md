@@ -14,6 +14,26 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   and an unknown argument refuse to start (exit 2) without echoing the value. Without the flag only `https://app.example`
   is allowed, as before. No library API changes. Documented in `samples/Notes/README.md`.
 
+### Spec alignment: the local problems are reserved (OT-SES-412, pin ea9126c)
+
+- `build/spec-pin.txt` and the `OpenTransport` line of `build/release-pins.txt` move together to
+  `ea9126c4f0268a5a7b38672782e75f6a808108c2` (spec PR 112, OT-SES-412, and one sentence of OT-CAT-120); the spec between the
+  two pins changed no vector and no count; `session.catalog.json` lists 503 for `Get` and `range` joins `frameReason` in
+  `scenarios.schema.json`.
+- A client refuses a `PROBLEM` whose `type` is, byte for byte, `https://opentransport.dev/problems/token-provider-failed`
+  or `https://opentransport.dev/problems/connection-lost`, whatever its status, title and other members, as it refuses a
+  status outside OT-SES-401 (OT-SES-403, reason `range`): `Problem.HasAllowedStatus` is false for it (its documentation
+  says so). An answer to a `REFRESH` closes the session `protocol-violation`, and a refresh that awaits it fails with
+  `SessionClosedException`; an automatic refresh reports `AuthenticationRefreshFailed` once with no problem and keeps no
+  schedule (**API change, approved by the owner on 2026-12-14 ("Reserve the types + nullable event"):** the event is
+  `Action<Problem?>`, and the argument is null when the report is the closed session; subscribers that read the problem
+  must handle null); the generated clients reset an operation stream
+  `frame-error` and fail the call. Another case, a fragment or a trailing path is another type and passes.
+- **Behaviour change of the server:** a handler's problem of a reserved type is answered with 500 `internal-error`
+  (OT-SES-410) even when the operation lists 503, in `OperationCall.WriteProblemAsync` and in a record hub's fault.
+- Tests: `LocalProblemTests` and `ClientRefreshFaultTests.LocalProblem`; the two new refresh scenarios are classified in
+  the slice (`framing.json` and `operations.json` carry one scenario each of the same rule, covered by the same tests).
+
 ### WebSocket: a stream that is over is forgotten
 
 - The multiplexer kept every stream it had ever routed to for the life of the session, so a session that carried many

@@ -196,7 +196,7 @@ internal sealed partial class ClientRefreshFaultTests
         var pair = Pair();
         var transport = new HeldWriteSession(pair.Client, heldWrite: 3);
         var client = LostClient(transport, time, auto: true);
-        var problems = new List<Problem>();
+        var problems = new List<Problem?>();
         client.AuthenticationRefreshFailed += problem =>
         {
             lock (problems)
@@ -219,7 +219,7 @@ internal sealed partial class ClientRefreshFaultTests
             Expect.That(problems.Count == 1, $"reported {problems.Count} failed attempts");
             Expect.That(
                 problems[0] is { Status: 503, Title: "connection-lost", Detail: null },
-                $"{problems[0].Status} {problems[0].Title}"
+                $"{problems[0]?.Status} {problems[0]?.Title}"
             );
         }
 

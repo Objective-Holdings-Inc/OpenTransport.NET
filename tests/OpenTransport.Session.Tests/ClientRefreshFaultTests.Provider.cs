@@ -53,7 +53,7 @@ internal sealed partial class ClientRefreshFaultTests
                 };
             }
         );
-        var problems = new List<Problem>();
+        var problems = new List<Problem?>();
         using var reported = new SemaphoreSlim(0);
         client.AuthenticationRefreshFailed += problem =>
         {
@@ -120,12 +120,15 @@ internal sealed partial class ClientRefreshFaultTests
             foreach (var problem in problems)
             {
                 Expect.That(
-                    problem.Status == 503
-                        && problem.Title == "token-provider-failed"
-                        && problem.Type == ProblemCodes.TypePrefix + "token-provider-failed"
-                        && problem.Detail is null
-                        && problem.Errors.Count == 0,
-                    $"{problem.Status} {problem.Title} {problem.Detail}"
+                    problem
+                        is {
+                            Status: 503,
+                            Title: "token-provider-failed",
+                            Detail: null,
+                            Errors.Count: 0,
+                        }
+                        && problem.Type == ProblemCodes.TypePrefix + "token-provider-failed",
+                    $"{problem?.Status} {problem?.Title} {problem?.Detail}"
                 );
             }
         }

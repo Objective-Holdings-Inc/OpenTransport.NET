@@ -438,6 +438,11 @@ public static partial class ProtocolCodec
     }
 
     /// <summary>Writes a <see cref="Problem"/>.</summary>
+    /// <remarks>
+    /// The writer is a codec and judges nothing: a server writes the problem of a handler through
+    /// <see cref="OperationCall.WriteProblemAsync"/>, which answers one whose type OT-SES-412 reserves with 500
+    /// <c>internal-error</c>; a server never sends the two local types.
+    /// </remarks>
     public static WireReason WriteProblem(
         SessionCodecKind codec,
         IBufferWriter<byte> output,
@@ -579,6 +584,11 @@ public static partial class ProtocolCodec
     }
 
     /// <summary>Reads a <see cref="Problem"/>.</summary>
+    /// <remarks>
+    /// The reader is a codec and judges nothing about the meaning: a client that reads a problem a peer wrote keeps it only
+    /// when <see cref="Problem.HasAllowedStatus"/> is true, as a status outside OT-SES-401 or a reserved local type
+    /// (OT-SES-412) is refused with the reason <c>range</c> (OT-SES-403).
+    /// </remarks>
     public static WireReason ReadProblem(
         SessionCodecKind codec,
         ReadOnlySpan<byte> payload,

@@ -526,7 +526,7 @@ public sealed partial class SessionServer
                         live,
                         [],
                         ends: true,
-                        problem: applied.Problem ?? ProblemCodes.InvalidData
+                        problem: applied.Problem?.OrInternalError() ?? ProblemCodes.InvalidData
                     );
                     return;
                 default:

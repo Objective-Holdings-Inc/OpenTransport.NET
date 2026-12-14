@@ -90,6 +90,9 @@ public sealed class OperationCall
     /// <param name="cancellationToken">Cancels the write.</param>
     public ValueTask WriteProblemAsync(Problem problem, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(problem);
+        // OT-SES-412: a server never sends a local problem; a handler's one is answered with 500 internal-error (OT-SES-410).
+        problem = problem.OrInternalError();
         var bytes = FrameBytes.Encode(
             FrameType.Problem,
             Codec,

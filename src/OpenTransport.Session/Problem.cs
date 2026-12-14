@@ -45,7 +45,33 @@ public sealed class Problem
     /// <summary>An absolute URI.</summary>
     public string Type { get; }
 
-    /// <summary>Whether <see cref="Status"/> is one of the statuses OT-SES-401 names.</summary>
+    /// <summary>
+    /// Whether a client keeps this problem a peer wrote (OT-SES-403): its <see cref="Status"/> is one of the statuses
+    /// OT-SES-401 names and its <see cref="Type"/> is not one of the two local types OT-SES-412 reserves for the problems a
+    /// client builds itself. A client refuses a problem for which this is <see langword="false"/> (the reason <c>range</c>).
+    /// </summary>
     public bool HasAllowedStatus =>
-        Status is 400 or 401 or 403 or 404 or 405 or 409 or 413 or 422 or 429 or 500 or 503;
+        Status is 400 or 401 or 403 or 404 or 405 or 409 or 413 or 422 or 429 or 500 or 503
+        && !HasReservedType;
+
+    /// <summary>
+    /// Whether <see cref="Type"/> is, byte for byte, one of the two types of the local problems of OT-SES-412
+    /// (<c>token-provider-failed</c> and <c>connection-lost</c>), whatever the status, the title and the other members: a
+    /// server never sends either.
+    /// </summary>
+    internal bool HasReservedType =>
+        string.Equals(Type, TokenProviderFailedType, StringComparison.Ordinal)
+        || string.Equals(Type, ConnectionLostType, StringComparison.Ordinal);
+
+    /// <summary>
+    /// The problem a server answers for this one that a handler raised (OT-SES-410): this problem, or 500
+    /// <c>internal-error</c> when its type is reserved by OT-SES-412.
+    /// </summary>
+    internal Problem OrInternalError() => HasReservedType ? ProblemCodes.InternalError : this;
+
+    private const string TokenProviderFailedType =
+        ProblemCodes.TypePrefix + ProblemCodes.TokenProviderFailedCode;
+
+    private const string ConnectionLostType =
+        ProblemCodes.TypePrefix + ProblemCodes.ConnectionLostCode;
 }

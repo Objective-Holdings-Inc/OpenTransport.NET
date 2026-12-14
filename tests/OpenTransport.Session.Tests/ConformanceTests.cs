@@ -117,6 +117,8 @@ internal sealed class ConformanceTests
         "client-token-provider-throws-on-automatic-refresh",
         "client-loses-its-control-stream-and-ends-the-session",
         "client-refresh-write-fails-ends-the-session",
+        "client-refresh-answered-with-a-local-problem-closes",
+        "client-automatic-refresh-answered-with-a-local-problem-closes",
     };
 
     private static readonly HashSet<string> RefreshLaterSlice = new(System.StringComparer.Ordinal);

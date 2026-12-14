@@ -501,7 +501,7 @@ internal sealed partial class ClientRefreshFaultTests
         var reported = 0;
         client.AuthenticationRefreshFailed += problem =>
         {
-            if (problem.Title == "token-provider-failed")
+            if (problem?.Title == "token-provider-failed")
             {
                 Interlocked.Increment(ref reported);
             }

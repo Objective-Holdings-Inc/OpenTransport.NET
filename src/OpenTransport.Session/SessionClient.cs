@@ -81,6 +81,13 @@ public sealed class SessionClient : IAsyncDisposable
     // go, so a handler that waits for a refresh cannot deadlock the refresh that reported to it.
     private Problem? _pendingReport;
 
+    // A PROBLEM of a reserved type answered a REFRESH (OT-SES-412): the session is closed protocol-violation. The automatic
+    // refresh that meets the closed session reports it once with no problem, after the gate is let go, whichever REFRESH
+    // the answer was for (its own, or one an application call left unanswered that it waited for).
+    private int _reservedRefusal;
+    private int _closedReported;
+    private int _pendingClosedReport;
+
     private SessionCloseCode? EndedCode => _transport.CloseCode ?? _localClose;
     private int _refusalCount;
     private bool _forceNext;
@@ -134,14 +141,18 @@ public sealed class SessionClient : IAsyncDisposable
     /// is in it, and it never travels on the wire; the client sends no <c>REFRESH</c> for that attempt and tries again
     /// after 5, 10, 20 and 40 seconds, then every 60 seconds, counting refusals and failures of the provider together.
     /// An automatic refresh that meets a lost connection (OT-SES-264) raises it once with 503 <c>connection-lost</c>,
-    /// built here as well, and the session is then closed <c>going-away</c>.
+    /// built here as well, and the session is then closed <c>going-away</c>. The argument is <see langword="null"/> when an
+    /// automatic refresh is answered with a <c>PROBLEM</c> of a type OT-SES-412 reserves for those two problems: the client
+    /// refuses it, closes the session <c>protocol-violation</c>, and reports the failed refresh once with no problem; the
+    /// closed session is the report (<see cref="CloseCode"/>), and no retry follows. An automatic refresh that meets the
+    /// session closed by such an answer to a refresh of the application reports the same way.
     /// </summary>
     [SuppressMessage(
         "Design",
         "CA1003:Use generic EventHandler",
         Justification = "Appendix A names a callback that receives the PROBLEM, not EventArgs."
     )]
-    public event Action<Problem>? AuthenticationRefreshFailed;
+    public event Action<Problem?>? AuthenticationRefreshFailed;
 
     /// <summary>
     /// The remaining lifetime last read from <c>AUTHENTICATED</c> or <c>REFRESHED</c>. A reader on any thread sees a whole
@@ -363,14 +374,25 @@ public sealed class SessionClient : IAsyncDisposable
         {
             // The automatic refresh classifies its failure before it lets the gate go, so a refresh that takes the
             // gate next, or a DisposeAsync after that, sees the failure kept (OpenTransport.NET-archive#88).
-            if (
-                ex is SessionClosedException
-                && Volatile.Read(ref _lostConnection) != 0
-                && Interlocked.Exchange(ref _lostReported, 1) == 0
-            )
+            if (ex is SessionClosedException)
             {
-                // OT-SES-264: it reports the failed attempt once, and the closed session is the report after it.
-                Volatile.Write(ref _pendingReport, ConnectionLost);
+                if (Volatile.Read(ref _reservedRefusal) != 0)
+                {
+                    // OT-SES-412: the peer wrote a local problem; it reports once with no problem, and a lost connection
+                    // that follows the close it caused is not a second report.
+                    if (Interlocked.Exchange(ref _closedReported, 1) == 0)
+                    {
+                        Volatile.Write(ref _pendingClosedReport, 1);
+                    }
+                }
+                else if (
+                    Volatile.Read(ref _lostConnection) != 0
+                    && Interlocked.Exchange(ref _lostReported, 1) == 0
+                )
+                {
+                    // OT-SES-264: it reports the failed attempt once, and the closed session is the report after it.
+                    Volatile.Write(ref _pendingReport, ConnectionLost);
+                }
             }
 
             KeepAutomaticFailure(ex);
@@ -747,6 +769,11 @@ public sealed class SessionClient : IAsyncDisposable
         );
         if (reason != WireReason.None || problem is null || !problem.HasAllowedStatus)
         {
+            if (problem is { HasReservedType: true })
+            {
+                Volatile.Write(ref _reservedRefusal, 1);
+            }
+
             FailWait(answered, new SessionClosedException(SessionCloseCode.ProtocolViolation));
             CloseFireAndForget(SessionCloseCode.ProtocolViolation);
             return;
@@ -896,6 +923,11 @@ public sealed class SessionClient : IAsyncDisposable
             {
                 RaiseCallback(() => AuthenticationRefreshFailed?.Invoke(report));
             }
+
+            if (Interlocked.Exchange(ref _pendingClosedReport, 0) != 0)
+            {
+                RaiseCallback(() => AuthenticationRefreshFailed?.Invoke(null));
+            }
         }
         catch (Exception ex)
         {
@@ -942,7 +974,7 @@ public sealed class SessionClient : IAsyncDisposable
     // provider's exception and is never written.
     private static readonly Problem TokenProviderFailed = ProblemCodes.Create(
         503,
-        "token-provider-failed"
+        ProblemCodes.TokenProviderFailedCode
     );
 
     private async ValueTask<string> NextTokenAsync(
@@ -1226,7 +1258,10 @@ public sealed class SessionClient : IAsyncDisposable
 
     // The problem an automatic refresh reports when the connection was lost under it (OT-SES-264). It carries nothing of
     // the transport's exception and is never written.
-    private static readonly Problem ConnectionLost = ProblemCodes.Create(503, "connection-lost");
+    private static readonly Problem ConnectionLost = ProblemCodes.Create(
+        503,
+        ProblemCodes.ConnectionLostCode
+    );
 
     /// <summary>
     /// OT-SES-264: the control stream was lost to a failure of this side's transport, or a write on it failed. The session
