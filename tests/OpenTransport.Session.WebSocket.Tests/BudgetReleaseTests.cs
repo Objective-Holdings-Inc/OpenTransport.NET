@@ -62,6 +62,41 @@ internal sealed class BudgetReleaseTests
         );
     }
 
+    [Test]
+    public async Task OtSes920_AResetThatLandsBetweenTheCheckAndTheChargeTakesTheFrameAsTheAnswer()
+    {
+        await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
+        await using var connected = await loop.OpenAsync().ConfigureAwait(false);
+        var duplex = (WebSocketDuplex)connected.Server.Transport;
+        var budget = new SteppedBudget(Step.BeforeHold);
+        var stream = new WebSocketDuplex.WebSocketMuxStream(duplex, id: null, budget);
+
+        // The receive loop found the stream not awaiting an answer; the call resets it before the charge. The terminal
+        // frame of the peer, which sent its END before it saw the RESET, is the answer to it (OT-SES-920): no second
+        // RESET, and the stream does not wait for one.
+        budget.Close = () =>
+        {
+            stream.MarkResetSent();
+            stream.ResetSentFinished();
+        };
+        var goesOn = await stream
+            .EnqueueAsync(FrameBytes.Encode(SessionFrame.End), isReset: false, resetCode: null)
+            .Bound()
+            .ConfigureAwait(false);
+        Expect.That(goesOn, "the frame ended the receive loop");
+        Expect.That(budget.ClosedAt is not null, "the reset never ran at the named step");
+        Expect.That(!stream.AwaitingResetAnswer, "the stream still waits for an answer");
+        Expect.That(
+            stream.PeerReset == StreamResetCode.Cancel,
+            $"the answer was read as {stream.PeerReset}"
+        );
+        Expect.That(budget.Held == 0, $"held {budget.Held}");
+        Expect.That(
+            budget.Ledger.Balanced,
+            $"held {budget.Ledger.HeldTotal}, released {budget.Ledger.ReleasedTotal}"
+        );
+    }
+
     private static async Task AssertSettledAsync(Step step)
     {
         await using var loop = await Loopback.StartAsync().ConfigureAwait(false);

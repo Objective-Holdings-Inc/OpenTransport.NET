@@ -4,6 +4,24 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### WebSocket: a stream that is over is forgotten
+
+- The multiplexer kept every stream it had ever routed to for the life of the session, so a session that carried many
+  calls grew by one stream object (with its receive queue) per call, although OT-SES-910 says an id that is over is
+  never used again and OT-SES-920 says the side that sent a `RESET` "forgets the id". A stream is now forgotten when
+  both its directions have ended, when the answer to its `RESET` (or the peer's terminal frame) is read, when it sends a
+  `RESET` after the peer's direction had ended (no answer is owed), and when a `RESET` of the peer has been answered. A
+  `RESET` of ours releases the budget of what is queued for the call, and the two ends of a stream are set in one atomic
+  step, so exactly one of the writer and the receive loop sees both. A stream whose two directions ended is over and
+  sends no `RESET`. Ids are dense and never reused, so an id below the next one that is no longer routed is an id that
+  is over, and the session keeps no record per ended call.
+- What the peers may send is unchanged: a frame for an id that is over still closes the session `protocol-violation`
+  (OT-SES-910), and a `RESET` that crosses the end of a stream that is over, as a cancel racing the `END` does, is
+  ignored, with no answer owed.
+- Tests: 1,000 calls on one session ended by `END`, by the client's `RESET` and by a `PROBLEM` with the server's `RESET`
+  and by the server's `RESET` after the request ended leave no stream routed on either side, a `RESET` for a forgotten
+  id does not close the session and a frame for one still does, from either side; they fail without the change.
+
 ### WebTransport: a finished call returns its stream, so one session carries more than 98 calls
 
 - A session stopped completing calls after 98 operation streams (OT-SES-951, one per session), however many calls had

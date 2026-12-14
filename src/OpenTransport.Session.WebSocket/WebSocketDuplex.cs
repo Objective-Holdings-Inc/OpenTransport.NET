@@ -351,13 +351,20 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             await _write.WaitAsync(lockToken).ConfigureAwait(false);
             try
             {
+                // A RESET of this stream went out while the write waited for the lock: nothing follows it on the id
+                // (OT-SES-920), or the peer, which has forgotten the id, would close the session (OT-SES-910).
+                if (stream.ResetSent && frame.Span[0] != (byte)FrameType.Reset)
+                {
+                    throw new OperationCanceledException("The stream write ended with a RESET.");
+                }
+
                 ulong streamId;
                 if (stream.Id is null)
                 {
-                    streamId = _nextOutgoing++;
-                    stream.Assign(streamId);
                     lock (_gate)
                     {
+                        streamId = _nextOutgoing++;
+                        stream.Assign(streamId);
                         _streams[streamId] = stream;
                     }
                 }
@@ -562,14 +569,23 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             return;
         }
 
+        // A stream that sent its RESET already, or whose two directions ended, is over: no RESET is owed, and its id may be
+        // forgotten (OT-SES-910, OT-SES-920).
+        if (stream.ResetSent || (stream.LocalSendEnded && stream.PeerEnded))
+        {
+            return;
+        }
+
         // A frame of this stream is on the wire: its writer sends the RESET after it (OT-SES-920).
         if (stream.TryDeferReset(code))
         {
+            stream.ResetSentFinished();
             return;
         }
 
         var frame = FrameBytes.Encode(SessionFrame.Reset(code));
         stream.MarkResetSent();
+        stream.ResetSentFinished();
         try
         {
             await SendFrameAsync(stream, frame, charged: 0, bound, cancellationToken)
@@ -1035,6 +1051,9 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             var resetCode = reset
                 ? StreamResetCodeExtensions.FromByte(frame?.ResetCode ?? 0)
                 : (StreamResetCode?)null;
+            // Over is read before the wait for an answer: our RESET sets the first and then the second, so a stream that
+            // is awaiting its answer is never read as over and not awaiting.
+            var over = existing.IsOver;
             if (existing.AwaitingResetAnswer)
             {
                 // OT-SES-920: discard this id until the RESET answer or the peer's terminal.
@@ -1049,7 +1068,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
                     .ConfigureAwait(false);
             }
 
-            if (existing.IsOver && !reset)
+            if (over && !reset)
             {
                 await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
                     .ConfigureAwait(false);
@@ -1064,12 +1083,22 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
                     .EnqueueAsync(encoded, isReset: true, resetCode)
                     .ConfigureAwait(false);
                 await AnswerResetAsync(existing).ConfigureAwait(false);
+
+                // The peer's RESET ended the stream and the answer is sent (or none is owed): no frame of this id comes.
+                Forget(existing);
                 return kept;
             }
 
             return await existing
                 .EnqueueAsync(encoded, isReset: false, resetCode: null)
                 .ConfigureAwait(false);
+        }
+
+        if (type == FrameType.Reset && IsOverId(streamId))
+        {
+            // OT-SES-910, OT-SES-920: a RESET that crosses the end of a stream that is over and forgotten changes nothing:
+            // the stream's own direction ended, so there is no answer to send either.
+            return true;
         }
 
         if (!_server)
@@ -1143,6 +1172,50 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
 
         header = message[typeStart..headerEnd].ToArray();
         return true;
+    }
+
+    /// <summary>
+    /// Forgets a stream that is over (OT-SES-910, OT-SES-920): both directions ended, or its RESET was answered, or the
+    /// peer's RESET was answered. Ids are dense and never used again, so an id below the next one that is no longer
+    /// here is an id that is over; the session keeps no record per ended stream. The stream object stays with whoever
+    /// still holds it.
+    /// </summary>
+    internal void Forget(WebSocketMuxStream stream)
+    {
+        if (stream.Id is not { } id || id == 0)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (_streams.TryGetValue(id, out var current) && ReferenceEquals(current, stream))
+            {
+                _streams.Remove(id);
+            }
+        }
+    }
+
+    /// <summary>The streams the session still routes frames to, without the control stream. Tests count them.</summary>
+    internal int RoutedStreams
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _streams.Count - 1;
+            }
+        }
+    }
+
+    /// <summary>True for an id that was used and is no longer here: its stream is over and forgotten.</summary>
+    private bool IsOverId(ulong streamId)
+    {
+        lock (_gate)
+        {
+            var used = _server ? streamId < _nextIncoming : streamId < _nextOutgoing;
+            return used && streamId != 0 && !_streams.ContainsKey(streamId);
+        }
     }
 
     private async ValueTask AnswerResetAsync(WebSocketMuxStream stream)
@@ -1446,15 +1519,44 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
 
         internal void Assign(ulong id) => Id = id;
 
-        internal bool LocalSendEnded { get; private set; }
+        private const int LocalEnded = 1;
+        private const int PeerEndedBit = 2;
+        private int _ends;
+
+        internal bool LocalSendEnded => (Volatile.Read(ref _ends) & LocalEnded) != 0;
 
         internal bool ResetSent { get; private set; }
 
-        internal bool AwaitingResetAnswer => ResetSent && PeerReset is null;
+        /// <summary>
+        /// A RESET of ours that nothing has answered: the frames of the id are discarded until the answer, or the peer's
+        /// terminal frame (OT-SES-920). A peer whose direction had ended already owes no answer.
+        /// </summary>
+        internal bool AwaitingResetAnswer => ResetSent && !PeerEnded && PeerReset is null;
 
-        internal bool IsOver { get; private set; }
+        private bool _isOver;
 
-        internal bool PeerEnded { get; private set; }
+        /// <summary>
+        /// Read with acquire and written with release: the receive loop reads it before <see cref="ResetSent"/>, and a
+        /// RESET of ours sets the second before the first, so a stream is never read as over and not awaiting.
+        /// </summary>
+        internal bool IsOver
+        {
+            get => Volatile.Read(ref _isOver);
+            private set => Volatile.Write(ref _isOver, value);
+        }
+
+        internal bool PeerEnded => (Volatile.Read(ref _ends) & PeerEndedBit) != 0;
+
+        /// <summary>
+        /// Sets one direction's end. The writer and the receive loop each set their own bit and look at the other's: one
+        /// atomic step, so exactly one of them sees both and the stream is over.
+        /// </summary>
+        private bool EndDirection(int bit)
+        {
+            var before = Interlocked.Or(ref _ends, bit);
+            const int both = LocalEnded | PeerEndedBit;
+            return before != (before | bit) && (before | bit) == both;
+        }
 
         public StreamResetCode? PeerReset { get; private set; }
 
@@ -1477,13 +1579,10 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             await _duplex
                 .SendFrameAsync(this, frame, charged, bound: false, cancellationToken)
                 .ConfigureAwait(false);
-            if (IsTerminal(frame.Span))
+            if (IsTerminal(frame.Span) && EndDirection(LocalEnded))
             {
-                LocalSendEnded = true;
-                if (PeerEnded)
-                {
-                    IsOver = true;
-                }
+                IsOver = true;
+                _duplex.Forget(this);
             }
         }
 
@@ -1523,7 +1622,12 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         public ValueTask FinishAsync(CancellationToken cancellationToken)
         {
             _ = cancellationToken;
-            LocalSendEnded = true;
+            if (EndDirection(LocalEnded))
+            {
+                IsOver = true;
+                _duplex.Forget(this);
+            }
+
             return ValueTask.CompletedTask;
         }
 
@@ -1551,7 +1655,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             if (isReset)
             {
                 PeerReset = resetCode;
-                PeerEnded = true;
+                EndDirection(PeerEndedBit);
                 IsOver = true;
                 _inbound.Writer.TryComplete();
                 ReleaseQueuedBudget();
@@ -1574,6 +1678,27 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             }
 
             var charged = Charge(frame);
+            if (charged == Charged.Refused && ResetSent)
+            {
+                if (PeerEnded)
+                {
+                    // The peer's direction had ended: nothing but a RESET follows its terminal frame (OT-SES-910).
+                    await _duplex
+                        .CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    return false;
+                }
+
+                // Our RESET went out between the check above and the charge, and released what this stream holds: the
+                // frame is one the discard of OT-SES-920 takes, and the peer's terminal frame is the answer.
+                if (IsTerminal(frame.Span))
+                {
+                    TakeResetAnswer(StreamResetCode.Cancel);
+                }
+
+                return true;
+            }
+
             if (charged == Charged.SessionCap)
             {
                 await _duplex._limits.Close(SessionCloseCode.Overloaded).ConfigureAwait(false);
@@ -1606,11 +1731,12 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
 
             if (IsTerminal(frame.Span))
             {
-                PeerEnded = true;
+                var over = EndDirection(PeerEndedBit);
                 _inbound.Writer.TryComplete();
-                if (LocalSendEnded)
+                if (over)
                 {
                     IsOver = true;
+                    _duplex.Forget(this);
                 }
             }
 
@@ -1676,8 +1802,23 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         internal void MarkResetSent()
         {
             ResetSent = true;
-            LocalSendEnded = true;
+            EndDirection(LocalEnded);
             IsOver = true;
+        }
+
+        /// <summary>
+        /// A RESET of ours is on its way: what is queued for the call is dropped, and when the peer's direction had ended
+        /// no answer is owed (OT-SES-920), so nothing more comes for the id but a RESET that crossed ours, which the
+        /// session ignores: the id is forgotten.
+        /// </summary>
+        internal void ResetSentFinished()
+        {
+            _inbound.Writer.TryComplete();
+            ReleaseQueuedBudget();
+            if (PeerEnded)
+            {
+                _duplex.Forget(this);
+            }
         }
 
         /// <summary>Marks a frame of this stream on the wire; the write lock is held.</summary>
@@ -1723,10 +1864,14 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         internal void TakeResetAnswer(StreamResetCode code)
         {
             var observed = PeerReset ??= code;
+            EndDirection(PeerEndedBit);
             IsOver = true;
             _inbound.Writer.TryComplete();
             ReleaseQueuedBudget();
             ResetObserved?.Invoke(observed);
+
+            // The answer or the terminal frame that OT-SES-920 waits for is read: the id is forgotten.
+            _duplex.Forget(this);
         }
 
         internal void Abandon()
