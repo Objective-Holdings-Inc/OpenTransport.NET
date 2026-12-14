@@ -113,6 +113,7 @@ internal sealed class NotesLoop : IAsyncDisposable
                         beforeRefreshSeen?.Invoke();
                         refreshed.Report(principal);
                     },
+                    [],
                     cancellationToken
                 )
                 .ConfigureAwait(false);

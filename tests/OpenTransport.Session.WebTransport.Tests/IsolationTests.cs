@@ -165,7 +165,7 @@ internal sealed class IsolationTests
             try
             {
                 host = await NotesHost
-                    .ListenAsync(certificate, time, null, CancellationToken.None)
+                    .ListenAsync(certificate, time, null, [], CancellationToken.None)
                     .Bound()
                     .ConfigureAwait(false);
                 var endpoint = host.Listener.LocalEndPoint;

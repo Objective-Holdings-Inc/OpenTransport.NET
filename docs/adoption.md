@@ -555,6 +555,8 @@ injected `Uri`; the generated code names no host, port or scheme.
 The Notes sample's client takes a `Uri`. `NotesLoop` connects with the URI the host reported after
 binding `IPEndPoint(Loopback, 0)`, and `--serve` prints that same URI. A listener bound to a wildcard
 address names no host, so the sample refuses to build a URI from it and asks for an injected address.
+`--serve` lets in the origin `https://app.example`; a browser page of another exact origin is let in with
+`--allow-origin <origin>` (`samples/Notes/README.md`).
 
 OpenAPI `servers` come from `OpenTransportOpenApiServers` and are omitted when it is not set.
 

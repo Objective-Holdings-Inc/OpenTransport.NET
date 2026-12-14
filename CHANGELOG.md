@@ -4,6 +4,16 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Notes sample: `--allow-origin` for a browser page of a known origin
+
+- The sample's `--serve` mode takes `--allow-origin <origin>`, any number of times, and lets in a browser page of exactly
+  that origin next to `https://app.example` (OT-SES-012). The library compares an `Origin` with its allow list exactly, so
+  the sample adds exact strings and has no pattern: a page served on a port the test runner chose passes its own origin
+  once it knows it. A value is the text a browser sends (lowercase `http` or `https`, a lowercase host, the port unless it
+  is the default of the scheme) with no path, query, fragment, userinfo or trailing slash; anything else, a missing value
+  and an unknown argument refuse to start (exit 2) without echoing the value. Without the flag only `https://app.example`
+  is allowed, as before. No library API changes. Documented in `samples/Notes/README.md`.
+
 ### WebSocket: a stream that is over is forgotten
 
 - The multiplexer kept every stream it had ever routed to for the life of the session, so a session that carried many

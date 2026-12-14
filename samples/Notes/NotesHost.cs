@@ -43,16 +43,22 @@ internal static class NotesHost
     /// place, the re-judge still runs, and the session then closes <c>internal-error</c> (OT-SES-260).
     /// Do not log the token.
     /// </param>
+    /// <param name="extraOrigins">
+    /// Browser origins to let in besides <see cref="Origin"/>, each the exact text a browser sends (the library compares
+    /// them exactly, OT-SES-012). Empty for the sample's own origin alone.
+    /// </param>
     /// <param name="cancellationToken">Cancels the listen.</param>
     /// <returns>The host.</returns>
     public static Task<WebTransportSessionHost> ListenAsync(
         X509Certificate2 certificate,
         TimeProvider time,
         Action<SessionPrincipal>? onCredentialRefreshed,
+        IReadOnlyList<string> extraOrigins,
         CancellationToken cancellationToken
     )
     {
         ArgumentNullException.ThrowIfNull(certificate);
+        ArgumentNullException.ThrowIfNull(extraOrigins);
         ArgumentNullException.ThrowIfNull(time);
         // OT-SES-021: idleTimeout default 30 s, floor 30 s, ceiling 1 h.
         // keepAliveInterval default 10 s, minimum 1 s, maximum 10 s. The QUIC stack sends the PING.
@@ -86,7 +92,7 @@ internal static class NotesHost
         return WebTransportSessionHost.ListenAsync(
             listenerOptions,
             Mount,
-            [Origin],
+            [Origin, .. extraOrigins],
             options,
             new PlaceholderCredentialValidator(),
             bound.Catalog,

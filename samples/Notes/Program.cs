@@ -8,33 +8,37 @@ namespace OpenTransport.Samples.Notes;
 
 /// <summary>
 /// A plain in-process run on <see cref="TimeProvider.System"/>, or <c>--serve</c> which listens until
-/// stdin closes. The in-process run does not wait for the auto-refresh timer. A 300 s token with the
-/// default five-minute margin is scheduled at 150 s (OT-SES-258); this process sends one
-/// <c>REFRESH</c> itself and exits. The test <c>NotesSampleTests</c> advances a
-/// <see cref="TimeProvider"/> so the timer fires without that wait.
+/// stdin closes; <c>--serve</c> takes <c>--allow-origin &lt;origin&gt;</c> any number of times to let a browser
+/// page of that exact origin connect (see <see cref="NotesArguments"/>). The in-process run does not wait for
+/// the auto-refresh timer. A 300 s token with the default five-minute margin is scheduled at 150 s
+/// (OT-SES-258); this process sends one <c>REFRESH</c> itself and exits. The test <c>NotesSampleTests</c>
+/// advances a <see cref="TimeProvider"/> so the timer fires without that wait.
 /// </summary>
 internal static class Program
 {
     private static readonly TimeSpan HookWait = TimeSpan.FromSeconds(10);
 
     /// <summary>Runs the loop once.</summary>
-    /// <param name="args"><c>--serve</c> listens until stdin closes. Anything else is refused.</param>
+    /// <param name="args">
+    /// <c>--serve</c> listens until stdin closes, with <c>--allow-origin &lt;origin&gt;</c> for each browser origin it lets in
+    /// besides the sample's own. Anything else is refused.
+    /// </param>
     /// <returns>0 when the flow completed, or 2 when <paramref name="args"/> is not understood.</returns>
     public static async Task<int> Main(string[] args)
     {
-        if (args is ["--serve"])
-        {
-            return await NotesServe.RunAsync().ConfigureAwait(false);
-        }
-
         if (args.Length != 0)
         {
-            await Console
-                .Error.WriteLineAsync(
-                    string.Create(CultureInfo.InvariantCulture, $"usage: notes [--serve]")
-                )
-                .ConfigureAwait(false);
-            return 2;
+            if (!NotesArguments.TryReadServe(args, out var origins, out var error))
+            {
+                await Console
+                    .Error.WriteLineAsync(
+                        string.Create(CultureInfo.InvariantCulture, $"notes: {error}")
+                    )
+                    .ConfigureAwait(false);
+                return 2;
+            }
+
+            return await NotesServe.RunAsync(origins).ConfigureAwait(false);
         }
 
         var certificate = NotesCertificate.Create();

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -16,9 +17,11 @@ namespace OpenTransport.Samples.Notes;
 internal static class NotesServe
 {
     /// <summary>Runs the host. Returns 0 when stdin closes.</summary>
+    /// <param name="extraOrigins">The browser origins to let in besides <see cref="NotesHost.Origin"/>, each exact.</param>
     /// <returns>0.</returns>
-    public static async Task<int> RunAsync()
+    public static async Task<int> RunAsync(IReadOnlyList<string> extraOrigins)
     {
+        ArgumentNullException.ThrowIfNull(extraOrigins);
         var certificate = NotesCertificate.Create();
         WebTransportSessionHost? host = null;
         WebTransportServerSession? session = null;
@@ -29,6 +32,7 @@ internal static class NotesServe
                     certificate,
                     TimeProvider.System,
                     static _ => { },
+                    extraOrigins,
                     CancellationToken.None
                 )
                 .ConfigureAwait(false);
