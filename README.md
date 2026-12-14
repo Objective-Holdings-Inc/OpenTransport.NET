@@ -4,7 +4,7 @@ The .NET implementation of [OpenTransport](https://github.com/Objective-Holdings
 strict, hard-coded serialization (MessagePack and JSON), the server pipeline, the client and the
 generators. Fully Native AOT compatible; usable as a library built into other projects.
 
-Status: **pre-release**. The source is public under the MIT license; no package is published yet. Packages are published by the release process in [docs/release.md](docs/release.md).
+Status: **pre-release**. The source is available under the [Objective Holdings Source-Available License 1.0](https://github.com/Objective-Holdings-Inc/OpenTransport.NET/blob/main/LICENSE.md) (see [License](#license)); no package is published yet. Packages are published by the release process in [docs/release.md](docs/release.md).
 
 ## Layout
 
@@ -54,4 +54,33 @@ dotnet build
 dotnet test
 ```
 
-Every gate runs in CI and locally. Licence: MIT.
+Every gate runs in CI and locally.
+
+## License
+
+`OpenTransport.NET` is **source-available** under the
+[Objective Holdings Source-Available License 1.0](https://github.com/Objective-Holdings-Inc/OpenTransport.NET/blob/main/LICENSE.md) (`LicenseRef-Objective-Holdings-SAL-1.0`). It is not open
+source.
+
+- **Free to use** as a dependency of your own product or service, for individuals and for organizations whose group
+  (the organization plus every company it controls, is controlled by, or shares control with), in its last completed
+  fiscal year, had gross revenue of US$30 million or less **and** raised US$30 million or less in equity or debt
+  financing.
+- **Commercial license required** if either figure is above US$30 million. You have 90 days after the end of the fiscal
+  year in which you crossed it. Contact `licensing@<DOMAIN — PLACEHOLDER, James to fill>`.
+- **No forks, ports or competing libraries**, for anyone, except a temporary fork used only to send us a pull request.
+- **Contributions welcome** under our [Contributor License Agreement](https://github.com/Objective-Holdings-Inc/OpenTransport.NET/blob/main/CLA.md). See [CONTRIBUTING.md](https://github.com/Objective-Holdings-Inc/OpenTransport.NET/blob/main/CONTRIBUTING.md).
+
+This summary is not the license. [LICENSE.md](https://github.com/Objective-Holdings-Inc/OpenTransport.NET/blob/main/LICENSE.md) is the binding text.
+
+Versions published before `<EFFECTIVE DATE — PLACEHOLDER, James to fill>` (up to commit `8456708382b5a5109acb736523b5cb148bc617fe`) were released under the MIT License and remain
+under it, for those versions only.
+
+### The specification is free to implement
+
+The OpenTransport **specification** is licensed separately, in the `OpenTransport` repository, under the
+[Objective Holdings Specification License 1.0](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/SPEC-LICENSE.md)
+(`LicenseRef-Objective-Holdings-Spec-1.0`). Anyone may build their own implementation, in any language and under
+any license, for free, with no revenue or funding test. That license gives **no right to our code**: this
+repository and the other implementations stay under the source-available license above, so write your
+implementation from the specification, not from our code.

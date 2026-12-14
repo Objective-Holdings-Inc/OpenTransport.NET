@@ -48,7 +48,7 @@ exactly that version. There are no floating versions, and a consumer pins the on
 | --- | --- |
 | `build/release-pins.txt` | the commit of each of the other four repositories. The spec and Quic lines must equal `build/spec-pin.txt` and `build/quic-pin.txt` |
 | `build/release-packages.txt` | the packages, in the order they are packed and pushed |
-| `Scripts/ReleaseTrain.cs` | every rule: `plan`, `check`, `pack`, `verify`, `push`. Runs the same on a developer machine |
+| `Scripts/ReleaseTrain.cs` | every rule: `plan`, `check`, `pack`, `verify`, `push`, `licence`. Runs the same on a developer machine |
 | `.github/workflows/release.yml` | runs the script; adds the checkouts, the approval, the attestation and the release |
 | `tests/OpenTransport.ReleaseTrain.Tests` | the tests of the script, in `dotnet test` |
 
@@ -78,6 +78,13 @@ What the script checks, and where it stops the run:
 - `push`: runs `verify` again, then `dotnet nuget push` in list order with the key from the environment variable
   `NUGET_API_KEY`. A key is never printed. A version that is already on the source fails the run; only `--resume`
   skips the packages that are already there. `--dry-run` starts no process and needs no key.
+- `licence`: the licence guard of the publish path. It fails while `LICENSE.md` or `CLA.md` is missing from a checkout, or
+  a licence text of a checkout (`LICENSE.md`, `CLA.md`, `SPEC-LICENSE.md`) or of a package (`LICENSE.md`,
+  `SPEC-LICENSE.md`, `README.md`, the nuspec) still holds the word `PLACEHOLDER` or `DRAFT, not yet in force`. The
+  workflow runs it after `pack` and before the upload, only when the run publishes, so a dry run does not run it and a
+  publish stops before the approval click. `push` without `--dry-run` runs the package part of the same scan before
+  it pushes anything. Until the five repositories carry their final `LICENSE.md` and `CLA.md` (no placeholder, no draft
+  notice) and their pins in `build/` point at those commits, every publish fails here by design.
 
 ## Cutting a release
 
@@ -87,7 +94,8 @@ What the script checks, and where it stops the run:
 2. Run the dry run (below) on `main` and read the summary of the run.
 3. Fast-forward the branch `beta` to that `main` commit and push. For a production release, fast-forward
    `production` to the commit that carries the beta tag you promote.
-4. The workflow `release` runs `pack` (plan, checkouts, pack, verify, smoke), then waits at the environment
+4. The workflow `release` runs `pack` (plan, checkouts, pack, verify, smoke, and for a publish the licence guard),
+   then waits at the environment
    `nuget-publish`. The run summary shows the version and the five commits.
 5. The reviewer of the environment reads the summary and approves, or rejects. Only the approval starts `publish`.
 6. `publish` verifies the folder, attests build provenance for each package, gets a key (see the setup), runs `push`

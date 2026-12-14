@@ -1,4 +1,7 @@
 #!/usr/bin/env dotnet
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 #pragma warning disable CA1303 // Operator log of a one-file tool, not a localized library.
 // Packs the pinned OpenTransport.NET, OpenTransport.Quic and OpenTransport spec libraries
 // into a local folder. It does not publish and it does not push to a feed.

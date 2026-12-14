@@ -1,3 +1,8 @@
+<!--
+  Copyright (c) 2026 Objective Holdings Inc.
+  SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+  Source-available, not open source. Use is subject to LICENSE.md in the repository root.
+-->
 <Project>
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
@@ -21,11 +26,21 @@
     -->
     <Version>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)VERSION').Trim())</Version>
     <Authors>Objective Holdings Inc</Authors>
-    <Copyright>Copyright (c) Objective Holdings Inc and contributors</Copyright>
-    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <Copyright>Copyright (c) 2026 Objective Holdings Inc.</Copyright>
+    <PackageLicenseFile>LICENSE.md</PackageLicenseFile>
+    <PackageRequireLicenseAcceptance>true</PackageRequireLicenseAcceptance>
+    <PackageTags>source-available</PackageTags>
     <PackageProjectUrl>https://github.com/Objective-Holdings-Inc/OpenTransport.NET</PackageProjectUrl>
     <RepositoryUrl>https://github.com/Objective-Holdings-Inc/OpenTransport.NET</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
   </PropertyGroup>
+  <ItemGroup Condition="'$(IsPackable)' != 'false'">
+    <None
+      Include="$(MSBuildThisFileDirectory)LICENSE.md"
+      Pack="true"
+      PackagePath="\"
+      Visible="false"
+    />
+  </ItemGroup>
 </Project>

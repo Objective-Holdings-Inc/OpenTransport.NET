@@ -20,6 +20,14 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   under load, could see. The test now resets through the duplex (`ResetAsync` with the code 0x63), which takes the answer as
   its own. What a receiver does with a `RESET` for an id it has already answered is not in the spec: proposal in #139.
 
+### Licence: Objective Holdings Source-Available License 1.0
+
+- The repository and its packages are source-available under the Objective Holdings Source-Available License 1.0
+  (`LICENSE.md`; `CLA.md` for contributions). Versions published before its effective date stay MIT.
+- Every file the generators write carries a three-line licence header after the generator marker line (and after the
+  `// services: not validated` line, when it is written), so `check` reports a folder written by an earlier generator as
+  out of date until it is generated again.
+
 ### Session client: refresh calls honour their token, the REFRESH queue stays at one entry, the generated server-stream client resets on cancel
 
 - `RefreshAuthenticationAsync` returns at once when its token is cancelled, also while the `REFRESH` write is blocked: the

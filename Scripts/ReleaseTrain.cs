@@ -1,4 +1,7 @@
 #!/usr/bin/env dotnet
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 #pragma warning disable CA1303 // Operator log of a one-file tool, not a localized library.
 // The release train: packs the libraries of five repositories into one folder with one version, checks the folder, and
 // pushes it to one NuGet source in dependency order. The workflow .github/workflows/release.yml calls these commands and
@@ -17,9 +20,14 @@
 //          The folder holds exactly the listed packages at the version, with consistent dependencies.
 //   push   --version <v> --net <dir> --packages <dir> [--source <url or folder>] [--dry-run] [--resume]
 //          [--published-source <flat container url>]
-//          verify, then dotnet nuget push in list order with NUGET_API_KEY from the environment. --dry-run starts no
+//          verify, then (without --dry-run) the licence guard on the packages, then dotnet nuget push in list order with NUGET_API_KEY from the environment. --dry-run starts no
 //          process and needs no key. --resume adds --skip-duplicate, for a re-run of the failed jobs of the same run. Without
 //          --resume, --published-source repeats the plan's check that no listed package exists at the version yet.
+//   licence --net .. --spec .. --quic .. --serializers .. --endpoints .. [--packages <dir>]
+//          The licence guard of the publish path: LICENSE.md and CLA.md exist in every checkout, and no licence text
+//          (LICENSE.md, CLA.md, SPEC-LICENSE.md of a checkout; LICENSE.md, SPEC-LICENSE.md, README.md and the nuspec of a
+//          package) still holds a placeholder marker or the words "DRAFT, not yet in force". The workflow runs it before
+//          the packages are uploaded, only when the run publishes; a dry run does not run it.
 // Exit codes: 0 done, 1 a check failed, 2 usage or an input outside its closed set.
 using System;
 using System.Collections.Generic;
@@ -42,7 +50,7 @@ using System.Xml.Linq;
 if (args.Length == 0)
 {
     Console.Error.WriteLine(
-        "usage: dotnet Scripts/ReleaseTrain.cs plan|check|pack|verify|push [options] (see the header)"
+        "usage: dotnet Scripts/ReleaseTrain.cs plan|check|pack|verify|push|licence [options] (see the header)"
     );
     return 2;
 }
@@ -64,6 +72,9 @@ try
             Options.Parse(rest, [.. Train.RootOptions, "version", "output"], ["no-smoke"])
         ),
         "verify" => Train.VerifyCommand(Options.Parse(rest, ["version", "net", "packages"], [])),
+        "licence" => Train.LicenceCommand(
+            Options.Parse(rest, [.. Train.RootOptions, "packages"], [])
+        ),
         "push" => Train.Push(
             Options.Parse(
                 rest,
@@ -841,6 +852,114 @@ internal static partial class Train
         return 0;
     }
 
+    // ---- licence ----------------------------------------------------------------------------------------------
+
+    private static readonly string[] LicenceMarkers = ["PLACEHOLDER", "DRAFT, not yet in force"];
+
+    private static readonly string[] CheckoutLicenceFiles =
+    [
+        "LICENSE.md",
+        "CLA.md",
+        "SPEC-LICENSE.md",
+    ];
+
+    private static readonly string[] RequiredLicenceFiles = ["LICENSE.md", "CLA.md"];
+
+    private static readonly string[] PackageLicenceEntries =
+    [
+        "LICENSE.md",
+        "SPEC-LICENSE.md",
+        "README.md",
+    ];
+
+    /// <summary>
+    /// The licence guard of the publish path: a licence text of a checkout or of a package that still holds a
+    /// placeholder marker, or says it is a draft, stops the release. Everything wrong is reported in one message.
+    /// </summary>
+    internal static int LicenceCommand(Options options)
+    {
+        var problems = new List<string>();
+        foreach (var option in RootOptions)
+        {
+            var root = Path.GetFullPath(options.Require(option));
+            foreach (var name in CheckoutLicenceFiles)
+            {
+                var path = Path.Combine(root, name);
+                if (File.Exists(path))
+                {
+                    ScanLicenceText(
+                        $"{Path.GetFileName(root)}/{name}",
+                        File.ReadAllText(path),
+                        problems
+                    );
+                }
+                else if (RequiredLicenceFiles.Contains(name, StringComparer.Ordinal))
+                {
+                    problems.Add($"{Path.GetFileName(root)}/{name} does not exist");
+                }
+            }
+        }
+
+        var packages = options.Optional("packages");
+        var checkedPackages = packages.Length > 0 ? ScanPackages(packages, problems) : 0;
+
+        if (problems.Count > 0)
+        {
+            throw new Refusal(
+                "the licence is not final, nothing is published:\n  "
+                    + string.Join("\n  ", problems)
+            );
+        }
+
+        Console.WriteLine(
+            $"licence final: {RootOptions.Length} checkouts, {checkedPackages} package(s)"
+        );
+        return 0;
+    }
+
+    /// <summary>Scans the licence texts and the nuspec of every package of the folder; returns how many packages it read.</summary>
+    private static int ScanPackages(string packages, List<string> problems)
+    {
+        var count = 0;
+        foreach (
+            var package in Directory
+                .EnumerateFiles(Path.GetFullPath(packages), "*.nupkg")
+                .Order(StringComparer.Ordinal)
+        )
+        {
+            count++;
+            using var archive = ZipFile.OpenRead(package);
+            foreach (var entry in archive.Entries)
+            {
+                if (
+                    PackageLicenceEntries.Contains(entry.FullName, StringComparer.Ordinal)
+                    || entry.FullName.EndsWith(".nuspec", StringComparison.Ordinal)
+                )
+                {
+                    using var reader = new StreamReader(entry.Open(), Encoding.UTF8);
+                    ScanLicenceText(
+                        $"{Path.GetFileName(package)}!{entry.FullName}",
+                        reader.ReadToEnd(),
+                        problems
+                    );
+                }
+            }
+        }
+
+        return count;
+    }
+
+    private static void ScanLicenceText(string where, string text, List<string> problems)
+    {
+        foreach (var marker in LicenceMarkers)
+        {
+            if (text.Contains(marker, StringComparison.Ordinal))
+            {
+                problems.Add($"{where} contains \"{marker}\"");
+            }
+        }
+    }
+
     /// <summary>
     /// Checks the folder against the list and returns every file that belongs to the release by file name.
     /// Everything wrong is reported in one message.
@@ -1023,6 +1142,21 @@ internal static partial class Train
         var source = options.Optional("source");
         source = source.Length == 0 ? DEFAULT_SOURCE : source;
         var dryRun = options.Flag("dry-run");
+        if (!dryRun)
+        {
+            // The licence guard also stands in front of a push from a developer machine: the workflow runs the
+            // `licence` command too, and this is the same scan of the packages.
+            var licenceProblems = new List<string>();
+            _ = ScanPackages(options.Require("packages"), licenceProblems);
+            if (licenceProblems.Count > 0)
+            {
+                throw new Refusal(
+                    "the licence is not final, nothing is published:\n  "
+                        + string.Join("\n  ", licenceProblems)
+                );
+            }
+        }
+
         var published = options.Optional("published-source");
         if (published.Length > 0 && !options.Flag("resume"))
         {

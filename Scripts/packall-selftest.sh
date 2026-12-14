@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Objective Holdings Inc.
+# SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+# Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 # Self-check of Scripts/PackAll.cs, the package-consumer smoke included. It runs PackAll twice in this checkout (which
 # must be clean, with the spec and the pinned Quic checkout found as PackAll finds them):
 #   1. --output to a folder outside the repository, whose name holds a space, while .artifacts/packages does not exist:
