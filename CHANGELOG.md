@@ -4,6 +4,33 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### WebSocket resets: at most 1,024 ids that wait for an answer, the client checks the upgrade answer (OT-SES-922, 923; #207, #203)
+
+- **Behaviour change (OT-SES-923, point P129; #207):** a WebSocket side holds at most **1,024** operation-stream ids whose `RESET` it
+  sent and no answer has come for, for a server and a client alike; the number is fixed and is no option. The `RESET` that
+  would make the 1,025th is not sent: the session is closed `overloaded` instead. A `RESET` that answers a `RESET`, and one
+  sent after the peer's terminal frame, wait for nothing and hold no id. The id is released when the answer, or the peer's
+  terminal frame, is read. A terminal frame that ends the peer's direction counts as read from the moment it arrives, also
+  when the stream's queue refuses it. The frames the call did not read are dropped, with the budget they were charged, when
+  the `RESET` is decided. Until now a hostile client that opened streams a server refused or ended with a `PROBLEM`, and
+  never answered the `RESET`, made the session keep one stream object, and the frames it had queued, per id for as long as
+  the session lived. The session keeps the number alone: the stream is no longer routed, and the frames of the id are
+  discarded until the answer or the peer's terminal frame (OT-SES-920).
+- A `RESET` is claimed once per stream (two that race, the application's and the answer to one that crossed it, send one),
+  a session that is closing sends none (OT-SES-241), and a `RESET` whose write was cancelled before it reached the wire
+  still waits for the peer's terminal frame and holds its place in the count.
+- OT-SES-922 (a `RESET` is answered at most once, an answer is never answered, a `RESET` for an id that is over is dropped,
+  one for an id never opened closes the session) was implemented; nine of the ten scenarios of `websocket.json` that state it
+  now run (`ResetRuleTests`, `ClientResetRuleTests`) and move to the implemented list. The tenth,
+  `ws-client-reset-after-the-terminal-frame-holds-no-id`, has the client reset a stream whose two directions ended; the spec
+  withdraws it (OpenTransport issue 119), and its rule, with the client direction open, runs.
+- **Fix (#203, RFC 6455 section 4.1):** the WebSocket client refuses the answer to its upgrade unless it carries
+  `Sec-WebSocket-Accept` equal to the accept value of its key, `Upgrade: websocket` and `Connection: Upgrade` (names and tokens
+  read without regard to case), once each of accept and protocol, with no folded line and no space before a colon, and a
+  status line of exactly `101`. The refusal is an `InvalidOperationException` that names nothing the server wrote.
+- The open points of the WebSocket slice stay with the next two pull requests: the buffers of OT-SES-930 (2c-2) and the close
+  and write bounds of OT-SES-942 and 943 (2c-3).
+
 ### Record races, kept messages are charged, a failed refresh is always reported (OT-SES-700, 705, 353, 341, 264; #150, #219, #137)
 
 - **API addition (approved by the owner):** `OperationCall.TryRetain(int bytes) -> bool` (OT-SES-353). A handler or a

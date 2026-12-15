@@ -187,17 +187,25 @@ internal sealed class ConformanceTests
         "ws-reset-stragglers",
         "ws-close-code",
         "ws-unknown-reset-code",
-    };
-
-    // Cleared by the WebSocket PR 2c (OT-SES-922, 923, 930, 942, 943).
-    private static readonly HashSet<string> WebSocketLaterSlice = new(System.StringComparer.Ordinal)
-    {
-        "ws-client-reset-after-the-terminal-frame-holds-no-id",
         "ws-client-reset-awaiting-answer-cap-closes-overloaded",
         "ws-reset-answer-frees-a-place-in-the-count",
         "ws-reset-answers-do-not-accumulate",
         "ws-reset-awaiting-answer-cap-closes-overloaded",
         "ws-reset-that-answers-holds-no-id",
+        "ws-reset-after-its-answer-is-dropped",
+        "ws-reset-after-the-end-of-the-call-is-dropped",
+        "ws-reset-for-an-id-never-opened-closes-the-server",
+        "ws-reset-for-an-id-never-opened-closes-the-client",
+    };
+
+    // Cleared by the WebSocket PRs 2c-2 (OT-SES-930) and 2c-3 (OT-SES-942, 943); the reset rules (OT-SES-922, 923) ran in 2c-1.
+    private static readonly HashSet<string> WebSocketLaterSlice = new(System.StringComparer.Ordinal)
+    {
+        // The scenario has the client send END before it reads the server's PROBLEM, and then a RESET frame-error: both
+        // directions have ended, so OT-SES-910 owes no RESET. OpenTransport issue 119 asks the spec to withdraw the
+        // scenario (a client with nothing to reset writes none, and one it writes is dropped); its rule, with the client
+        // direction open, runs in ClientResetRuleTests.
+        "ws-client-reset-after-the-terminal-frame-holds-no-id",
         "ws-accept-queue-full-closes-overloaded",
         "ws-control-queue-over-cap-closes-overloaded",
         "ws-close-answered-while-a-frame-write-is-held",
@@ -205,10 +213,6 @@ internal sealed class ConformanceTests
         "ws-cancel-does-not-abandon-a-frame-on-the-wire",
         "ws-small-frames-are-charged-their-overhead",
         "ws-partial-message-is-no-activity",
-        "ws-reset-after-its-answer-is-dropped",
-        "ws-reset-after-the-end-of-the-call-is-dropped",
-        "ws-reset-for-an-id-never-opened-closes-the-server",
-        "ws-reset-for-an-id-never-opened-closes-the-client",
     };
 
     // limits.json: the scenario of a MESSAGE over the operation's limit is run against the generated dispatcher, with the

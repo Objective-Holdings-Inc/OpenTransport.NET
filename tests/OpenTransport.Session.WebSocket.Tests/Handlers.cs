@@ -41,12 +41,16 @@ internal sealed class HoldHandler : IOperationHandler
         TaskCreationOptions.RunContinuationsAsynchronously
     );
     private int _holds;
+    private int _ended;
 
     internal Task Started => _started.Task;
 
     internal Task Cancelled => _cancelled.Task;
 
     internal int Holds => Volatile.Read(ref _holds);
+
+    /// <summary>The calls that were held and have ended.</summary>
+    internal int Ended => Volatile.Read(ref _ended);
 
     /// <summary>The peer's reset code the held call saw when it was cancelled.</summary>
     internal StreamResetCode? PeerReset { get; private set; }
@@ -70,6 +74,10 @@ internal sealed class HoldHandler : IOperationHandler
             PeerReset = operation.Stream.PeerReset;
             _cancelled.TrySetResult();
             throw;
+        }
+        finally
+        {
+            Interlocked.Increment(ref _ended);
         }
     }
 }

@@ -75,6 +75,15 @@ does this for the collection of a client stream before the handler runs: a messa
 that keeps messages calls `OperationCall.TryRetain(bytes)` with the charge of each one; it returns `false` when the budget is
 passed (the session is closing `overloaded` and the handler should return), and the charge is released when the call ends.
 
+### WebSocket resets
+
+On the WebSocket a side that resets an operation stream whose peer direction is still open waits for the peer's answer, and
+the session holds the id until the answer, or the peer's terminal frame, comes
+([OT-SES-923](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)). The count is at most 1,024,
+for a server and for a client, fixed and no option: the `RESET` that would make the 1,025th is not sent and the session is
+closed `overloaded`. A server whose clients refuse to answer, or a client whose server never does, ends its session
+this way; a conforming peer answers as it reads, so the count stays near the number of resets within one round trip.
+
 ### Terminal write deadline
 
 `terminalWriteDeadline` defaults to 5 s and is at most 30 s; any other value is refused before the server serves

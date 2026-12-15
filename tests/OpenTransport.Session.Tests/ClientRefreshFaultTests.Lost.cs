@@ -34,8 +34,13 @@ internal sealed partial class ClientRefreshFaultTests
 
     // The connection was ended through the transport's lost-connection capability (no close code is sent); the peer reads
     // it as going-away.
-    private static void ExpectLostWithNoCode(MemoryDuplexPair pair, HeldWriteSession transport)
+    private static async Task ExpectLostWithNoCodeAsync(
+        MemoryDuplexPair pair,
+        HeldWriteSession transport
+    )
     {
+        // The peer reads the end of the connection when its transport has seen it, not at the moment the client ends it.
+        await pair.Server.WhenClosed.WaitAsync(LostWait).ConfigureAwait(false);
         Expect.That(
             transport.LostConnections == 1,
             $"lost connections {transport.LostConnections}"
@@ -86,7 +91,7 @@ internal sealed partial class ClientRefreshFaultTests
             client.CloseCode == SessionCloseCode.GoingAway,
             $"closed {client.CloseCode?.ToReason() ?? "null"}"
         );
-        ExpectLostWithNoCode(pair, transport);
+        await ExpectLostWithNoCodeAsync(pair, transport).ConfigureAwait(false);
         await ExpectCallFailsAtOnceAsync(client, transport).ConfigureAwait(false);
 
         var refresh = await Catch(
@@ -170,7 +175,7 @@ internal sealed partial class ClientRefreshFaultTests
             client.CloseCode == SessionCloseCode.GoingAway,
             $"closed {client.CloseCode?.ToReason() ?? "null"}"
         );
-        ExpectLostWithNoCode(pair, transport);
+        await ExpectLostWithNoCodeAsync(pair, transport).ConfigureAwait(false);
         Expect.That(Volatile.Read(ref failed) == 0, "a manual refresh reported a failed attempt");
         await ExpectCallFailsAtOnceAsync(client, transport).ConfigureAwait(false);
     }
@@ -236,7 +241,7 @@ internal sealed partial class ClientRefreshFaultTests
             client.CloseCode == SessionCloseCode.GoingAway,
             $"closed {client.CloseCode?.ToReason() ?? "null"}"
         );
-        ExpectLostWithNoCode(pair, transport);
+        await ExpectLostWithNoCodeAsync(pair, transport).ConfigureAwait(false);
     }
 
     /// <summary>

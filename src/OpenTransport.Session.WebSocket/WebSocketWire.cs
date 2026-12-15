@@ -263,12 +263,16 @@ internal sealed class WebSocketWire : IAsyncDisposable
                 continue;
             }
 
-            if (!header.StartsWith("HTTP/1.1 101", StringComparison.Ordinal))
+            if (
+                !header.StartsWith("HTTP/1.1 101", StringComparison.Ordinal)
+                || (header.Length > 12 && header[12] is not (' ' or '\r'))
+            )
             {
                 // The rest of the line is the server's text: only a three-digit status code goes into the message (OT-SES-404).
                 var status =
                     header.StartsWith("HTTP/1.1 ", StringComparison.Ordinal)
-                    && header.Length >= 12
+                    && header.Length >= 13
+                    && header[12] is ' ' or '\r'
                     && char.IsAsciiDigit(header[9])
                     && char.IsAsciiDigit(header[10])
                     && char.IsAsciiDigit(header[11])
@@ -281,17 +285,93 @@ internal sealed class WebSocketWire : IAsyncDisposable
                 );
             }
 
+            // RFC 6455 section 4.1, step 5: the answer must carry Upgrade: websocket, Connection: Upgrade and the accept
+            // value of the key that was sent; anything else is not a WebSocket server of this protocol.
             string? protocol = null;
-            foreach (var line in header[..split].Split("\r\n"))
+            var protocols = 0;
+            var accepts = 0;
+            var accept = false;
+            var upgrade = false;
+            var connection = false;
+            // A control character other than a tab has no place in a header line, and a bare line feed would hide one line
+            // inside another (RFC 9112 section 2.2).
+            foreach (var c in header[..split])
             {
-                if (line.StartsWith("Sec-WebSocket-Protocol:", StringComparison.OrdinalIgnoreCase))
+                if ((c < ' ' && c is not ('\t' or '\r' or '\n')) || c == '\u007f')
                 {
-                    protocol = line["Sec-WebSocket-Protocol:".Length..].Trim();
+                    throw new InvalidOperationException(UpgradeAnswerRefused);
                 }
+            }
+
+            var lines = header[..split].Split("\r\n");
+            if (lines[0].AsSpan().IndexOfAny('\r', '\n') >= 0)
+            {
+                throw new InvalidOperationException(UpgradeAnswerRefused);
+            }
+
+            for (var i = 1; i < lines.Length; i++)
+            {
+                var line = lines[i];
+                var colon = line.IndexOf(':', StringComparison.Ordinal);
+
+                // A folded line, a name with a space before its colon and a line with no colon are no header of the
+                // answer (RFC 9112 section 5): the answer is refused.
+                if (
+                    colon <= 0
+                    || char.IsWhiteSpace(line[0])
+                    || char.IsWhiteSpace(line[colon - 1])
+                    || line.AsSpan().IndexOfAny('\r', '\n') >= 0
+                )
+                {
+                    throw new InvalidOperationException(UpgradeAnswerRefused);
+                }
+
+                var name = line[..colon];
+                var value = line[(colon + 1)..].Trim();
+                if (name.Equals("Sec-WebSocket-Protocol", StringComparison.OrdinalIgnoreCase))
+                {
+                    protocols++;
+                    protocol = value;
+                }
+                else if (name.Equals("Sec-WebSocket-Accept", StringComparison.OrdinalIgnoreCase))
+                {
+                    accepts++;
+                    accept = string.Equals(value, AcceptKey(key), StringComparison.Ordinal);
+                }
+                else if (name.Equals("Upgrade", StringComparison.OrdinalIgnoreCase))
+                {
+                    upgrade |= HasToken(value, "websocket");
+                }
+                else if (name.Equals("Connection", StringComparison.OrdinalIgnoreCase))
+                {
+                    connection |= HasToken(value, "Upgrade");
+                }
+            }
+
+            if (!accept || accepts != 1 || protocols > 1 || !upgrade || !connection)
+            {
+                throw new InvalidOperationException(UpgradeAnswerRefused);
             }
 
             return protocol;
         }
+    }
+
+    /// <summary>The refusal of an upgrade answer (RFC 6455 section 4.1). It carries nothing the server wrote.</summary>
+    internal const string UpgradeAnswerRefused =
+        "The upgrade answer is not a WebSocket answer (RFC 6455 section 4.1).";
+
+    private static bool HasToken(string list, string token)
+    {
+        foreach (var part in list.Split(','))
+        {
+            if (part.Trim().Equals(token, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static string AcceptKey(string key)

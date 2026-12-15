@@ -27,6 +27,13 @@ public static class SessionLimits
     /// <summary>A bearer token is 1 to 8,192 UTF-8 bytes (OT-SES-111).</summary>
     public const int TokenUtf8Bytes = 8192;
 
+    /// <summary>
+    /// Operation streams that a WebSocket side reset and whose answer it has not read, at most, for a server and a client
+    /// alike (OT-SES-923). A fixed number: it is no option. The reset that would make the next one closes the session
+    /// <c>overloaded</c> instead.
+    /// </summary>
+    internal const int ResetIdsAwaitingAnswer = 1024;
+
     /// <summary>Operation streams open at once per session (OT-SES-951).</summary>
     public const int OperationStreams = 98;
 
