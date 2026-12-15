@@ -4,6 +4,27 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Server: held frames count payload plus 64, a terminal write deadline, a handler that returns is ended (#210, #143, #138, OT-SES-930, 944, 334)
+
+- **API addition:** `SessionOptions.TerminalWriteDeadline` (OT-SES-944), default 5 s, greater than zero and at most 30 s, refused
+  by `Validate()` and by the `SessionServer` constructor before it serves; `SessionLimits.TerminalWriteDeadlineSeconds` and
+  `TerminalWriteDeadlineCeilingSeconds`.
+- **Behaviour change (OT-SES-944):** every terminal frame the server writes on an operation stream (a handler's `END` or
+  `PROBLEM`, a refusal, the 500 after a failed handler or hub, the ending of a handler that returned, the `PROBLEM` 503
+  `client-too-slow`, the `END` after a deleted record) has the deadline, counted from the decision and including the wait for
+  the writer; past it the stream is reset `internal-error` and nothing more is written on it. The ending of a queue (a full
+  client channel, a record that ends) is cut off at the deadline counted from the moment it is decided, whatever queued
+  frames the peer has not read. The `PROBLEM` of a re-judge keeps the deadline of OT-SES-259.
+- **Behaviour change (OT-SES-334, #138):** a handler that returns normally without ending its call is ended by the server,
+  `END` when the row of its shape is complete and `PROBLEM` 500 `internal-error` for a unary or a client stream with no
+  response, with `STOP_SENDING` `cancel` when the client has not ended. A handler that wrote its own terminal frame or finished
+  the stream gets nothing more. Before this a returned handler left the stream with no ending.
+- **Behaviour change (#210, #143):** a push queued for a client channel and every message a record hub holds (snapshot, the
+  pending change, the notes queued behind it) count their payload plus 64 bytes against `SessionBufferBytes`; a lower budget
+  holds fewer small frames. The charge told to a transport for a precharged write never exceeds the frame.
+- Tests: `ClientChannelBudgetTests`, `TerminalWriteDeadlineTests`, `HandlerReturnTests`; the four `terminal-write-deadline-*`
+  scenarios are in the implemented list; the later-slice scenario lists say which PR clears each.
+
 ### Notes sample: `--allow-origin` for a browser page of a known origin
 
 - The sample's `--serve` mode takes `--allow-origin <origin>`, any number of times, and lets in a browser page of exactly

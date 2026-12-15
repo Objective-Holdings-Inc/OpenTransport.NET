@@ -11,9 +11,11 @@ namespace OpenTransport.Session;
 public interface IOperationHandler
 {
     /// <summary>
-    /// Runs the call. The session layer has already judged the <c>OPEN</c> (OT-SES-310 to 312). The handler ends the
-    /// call: <c>END</c> or a <c>PROBLEM</c> through <see cref="OperationCall"/>, or a reset of the stream. The session
-    /// does not end a call whose handler returned without ending it, and a stream that nothing ends stays open.
+    /// Runs the call. The session layer has already judged the <c>OPEN</c> (OT-SES-310 to 312). A handler may end the
+    /// call: <c>END</c> or a <c>PROBLEM</c> through <see cref="OperationCall"/>, or a reset of the stream. It never has to
+    /// (OT-SES-334): when it returns normally and its direction has no terminal frame, the session ends it with
+    /// <c>END</c> when the shape's row is complete (a server stream or a duplex, a unary or a client stream that wrote its
+    /// one <c>MESSAGE</c>) and with a <c>PROBLEM</c> 500 <c>internal-error</c> otherwise.
     /// </summary>
     /// <param name="operation">The accepted call.</param>
     /// <param name="cancellationToken">Cancels when the session or the stream ends.</param>

@@ -14,6 +14,10 @@ internal sealed class ConformanceTests
 {
     private static readonly HashSet<string> SessionInSlice = new(System.StringComparer.Ordinal)
     {
+        "terminal-write-deadline-zero-refused",
+        "terminal-write-deadline-negative-refused",
+        "terminal-write-deadline-above-30-seconds-refused",
+        "terminal-write-deadline-at-30-seconds-accepted",
         "ready",
         "connect-json-codec",
         "connect-without-protocol",
@@ -64,14 +68,11 @@ internal sealed class ConformanceTests
         "authenticated-expires-in-zero-closes",
     };
 
+    // Cleared by the WebSocket PR 2c (OT-SES-930, 942, 943), or run in the transport test projects.
     private static readonly HashSet<string> SessionLaterSlice = new(System.StringComparer.Ordinal)
     {
         "unidirectional-stream-refused",
         "server-opened-stream-refused",
-        "terminal-write-deadline-zero-refused",
-        "terminal-write-deadline-negative-refused",
-        "terminal-write-deadline-above-30-seconds-refused",
-        "terminal-write-deadline-at-30-seconds-accepted",
     };
 
     private static readonly HashSet<string> RefreshInSlice = new(System.StringComparer.Ordinal)
@@ -146,6 +147,7 @@ internal sealed class ConformanceTests
 
     private static readonly HashSet<string> RecordInSlice = new(System.StringComparer.Ordinal)
     {
+        "record-open-refusal-the-peer-never-reads-resets-internal-error",
         "open-update-delete",
         "open-create",
         "open-unknown-id",
@@ -158,13 +160,13 @@ internal sealed class ConformanceTests
         "stop-watching",
     };
 
+    // Cleared by the record-hub PR 2b-2 (OT-SES-700, OT-SES-705, with the bound of OT-SES-944 from 2b-1).
     private static readonly HashSet<string> RecordLaterSlice = new(System.StringComparer.Ordinal)
     {
         "open-race-change-during-the-open",
         "open-race-delete-during-the-open",
         "open-race-refused-open-reveals-nothing",
         "record-client-stops-listening-and-keeps-following",
-        "record-open-refusal-the-peer-never-reads-resets-internal-error",
     };
 
     private static readonly HashSet<string> WebSocketInSlice = new(System.StringComparer.Ordinal)
@@ -182,6 +184,7 @@ internal sealed class ConformanceTests
         "ws-unknown-reset-code",
     };
 
+    // Cleared by the WebSocket PR 2c (OT-SES-922, 923, 930, 942, 943).
     private static readonly HashSet<string> WebSocketLaterSlice = new(System.StringComparer.Ordinal)
     {
         "ws-accept-queue-full-closes-overloaded",
@@ -207,6 +210,7 @@ internal sealed class ConformanceTests
         "message-over-operation-limit",
     };
 
+    // Run in the generated-dispatcher and transport projects; cleared with the WebSocket PR 2c where they are WebSocket rows.
     private static readonly HashSet<string> LimitsLaterSlice = new(System.StringComparer.Ordinal)
     {
         "anonymous-message-over-operation-limit",

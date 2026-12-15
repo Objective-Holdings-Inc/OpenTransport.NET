@@ -288,7 +288,13 @@ public sealed partial class SessionServer
 
             if (!allowed)
             {
-                await WriteProblemOnceAsync(stream, live, ProblemCodes.Forbidden, bound.Token)
+                await WriteProblemOnceAsync(
+                        stream,
+                        live,
+                        ProblemCodes.Forbidden,
+                        bound.Token,
+                        boundedByRejudge: true
+                    )
                     .ConfigureAwait(false);
                 return;
             }
@@ -302,6 +308,16 @@ public sealed partial class SessionServer
             box.Opening = false;
             oversized = box.OversizedWhileOpening;
             overload = !oversized && !TryChargeOpenedLocked(box, payload);
+            foreach (var held in box.Strict)
+            {
+                if (held.Ends)
+                {
+                    // An ending that came in while the open ran has the terminal write deadline from the moment the record
+                    // is first sent, not from the open, during which nothing reaches the wire (OT-SES-700, OT-SES-944).
+                    live.ArmEndingDeadline();
+                    break;
+                }
+            }
         }
 
         if (oversized)
@@ -367,7 +383,8 @@ public sealed partial class SessionServer
         IDuplexStream stream,
         LiveStream live,
         Problem problem,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool boundedByRejudge = false
     )
     {
         // The re-judge already stopped this stream, or a deadline already reset it.
@@ -377,14 +394,25 @@ public sealed partial class SessionServer
             return;
         }
 
+        // OT-SES-944: the wait for the writer and the write have one deadline; when it passes, the stream is reset. The
+        // PROBLEM of a re-judge is bounded by its own deadline (OT-SES-259) and not by this one.
+        CancellationTokenSource? linked = null;
+        CancellationTokenSource? deadline = null;
+        var token = cancellationToken;
+        if (!boundedByRejudge)
+        {
+            (linked, deadline) = live.TerminalWriteScope(cancellationToken);
+            token = linked.Token;
+        }
+
         try
         {
             // The claim makes the gate refuse later application writes. A write already in flight
             // finishes first, so the PROBLEM is the last frame and never shares the stream with one.
-            await live.WriteLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await live.WriteLock.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                await WriteStreamProblemAsync(stream, problem, cancellationToken)
+                await WriteStreamProblemCoreAsync(stream, problem, token, !live.ClientEnded)
                     .ConfigureAwait(false);
             }
             finally
@@ -394,16 +422,95 @@ public sealed partial class SessionServer
         }
         catch (Exception)
         {
+            // A session that is closing owes neither the reset nor the frame (OT-SES-241, OT-SES-944). The token of a
+            // re-judge is cancelled by its own deadline, and then the reset is owed (OT-SES-259).
+            if (boundedByRejudge || !cancellationToken.IsCancellationRequested)
+            {
+                await ResetAfterFailedEndingAsync(stream).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            linked?.Dispose();
+            deadline?.Dispose();
+        }
+    }
+
+    // The one ending a session writes itself when a handler returned without ending its call and the row of its shape is
+    // complete (OT-SES-334): END, with the stop of the client's sending when the client has not ended (OT-SES-332). The
+    // claim and the deadline are those of WriteProblemOnceAsync.
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "A write that loses the race to a re-judge or a deadline is observed here and ends the stream with the reset; the exception text is not a wire value."
+    )]
+    private static async Task WriteEndOnceAsync(
+        IDuplexStream stream,
+        LiveStream live,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!live.TryClaimIdleTerminal())
+        {
+            return;
+        }
+
+        var (linked, deadline) = live.TerminalWriteScope(cancellationToken);
+        var finished = false;
+        try
+        {
+            await live.WriteLock.WaitAsync(linked.Token).ConfigureAwait(false);
             try
             {
                 await stream
-                    .ResetAsync(StreamResetCode.InternalError, CancellationToken.None)
+                    .WriteAsync(FrameBytes.Encode(SessionFrame.End), linked.Token)
                     .ConfigureAwait(false);
+                await stream.FinishAsync(linked.Token).ConfigureAwait(false);
+                finished = true;
+                if (!live.ClientEnded)
+                {
+                    await stream
+                        .StopSendingAsync(StreamResetCode.Cancel, linked.Token)
+                        .ConfigureAwait(false);
+                }
             }
-            catch (Exception)
+            finally
             {
-                // The claim keeps every other writer off this stream. The session stays up.
+                live.WriteLock.Release();
             }
+        }
+        catch (Exception)
+        {
+            // An END that went out with its FIN is the stream's ending: a failure of the stop of the client's sending after
+            // it resets nothing. A session that is closing owes neither the reset nor the frame (OT-SES-241, OT-SES-944).
+            if (!finished && !cancellationToken.IsCancellationRequested)
+            {
+                await ResetAfterFailedEndingAsync(stream).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            linked.Dispose();
+            deadline.Dispose();
+        }
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "The claim keeps every other writer off this stream and the session stays up whatever the reset throws."
+    )]
+    private static async Task ResetAfterFailedEndingAsync(IDuplexStream stream)
+    {
+        try
+        {
+            await stream
+                .ResetAsync(StreamResetCode.InternalError, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // The claim keeps every other writer off this stream. The session stays up.
         }
     }
 
@@ -543,6 +650,13 @@ public sealed partial class SessionServer
     )]
     private async Task WriteRecordAsync(LiveStream live, CancellationToken cancellationToken)
     {
+        // OT-SES-944: the ending of the record has the terminal write deadline from the moment it is queued; every write of
+        // the writer is cut off at it, so a peer that never reads cannot hold the stream.
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            live.EndingToken
+        );
+        var token = linked.Token;
         var box = live.Mailbox ?? throw new InvalidOperationException("The record has no outbox.");
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -567,7 +681,7 @@ public sealed partial class SessionServer
 
             if (wait is not null)
             {
-                await wait.WaitAsync(cancellationToken).ConfigureAwait(false);
+                await wait.WaitAsync(token).ConfigureAwait(false);
                 continue;
             }
 
@@ -586,9 +700,7 @@ public sealed partial class SessionServer
                         _transport.Codec,
                         (codec, output) => ProtocolCodec.WriteProblem(codec, output, note.Problem)
                     );
-                    await live
-                        .Gated.WriteTerminalAsync(bytes, cancellationToken)
-                        .ConfigureAwait(false);
+                    await live.Gated.WriteTerminalAsync(bytes, token).ConfigureAwait(false);
                     await live
                         .Inner.StopSendingAsync(StreamResetCode.Cancel, CancellationToken.None)
                         .ConfigureAwait(false);
@@ -607,7 +719,7 @@ public sealed partial class SessionServer
                         .Gated.WriteChargedAsync(
                             FrameBytes.Encode(new SessionFrame(FrameType.Message, payload)),
                             charge,
-                            cancellationToken
+                            token
                         )
                         .ConfigureAwait(false);
                 }
@@ -618,14 +730,31 @@ public sealed partial class SessionServer
                 }
 
                 await live
-                    .Gated.WriteTerminalAsync(
-                        FrameBytes.Encode(SessionFrame.End),
-                        cancellationToken
-                    )
+                    .Gated.WriteTerminalAsync(FrameBytes.Encode(SessionFrame.End), token)
                     .ConfigureAwait(false);
                 await live
                     .Inner.StopSendingAsync(StreamResetCode.Cancel, CancellationToken.None)
                     .ConfigureAwait(false);
+                return;
+            }
+            catch (OperationCanceledException)
+                when (live.EndingToken.IsCancellationRequested
+                    && !cancellationToken.IsCancellationRequested
+                )
+            {
+                // The deadline passed before the transport took the ending: the stream is reset internal-error (OT-SES-944).
+                if (live.Inner.PeerReset is null && !live.ServerEnded)
+                {
+                    try
+                    {
+                        await live.ResetAbandonedAsync().ConfigureAwait(false);
+                    }
+                    catch (Exception)
+                    {
+                        // The stream is already ending.
+                    }
+                }
+
                 return;
             }
             catch (OperationCanceledException)
@@ -686,7 +815,8 @@ public sealed partial class SessionServer
                 return;
             }
 
-            var delta = payload.Length - box.PendingCharge;
+            var charge = Charged(payload);
+            var delta = charge - box.PendingCharge;
             if (delta > 0 && !TryReserveLocked(delta))
             {
                 box.Closed = true;
@@ -700,7 +830,7 @@ public sealed partial class SessionServer
                 }
 
                 box.Pending = payload;
-                box.PendingCharge = payload.Length;
+                box.PendingCharge = charge;
             }
 
             Pulse(box);
@@ -754,7 +884,8 @@ public sealed partial class SessionServer
                 return;
             }
 
-            if (!TryReserveLocked(payload.Length))
+            var charge = Charged(payload);
+            if (!TryReserveLocked(charge))
             {
                 box.Closed = true;
                 overload = true;
@@ -765,7 +896,7 @@ public sealed partial class SessionServer
                     new RecordNote
                     {
                         Payload = payload,
-                        Charge = payload.Length,
+                        Charge = charge,
                         Ends = ends,
                         Problem = problem,
                     }
@@ -775,6 +906,7 @@ public sealed partial class SessionServer
                 // queued up to it, and nothing offered later is charged or sent.
                 if (ends)
                 {
+                    live.ArmEndingDeadline();
                     box.Closed = true;
                 }
             }
@@ -829,10 +961,10 @@ public sealed partial class SessionServer
     /// </summary>
     private bool TryChargeOpenedLocked(RecordMailbox box, byte[] payload)
     {
-        long total = payload.Length + (box.Pending?.Length ?? 0);
+        long total = Charged(payload) + Charged(box.Pending);
         foreach (var note in box.Strict)
         {
-            total += note.Payload?.Length ?? 0;
+            total += Charged(note.Payload);
         }
 
         if (total > int.MaxValue || !TryReserveLocked((int)total))
@@ -841,12 +973,12 @@ public sealed partial class SessionServer
         }
 
         box.Sticky = payload;
-        box.StickyCharge = payload.Length;
-        box.PendingCharge = box.Pending?.Length ?? 0;
+        box.StickyCharge = Charged(payload);
+        box.PendingCharge = Charged(box.Pending);
         for (var i = box.Strict.Count; i > 0; i--)
         {
             var note = box.Strict.Dequeue();
-            note.Charge = note.Payload?.Length ?? 0;
+            note.Charge = Charged(note.Payload);
             box.Strict.Enqueue(note);
         }
 
@@ -946,6 +1078,13 @@ public sealed partial class SessionServer
             ReleaseReservedLocked(note.Charge);
         }
     }
+
+    /// <summary>
+    /// What a held message counts against the per-session byte budget: its payload plus 64 bytes (OT-SES-930); nothing for
+    /// a slot that holds none.
+    /// </summary>
+    private static int Charged(byte[]? payload) =>
+        payload is null ? 0 : payload.Length + SessionLimits.HeldFrameOverhead;
 
     private bool TryReserveLocked(int bytes)
     {

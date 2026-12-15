@@ -59,7 +59,7 @@ public sealed partial class SessionServer
         var note = new ChannelNote
         {
             Frame = frame,
-            Charge = frame.Length,
+            Charge = payload.WrittenCount + SessionLimits.HeldFrameOverhead,
             PayloadBytes = payload.WrittenCount,
         };
         lock (_gate)
@@ -88,6 +88,9 @@ public sealed partial class SessionServer
             )
             {
                 box.Terminal = true;
+                // The queue reached its limit: the PROBLEM 503 that ends the channel has the terminal write deadline from now
+                // (OT-SES-613, OT-SES-944).
+                found.ArmEndingDeadline();
                 PulseChannel(box);
                 return new ValueTask<ClientPushResult>(ClientPushResult.Closed);
             }
@@ -107,6 +110,7 @@ public sealed partial class SessionServer
             )
             {
                 box.Terminal = true;
+                found.ArmEndingDeadline();
             }
 
             PulseChannel(box);
@@ -211,6 +215,13 @@ public sealed partial class SessionServer
             }
 
             box.HubEnded = true;
+            if (box.Ready)
+            {
+                // The channel's writer runs: the END has the deadline from now. A channel that is not ready yet gets it
+                // when the writer starts.
+                found.ArmEndingDeadline();
+            }
+
             PulseChannel(box);
         }
     }
@@ -290,6 +301,11 @@ public sealed partial class SessionServer
         lock (_gate)
         {
             box.Ready = true;
+            if (box.HubEnded)
+            {
+                opened.ArmEndingDeadline();
+            }
+
             PulseChannel(box);
             if (TakesCalls(box))
             {
@@ -406,6 +422,14 @@ public sealed partial class SessionServer
 
     private async Task WriteChannelAsync(LiveStream live, CancellationToken cancellationToken)
     {
+        // OT-SES-944, OT-SES-613: the PROBLEM 503 of a full queue, and the END of a hub that ended, have the terminal write
+        // deadline counted from the moment the ending is decided; every write of the writer is cut off at it, so a peer that
+        // never reads cannot hold the stream or its queue.
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            live.EndingToken
+        );
+        var token = linked.Token;
         var box = live.Channel ?? throw new InvalidOperationException("The channel has no queue.");
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -440,7 +464,7 @@ public sealed partial class SessionServer
 
             if (wait is not null)
             {
-                await wait.WaitAsync(cancellationToken).ConfigureAwait(false);
+                await wait.WaitAsync(token).ConfigureAwait(false);
                 continue;
             }
 
@@ -452,19 +476,14 @@ public sealed partial class SessionServer
                     (codec, output) =>
                         ProtocolCodec.WriteProblem(codec, output, ProblemCodes.ClientTooSlow)
                 );
-                await live
-                    .Gated.WriteTerminalAsync(problem, cancellationToken)
-                    .ConfigureAwait(false);
+                await live.Gated.WriteTerminalAsync(problem, token).ConfigureAwait(false);
                 return;
             }
 
             if (hubEnded)
             {
                 await live
-                    .Gated.WriteTerminalAsync(
-                        FrameBytes.Encode(SessionFrame.End),
-                        cancellationToken
-                    )
+                    .Gated.WriteTerminalAsync(FrameBytes.Encode(SessionFrame.End), token)
                     .ConfigureAwait(false);
                 return;
             }
@@ -473,9 +492,7 @@ public sealed partial class SessionServer
                 note.Frame ?? throw new InvalidOperationException("A queued call has no frame.");
             try
             {
-                await live
-                    .Gated.WriteChargedAsync(frame, note.Charge, cancellationToken)
-                    .ConfigureAwait(false);
+                await live.Gated.WriteChargedAsync(frame, note.Charge, token).ConfigureAwait(false);
             }
             catch (Exception ex) when (live.NoOneElseEnds(ex))
             {

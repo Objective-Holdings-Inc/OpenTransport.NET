@@ -89,6 +89,16 @@ public sealed class SessionOptions
         TimeSpan.FromSeconds(SessionLimits.RefreshValidationDeadlineSeconds);
 
     /// <summary>
+    /// The terminal write deadline of OT-SES-944, default five seconds, greater than zero and at most thirty. A value
+    /// outside that range throws; the library does not cap it silently. It bounds every terminal frame (<c>END</c> or
+    /// <c>PROBLEM</c>) written on an operation stream, by the server itself or by a handler, from the moment the write is
+    /// decided and including the wait for the writer of the stream. When it passes before the transport took the whole
+    /// frame, the server resets the stream <c>internal-error</c>, writes nothing more on it and releases its operation slot.
+    /// </summary>
+    public TimeSpan TerminalWriteDeadline { get; init; } =
+        TimeSpan.FromSeconds(SessionLimits.TerminalWriteDeadlineSeconds);
+
+    /// <summary>
     /// The per-session byte budget of OT-SES-930 and section 12, default 16 MiB, in bytes: what a session holds,
     /// received and queued to send. A server may lower it and never raise it: a value below one or above 16 MiB
     /// throws, as the library does not cap it silently. Past it the session closes <c>overloaded</c>. Only a server uses
@@ -226,6 +236,19 @@ public sealed class SessionOptions
                 nameof(RejudgeDeadline),
                 RejudgeDeadline,
                 "rejudgeDeadline is greater than zero and at most 30 seconds (OT-SES-259)."
+            );
+        }
+
+        if (
+            TerminalWriteDeadline <= TimeSpan.Zero
+            || TerminalWriteDeadline
+                > TimeSpan.FromSeconds(SessionLimits.TerminalWriteDeadlineCeilingSeconds)
+        )
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(TerminalWriteDeadline),
+                TerminalWriteDeadline,
+                "terminalWriteDeadline is greater than zero and at most 30 seconds (OT-SES-944)."
             );
         }
 

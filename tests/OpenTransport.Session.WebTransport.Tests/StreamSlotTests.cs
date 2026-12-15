@@ -426,14 +426,18 @@ internal sealed class StreamSlotTests
         await CallAsync(connected.Client, UnaryOpen(), 0).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// A handler that returns with writes still running to a peer that does not read: the ending the server owes the call
+    /// (OT-SES-334) waits behind those writes for the writer of the stream, and the terminal write deadline cuts it off
+    /// (OT-SES-944): the stream is reset <c>internal-error</c>, the writes fail and the operation slot and the transport
+    /// stream are released (OT-SES-951).
+    /// </summary>
     [Test]
-    public async Task OtSes951_AWriteTheHandlerLeavesRunningDoesNotHoldTheStreamPastTheDisposeBound()
+    public async Task OtSes951_AWriteTheHandlerLeavesRunningDoesNotHoldTheStreamPastTheTerminalWriteDeadline()
     {
         var handler = new LeftWriteHandler();
         await using var loop = await Loopback.StartAsync(handler).ConfigureAwait(false);
         await using var connected = await loop.OpenAsync().ConfigureAwait(false);
-        var armed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        connected.Server.Server.HeldBoundArmed = () => armed.TrySetResult();
         using var bound = new CancellationTokenSource(TestBounds.Limit);
         var stream = await connected
             .Client.Client.OpenCallAsync(UnaryOpen(), bound.Token)
@@ -451,15 +455,13 @@ internal sealed class StreamSlotTests
             "the write did not block on a peer that does not read"
         );
         var server = connected.Server.Server;
-        await armed.Task.Within("the bound of the held stream");
         Expect.That(
-            server.OpenOperations == 0 && server.ReleasingStreams == 1,
-            $"{server.OpenOperations} open, {server.ReleasingStreams} releasing"
+            !reset.Task.IsCompleted,
+            "the stream was reset before the terminal write deadline"
         );
-        loop.Time.Advance(
-            TimeSpan.FromSeconds(SessionOptions.DefaultStreamResetDisposeSeconds + 1)
-        );
-        await WaitUntilAsync(() => server.ReleasingStreams == 0).ConfigureAwait(false);
+        loop.Time.Advance(TimeSpan.FromSeconds(SessionLimits.TerminalWriteDeadlineSeconds));
+        await WaitUntilAsync(() => server.OpenOperations == 0 && server.ReleasingStreams == 0)
+            .ConfigureAwait(false);
         try
         {
             await handler.Write.Within("the write the handler left");
@@ -471,7 +473,10 @@ internal sealed class StreamSlotTests
         }
 
         var code = await reset.Task.Within("the reset of the held stream");
-        Expect.That(code == StreamResetCode.Cancel, $"the held stream was reset with {code}");
+        Expect.That(
+            code == StreamResetCode.InternalError,
+            $"the held stream was reset with {code}"
+        );
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition)

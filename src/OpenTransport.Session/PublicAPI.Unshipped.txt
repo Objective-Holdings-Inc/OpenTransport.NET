@@ -281,6 +281,8 @@ OpenTransport.Session.SessionOptions.SessionBufferBytes.init -> void
 OpenTransport.Session.SessionOptions.SessionOptions() -> void
 OpenTransport.Session.SessionOptions.StreamResetDisposeTimeout.get -> System.TimeSpan
 OpenTransport.Session.SessionOptions.StreamResetDisposeTimeout.init -> void
+OpenTransport.Session.SessionOptions.TerminalWriteDeadline.get -> System.TimeSpan
+OpenTransport.Session.SessionOptions.TerminalWriteDeadline.init -> void
 OpenTransport.Session.SessionOptions.TimeProvider.get -> System.TimeProvider!
 OpenTransport.Session.SessionOptions.TimeProvider.init -> void
 OpenTransport.Session.SessionOptions.Validate() -> void
@@ -426,6 +428,8 @@ const OpenTransport.Session.SessionLimits.RejudgeDeadlineCeilingSeconds = 30 -> 
 const OpenTransport.Session.SessionLimits.RejudgeDeadlineSeconds = 5 -> int
 const OpenTransport.Session.SessionLimits.SessionBufferedBytes = 16777216 -> int
 const OpenTransport.Session.SessionLimits.StartedFrameSeconds = 30 -> int
+const OpenTransport.Session.SessionLimits.TerminalWriteDeadlineCeilingSeconds = 30 -> int
+const OpenTransport.Session.SessionLimits.TerminalWriteDeadlineSeconds = 5 -> int
 const OpenTransport.Session.SessionLimits.TokenUtf8Bytes = 8192 -> int
 const OpenTransport.Session.SessionLimits.WebSocketPingIntervalMaximumSeconds = 15 -> int
 const OpenTransport.Session.SessionLimits.WebSocketPingIntervalMinimumSeconds = 1 -> int

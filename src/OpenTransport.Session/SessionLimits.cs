@@ -12,6 +12,12 @@ public static class SessionLimits
     /// <summary>Payload of <c>HELLO</c>, <c>AUTHENTICATE</c>, <c>AUTHENTICATED</c>, <c>REFRESH</c>, <c>REFRESHED</c> and <c>OPEN</c>: 16 KiB.</summary>
     public const int ControlPayload = 16 * 1024;
 
+    /// <summary>
+    /// What a held frame counts beyond its payload against the per-session byte budget (OT-SES-930): 64 bytes, for the frame
+    /// header and the object that holds it.
+    /// </summary>
+    internal const int HeldFrameOverhead = 64;
+
     /// <summary>Payload of a <c>PROBLEM</c>: 64 KiB.</summary>
     public const int ProblemPayload = 64 * 1024;
 
@@ -101,6 +107,15 @@ public static class SessionLimits
 
     /// <summary>Ceiling of <c>refreshValidationDeadline</c>, in seconds (OT-SES-261).</summary>
     public const int RefreshValidationDeadlineCeilingSeconds = 30;
+
+    /// <summary>
+    /// Default of the server option <c>terminalWriteDeadline</c>, in seconds: the time a terminal frame the server writes on an
+    /// operation stream has, from the decision to write it (OT-SES-944).
+    /// </summary>
+    public const int TerminalWriteDeadlineSeconds = 5;
+
+    /// <summary>Ceiling of <c>terminalWriteDeadline</c>, in seconds (OT-SES-944).</summary>
+    public const int TerminalWriteDeadlineCeilingSeconds = 30;
 
     /// <summary>
     /// Bytes buffered per session, received and queued to send. Past this the session closes

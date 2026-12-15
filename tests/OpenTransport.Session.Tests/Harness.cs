@@ -477,7 +477,8 @@ internal sealed class SessionHarness : IAsyncDisposable
         bool allowAnonymous = false,
         ISessionBuffer? buffer = null,
         TimeSpan? maximumCredentialLifetime = null,
-        int sessionBufferBytes = SessionLimits.SessionBufferedBytes
+        int sessionBufferBytes = SessionLimits.SessionBufferedBytes,
+        TimeSpan? terminalWriteDeadline = null
     )
     {
         var harness = Create(
@@ -492,7 +493,8 @@ internal sealed class SessionHarness : IAsyncDisposable
             refreshValidationDeadline,
             allowAnonymous,
             maximumCredentialLifetime,
-            sessionBufferBytes
+            sessionBufferBytes,
+            terminalWriteDeadline
         );
         if (buffer is not null)
         {
@@ -515,7 +517,8 @@ internal sealed class SessionHarness : IAsyncDisposable
         TimeSpan? refreshValidationDeadline = null,
         bool allowAnonymous = false,
         TimeSpan? maximumCredentialLifetime = null,
-        int sessionBufferBytes = SessionLimits.SessionBufferedBytes
+        int sessionBufferBytes = SessionLimits.SessionBufferedBytes,
+        TimeSpan? terminalWriteDeadline = null
     )
     {
         var time = new ManualTimeProvider(Start);
@@ -535,6 +538,9 @@ internal sealed class SessionHarness : IAsyncDisposable
                 maximumCredentialLifetime
                 ?? TimeSpan.FromHours(SessionLimits.MaximumCredentialLifetimeHours),
             SessionBufferBytes = sessionBufferBytes,
+            TerminalWriteDeadline =
+                terminalWriteDeadline
+                ?? TimeSpan.FromSeconds(SessionLimits.TerminalWriteDeadlineSeconds),
         };
         var controlGate = new ControlWriteGateSession(duplex.Server);
         SessionServer? server = null;

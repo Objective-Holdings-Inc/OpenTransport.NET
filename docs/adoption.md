@@ -62,6 +62,29 @@ closes `overloaded`. The other ceilings are the section 12 table: a `MESSAGE` or
 4 MiB, control frames 16 KiB, a `PROBLEM` 64 KiB, a token 8 KiB, and 98 operation streams at once
 ([OT-SES-951](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
 
+Every frame the server holds counts its payload plus 64 bytes against the budget (OT-SES-930): a push queued for a client
+channel and each message a record hub holds. So a lower `SessionBufferBytes` holds fewer small frames than payload bytes
+alone would say.
+
+### Terminal write deadline
+
+`terminalWriteDeadline` defaults to 5 s and is at most 30 s; any other value is refused before the server serves
+([OT-SES-944](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)). It bounds every terminal
+frame the server writes on an operation stream, `END` or `PROBLEM`, that a handler writes or the session writes itself
+(a refusal, the 500 after a failed handler, the ending of a handler that returned, the `PROBLEM` 503 `client-too-slow` of a
+full client channel, the `END` after a deleted record), counted from the moment the write is decided and including the wait
+for the writer of the stream. When the transport has not taken the frame by then, the server resets the stream
+`internal-error` and writes nothing more on it, so a peer that never reads a stream cannot hold its operation slot. A
+handler whose terminal write is cut off sees the write fail with an `OperationCanceledException`.
+
+### A handler that returns
+
+A handler never has to end its call ([OT-SES-334](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
+When it returns normally and its direction of the stream has no terminal frame, the server ends it: `END` for a
+server stream or a duplex, and for a unary or a client stream that wrote its one `MESSAGE`; a `PROBLEM` 500
+`internal-error` with a null `detail` for a unary or a client stream that wrote none. It then stops the client's sending
+when the client has not ended. A handler that wrote its own `END` or `PROBLEM`, or finished the stream, gets nothing more.
+
 ### Re-judge
 
 `rejudgeDeadline` defaults to 5 s. A configured value must be greater than zero and at most 30 s
