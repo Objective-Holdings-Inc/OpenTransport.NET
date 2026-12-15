@@ -197,12 +197,15 @@ internal sealed partial class ClientRefreshFaultTests
         var transport = new HeldWriteSession(pair.Client, heldWrite: 3);
         var client = LostClient(transport, time, auto: true);
         var problems = new List<Problem?>();
+        using var reported = new SemaphoreSlim(0);
         client.AuthenticationRefreshFailed += problem =>
         {
             lock (problems)
             {
                 problems.Add(problem);
             }
+
+            reported.Release();
         };
         await HandshakeAsync(pair, client, TimeSpan.FromSeconds(300)).ConfigureAwait(false);
 
@@ -210,6 +213,12 @@ internal sealed partial class ClientRefreshFaultTests
         await transport.Holding.WaitAsync(LostWait).ConfigureAwait(false);
         transport.FailHeldWrite();
         await pair.Client.WhenClosed.WaitAsync(LostWait).ConfigureAwait(false);
+        // The automatic refresh classifies its failure and reports after the transport closed; a dispose that comes first
+        // stops it, so the report is awaited before the client is disposed.
+        Expect.That(
+            await reported.WaitAsync(LostWait).ConfigureAwait(false),
+            "the failed attempt was not reported"
+        );
         await ExpectCallFailsAtOnceAsync(client, transport).ConfigureAwait(false);
 
         var dispose = await Catch(client.DisposeAsync()).ConfigureAwait(false);

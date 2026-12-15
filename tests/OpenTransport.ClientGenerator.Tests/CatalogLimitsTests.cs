@@ -22,7 +22,7 @@ internal sealed class CatalogLimitsTests
         string.Join("; ", findings.Take(20).Select(f => f.Code + " " + f.Path));
 
     [Test]
-    public void ATypeExpressionOfMoreThan129SyntacticLevelsIsRefusedBeforeItIsBuilt()
+    public void ATypeExpressionOfMoreThan130SyntacticLevelsIsRefusedBeforeItIsBuilt()
     {
         var nested =
             string.Concat(Enumerable.Repeat("list<", 600)) + "int32" + new string('>', 600);
@@ -40,7 +40,10 @@ internal sealed class CatalogLimitsTests
             Expect.That(
                 read.Model is null
                     && finding is { Code: "type-nesting-too-deep", Path: "/types/0/members/0/type" }
-                    && finding.Message.Contains("more than 129 levels", StringComparison.Ordinal),
+                    && finding.Message.Contains(
+                        "more than 130 syntactic levels",
+                        StringComparison.Ordinal
+                    ),
                 Describe(read.Findings)
             );
         }

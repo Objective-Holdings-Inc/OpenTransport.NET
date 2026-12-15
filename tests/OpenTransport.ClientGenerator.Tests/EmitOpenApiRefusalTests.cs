@@ -86,7 +86,7 @@ internal sealed class EmitOpenApiRefusalTests
             }
 
             Expect.That(failures.Count == 0, string.Join("\n", failures.Take(20)));
-            Expect.That(count == 449, "refusals.json holds " + count + " cases");
+            Expect.That(count == 453, "refusals.json holds " + count + " cases");
         }
         finally
         {

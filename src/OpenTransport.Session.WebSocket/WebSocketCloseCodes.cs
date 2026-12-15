@@ -39,6 +39,13 @@ internal static class WebSocketCloseCodes
 
         if (status == WebSocketCloseStatus.NormalClosure)
         {
+            // The close code 1000 with an empty reason is what a stack writes when it is given no code, not a `done` close
+            // (whose reason is `done`, OT-SES-240): the session ends with no code, going-away (OT-SES-242).
+            if (string.IsNullOrEmpty(reason))
+            {
+                return SessionCloseCode.GoingAway;
+            }
+
             return ReasonIs(reason, SessionCloseCode.Done)
                 ? SessionCloseCode.Done
                 : SessionCloseCode.ProtocolViolation;

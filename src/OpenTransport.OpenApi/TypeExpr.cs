@@ -45,6 +45,16 @@ internal static class TypeExpressions
     {
         var parser = new Parser(text);
         var expression = parser.ParseExpression();
+        if (parser.TooDeep)
+        {
+            throw new OpenApiException(
+                "invalid-catalog",
+                "type-nesting-too-deep: the type expression nests more than "
+                    + Parser.MaxDepth.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    + " syntactic levels (OT-CAT-022)"
+            );
+        }
+
         if (expression is null || parser.Position != text.Length)
         {
             throw new OpenApiException(
@@ -131,16 +141,20 @@ internal static class TypeExpressions
     {
         public int Position { get; private set; }
 
-        // A guard of the stack, not the rule of OT-CAT-053 (that one counts levels, see Depth): `nullable` and the leaf are
-        // calls too, so a legal expression of 64 levels needs fewer than 130. Deeper is no type expression.
-        private const int MaxDepth = 512;
+        // The guard of OT-CAT-022: more than 130 syntactic levels (a constructor or the kind or bare name at the end of a
+        // path, counted along the deepest path; the most a valid expression has) is refused before it is built. It is not
+        // the rule of OT-CAT-053 (that one counts levels, see Depth).
+        internal const int MaxDepth = 130;
 
         private int _depth;
+
+        public bool TooDeep { get; private set; }
 
         public TypeExpr? ParseExpression()
         {
             if (++_depth > MaxDepth)
             {
+                TooDeep = true;
                 return null;
             }
 

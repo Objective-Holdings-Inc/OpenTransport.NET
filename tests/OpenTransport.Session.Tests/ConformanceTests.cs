@@ -14,6 +14,10 @@ internal sealed class ConformanceTests
 {
     private static readonly HashSet<string> SessionInSlice = new(System.StringComparer.Ordinal)
     {
+        "client-reads-a-close-with-no-reason-as-going-away",
+        "client-reads-a-done-close",
+        "client-reads-a-close-whose-reason-is-not-its-name",
+        "client-reads-a-code-outside-the-table",
         "terminal-write-deadline-zero-refused",
         "terminal-write-deadline-negative-refused",
         "terminal-write-deadline-above-30-seconds-refused",
@@ -77,6 +81,9 @@ internal sealed class ConformanceTests
 
     private static readonly HashSet<string> RefreshInSlice = new(System.StringComparer.Ordinal)
     {
+        "client-refresh-floor-after-a-short-lifetime",
+        "client-refresh-floor-after-a-short-first-lifetime",
+        "client-refresh-backoff-after-a-refusal-is-not-the-floor",
         "refresh-keeps-session-hot",
         "expiry-without-refresh",
         "refresh-within-grace",
@@ -187,6 +194,12 @@ internal sealed class ConformanceTests
     // Cleared by the WebSocket PR 2c (OT-SES-922, 923, 930, 942, 943).
     private static readonly HashSet<string> WebSocketLaterSlice = new(System.StringComparer.Ordinal)
     {
+        "ws-client-reset-after-the-terminal-frame-holds-no-id",
+        "ws-client-reset-awaiting-answer-cap-closes-overloaded",
+        "ws-reset-answer-frees-a-place-in-the-count",
+        "ws-reset-answers-do-not-accumulate",
+        "ws-reset-awaiting-answer-cap-closes-overloaded",
+        "ws-reset-that-answers-holds-no-id",
         "ws-accept-queue-full-closes-overloaded",
         "ws-control-queue-over-cap-closes-overloaded",
         "ws-close-answered-while-a-frame-write-is-held",

@@ -4,6 +4,30 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Spec alignment: the parse-depth guard, the floor of the automatic refresh, the close with no reason (pin a059841; OT-CAT-022, OT-SES-265, OT-SES-242, #213, #214)
+
+- `build/spec-pin.txt` and the `OpenTransport` line of `build/release-pins.txt` move together to
+  `a0598417f5ddde6fed4c81ef02a09b42239feeab`. The refusal cases the tests expect are 453 (four more), in the catalog reader,
+  the OpenAPI emitter command and the OpenAPI refusal tests; no vector of `vectors/` changed.
+- **Behaviour change (OT-CAT-022, point P130):** a type expression that nests more than **130** syntactic levels is refused
+  `type-nesting-too-deep` before it is built, in both parsers (the catalog reader's and the OpenAPI emitter's; the emitter's
+  guard was 512 and refused it as an invalid expression). A syntactic level is a constructor or the kind or bare name at the
+  end of a path: 130 is the most a valid expression has (64 lists, 65 nullables and the kind), so the guard of 129 of the
+  previous pin refused a valid one. OT-CAT-053 (64 levels that count) is unchanged.
+- **Behaviour change (OT-SES-265, point P131):** the automatic refresh of a client sends its first `REFRESH` no sooner than 10 s
+  after it read `AUTHENTICATED`, and each later one no sooner than 10 s after it sent the previous `REFRESH` when that was
+  answered with `REFRESHED`; a lifetime the peer sends does not move the floor, and after a refusal or a failure the backoff
+  of OT-SES-258 and 263 applies and not the floor.
+- **Behaviour change (OT-SES-242, 240, point P132):** a WebSocket close with the code 1000 and an empty reason is not a `done`
+  close: the session is reported closed `going-away`, as the WebTransport application error code 0 with an empty reason
+  already was (it was `protocol-violation`). A code of the table with a reason that is not its name, and a code outside the
+  table, are still `protocol-violation`.
+- OT-SES-960 (the backoff of a client that reconnects by itself): **no NET client reconnects by itself**, so no code of this
+  library is bound by it; this is a conformance statement and not a deferral. The table is documented for hosts in
+  `docs/adoption.md` ("Reconnecting is the host's").
+- The classification of the new scenarios: the three refresh floor scenarios and the four close scenarios are in the implemented
+  lists; the six `ws-*reset*` scenarios (OT-SES-923) belong to the WebSocket PR.
+
 ### Server: held frames count payload plus 64, a terminal write deadline, a handler that returns is ended (#210, #143, #138, OT-SES-930, 944, 334)
 
 - **API addition:** `SessionOptions.TerminalWriteDeadline` (OT-SES-944), default 5 s, greater than zero and at most 30 s, refused

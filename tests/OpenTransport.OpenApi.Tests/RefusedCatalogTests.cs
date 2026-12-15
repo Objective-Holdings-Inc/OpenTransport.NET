@@ -205,7 +205,7 @@ internal sealed class RefusedCatalogTests
             failures.Count == 0,
             failures.Count + " cases:\n" + string.Join("\n", failures)
         );
-        Expect.That(count == 449, "refusals.json holds " + count + " cases");
+        Expect.That(count == 453, "refusals.json holds " + count + " cases");
     }
 
     private static string FirstFrames(Exception e) =>
@@ -274,7 +274,7 @@ internal sealed class RefusedCatalogTests
         [
             ("deeper", deeper, "type-nesting-too-deep"),
             ("doubling", doubling, "generic-instantiation-limit"),
-            ("nested", nested, "invalid-type-expression"),
+            ("nested", nested, "type-nesting-too-deep"),
         ];
         foreach (var (name, catalog, reason) in cases)
         {
@@ -285,6 +285,33 @@ internal sealed class RefusedCatalogTests
                 name + ": " + outcome
             );
         }
+    }
+
+    private static string Members(string type) =>
+        One(
+            $$"""{"name":"A","entry":"object","members":[{"name":"m","type":"{{type}}","position":0}]}"""
+        );
+
+    /// <summary>
+    /// The guard of OT-CAT-022 is 130 syntactic levels, the most a valid expression has (64 lists, 65 nullables and the kind): the
+    /// expression of 130 is emitted, the one of 131 is refused <c>type-nesting-too-deep</c> before it is built.
+    /// </summary>
+    [Test]
+    public void TheParseGuardIs130SyntacticLevels()
+    {
+        // 64 x (nullable<list<) + nullable<int32 : 64 + 64 + 1 nullables and lists, and the kind
+        var atTheLimit =
+            string.Concat(Enumerable.Repeat("nullable<list<", 64))
+            + "nullable<int32"
+            + new string('>', 64 * 2 + 1);
+        Expect.That(Outcome(Members(atTheLimit)) == "emitted", Outcome(Members(atTheLimit)));
+        var over = "nullable<" + atTheLimit + ">";
+        var outcome = Outcome(Members(over));
+        Expect.That(
+            outcome.StartsWith("refused: ", StringComparison.Ordinal)
+                && outcome.Contains("type-nesting-too-deep", StringComparison.Ordinal),
+            outcome
+        );
     }
 
     /// <summary>

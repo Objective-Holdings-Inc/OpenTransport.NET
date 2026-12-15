@@ -726,6 +726,26 @@ counter and the activity carry the same two tags:
 The tags hold no address, path, token, subject or other identifier. Nothing in the signal needs reflection, so it is
 Native AOT compatible.
 
+## Reconnecting is the host's
+
+No NET client reconnects by itself: a `SessionClient` whose session ended stays ended, and the application opens a new
+session ([OT-SES-960](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md): "Nothing resumes"). The
+backoff of that rule binds "a client that reconnects by itself", so no code of this library is bound by it; a host that
+writes its own reconnect loop follows this table:
+
+- the first attempt after a session that lasted 60 s or more is at once, and that session resets the count;
+- after any other attempt the waits are 5 s, 10 s, 20 s, 40 s, then 60 s for every further one, counted from the end of
+  the session or from the failure of the attempt;
+- an attempt that never opens a session (a refused `CONNECT` or upgrade, a 503 or a 429, a failure of the transport) counts as
+  one attempt;
+- a session lasts from the moment the client read `AUTHENTICATED` until its end;
+- a connection the application asks for resets the count.
+
+A server that ends every session at once, answers every connect with 503 or sends a lifetime of one microsecond then costs
+the host one attempt and one token request in 5 s at most. The automatic refresh of a session has its own floor and backoff
+(OT-SES-265, OT-SES-258): no automatic `REFRESH` sooner than 10 s after `AUTHENTICATED` or after the previous `REFRESH` was sent
+when it was answered with `REFRESHED`, and 5, 10, 20, 40 and 60 s after a refusal or a failure.
+
 ## Migration from a SignalR-style hub
 
 The spec's appendix A is the parity table. It adds no rule. A practical cut:

@@ -264,7 +264,8 @@ public sealed class SessionClient : IAsyncDisposable
             return;
         }
 
-        ApplyLifetime(lifetime);
+        // The floor of the first automatic REFRESH counts from the moment AUTHENTICATED was read (OT-SES-265).
+        ApplyLifetime(lifetime, _options.TimeProvider.GetTimestamp());
         _loop = Task.WhenAll(
             _loop,
             Task.Run(() => ControlLoopAsync(_runCts.Token), CancellationToken.None)
@@ -699,7 +700,7 @@ public sealed class SessionClient : IAsyncDisposable
 
                 if (frame.Type == FrameType.Refreshed)
                 {
-                    HandleRefreshed(frame, answered.Wait);
+                    HandleRefreshed(frame, answered);
                 }
                 else
                 {
@@ -734,8 +735,9 @@ public sealed class SessionClient : IAsyncDisposable
         }
     }
 
-    private void HandleRefreshed(SessionFrame frame, TaskCompletionSource<TimeSpan> answered)
+    private void HandleRefreshed(SessionFrame frame, PendingRefresh pending)
     {
+        var answered = pending.Wait;
         var reason = ProtocolCodec.ReadRefreshed(
             _transport.Codec,
             frame.Payload.Span,
@@ -754,7 +756,9 @@ public sealed class SessionClient : IAsyncDisposable
 
         Volatile.Write(ref _refusalCount, 0);
         _forceNext = false;
-        ApplyLifetime(lifetime);
+        // The floor of the next automatic REFRESH counts from the moment the answered REFRESH was sent (OT-SES-265), whoever
+        // sent it: the REFRESH of an application call that was answered with REFRESHED moves the floor as the automatic one.
+        ApplyLifetime(lifetime, pending.SentAt);
         // The event runs first, as before. A subscriber that throws does not end the control loop (OpenTransport.NET-archive#88).
         RaiseCallback(() => AuthenticationRefreshed?.Invoke(lifetime));
         answered.TrySetResult(lifetime);
@@ -804,12 +808,16 @@ public sealed class SessionClient : IAsyncDisposable
     private static bool IsProtocolProblem(Problem problem, string code) =>
         string.Equals(problem.Type, ProblemCodes.TypePrefix + code, StringComparison.Ordinal);
 
-    private void ApplyLifetime(TimeSpan lifetime)
+    private void ApplyLifetime(TimeSpan lifetime, long floorFrom)
     {
         Volatile.Write(ref _lifetimeTicks, lifetime.Ticks);
         if (_options.EnableAutoRefresh && _tokens is not null)
         {
-            Schedule(RefreshSchedule.Delay(lifetime, _options.RefreshBeforeExpiration));
+            // OT-SES-258 and OT-SES-265: the later of the schedule and the floor, on the monotonic clock. The lifetime the
+            // peer sends never moves the floor.
+            var floor = RefreshSchedule.Floor - _options.TimeProvider.GetElapsedTime(floorFrom);
+            var delay = RefreshSchedule.Delay(lifetime, _options.RefreshBeforeExpiration);
+            Schedule(floor > delay ? floor : delay);
         }
     }
 
@@ -1083,7 +1091,7 @@ public sealed class SessionClient : IAsyncDisposable
             await _controlWrite.WaitAsync(_runCts.Token).ConfigureAwait(false);
             try
             {
-                pending.MarkSent();
+                pending.MarkSent(_options.TimeProvider);
                 begun = true;
                 await _transport.Control.WriteAsync(refresh, _runCts.Token).ConfigureAwait(false);
             }
@@ -1204,7 +1212,14 @@ public sealed class SessionClient : IAsyncDisposable
 
         internal bool IsFailed => Volatile.Read(ref _state) == Failed;
 
-        internal void MarkSent() => Interlocked.CompareExchange(ref _state, Sent, Queued);
+        /// <summary>The monotonic reading of the moment the write of the <c>REFRESH</c> began (OT-SES-265).</summary>
+        internal long SentAt { get; private set; }
+
+        internal void MarkSent(TimeProvider time)
+        {
+            SentAt = time.GetTimestamp();
+            Interlocked.CompareExchange(ref _state, Sent, Queued);
+        }
 
         internal void MarkFailed() => Volatile.Write(ref _state, Failed);
     }

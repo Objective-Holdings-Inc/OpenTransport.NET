@@ -15,6 +15,13 @@ public static class RefreshSchedule
     internal const long MaximumLifetimeMicroseconds =
         SessionLimits.MaximumCredentialLifetimeCeilingHours * 3_600_000_000L;
 
+    /// <summary>
+    /// The floor of the automatic refresh (OT-SES-265): the first automatic <c>REFRESH</c> goes no sooner than 10 s after
+    /// <c>AUTHENTICATED</c> was read, and each later one no sooner than 10 s after the previous <c>REFRESH</c> was sent when
+    /// it was answered with <c>REFRESHED</c>. A lifetime the peer sends does not move it.
+    /// </summary>
+    internal static readonly TimeSpan Floor = TimeSpan.FromSeconds(10);
+
     /// <summary>The delay from the moment the client read a lifetime <paramref name="lifetime"/>.</summary>
     /// <param name="lifetime">The <c>expiresIn</c> of <c>AUTHENTICATED</c> or <c>REFRESHED</c>.</param>
     /// <param name="refreshBeforeExpiration">The margin; default five minutes.</param>

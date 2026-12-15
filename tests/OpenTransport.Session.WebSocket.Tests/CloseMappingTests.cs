@@ -24,18 +24,46 @@ internal sealed class CloseMappingTests
         );
     }
 
+    /// <summary>
+    /// The close code 1000 with an empty reason is the close a stack writes when it is given no code: no `done` close
+    /// (whose reason is `done`, OT-SES-240), so the session ends with no code, going-away (OT-SES-242).
+    /// </summary>
     [Test]
-    public void OtSes941_1000EmptyReasonIsProtocolViolation()
+    [Arguments("")]
+    [Arguments(null)]
+    public void OtSes242_1000WithNoReasonIsGoingAway(string? reason)
     {
         var code = WebSocketCloseCodes.Map(
             WebSocketCloseStatus.NormalClosure,
-            "",
+            reason,
             closePayloadLength: 2
         );
         Expect.That(
-            code == SessionCloseCode.ProtocolViolation,
+            code == SessionCloseCode.GoingAway,
             $"1000 empty reason mapped to {code.ToReason()}"
         );
+    }
+
+    [Test]
+    [Arguments(1000, "done", SessionCloseCode.Done)]
+    [Arguments(1000, "going-away", SessionCloseCode.ProtocolViolation)]
+    [Arguments(4003, "overloaded", SessionCloseCode.ProtocolViolation)]
+    [Arguments(4007, "overloaded", SessionCloseCode.Overloaded)]
+    [Arguments(4005, "going-away", SessionCloseCode.GoingAway)]
+    [Arguments(4010, "done", SessionCloseCode.ProtocolViolation)]
+    [Arguments(4999, "", SessionCloseCode.ProtocolViolation)]
+    public void OtSes242_ACodeOfTheTableWithAReasonThatIsNotItsNameOrOutsideTheTableIsProtocolViolation(
+        int status,
+        string reason,
+        SessionCloseCode expected
+    )
+    {
+        var code = WebSocketCloseCodes.Map(
+            (WebSocketCloseStatus)status,
+            reason,
+            closePayloadLength: 2 + reason.Length
+        );
+        Expect.That(code == expected, $"{status} {reason} mapped to {code.ToReason()}");
     }
 
     [Test]
