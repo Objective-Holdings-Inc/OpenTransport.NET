@@ -165,16 +165,14 @@ internal sealed class ConformanceTests
         "patch-validation",
         "deleted-by-another-writer",
         "stop-watching",
-    };
-
-    // Cleared by the record-hub PR 2b-2 (OT-SES-700, OT-SES-705, with the bound of OT-SES-944 from 2b-1).
-    private static readonly HashSet<string> RecordLaterSlice = new(System.StringComparer.Ordinal)
-    {
         "open-race-change-during-the-open",
         "open-race-delete-during-the-open",
         "open-race-refused-open-reveals-nothing",
         "record-client-stops-listening-and-keeps-following",
     };
+
+    // Every scenario of record-hub.json is implemented: the open races run in RecordScenarioTests, the client that stops
+    // listening in OpenTransport.ClientGenerator.Tests.
 
     private static readonly HashSet<string> WebSocketInSlice = new(System.StringComparer.Ordinal)
     {
@@ -262,7 +260,11 @@ internal sealed class ConformanceTests
     [Test]
     public void OtSes_RecordHubJsonInSliceIdsAreKnown()
     {
-        AssertFile("record-hub.json", RecordInSlice, RecordLaterSlice);
+        AssertFile(
+            "record-hub.json",
+            RecordInSlice,
+            new HashSet<string>(System.StringComparer.Ordinal)
+        );
     }
 
     [Test]

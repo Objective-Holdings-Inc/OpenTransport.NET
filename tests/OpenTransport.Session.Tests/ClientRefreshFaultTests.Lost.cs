@@ -238,4 +238,49 @@ internal sealed partial class ClientRefreshFaultTests
         );
         ExpectLostWithNoCode(pair, transport);
     }
+
+    /// <summary>
+    /// A dispose that cancels the wait for the write the lost connection left held does not lose the report of the failed
+    /// attempt (OT-SES-264, #219). The order is fixed: the connection is lost while the refresh write is still held, and only
+    /// then does the dispose cancel the refresh's wait for that write.
+    /// </summary>
+    [Test]
+    [SuppressMessage(
+        "Reliability",
+        "CA2000:Dispose objects before losing scope",
+        Justification = "The test disposes the client itself, which is what it observes."
+    )]
+    public async Task OtSes264_ADisposeThatCancelsTheWaitAfterTheLostConnectionStillReportsTheFailedAttemptOnce()
+    {
+        var time = Clock();
+        var pair = Pair();
+        var transport = new HeldWriteSession(pair.Client, heldWrite: 3);
+        var client = LostClient(transport, time, auto: true);
+        var problems = new List<Problem?>();
+        client.AuthenticationRefreshFailed += problem =>
+        {
+            lock (problems)
+            {
+                problems.Add(problem);
+            }
+        };
+        await HandshakeAsync(pair, client, TimeSpan.FromSeconds(300)).ConfigureAwait(false);
+
+        time.Advance(TimeSpan.FromSeconds(150));
+        await transport.Holding.WaitAsync(LostWait).ConfigureAwait(false);
+        transport.LoseControl();
+        await transport.Lost.WaitAsync(LostWait).ConfigureAwait(false);
+
+        await client.DisposeAsync().ConfigureAwait(false);
+        transport.FailHeldWrite();
+
+        lock (problems)
+        {
+            Expect.That(problems.Count == 1, $"reported {problems.Count} failed attempts");
+            Expect.That(
+                problems[0] is { Status: 503, Title: "connection-lost" },
+                $"{problems[0]?.Status} {problems[0]?.Title}"
+            );
+        }
+    }
 }

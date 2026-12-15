@@ -55,6 +55,12 @@ internal sealed class BoardHub : IRecordHub
     /// <summary>Tests observe that <see cref="OpenAsync"/> has read the record and is about to return it.</summary>
     internal TaskCompletionSource? OpenRead { get; set; }
 
+    /// <summary>Tests observe that <see cref="OpenAsync"/> found no record and is about to refuse the open.</summary>
+    internal TaskCompletionSource? OpenRefusing { get; set; }
+
+    /// <summary>Tests hold the refusal of <see cref="OpenAsync"/>, so a writer can create the record meanwhile.</summary>
+    internal TaskCompletionSource? OpenRefusalGate { get; set; }
+
     /// <summary>Tests hold <see cref="OpenAsync"/> after the read, so a writer can change the record meanwhile.</summary>
     internal TaskCompletionSource? OpenReadGate { get; set; }
 
@@ -133,15 +139,23 @@ internal sealed class BoardHub : IRecordHub
 
         string title;
         int votes;
+        bool missing;
         lock (_gate)
         {
-            if (!_boards.TryGetValue(id.Value, out var board))
+            missing = !_boards.TryGetValue(id.Value, out var board);
+            (title, votes) = missing ? ("", 0) : board;
+        }
+
+        if (missing)
+        {
+            // The hub has decided the record does not exist; a test may create it before the refusal is answered.
+            OpenRefusing?.TrySetResult();
+            if (OpenRefusalGate is { } refusalGate)
             {
-                return RecordOpenResult.NotFound();
+                await refusalGate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            title = board.Title;
-            votes = board.Votes;
+            return RecordOpenResult.NotFound();
         }
 
         OpenRead?.TrySetResult();

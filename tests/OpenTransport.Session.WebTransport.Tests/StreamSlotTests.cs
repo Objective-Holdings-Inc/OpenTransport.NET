@@ -459,7 +459,11 @@ internal sealed class StreamSlotTests
             !reset.Task.IsCompleted,
             "the stream was reset before the terminal write deadline"
         );
-        loop.Time.Advance(TimeSpan.FromSeconds(SessionLimits.TerminalWriteDeadlineSeconds));
+        // The server decides the ending after the handler returned: the deadline is armed when its timer exists, and a clock
+        // moved before that would pass it by.
+        var deadline = TimeSpan.FromSeconds(SessionLimits.TerminalWriteDeadlineSeconds);
+        await WaitUntilAsync(() => loop.Time.HasTimerDueIn(deadline)).ConfigureAwait(false);
+        loop.Time.Advance(deadline);
         await WaitUntilAsync(() => server.OpenOperations == 0 && server.ReleasingStreams == 0)
             .ConfigureAwait(false);
         try

@@ -66,6 +66,15 @@ Every frame the server holds counts its payload plus 64 bytes against the budget
 channel and each message a record hub holds. So a lower `SessionBufferBytes` holds fewer small frames than payload bytes
 alone would say.
 
+A server that keeps the messages of a call for its application charges each of them to the same budget, its payload plus 64
+bytes for each value in it (the value of the message and each member, item and entry inside it), until the call ends
+([OT-SES-353](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)). The generated dispatcher
+does this for the collection of a client stream before the handler runs: a message that passes the budget closes the session
+`overloaded` before the client's `END`, and a message the codec refuses (an empty one included) is answered at once with 400
+`invalid-data`, the reason code as its detail ([OT-SES-341](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)). A handler of your own
+that keeps messages calls `OperationCall.TryRetain(bytes)` with the charge of each one; it returns `false` when the budget is
+passed (the session is closing `overloaded` and the handler should return), and the charge is released when the call ends.
+
 ### Terminal write deadline
 
 `terminalWriteDeadline` defaults to 5 s and is at most 30 s; any other value is refused before the server serves

@@ -127,9 +127,17 @@ internal sealed partial class ClientRefreshFaultTests
 
         private int _lostConnections;
 
+        /// <summary>Completes when the client has ended the session as a lost connection.</summary>
+        internal Task Lost => _lost.Task;
+
+        private readonly TaskCompletionSource _lost = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
         public void LoseConnection()
         {
             Interlocked.Increment(ref _lostConnections);
+            _lost.TrySetResult();
             (inner as ILostConnection)?.LoseConnection();
         }
 

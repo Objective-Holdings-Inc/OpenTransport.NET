@@ -53,6 +53,15 @@ internal sealed class ManualTimeProvider : TimeProvider
         return timer;
     }
 
+    /// <summary>True when a timer that has not fired and is not disposed is due exactly <paramref name="due"/> from now: the test sees that the server armed it.</summary>
+    internal bool HasTimerDueIn(TimeSpan due)
+    {
+        lock (_gate)
+        {
+            return _timers.Exists(timer => timer.IsDueAt(_utcNow + due));
+        }
+    }
+
     internal void Advance(TimeSpan delta)
     {
         var fire = new List<(TimerCallback Callback, object? State)>();
@@ -107,6 +116,8 @@ internal sealed class ManualTimeProvider : TimeProvider
                 return true;
             }
         }
+
+        internal bool IsDueAt(DateTimeOffset moment) => !_disposed && _due == moment;
 
         internal void CollectDue(
             DateTimeOffset now,

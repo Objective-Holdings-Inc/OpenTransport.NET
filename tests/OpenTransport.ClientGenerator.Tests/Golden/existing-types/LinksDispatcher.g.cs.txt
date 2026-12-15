@@ -268,62 +268,6 @@ public sealed class LinksDispatcher : global::OpenTransport.Session.IOperationHa
             payload = frame.Payload.ToArray();
         }
     }
-    private static async global::System.Threading.Tasks.ValueTask<bool> DrainRawAsync(global::OpenTransport.Session.OperationCall operation, global::System.Collections.Generic.List<byte[]> messages, global::System.Threading.CancellationToken cancellationToken)
-    {
-        while (true)
-        {
-            var raw = await operation.Stream.ReadAsync(cancellationToken).ConfigureAwait(false);
-            if (raw.Length == 0)
-            {
-                if (operation.Stream.PeerReset is not null)
-                {
-                    return false;
-                }
-                await operation.Stream.ResetAsync(global::OpenTransport.Session.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);
-                return false;
-            }
-            var reason = global::OpenTransport.Session.FrameCodec.TryRead(raw.Span, operation.Transport, global::OpenTransport.Session.SessionLimits.MessagePayload, out var frame, out var consumed);
-            if (reason == global::OpenTransport.Session.FrameReason.FrameTooLarge)
-            {
-                if (raw.Span[0] == (byte)global::OpenTransport.Session.FrameType.Message)
-                {
-                    await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.PayloadTooLarge, cancellationToken).ConfigureAwait(false);
-                }
-                else
-                {
-                    await operation.Stream.ResetAsync(global::OpenTransport.Session.StreamResetCode.TooLarge, cancellationToken).ConfigureAwait(false);
-                }
-                return false;
-            }
-            if (operation.Stream.PeerReset is not null && frame is null)
-            {
-                return false;
-            }
-            if (reason != global::OpenTransport.Session.FrameReason.None || frame is null || consumed != raw.Length)
-            {
-                await operation.Stream.ResetAsync(global::OpenTransport.Session.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);
-                return false;
-            }
-            if (frame.Type == global::OpenTransport.Session.FrameType.End)
-            {
-                return true;
-            }
-            if (frame.Type != global::OpenTransport.Session.FrameType.Message)
-            {
-                await operation.Stream.ResetAsync(global::OpenTransport.Session.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);
-                return false;
-            }
-            messages.Add(frame.Payload.ToArray());
-        }
-    }
-    private static async global::System.Collections.Generic.IAsyncEnumerable<T> Enumerate<T>(global::System.Collections.Generic.IReadOnlyList<T> items)
-    {
-        await global::System.Threading.Tasks.Task.CompletedTask.ConfigureAwait(false);
-        foreach (var item in items)
-        {
-            yield return item;
-        }
-    }
     private static async global::System.Threading.Tasks.ValueTask WriteApplicationProblemAsync(global::OpenTransport.Session.OperationCall operation, global::OpenTransport.Session.Problem problem, global::System.Threading.CancellationToken cancellationToken)
     {
         if (operation.ServerEnded)

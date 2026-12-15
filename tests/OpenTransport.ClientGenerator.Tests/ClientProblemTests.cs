@@ -42,6 +42,11 @@ internal sealed class ClientProblemTests
               ]
             },
             {
+              "name": "Labelled",
+              "entry": "object",
+              "members": [{ "name": "labels", "type": "map<int32>", "position": 0 }]
+            },
+            {
               "name": "NotePatch",
               "entry": "object",
               "members": [{ "name": "text", "type": "string", "position": 0 }]
@@ -87,6 +92,17 @@ internal sealed class ClientProblemTests
                       "transports": ["rest", "websocket", "webtransport"],
                       "parameters": [],
                       "request": "Note",
+                      "response": "Empty",
+                      "problems": [401, 422]
+                    },
+                    {
+                      "name": "Label",
+                      "pattern": "label",
+                      "shape": "client-stream",
+                      "method": "POST",
+                      "transports": ["rest", "websocket", "webtransport"],
+                      "parameters": [],
+                      "request": "Labelled",
                       "response": "Empty",
                       "problems": [401, 422]
                     },
@@ -220,6 +236,18 @@ internal sealed class ClientProblemTests
                             case "OversizedMessage":
                                 await OversizedMessageAsync(codec, failures, cancellationToken).ConfigureAwait(false);
                                 await OversizedOtherFrameAsync(codec, failures, cancellationToken).ConfigureAwait(false);
+                                break;
+                            case "RecordStopsListening":
+                                await RecordStopsListeningAsync(codec, failures, cancellationToken).ConfigureAwait(false);
+                                break;
+                            case "EmptyClientStreamMessage":
+                                await EmptyClientStreamMessageAsync(codec, failures, cancellationToken).ConfigureAwait(false);
+                                break;
+                            case "RefusedClientStreamMessages":
+                                await RefusedMessagesAsync(codec, failures, cancellationToken).ConfigureAwait(false);
+                                break;
+                            case "ClientStreamBudget":
+                                await ClientStreamBudgetAsync(codec, failures, cancellationToken).ConfigureAwait(false);
                                 break;
                             case "RefusedRequest":
                                 await RefusedRequestAsync(codec, failures, cancellationToken).ConfigureAwait(false);
@@ -1262,6 +1290,247 @@ internal sealed class ClientProblemTests
                     }
                 }
 
+                // Scenario client-stream-empty-message-refused-at-once (OT-SES-341, OT-WIRE-003): a MESSAGE with an empty
+                // payload is a well-formed frame whose value is refused when the frame is read, before the client's END:
+                // PROBLEM 400 invalid-data with detail under-read, then STOP_SENDING cancel (OT-SES-332).
+                private static async Task EmptyClientStreamMessageAsync(
+                    SessionCodecKind codec,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    var label = codec + " ";
+                    var probe = new Probe();
+                    await using var user = await ConnectAsync(codec, "user", new Calls(), new Notes(), cancellationToken, probe)
+                        .ConfigureAwait(false);
+                    var stream = await user.Client.OpenCallAsync(new Open("v1/calls/upload", []), cancellationToken)
+                        .ConfigureAwait(false);
+                    await stream.WriteAsync(new byte[] { 0x11, 0x00 }, cancellationToken).ConfigureAwait(false);
+                    var raw = await stream.ReadAsync(cancellationToken)
+                        .AsTask()
+                        .WaitAsync(TimeSpan.FromSeconds(5), cancellationToken)
+                        .ConfigureAwait(false);
+                    var reason = FrameCodec.TryRead(
+                        raw.Span,
+                        SessionTransportKind.WebTransport,
+                        SessionLimits.MessagePayload,
+                        out var frame,
+                        out _
+                    );
+                    if (reason != FrameReason.None || frame is not { Type: FrameType.Problem })
+                    {
+                        failures.Add(label + "the first frame was " + (frame?.Type.ToString() ?? reason.ToString()));
+                        return;
+                    }
+
+                    var read = ProtocolCodec.ReadProblem(codec, frame.Payload.Span, out var problem);
+                    if (read != WireReason.None || problem is not { Status: 400, Title: "invalid-data", Detail: "under-read" })
+                    {
+                        failures.Add(label + "the problem was " + (problem is null ? read.ToString() : problem.Status + " " + problem.Title + " " + problem.Detail));
+                    }
+
+                    var stopped = await probe
+                        .StopSent.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken)
+                        .ConfigureAwait(false);
+                    if (stopped != StreamResetCode.Cancel)
+                    {
+                        failures.Add(label + "STOP_SENDING was " + stopped);
+                    }
+                }
+
+                // Scenario client-stream-collected-messages-are-charged-to-the-budget (OT-SES-353): the dispatcher keeps the
+                // messages of a client stream until the handler runs and charges each its payload plus 64 bytes for each value
+                // in it. A note holds three (the record and its two members); a message with a map holds the record, the map
+                // and each entry's value, and the keys are not values: here {"a": 1, "b": 2} is four. A budget that holds
+                // as many as fit lets the call complete; one more closes the session overloaded before the client's END.
+                private static async Task ClientStreamBudgetAsync(
+                    SessionCodecKind codec,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    // The budget holds <fit> kept messages and the 64 bytes of the END that follows them: the scenario's 4,096
+                    // bytes hold 31 messages of 130 bytes with 66 over, here the budget is built the same way for a note.
+                    var note = Encoded(codec, new Note { Id = _id, Text = "x" });
+                    await BudgetOfAsync(codec, "v1/calls/upload", note, 3, 30, failures, cancellationToken)
+                        .ConfigureAwait(false);
+                    var labelled = Encoded(
+                        codec,
+                        new Labelled { Labels = new Dictionary<string, int> { ["a"] = 1, ["b"] = 2 } }
+                    );
+                    await BudgetOfAsync(codec, "v1/calls/label", labelled, 4, 3, failures, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+
+                private static byte[] Encoded(SessionCodecKind codec, Note note)
+                {
+                    var bytes = new ArrayBufferWriter<byte>();
+                    _ = codec == SessionCodecKind.MessagePack
+                        ? OpenTransport.Serialization.Generated.NoteCodec.MessagePack.Write(note, bytes)
+                        : OpenTransport.Serialization.Generated.NoteCodec.Json.Write(note, bytes);
+                    return bytes.WrittenMemory.ToArray();
+                }
+
+                private static byte[] Encoded(SessionCodecKind codec, Labelled labelled)
+                {
+                    var bytes = new ArrayBufferWriter<byte>();
+                    _ = codec == SessionCodecKind.MessagePack
+                        ? OpenTransport.Serialization.Generated.LabelledCodec.MessagePack.Write(labelled, bytes)
+                        : OpenTransport.Serialization.Generated.LabelledCodec.Json.Write(labelled, bytes);
+                    return bytes.WrittenMemory.ToArray();
+                }
+
+                // The budget holds exactly <fit> kept messages and the END that follows them (a frame is charged its
+                // payload plus 64 bytes while it is queued): <fit> messages complete the call, one more closes the
+                // session overloaded with no END sent.
+                private static async Task BudgetOfAsync(
+                    SessionCodecKind codec,
+                    string key,
+                    byte[] payload,
+                    int values,
+                    int fit,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    var label = codec + " " + key + " ";
+                    var message = new ArrayBufferWriter<byte>();
+                    FrameCodec.Write(message, new SessionFrame(FrameType.Message, payload));
+                    var end = new ArrayBufferWriter<byte>();
+                    FrameCodec.Write(end, new SessionFrame(FrameType.End, ReadOnlyMemory<byte>.Empty));
+                    var charge = payload.Length + (values * 64);
+                    var options = new SessionOptions { SessionBufferBytes = (fit * charge) + 64 };
+
+                    await using (
+                        var kept = await ConnectAsync(codec, "user", new Calls(), new Notes(), cancellationToken, null, options)
+                            .ConfigureAwait(false)
+                    )
+                    {
+                        var stream = await kept.Client.OpenCallAsync(new Open(key, []), cancellationToken)
+                            .ConfigureAwait(false);
+                        for (var i = 0; i < fit; i++)
+                        {
+                            await stream.WriteAsync(message.WrittenMemory, cancellationToken).ConfigureAwait(false);
+                        }
+
+                        await stream.WriteAsync(end.WrittenMemory, cancellationToken).ConfigureAwait(false);
+                        try
+                        {
+                            var raw = await stream.ReadAsync(cancellationToken)
+                                .AsTask()
+                                .WaitAsync(TimeSpan.FromSeconds(5), cancellationToken)
+                                .ConfigureAwait(false);
+                            var reason = FrameCodec.TryRead(
+                                raw.Span,
+                                SessionTransportKind.WebTransport,
+                                SessionLimits.MessagePayload,
+                                out var frame,
+                                out _
+                            );
+                            if (reason != FrameReason.None || frame is not { Type: FrameType.Message })
+                            {
+                                failures.Add(label + fit + " messages of " + charge + " bytes did not complete the call: " + (frame?.Type.ToString() ?? reason.ToString()) + ", session " + kept.ServerSide.CloseCode);
+                            }
+                            else if (kept.ServerSide.CloseCode is not null)
+                            {
+                                failures.Add(label + "the session closed " + kept.ServerSide.CloseCode);
+                            }
+                        }
+                        catch (TimeoutException)
+                        {
+                            failures.Add(label + fit + " messages of " + charge + " bytes: no answer, session " + kept.ServerSide.CloseCode);
+                        }
+                    }
+
+                    await using var over = await ConnectAsync(codec, "user", new Calls(), new Notes(), cancellationToken, null, options)
+                        .ConfigureAwait(false);
+                    var overStream = await over.Client.OpenCallAsync(new Open(key, []), cancellationToken)
+                        .ConfigureAwait(false);
+                    for (var i = 0; i < fit + 1; i++)
+                    {
+                        await overStream.WriteAsync(message.WrittenMemory, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    try
+                    {
+                        await over.ServerSide.WhenClosed.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken)
+                            .ConfigureAwait(false);
+                        if (over.ServerSide.CloseCode != SessionCloseCode.Overloaded)
+                        {
+                            failures.Add(label + "message " + (fit + 1) + " closed the session " + over.ServerSide.CloseCode);
+                        }
+                    }
+                    catch (TimeoutException)
+                    {
+                        failures.Add(label + "message " + (fit + 1) + " did not close the session");
+                    }
+                }
+
+                // OT-SES-341: the value of a MESSAGE is judged when its frame is read, so a message the codec refuses ends the
+                // call at once with 400 invalid-data and the reason code as the detail. The charge of OT-SES-353 is taken from
+                // the bytes before the codec reads them, so a header that promises more than the payload holds (a cut map)
+                // runs through the scanner too: it must answer the 400 and not a 500 from a negative charge.
+                private static async Task RefusedMessagesAsync(
+                    SessionCodecKind codec,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    var cases = codec == SessionCodecKind.MessagePack
+                        ? new (string Name, byte[] Payload, string Detail)[]
+                        {
+                            ("a cut array", [0x91], "under-read"),
+                            ("a cut map", [0x91, 0x82], "under-read"),
+                            ("a map32 that promises more entries than the payload holds", [0x91, 0xdf, 0x7f, 0xff, 0xff, 0xf0], "under-read"),
+                            ("an array16 that promises more items than the payload holds", [0xdc, 0xff, 0xff], "under-read"),
+                            ("a map where the record is", [0x82], "wrong-type"),
+                        }
+                        : new (string Name, byte[] Payload, string Detail)[]
+                        {
+                            ("a cut string", "{\"labels\":{\"a"u8.ToArray(), "under-read"),
+                            ("a name that ends in a backslash", "{\"labels\":{\"a\\"u8.ToArray(), "under-read"),
+                        };
+                    foreach (var (name, payload, detail) in cases)
+                    {
+                        var label = codec + " " + name + " ";
+                        var probe = new Probe();
+                        await using var user = await ConnectAsync(codec, "user", new Calls(), new Notes(), cancellationToken, probe)
+                            .ConfigureAwait(false);
+                        var stream = await user.Client.OpenCallAsync(new Open("v1/calls/label", []), cancellationToken)
+                            .ConfigureAwait(false);
+                        var message = new ArrayBufferWriter<byte>();
+                        FrameCodec.Write(message, new SessionFrame(FrameType.Message, payload));
+                        await stream.WriteAsync(message.WrittenMemory, cancellationToken).ConfigureAwait(false);
+                        var raw = await stream.ReadAsync(cancellationToken)
+                            .AsTask()
+                            .WaitAsync(TimeSpan.FromSeconds(5), cancellationToken)
+                            .ConfigureAwait(false);
+                        var reason = FrameCodec.TryRead(
+                            raw.Span,
+                            SessionTransportKind.WebTransport,
+                            SessionLimits.MessagePayload,
+                            out var frame,
+                            out _
+                        );
+                        if (reason != FrameReason.None || frame is not { Type: FrameType.Problem })
+                        {
+                            failures.Add(label + "the first frame was " + (frame?.Type.ToString() ?? reason.ToString()));
+                            continue;
+                        }
+
+                        var read = ProtocolCodec.ReadProblem(codec, frame.Payload.Span, out var problem);
+                        if (read != WireReason.None || problem is not { Status: 400, Title: "invalid-data" } || problem.Detail != detail)
+                        {
+                            failures.Add(label + "the problem was " + (problem is null ? read.ToString() : problem.Status + " " + problem.Title + " " + problem.Detail));
+                        }
+
+                        if (user.ServerSide.CloseCode is not null)
+                        {
+                            failures.Add(label + "the session closed " + user.ServerSide.CloseCode);
+                        }
+                    }
+                }
+
                 // Another frame over its limit is not a MESSAGE: no PROBLEM, the reset too-large (OT-SES-340). An OPEN of
                 // 20 KiB on an open call stream is over the 16 KiB of a control frame.
                 private static async Task OversizedOtherFrameAsync(
@@ -1380,13 +1649,53 @@ internal sealed class ClientProblemTests
                     }
                 }
 
+                // Scenario record-client-stops-listening-and-keeps-following (OT-SES-705, OT-SES-701): an application that
+                // stops waiting for the changes of a record does not reset the stream; the handle keeps reading, so the
+                // snapshot is the last state the server sent when the application looks again, and only disposing the
+                // handle resets the stream with cancel.
+                private static async Task RecordStopsListeningAsync(
+                    SessionCodecKind codec,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    var probe = new Probe();
+                    await using var user = await ConnectAsync(codec, "user", new Calls(), new Notes(), cancellationToken, probe)
+                        .ConfigureAwait(false);
+                    var handle = await new NotesHubClient(user.Client).OpenAsync(_id, cancellationToken)
+                        .ConfigureAwait(false);
+                    var seen = handle.Snapshot;
+                    await handle.ApplyAsync(new NotePatch { Text = "one" }, cancellationToken).ConfigureAwait(false);
+                    await handle.ApplyAsync(new NotePatch { Text = "two" }, cancellationToken).ConfigureAwait(false);
+                    while (seen.Text != "two")
+                    {
+                        seen = await handle.WaitSnapshotAsync(seen, cancellationToken)
+                            .WaitAsync(TimeSpan.FromSeconds(5), cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+
+                    var logs = probe.ClientLogs();
+                    if (logs.Count != 1 || logs[0].Contains("Reset:Cancel"))
+                    {
+                        failures.Add(codec + " the stream was reset before the handle ended: " + string.Join(",", logs.SelectMany(l => l)));
+                    }
+
+                    await handle.DisposeAsync().ConfigureAwait(false);
+                    logs = probe.ClientLogs();
+                    if (logs.Count != 1 || !logs[0].Contains("Reset:Cancel"))
+                    {
+                        failures.Add(codec + " ending the handle did not reset with cancel: " + string.Join(",", logs.SelectMany(l => l)));
+                    }
+                }
+
                 private static async Task<Connected> ConnectAsync(
                     SessionCodecKind codec,
                     string token,
                     CallsHub calls,
                     NotesRecordHub notes,
                     CancellationToken cancellationToken,
-                    Probe? probe = null
+                    Probe? probe = null,
+                    SessionOptions? options = null
                 )
                 {
                     var pair = new MemoryDuplexPair(SessionTransportKind.WebTransport, codec);
@@ -1406,13 +1715,13 @@ internal sealed class ClientProblemTests
                     );
                     var server = new SessionServer(
                         serverSide,
-                        new SessionOptions(),
+                        options ?? new SessionOptions(),
                         new Tokens(),
                         catalog,
                         handler,
                         records
                     );
-                    var connected = new Connected(client, server);
+                    var connected = new Connected(client, server, pair.Server);
                     try
                     {
                         server.Start();
@@ -1427,11 +1736,15 @@ internal sealed class ClientProblemTests
                     return connected;
                 }
 
-                private sealed class Connected(SessionClient client, SessionServer server) : IAsyncDisposable
+                private sealed class Connected(SessionClient client, SessionServer server, IDuplexSession serverSide)
+                    : IAsyncDisposable
                 {
                     internal SessionClient Client { get; } = client;
 
                     internal SessionServer Server { get; } = server;
+
+                    /// <summary>The server's end of the in-memory transport, whose close the test awaits.</summary>
+                    internal IDuplexSession ServerSide { get; } = serverSide;
 
                     public async ValueTask DisposeAsync()
                     {
@@ -1503,6 +1816,19 @@ internal sealed class ClientProblemTests
                         }
                     }
 
+                    public override async Task<Empty> LabelAsync(
+                        IAsyncEnumerable<Labelled> request,
+                        OperationCall call,
+                        CancellationToken cancellationToken
+                    )
+                    {
+                        await foreach (var _ in request.WithCancellation(cancellationToken).ConfigureAwait(false))
+                        {
+                        }
+
+                        return new Empty();
+                    }
+
                     public override async Task<Empty> UploadAsync(
                         IAsyncEnumerable<Note> request,
                         OperationCall call,
@@ -1568,6 +1894,12 @@ internal sealed class ClientProblemTests
 
                     public override Task<Empty> UploadAsync(
                         IAsyncEnumerable<Note> request,
+                        OperationCall call,
+                        CancellationToken cancellationToken
+                    ) => throw new NotSupportedException();
+
+                    public override Task<Empty> LabelAsync(
+                        IAsyncEnumerable<Labelled> request,
                         OperationCall call,
                         CancellationToken cancellationToken
                     ) => throw new NotSupportedException();
@@ -1905,6 +2237,22 @@ internal sealed class ClientProblemTests
     [Test]
     public Task OtSes101_AMessageOverTheOperationLimitIsRefusedFromItsHeaderWithProblem413() =>
         Run("OversizedMessage");
+
+    [Test]
+    public Task OtSes705_AClientThatStopsWaitingForARecordKeepsFollowingAndResetsOnlyWhenTheHandleEnds() =>
+        Run("RecordStopsListening");
+
+    [Test]
+    public Task OtSes341_AnEmptyMessageOfAClientStreamIsRefusedAtOnceBeforeTheEnd() =>
+        Run("EmptyClientStreamMessage");
+
+    [Test]
+    public Task OtSes341_AMessageTheCodecRefusesEndsAClientStreamAtOnceWithTheReasonCode() =>
+        Run("RefusedClientStreamMessages");
+
+    [Test]
+    public Task OtSes353_TheMessagesAClientStreamKeepsAreChargedToTheBudgetUntilTheCallEnds() =>
+        Run("ClientStreamBudget");
 
     [Test]
     public Task AClientCallWhoseRequestCannotBeEncodedGivesTheCallUpWithCancel() =>

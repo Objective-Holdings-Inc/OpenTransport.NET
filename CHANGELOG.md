@@ -4,6 +4,34 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Record races, kept messages are charged, a failed refresh is always reported (OT-SES-700, 705, 353, 341, 264; #150, #219, #137)
+
+- **API addition (approved by the owner):** `OperationCall.TryRetain(int bytes) -> bool` (OT-SES-353). A handler or a
+  dispatcher that keeps the messages of a call charges each one to the per-session byte budget with it; it returns `false`
+  when the budget is passed and the session is closing `overloaded`. The server holds the charge until the call ends and
+  releases it then, whatever way the call ends; a call that has ended accepts no charge; a negative `bytes` throws
+  `ArgumentOutOfRangeException`. A refused charge closes the session `overloaded` and the handler's return is not answered
+  with a `PROBLEM` 500 on top of the close, a handler that fails after the refusal included.
+- **Behaviour change (OT-SES-353, #150):** the generated dispatcher charges every message it collects for a client stream its
+  payload plus 64 bytes for each value in it, before the codec reads it (a private scanner of the generated file counts the
+  values from the bytes: a MessagePack value is a token and a map's keys are not values; a JSON value is an object, array,
+  string, number or literal and an object's names are not values; a payload that is cut counts every token it holds, so a
+  header that promises more than the payload holds cannot lower the charge). The scanner and the drain are emitted only into
+  a dispatcher that has a client-stream operation. A message that passes the budget closes the session `overloaded` before the client's `END`; until now only
+  the frame was charged and the collection was bounded by the `END` alone. The three golden dispatchers are regenerated.
+- **Behaviour change (OT-SES-341, #150):** the generated dispatcher judges each `MESSAGE` of a client stream when its frame
+  is read, and no longer when the call ends: a message its codec refuses, an empty one included, is answered at once with
+  `PROBLEM` 400 `invalid-data` whose detail is the reason code (`under-read` for an empty payload), then `STOP_SENDING`
+  `cancel`, and nothing of it is kept. The refusals of the other operations (a unary or server-stream request, a duplex
+  message, the parameters of an `OPEN`, a client channel message, a record patch) still carry no detail: #221.
+- **Fix (OT-SES-264, #219):** the report of a failed automatic refresh that met a lost connection (`connection-lost`) was lost
+  when the client was disposed right after the connection was lost, because the dispose cancelled the wait that carried it;
+  it is reported once whichever comes first.
+- **Tests (OT-SES-700, 705, #137):** the three open races (a change or a deletion published during the open follows the record
+  the hub read; a refused open carries nothing that was published during it) and the client that stops waiting for a record
+  and keeps following run as scenarios; the four scenarios move to the implemented list. #137 (the held write of a handler
+  that returned) was already fixed by earlier commits; its tests are in `SessionRejudgeGapTests`.
+
 ### Spec alignment: the parse-depth guard, the floor of the automatic refresh, the close with no reason (pin a059841; OT-CAT-022, OT-SES-265, OT-SES-242, #213, #214)
 
 - `build/spec-pin.txt` and the `OpenTransport` line of `build/release-pins.txt` move together to

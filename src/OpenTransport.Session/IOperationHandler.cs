@@ -31,15 +31,38 @@ public sealed class OperationCall
         SessionPrincipal? principal,
         IDuplexStream stream,
         SessionCodecKind codec,
-        SessionTransportKind transport
+        SessionTransportKind transport,
+        Func<int, bool> retain
     )
     {
+        _retain = retain ?? throw new ArgumentNullException(nameof(retain));
         Operation = operation;
         Open = open;
         Principal = principal;
         Stream = stream;
         Codec = codec;
         Transport = transport;
+    }
+
+    private readonly Func<int, bool> _retain;
+
+    /// <summary>
+    /// Charges <paramref name="bytes"/> to the per-session byte budget for what the application keeps of this call until the
+    /// call ends (OT-SES-353): the payload of each message it keeps plus 64 bytes for each value in it (the value of the
+    /// message and each member, item and entry inside it). Call it when a message is judged, before keeping it. A call that
+    /// keeps no message calls it never.
+    /// </summary>
+    /// <param name="bytes">The charge, zero or more.</param>
+    /// <returns>
+    /// <see langword="true"/> when the budget holds it; the charge is released when the call ends. <see langword="false"/>
+    /// when the budget does not (the session is then closed <c>overloaded</c>, OT-SES-930) or the call has ended: the caller
+    /// keeps nothing and stops reading.
+    /// </returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="bytes"/> is negative.</exception>
+    public bool TryRetain(int bytes)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(bytes);
+        return _retain(bytes);
     }
 
     /// <summary>The catalog descriptor.</summary>

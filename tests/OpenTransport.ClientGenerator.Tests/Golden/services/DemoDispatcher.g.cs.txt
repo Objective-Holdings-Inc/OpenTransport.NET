@@ -285,21 +285,10 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
     }
     private async global::System.Threading.Tasks.ValueTask HandleOp_Calls_UploadAsync(global::OpenTransport.Session.OperationCall operation, global::System.Threading.CancellationToken cancellationToken)
     {
-        var raw = new global::System.Collections.Generic.List<byte[]>();
-        if (!await DrainRawAsync(operation, raw, cancellationToken).ConfigureAwait(false))
+        var messages = new global::System.Collections.Generic.List<Note>();
+        if (!await DrainMessagesAsync<Note>(operation, messages, Read, cancellationToken).ConfigureAwait(false))
         {
             return;
-        }
-        var messages = new global::System.Collections.Generic.List<Note>();
-        foreach (var bytes in raw)
-        {
-            Note item;
-            if (Read(operation.Codec, bytes, out item) != global::OpenTransport.Serialization.WireReason.None)
-            {
-                await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);
-                return;
-            }
-            messages.Add(item);
         }
         try
         {
@@ -434,7 +423,8 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
             payload = frame.Payload.ToArray();
         }
     }
-    private static async global::System.Threading.Tasks.ValueTask<bool> DrainRawAsync(global::OpenTransport.Session.OperationCall operation, global::System.Collections.Generic.List<byte[]> messages, global::System.Threading.CancellationToken cancellationToken)
+    private delegate global::OpenTransport.Serialization.WireReason ReadMessage<T>(global::OpenTransport.Session.SessionCodecKind codec, global::System.ReadOnlySpan<byte> input, out T value);
+    private static async global::System.Threading.Tasks.ValueTask<bool> DrainMessagesAsync<T>(global::OpenTransport.Session.OperationCall operation, global::System.Collections.Generic.List<T> messages, ReadMessage<T> read, global::System.Threading.CancellationToken cancellationToken)
     {
         while (true)
         {
@@ -479,8 +469,227 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
                 await operation.Stream.ResetAsync(global::OpenTransport.Session.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);
                 return false;
             }
-            messages.Add(frame.Payload.ToArray());
+            if (!operation.TryRetain(frame.Payload.Length + 64 * CountValues(operation.Codec, frame.Payload.Span)))
+            {
+                return false;
+            }
+            var judged = read(operation.Codec, frame.Payload.Span, out var item);
+            if (judged != global::OpenTransport.Serialization.WireReason.None)
+            {
+                await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.Create(400, "invalid-data", global::OpenTransport.Serialization.WireReasonExtensions.ToCode(judged)), cancellationToken).ConfigureAwait(false);
+                return false;
+            }
+            messages.Add(item);
         }
+    }
+    private static int CountValues(global::OpenTransport.Session.SessionCodecKind codec, global::System.ReadOnlySpan<byte> payload) => codec == global::OpenTransport.Session.SessionCodecKind.MessagePack ? CountMessagePackValues(payload) : CountJsonValues(payload);
+    private static int CountMessagePackValues(global::System.ReadOnlySpan<byte> payload)
+    {
+        long pending = 1;
+        long count = 0;
+        long entries = 0;
+        long i = 0;
+        while (pending > 0 && i < payload.Length)
+        {
+            var b = payload[(int)i++];
+            pending--;
+            count++;
+            if (b <= 0x7f || b >= 0xe0 || b == 0xc0 || b == 0xc2 || b == 0xc3)
+            {
+                continue;
+            }
+            if (b <= 0x8f)
+            {
+                pending += 2L * (b & 0x0f);
+                entries += b & 0x0f;
+                continue;
+            }
+            if (b <= 0x9f)
+            {
+                pending += b & 0x0f;
+                continue;
+            }
+            if (b <= 0xbf)
+            {
+                i += b & 0x1f;
+                continue;
+            }
+            switch (b)
+            {
+                case 0xc4:
+                case 0xd9:
+                {
+                    i += 1 + ReadBigEndian(payload, i, 1);
+                    break;
+                }
+                case 0xc5:
+                case 0xda:
+                {
+                    i += 2 + ReadBigEndian(payload, i, 2);
+                    break;
+                }
+                case 0xc6:
+                case 0xdb:
+                {
+                    i += 4 + ReadBigEndian(payload, i, 4);
+                    break;
+                }
+                case 0xc7:
+                {
+                    i += 2 + ReadBigEndian(payload, i, 1);
+                    break;
+                }
+                case 0xc8:
+                {
+                    i += 3 + ReadBigEndian(payload, i, 2);
+                    break;
+                }
+                case 0xc9:
+                {
+                    i += 5 + ReadBigEndian(payload, i, 4);
+                    break;
+                }
+                case 0xcc:
+                case 0xd0:
+                {
+                    i += 1;
+                    break;
+                }
+                case 0xcd:
+                case 0xd1:
+                case 0xd4:
+                {
+                    i += 2;
+                    break;
+                }
+                case 0xd5:
+                {
+                    i += 3;
+                    break;
+                }
+                case 0xca:
+                case 0xce:
+                case 0xd2:
+                {
+                    i += 4;
+                    break;
+                }
+                case 0xd6:
+                {
+                    i += 5;
+                    break;
+                }
+                case 0xcb:
+                case 0xcf:
+                case 0xd3:
+                {
+                    i += 8;
+                    break;
+                }
+                case 0xd7:
+                {
+                    i += 9;
+                    break;
+                }
+                case 0xd8:
+                {
+                    i += 17;
+                    break;
+                }
+                case 0xdc:
+                {
+                    pending += ReadBigEndian(payload, i, 2);
+                    i += 2;
+                    break;
+                }
+                case 0xdd:
+                {
+                    pending += ReadBigEndian(payload, i, 4);
+                    i += 4;
+                    break;
+                }
+                case 0xde:
+                {
+                    var n16 = ReadBigEndian(payload, i, 2);
+                    pending += 2 * n16;
+                    entries += n16;
+                    i += 2;
+                    break;
+                }
+                case 0xdf:
+                {
+                    var n32 = ReadBigEndian(payload, i, 4);
+                    pending += 2 * n32;
+                    entries += n32;
+                    i += 4;
+                    break;
+                }
+                default:
+                {
+                    i = payload.Length;
+                    break;
+                }
+            }
+        }
+        return (int)(pending == 0 && i == payload.Length ? count - entries : count);
+    }
+    private static long ReadBigEndian(global::System.ReadOnlySpan<byte> payload, long start, int width)
+    {
+        if (start + width > payload.Length)
+        {
+            return payload.Length;
+        }
+        long value = 0;
+        for (var k = 0; k < width; k++)
+        {
+            value = (value << 8) | payload[(int)start + k];
+        }
+        return value;
+    }
+    private static int CountJsonValues(global::System.ReadOnlySpan<byte> payload)
+    {
+        var count = 0;
+        var i = 0;
+        while (i < payload.Length)
+        {
+            var b = payload[i];
+            if (b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == ',' || b == ':' || b == '}' || b == ']')
+            {
+                i++;
+                continue;
+            }
+            if (b == '{' || b == '[')
+            {
+                count++;
+                i++;
+                continue;
+            }
+            if (b == '"')
+            {
+                i++;
+                while (i < payload.Length && payload[i] != '"')
+                {
+                    i += payload[i] == '\\' ? 2 : 1;
+                }
+                i++;
+                var after = i;
+                while (after < payload.Length && (payload[after] == ' ' || payload[after] == '\t' || payload[after] == '\r' || payload[after] == '\n'))
+                {
+                    after++;
+                }
+                if (after >= payload.Length || payload[after] != ':')
+                {
+                    count++;
+                }
+                continue;
+            }
+            count++;
+            while (i < payload.Length && payload[i] != ' ' && payload[i] != '\t' && payload[i] != '\r' && payload[i] != '\n' && payload[i] != ',' && payload[i] != ':' && payload[i] != '}' && payload[i] != ']' && payload[i] != '"')
+            {
+                i++;
+            }
+        }
+        return count;
     }
     private static async global::System.Collections.Generic.IAsyncEnumerable<T> Enumerate<T>(global::System.Collections.Generic.IReadOnlyList<T> items)
     {

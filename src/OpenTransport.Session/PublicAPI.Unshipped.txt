@@ -107,6 +107,7 @@ OpenTransport.Session.OperationCall.Operation.get -> OpenTransport.Session.Opera
 OpenTransport.Session.OperationCall.Principal.get -> OpenTransport.Session.SessionPrincipal?
 OpenTransport.Session.OperationCall.Stream.get -> OpenTransport.Session.IDuplexStream!
 OpenTransport.Session.OperationCall.Transport.get -> OpenTransport.Session.SessionTransportKind
+OpenTransport.Session.OperationCall.TryRetain(int bytes) -> bool
 OpenTransport.Session.OperationCall.ServerEnded.get -> bool
 OpenTransport.Session.OperationCall.WriteEndAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.OperationCall.WriteMessageAsync(System.ReadOnlyMemory<byte> payload, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask

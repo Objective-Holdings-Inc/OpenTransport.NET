@@ -118,6 +118,113 @@ internal sealed class RecordScenarioTests
         Expect.That(harness.Duplex.Server.CloseCode is null, "the session stayed up");
     }
 
+    private static TaskCompletionSource Gate() =>
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>
+    /// Scenario <c>record-hub.json::open-race-change-during-the-open</c>: the first message is the record as the hub read
+    /// it for this <c>OPEN</c>, the change published while the hub was still opening follows it, in order, and neither is
+    /// lost (OT-SES-700, OT-SES-701).
+    /// </summary>
+    [Test]
+    public async Task OtSes700_AChangePublishedDuringTheOpenFollowsTheRecordTheHubRead()
+    {
+        var hub = SeededHub();
+        hub.OpenRead = Gate();
+        hub.OpenReadGate = Gate();
+        await using var harness = SessionHarness.StartReady(recordHubs: [hub]);
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        var stream = await LongLivedTests
+            .OpenBoardAsync(harness, BoardHub.PlanId)
+            .ConfigureAwait(false);
+        await hub.OpenRead.Task.WaitAsync(Wait).ConfigureAwait(false);
+
+        harness.Server.PublishRecord(
+            BoardHub.Key,
+            BoardHub.PlanId,
+            LongLivedTests.Board(BoardHub.PlanId, "Plan", 1)
+        );
+        hub.OpenReadGate.SetResult();
+
+        await LongLivedTests
+            .ExpectBoardAsync(harness, stream, BoardHub.PlanId, "Plan", 0)
+            .WaitAsync(Wait)
+            .ConfigureAwait(false);
+        await LongLivedTests
+            .ExpectBoardAsync(harness, stream, BoardHub.PlanId, "Plan", 1)
+            .WaitAsync(Wait)
+            .ConfigureAwait(false);
+        Expect.That(harness.Duplex.Server.CloseCode is null, "the session stayed up");
+    }
+
+    /// <summary>
+    /// Scenario <c>record-hub.json::open-race-delete-during-the-open</c>: the record is deleted by another writer after the
+    /// hub read it: the first message is the record as read, then the deletion case and <c>END</c> (OT-SES-700,
+    /// OT-SES-704).
+    /// </summary>
+    [Test]
+    public async Task OtSes700_ADeletionPublishedDuringTheOpenFollowsTheRecordTheHubRead()
+    {
+        var hub = SeededHub();
+        hub.OpenRead = Gate();
+        hub.OpenReadGate = Gate();
+        await using var harness = SessionHarness.StartReady(recordHubs: [hub]);
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        var stream = await LongLivedTests
+            .OpenBoardAsync(harness, BoardHub.PlanId)
+            .ConfigureAwait(false);
+        await hub.OpenRead.Task.WaitAsync(Wait).ConfigureAwait(false);
+
+        harness.Server.PublishRecordGone(
+            BoardHub.Key,
+            BoardHub.PlanId,
+            hub.Remove(BoardHub.PlanId)
+        );
+        hub.OpenReadGate.SetResult();
+
+        await ExpectPlanAsync(harness, stream).ConfigureAwait(false);
+        await ExpectDeletedThenEndAsync(harness, stream).ConfigureAwait(false);
+        Expect.That(harness.Duplex.Server.CloseCode is null, "the session stayed up");
+    }
+
+    /// <summary>
+    /// Scenario <c>record-hub.json::open-race-refused-open-reveals-nothing</c>: an open the hub refuses ends with its
+    /// <c>PROBLEM</c> and nothing before it, though the record was created while the hub was refusing: a refusal reveals
+    /// nothing about the record (OT-SES-700).
+    /// </summary>
+    [Test]
+    public async Task OtSes700_ARefusedOpenCarriesNothingThatWasPublishedDuringIt()
+    {
+        var hub = new BoardHub(SessionCodecKind.MessagePack)
+        {
+            OpenRefusing = Gate(),
+            OpenRefusalGate = Gate(),
+        };
+        await using var harness = SessionHarness.StartReady(recordHubs: [hub]);
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        var stream = await LongLivedTests
+            .OpenBoardAsync(harness, BoardHub.PlanId)
+            .ConfigureAwait(false);
+        await hub.OpenRefusing.Task.WaitAsync(Wait).ConfigureAwait(false);
+
+        hub.Seed(BoardHub.PlanId, "Plan", 0);
+        harness.Server.PublishRecord(
+            BoardHub.Key,
+            BoardHub.PlanId,
+            LongLivedTests.Board(BoardHub.PlanId, "Plan", 0)
+        );
+        hub.OpenRefusalGate.SetResult();
+
+        var problem = await ReadProblemAsync(harness, stream).ConfigureAwait(false);
+        Expect.That(
+            problem is { Status: 404, Title: "record-not-found" },
+            $"{problem.Status} {problem.Title}"
+        );
+        var after = await harness.ReadStreamAsync(stream).WaitAsync(Wait).ConfigureAwait(false);
+        Expect.That(after is null, $"a frame followed the PROBLEM: {after?.Type}");
+        Expect.That(harness.Duplex.Server.CloseCode is null, "the session stayed up");
+    }
+
     /// <summary>
     /// A fault whose type OT-SES-412 reserves for the problems a client builds itself, with a status a record fault may have,
     /// is answered with 500 <c>internal-error</c>, as any handler's problem of such a type is (OT-SES-410).

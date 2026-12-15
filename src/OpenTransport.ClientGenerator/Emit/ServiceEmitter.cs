@@ -448,7 +448,7 @@ internal static partial class ServiceEmitter
             HandleMethod(code, op, fields);
         }
 
-        FrameHelpers(code);
+        FrameHelpers(code, dispatchable.Any(o => o.Operation.Shape == "client-stream"));
         WireHelpers(model, code, TypesOf(dispatchable));
         code.Close();
         return code.ToString();
@@ -618,24 +618,13 @@ internal static partial class ServiceEmitter
         string method
     )
     {
-        code.Line($"var raw = new {Coll}.List<byte[]>();");
-        code.Open(
-            "if (!await DrainRawAsync(operation, raw, cancellationToken).ConfigureAwait(false))"
-        );
-        code.Line("return;");
-        code.Close();
         code.Line(
             $"var messages = new {Coll}.List<{CSharpType(op.Model, op.Operation.Request!)}>();"
         );
-        code.Open("foreach (var bytes in raw)");
-        code.Line($"{CSharpType(op.Model, op.Operation.Request!)} item;");
-        code.Open($"if (Read(operation.Codec, bytes, out item) != {Ser}.WireReason.None)");
-        code.Line(
-            $"await operation.WriteProblemAsync({S}.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);"
+        code.Open(
+            $"if (!await DrainMessagesAsync<{CSharpType(op.Model, op.Operation.Request!)}>(operation, messages, Read, cancellationToken).ConfigureAwait(false))"
         );
         code.Line("return;");
-        code.Close();
-        code.Line("messages.Add(item);");
         code.Close();
         var args = PathArgs(op);
         args.Add("Enumerate(messages)");
@@ -788,7 +777,7 @@ internal static partial class ServiceEmitter
     private static List<string> PathArgs(SessionOp op) =>
         [.. op.Operation.Parameters.Select(p => Ident(p.Name))];
 
-    private static void FrameHelpers(CodeBuilder code)
+    private static void FrameHelpers(CodeBuilder code, bool clientStreams)
     {
         code.Open(
             $"private static async {Tasks}.ValueTask<byte[]?> DrainUnaryAsync({S}.OperationCall operation, bool expectMessage, {Threading}.CancellationToken cancellationToken)"
@@ -855,70 +844,93 @@ internal static partial class ServiceEmitter
         code.Close();
         code.Close();
 
-        code.Open(
-            $"private static async {Tasks}.ValueTask<bool> DrainRawAsync({S}.OperationCall operation, {Coll}.List<byte[]> messages, {Threading}.CancellationToken cancellationToken)"
-        );
-        code.Open("while (true)");
-        code.Line(
-            "var raw = await operation.Stream.ReadAsync(cancellationToken).ConfigureAwait(false);"
-        );
-        code.Open("if (raw.Length == 0)");
-        code.Open("if (operation.Stream.PeerReset is not null)");
-        code.Line("return false;");
-        code.Close();
-        code.Line(
-            $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
-        );
-        code.Line("return false;");
-        code.Close();
-        code.Line(
-            $"var reason = {S}.FrameCodec.TryRead(raw.Span, operation.Transport, {S}.SessionLimits.MessagePayload, out var frame, out var consumed);"
-        );
-        code.Open($"if (reason == {S}.FrameReason.FrameTooLarge)");
-        code.Open($"if (raw.Span[0] == (byte){S}.FrameType.Message)");
-        code.Line(
-            $"await operation.WriteProblemAsync({S}.ProblemCodes.PayloadTooLarge, cancellationToken).ConfigureAwait(false);"
-        );
-        code.Close();
-        code.Open("else");
-        code.Line(
-            $"await operation.Stream.ResetAsync({S}.StreamResetCode.TooLarge, cancellationToken).ConfigureAwait(false);"
-        );
-        code.Close();
-        code.Line("return false;");
-        code.Close();
-        code.Open("if (operation.Stream.PeerReset is not null && frame is null)");
-        code.Line("return false;");
-        code.Close();
-        code.Open(
-            $"if (reason != {S}.FrameReason.None || frame is null || consumed != raw.Length)"
-        );
-        code.Line(
-            $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
-        );
-        code.Line("return false;");
-        code.Close();
-        code.Open($"if (frame.Type == {S}.FrameType.End)");
-        code.Line("return true;");
-        code.Close();
-        code.Open($"if (frame.Type != {S}.FrameType.Message)");
-        code.Line(
-            $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
-        );
-        code.Line("return false;");
-        code.Close();
-        code.Line("messages.Add(frame.Payload.ToArray());");
-        code.Close();
-        code.Close();
-
-        code.Open(
-            $"private static async {Coll}.IAsyncEnumerable<T> Enumerate<T>({Coll}.IReadOnlyList<T> items)"
-        );
-        code.Line($"await {Tasks}.Task.CompletedTask.ConfigureAwait(false);");
-        code.Open("foreach (var item in items)");
-        code.Line("yield return item;");
-        code.Close();
-        code.Close();
+        if (clientStreams)
+        {
+            code.Line(
+                $"private delegate {Ser}.WireReason ReadMessage<T>({S}.SessionCodecKind codec, {Sys}.ReadOnlySpan<byte> input, out T value);"
+            );
+            code.Open(
+                $"private static async {Tasks}.ValueTask<bool> DrainMessagesAsync<T>({S}.OperationCall operation, {Coll}.List<T> messages, ReadMessage<T> read, {Threading}.CancellationToken cancellationToken)"
+            );
+            code.Open("while (true)");
+            code.Line(
+                "var raw = await operation.Stream.ReadAsync(cancellationToken).ConfigureAwait(false);"
+            );
+            code.Open("if (raw.Length == 0)");
+            code.Open("if (operation.Stream.PeerReset is not null)");
+            code.Line("return false;");
+            code.Close();
+            code.Line(
+                $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
+            );
+            code.Line("return false;");
+            code.Close();
+            code.Line(
+                $"var reason = {S}.FrameCodec.TryRead(raw.Span, operation.Transport, {S}.SessionLimits.MessagePayload, out var frame, out var consumed);"
+            );
+            code.Open($"if (reason == {S}.FrameReason.FrameTooLarge)");
+            code.Open($"if (raw.Span[0] == (byte){S}.FrameType.Message)");
+            code.Line(
+                $"await operation.WriteProblemAsync({S}.ProblemCodes.PayloadTooLarge, cancellationToken).ConfigureAwait(false);"
+            );
+            code.Close();
+            code.Open("else");
+            code.Line(
+                $"await operation.Stream.ResetAsync({S}.StreamResetCode.TooLarge, cancellationToken).ConfigureAwait(false);"
+            );
+            code.Close();
+            code.Line("return false;");
+            code.Close();
+            code.Open("if (operation.Stream.PeerReset is not null && frame is null)");
+            code.Line("return false;");
+            code.Close();
+            code.Open(
+                $"if (reason != {S}.FrameReason.None || frame is null || consumed != raw.Length)"
+            );
+            code.Line(
+                $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
+            );
+            code.Line("return false;");
+            code.Close();
+            code.Open($"if (frame.Type == {S}.FrameType.End)");
+            code.Line("return true;");
+            code.Close();
+            code.Open($"if (frame.Type != {S}.FrameType.Message)");
+            code.Line(
+                $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
+            );
+            code.Line("return false;");
+            code.Close();
+            // The server keeps the message until the call ends: its payload plus 64 bytes for each value in it (OT-SES-353).
+            // The scanner reads bytes only and charges before anything is decoded, so what the codec builds from a message is
+            // already paid for; a message the codec then refuses ends the call and the charge is released with it.
+            code.Open(
+                "if (!operation.TryRetain(frame.Payload.Length + 64 * CountValues(operation.Codec, frame.Payload.Span)))"
+            );
+            code.Line("return false;");
+            code.Close();
+            // OT-SES-341: the value of a MESSAGE is judged when its frame is read, not when the call ends; an empty payload is
+            // refused as under-read (OT-WIRE-003).
+            code.Line("var judged = read(operation.Codec, frame.Payload.Span, out var item);");
+            code.Open($"if (judged != {Ser}.WireReason.None)");
+            code.Line(
+                $"await operation.WriteProblemAsync({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode(judged)), cancellationToken).ConfigureAwait(false);"
+            );
+            code.Line("return false;");
+            code.Close();
+            code.Line("messages.Add(item);");
+            code.Close();
+            code.Close();
+            ValueCounter(code);
+            code.Open(
+                $"private static async {Coll}.IAsyncEnumerable<T> Enumerate<T>({Coll}.IReadOnlyList<T> items)"
+            );
+            code.Line($"await {Tasks}.Task.CompletedTask.ConfigureAwait(false);");
+            code.Open("foreach (var item in items)");
+            code.Line("yield return item;");
+            code.Close();
+            code.Close();
+        }
 
         code.Open(
             $"private static async {Tasks}.ValueTask WriteApplicationProblemAsync({S}.OperationCall operation, {S}.Problem problem, {Threading}.CancellationToken cancellationToken)"

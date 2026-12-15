@@ -1599,7 +1599,8 @@ public sealed partial class SessionServer : IAsyncDisposable
                 principal,
                 live.Gated,
                 _transport.Codec,
-                _transport.Transport
+                _transport.Transport,
+                bytes => Retain(live, bytes)
             );
             try
             {
@@ -1612,8 +1613,9 @@ public sealed partial class SessionServer : IAsyncDisposable
                 // exception the call token did not cause. A re-judge, deadline, peer reset or session
                 // close that cancelled the call writes nothing here, and the owner writes the one ending
                 // (OT-SES-259, OT-SES-501). A handler that already started its own terminal frame (its
-                // finish failed after it) gets no second one (OT-SES-330, OpenTransport.NET-archive#119).
-                if (call.ServerEnded)
+                // finish failed after it) gets no second one (OT-SES-330, OpenTransport.NET-archive#119). A session
+                // that is closing ends every stream itself and is owed no frame (OT-SES-241).
+                if (call.ServerEnded || IsEnding())
                 {
                     return;
                 }
@@ -1632,7 +1634,13 @@ public sealed partial class SessionServer : IAsyncDisposable
             // direction itself, within the terminal write deadline: with END when the row of the shape is complete, and with
             // PROBLEM 500 internal-error when a unary or a client stream wrote no response. A direction that already has its
             // terminal frame, a reset stream and a stream a re-judge or the session ending owns are over.
-            if (!live.Stopping && !call.ServerEnded && !live.ServerEnded && !live.HandlerEnded)
+            if (
+                !live.Stopping
+                && !call.ServerEnded
+                && !live.ServerEnded
+                && !live.HandlerEnded
+                && !IsEnding()
+            )
             {
                 var complete =
                     descriptor.Shape is CallShape.ServerStream or CallShape.Duplex
@@ -1673,6 +1681,13 @@ public sealed partial class SessionServer : IAsyncDisposable
                     _live.Remove(live);
                     releasedRecord = CloseRecordLocked(live);
                     ReleaseLiveQueueLocked(live);
+                    live.RetainClosed = true;
+                    if (live.Retained > 0)
+                    {
+                        ReleaseReservedLocked((int)live.Retained);
+                        live.Retained = 0;
+                    }
+
                     if (
                         live.Channel is { } channel
                         && _channels.TryGetValue(channel.HubKey, out var current)
@@ -2038,6 +2053,30 @@ public sealed partial class SessionServer : IAsyncDisposable
         || _sessionToken.IsCancellationRequested
         || _transport.CloseCode is not null;
 
+    /// <summary>
+    /// Charges what the application keeps of a call to the session budget, until the call ends (OT-SES-353). A charge that
+    /// passes the budget closes the session <c>overloaded</c> and is refused; so is one after the call ended.
+    /// </summary>
+    private bool Retain(LiveStream live, int bytes)
+    {
+        lock (_gate)
+        {
+            if (live.RetainClosed)
+            {
+                return false;
+            }
+
+            if (TryReserveLocked(bytes))
+            {
+                live.Retained += bytes;
+                return true;
+            }
+        }
+
+        CloseFireAndForget(SessionCloseCode.Overloaded);
+        return false;
+    }
+
     private LiveStream CreateLive(OperationDescriptor descriptor, IDuplexStream inner)
     {
         var live = new LiveStream(
@@ -2237,6 +2276,12 @@ public sealed partial class SessionServer : IAsyncDisposable
         internal TaskCompletionSource Completed { get; }
 
         internal bool ServerEnded { get; set; }
+
+        /// <summary>What the application keeps of the call, charged to the session budget; guarded by the server's gate (OT-SES-353).</summary>
+        internal long Retained { get; set; }
+
+        /// <summary>True once the call ended: nothing more is retained (OT-SES-353).</summary>
+        internal bool RetainClosed { get; set; }
 
         /// <summary>The <c>MESSAGE</c> frames the application wrote on this stream (OT-SES-334).</summary>
         internal int MessagesWritten => Volatile.Read(ref _messagesWritten);

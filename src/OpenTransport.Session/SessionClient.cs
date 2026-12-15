@@ -375,25 +375,28 @@ public sealed class SessionClient : IAsyncDisposable
         {
             // The automatic refresh classifies its failure before it lets the gate go, so a refresh that takes the
             // gate next, or a DisposeAsync after that, sees the failure kept (OpenTransport.NET-archive#88).
-            if (ex is SessionClosedException)
+            if (
+                ex is SessionClosedException or OperationCanceledException
+                && Volatile.Read(ref _reservedRefusal) != 0
+            )
             {
-                if (Volatile.Read(ref _reservedRefusal) != 0)
+                // OT-SES-412: the peer wrote a local problem; it reports once with no problem, also when a dispose
+                // cancelled the wait first, and a lost connection that follows the close it caused is not a second report.
+                if (Interlocked.Exchange(ref _closedReported, 1) == 0)
                 {
-                    // OT-SES-412: the peer wrote a local problem; it reports once with no problem, and a lost connection
-                    // that follows the close it caused is not a second report.
-                    if (Interlocked.Exchange(ref _closedReported, 1) == 0)
-                    {
-                        Volatile.Write(ref _pendingClosedReport, 1);
-                    }
+                    Volatile.Write(ref _pendingClosedReport, 1);
                 }
-                else if (
-                    Volatile.Read(ref _lostConnection) != 0
-                    && Interlocked.Exchange(ref _lostReported, 1) == 0
-                )
-                {
-                    // OT-SES-264: it reports the failed attempt once, and the closed session is the report after it.
-                    Volatile.Write(ref _pendingReport, ConnectionLost);
-                }
+            }
+            else if (
+                ex is SessionClosedException or OperationCanceledException
+                && Volatile.Read(ref _lostConnection) != 0
+                && Interlocked.Exchange(ref _lostReported, 1) == 0
+            )
+            {
+                // OT-SES-264: it reports the failed attempt once, and the closed session is the report after it. The
+                // connection was lost before a dispose that cancelled the wait for the failed write, so that dispose does
+                // not lose the report (#219).
+                Volatile.Write(ref _pendingReport, ConnectionLost);
             }
 
             KeepAutomaticFailure(ex);
