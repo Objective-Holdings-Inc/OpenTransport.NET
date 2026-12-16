@@ -187,6 +187,8 @@ internal sealed class ConformanceTests
         "ws-reset-stragglers",
         "ws-close-code",
         "ws-unknown-reset-code",
+        // OT-SES-923: runs in OpenTransport.Session.WebSocket.Tests (ClientResetRuleTests).
+        "ws-client-reset-after-the-terminal-frame-of-an-open-record-holds-no-id",
         "ws-client-reset-awaiting-answer-cap-closes-overloaded",
         "ws-reset-answer-frees-a-place-in-the-count",
         "ws-reset-answers-do-not-accumulate",
@@ -201,11 +203,6 @@ internal sealed class ConformanceTests
     // Cleared by the WebSocket PRs 2c-2 (OT-SES-930) and 2c-3 (OT-SES-942, 943); the reset rules (OT-SES-922, 923) ran in 2c-1.
     private static readonly HashSet<string> WebSocketLaterSlice = new(System.StringComparer.Ordinal)
     {
-        // The scenario has the client send END before it reads the server's PROBLEM, and then a RESET frame-error: both
-        // directions have ended, so OT-SES-910 owes no RESET. OpenTransport issue 119 asks the spec to withdraw the
-        // scenario (a client with nothing to reset writes none, and one it writes is dropped); its rule, with the client
-        // direction open, runs in ClientResetRuleTests.
-        "ws-client-reset-after-the-terminal-frame-holds-no-id",
         "ws-accept-queue-full-closes-overloaded",
         "ws-control-queue-over-cap-closes-overloaded",
         "ws-close-answered-while-a-frame-write-is-held",
@@ -223,6 +220,9 @@ internal sealed class ConformanceTests
     private static readonly HashSet<string> LimitsInSlice = new(System.StringComparer.Ordinal)
     {
         "message-over-operation-limit",
+        // OT-SES-353, OT-SES-354: runs against the generated dispatcher, in OpenTransport.ClientGenerator.Tests
+        // (RequestOverTheBudget).
+        "message-of-millions-of-values-closes-overloaded",
     };
 
     // Run in the generated-dispatcher and transport projects; cleared with the WebSocket PR 2c where they are WebSocket rows.

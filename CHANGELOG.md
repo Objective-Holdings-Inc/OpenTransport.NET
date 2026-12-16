@@ -23,13 +23,49 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   one for an id never opened closes the session) was implemented; nine of the ten scenarios of `websocket.json` that state it
   now run (`ResetRuleTests`, `ClientResetRuleTests`) and move to the implemented list. The tenth,
   `ws-client-reset-after-the-terminal-frame-holds-no-id`, has the client reset a stream whose two directions ended; the spec
-  withdraws it (OpenTransport issue 119), and its rule, with the client direction open, runs.
+  withdrew it (OpenTransport issue 119, spec 76b8cef), and its rule, with the client direction open, runs.
 - **Fix (#203, RFC 6455 section 4.1):** the WebSocket client refuses the answer to its upgrade unless it carries
   `Sec-WebSocket-Accept` equal to the accept value of its key, `Upgrade: websocket` and `Connection: Upgrade` (names and tokens
   read without regard to case), once each of accept and protocol, with no folded line and no space before a colon, and a
   status line of exactly `101`. The refusal is an `InvalidOperationException` that names nothing the server wrote.
 - The open points of the WebSocket slice stay with the next two pull requests: the buffers of OT-SES-930 (2c-2) and the close
   and write bounds of OT-SES-942 and 943 (2c-3).
+
+### Every request message and OPEN is charged from its bytes before it is decoded, with the walk of OT-SES-354 (pin 76b8cef; OT-SES-353, 354, 341, 106; #225)
+
+- `build/spec-pin.txt` and the `OpenTransport` line of `build/release-pins.txt` move together to
+  `76b8ceff6fa2d553ea6e2959da1e5dd816ec898b`.
+- **Behaviour change (OT-SES-353, 354, point P133):** the server charges every `MESSAGE` a client sends, whatever the shape of
+  the call, and the payload of every `OPEN` and of a record patch, to the per-session budget at the payload plus 64 bytes for
+  each value of the walk of OT-SES-354, **from the bytes, before the value is decoded or judged**, in place of the frame's own
+  charge. A message whose charge passes the budget closes the session `overloaded` with no `PROBLEM`, a value deeper than 64
+  levels and a value that would be refused included; one that fits and is refused is released before the `PROBLEM` 400 is
+  queued. The charge of a message lasts until the next read of the call completes, until the call writes its `PROBLEM` or
+  ends, and until the call ends when the call keeps it (the collection of a client stream). A unary request waiting for an
+  `END` that never comes is charged for as long, because the dispatcher keeps the request until it hands it to the handler: 98
+  calls of 4 MiB cannot be held for free.
+- **The walk counts differently** from the scanner of PR 220: a map key counts (a map entry counts two) and a JSON member name
+  counts, the walk stops at the end of the top-level value (bytes after it count nothing), at a byte no token starts and where
+  the payload ends. `MessageWalk` of the session and the walk the generated dispatcher carries are the same walk (one is the text of the other
+  with other helper names), and both run the 33 payloads of `conformance/session/message-values.json`.
+- `OperationCall.TryRetain` keeps the charge of the message the call read last (it is not charged twice) and charges what the
+  caller counts beyond it. **API addition (owner decision):** `OperationCall.ReleaseRetained(int bytes)` gives back what is
+  charged for a message the caller has handed on, at most what is charged (the message read last, then what `TryRetain` kept):
+  the generated dispatcher calls it right after it decoded a unary, server-stream or duplex request, so the charge of a request
+  ends when its handler has it (OT-SES-353: "until the message is handed to the handler") and not when the call ends (for a
+  server stream the life of the stream) or when the next read completes (an idle duplex call holds nothing for its last message).
+- **Behaviour change (OT-SES-341):** the generated dispatcher answers a refused request of a unary, server-stream or duplex
+  call with the reason code as `detail`, as it already did for a client stream; the other `invalid-data` refusals (a slot, a
+  record patch) follow in #221.
+- The WebSocket scenario `ws-client-reset-after-the-terminal-frame-holds-no-id` is withdrawn by the spec and leaves the list;
+  the new `ws-client-reset-after-the-terminal-frame-of-an-open-record-holds-no-id` is classified (it runs in
+  `ClientResetRuleTests`). `OtSes923_AResetKeepsNoFrameOfTheStreamAndHoldsOnlyItsNumber` (PR 222) waits for the budget at rest:
+  it read it the moment the peer had read the RESET, before the write released the 3 bytes it charged.
+- Tests: `MessageWalkVectorTests`, `RequestChargeTests` (the charge, its release, the adoption, the PROBLEM, the OPEN), and in
+  `ClientProblemTests` the request scenarios of `operations.json` and `limits.json` (a client stream, a unary request, a duplex
+  message, a value deeper than 64 levels, an OPEN, 4 MiB of values), a request held until an END that never comes,
+  `RequestChargeEndsAtHandOff` and `IdleDuplexHoldsNothing` (the two that prove `ReleaseRetained`), and the vectors through the
+  emitted walk, compiled as its own class from the emitted text.
 
 ### Record races, kept messages are charged, a failed refresh is always reported (OT-SES-700, 705, 353, 341, 264; #150, #219, #137)
 

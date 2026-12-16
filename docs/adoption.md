@@ -66,14 +66,20 @@ Every frame the server holds counts its payload plus 64 bytes against the budget
 channel and each message a record hub holds. So a lower `SessionBufferBytes` holds fewer small frames than payload bytes
 alone would say.
 
-A server that keeps the messages of a call for its application charges each of them to the same budget, its payload plus 64
-bytes for each value in it (the value of the message and each member, item and entry inside it), until the call ends
-([OT-SES-353](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)). The generated dispatcher
-does this for the collection of a client stream before the handler runs: a message that passes the budget closes the session
-`overloaded` before the client's `END`, and a message the codec refuses (an empty one included) is answered at once with 400
-`invalid-data`, the reason code as its detail ([OT-SES-341](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)). A handler of your own
-that keeps messages calls `OperationCall.TryRetain(bytes)` with the charge of each one; it returns `false` when the budget is
-passed (the session is closing `overloaded` and the handler should return), and the charge is released when the call ends.
+The server charges every `MESSAGE` a client sends, and the payload of every `OPEN` and of a record patch, to the same budget at
+its payload plus 64 bytes for each value the walk of
+[OT-SES-354](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md) counts (a map entry counts two, a
+JSON member name counts one), taken from the bytes when the frame is read and before the value is decoded or judged
+([OT-SES-353](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)). A message whose charge passes
+the budget closes the session `overloaded`, with no `PROBLEM`, whether or not its value would be refused. The charge lasts until
+the call's next read completes (so a request that waits for an `END` that never comes stays charged), until the call writes its
+`PROBLEM`, and until the call ends when the call keeps the message. The generated dispatcher keeps the collection of a client
+stream this way, and a message the codec refuses is answered at once with 400 `invalid-data`, the reason code as its detail
+([OT-SES-341](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)). A handler of your own that
+keeps messages calls `OperationCall.TryRetain(bytes)` with its own count of each one (the charge of the message it just read is
+adopted up to that count, and what the count has beyond it is charged on top, so a count that differs from the walk still holds); it returns `false` when the budget is passed (the session is closing `overloaded` and the handler
+should return), and the charge is released when the call ends, or earlier with `OperationCall.ReleaseRetained(bytes)` once the message is
+handed on (the generated dispatcher does so for the request of a unary or server-stream call and for each message of a duplex call, right after it decoded it).
 
 ### WebSocket resets
 

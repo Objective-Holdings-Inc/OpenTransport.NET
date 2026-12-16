@@ -2,163 +2,206 @@ namespace OpenTransport.ClientGenerator.Emit;
 
 internal static partial class ServiceEmitter
 {
-    /// <summary>
-    /// Writes the private scanner the dispatcher charges a kept message with (OT-SES-353): the number of values in a
-    /// payload, the value itself and each member, item and entry inside it. The dispatcher calls it before the codec reads
-    /// the payload, so it is total: it reads bytes only, never throws, ends at the end of the payload and returns at most
-    /// the length of the payload. For a payload that is well formed it is exact; for one that is not it counts every
-    /// token it read, a map's keys included, which is never less than a well-formed reading would.
-    /// </summary>
-    private static void ValueCounter(CodeBuilder code)
+    // The walk of OT-SES-354 as the dispatcher carries it: the walk of MessageWalk in OpenTransport.Session (the server
+    // charges every message it reads with that one) with other helper names; both are run against
+    // conformance/session/message-values.json by the tests. The dispatcher charges a message it keeps (OT-SES-353) from the bytes, before it decodes them.
+    internal const string ValueWalk = """
+private static long CountValues(global::OpenTransport.Session.SessionCodecKind codec, global::System.ReadOnlySpan<byte> payload) =>
+    codec == global::OpenTransport.Session.SessionCodecKind.MessagePack ? CountMessagePackValues(payload) : CountJsonValues(payload);
+
+private static long CountMessagePackValues(global::System.ReadOnlySpan<byte> payload)
+{
+    long count = 0;
+    long remaining = 1;
+    long position = 0;
+    while (remaining > 0 && position < payload.Length)
     {
-        code.Line(
-            $"private static int CountValues({S}.SessionCodecKind codec, {Sys}.ReadOnlySpan<byte> payload) => codec == {S}.SessionCodecKind.MessagePack ? CountMessagePackValues(payload) : CountJsonValues(payload);"
-        );
+        var b = payload[(int)position];
+        if (b == 0xc1)
+        {
+            break;
+        }
 
-        code.Open($"private static int CountMessagePackValues({Sys}.ReadOnlySpan<byte> payload)");
-        code.Line("long pending = 1;");
-        code.Line("long count = 0;");
-        code.Line("long entries = 0;");
-        code.Line("long i = 0;");
-        code.Open("while (pending > 0 && i < payload.Length)");
-        code.Line("var b = payload[(int)i++];");
-        code.Line("pending--;");
-        code.Line("count++;");
-        code.Open("if (b <= 0x7f || b >= 0xe0 || b == 0xc0 || b == 0xc2 || b == 0xc3)");
-        code.Line("continue;");
-        code.Close();
-        code.Open("if (b <= 0x8f)");
-        code.Line("pending += 2L * (b & 0x0f);");
-        code.Line("entries += b & 0x0f;");
-        code.Line("continue;");
-        code.Close();
-        code.Open("if (b <= 0x9f)");
-        code.Line("pending += b & 0x0f;");
-        code.Line("continue;");
-        code.Close();
-        code.Open("if (b <= 0xbf)");
-        code.Line("i += b & 0x1f;");
-        code.Line("continue;");
-        code.Close();
-        code.Open("switch (b)");
-        MessagePackCase(code, ["0xc4", "0xd9"], "i += 1 + ReadBigEndian(payload, i, 1);");
-        MessagePackCase(code, ["0xc5", "0xda"], "i += 2 + ReadBigEndian(payload, i, 2);");
-        MessagePackCase(code, ["0xc6", "0xdb"], "i += 4 + ReadBigEndian(payload, i, 4);");
-        MessagePackCase(code, ["0xc7"], "i += 2 + ReadBigEndian(payload, i, 1);");
-        MessagePackCase(code, ["0xc8"], "i += 3 + ReadBigEndian(payload, i, 2);");
-        MessagePackCase(code, ["0xc9"], "i += 5 + ReadBigEndian(payload, i, 4);");
-        MessagePackCase(code, ["0xcc", "0xd0"], "i += 1;");
-        MessagePackCase(code, ["0xcd", "0xd1", "0xd4"], "i += 2;");
-        MessagePackCase(code, ["0xd5"], "i += 3;");
-        MessagePackCase(code, ["0xca", "0xce", "0xd2"], "i += 4;");
-        MessagePackCase(code, ["0xd6"], "i += 5;");
-        MessagePackCase(code, ["0xcb", "0xcf", "0xd3"], "i += 8;");
-        MessagePackCase(code, ["0xd7"], "i += 9;");
-        MessagePackCase(code, ["0xd8"], "i += 17;");
-        MessagePackCase(code, ["0xdc"], "pending += ReadBigEndian(payload, i, 2);", "i += 2;");
-        MessagePackCase(code, ["0xdd"], "pending += ReadBigEndian(payload, i, 4);", "i += 4;");
-        MessagePackCase(
-            code,
-            ["0xde"],
-            "var n16 = ReadBigEndian(payload, i, 2);",
-            "pending += 2 * n16;",
-            "entries += n16;",
-            "i += 2;"
-        );
-        MessagePackCase(
-            code,
-            ["0xdf"],
-            "var n32 = ReadBigEndian(payload, i, 4);",
-            "pending += 2 * n32;",
-            "entries += n32;",
-            "i += 4;"
-        );
-        code.Open("default:");
-        code.Line("i = payload.Length;");
-        code.Line("break;");
-        code.Close();
-        code.Close();
-        code.Close();
-        // A payload that does not end on a token boundary is malformed: it is charged for every token it holds, a map's keys
-        // included, and the entries a header only declares never lower the count below what was read.
-        code.Line("return (int)(pending == 0 && i == payload.Length ? count - entries : count);");
-        code.Close();
+        count++;
+        remaining--;
+        var (header, data, children) = WalkDescribe(payload, (int)position);
+        if (header < 0 || position + header + data > payload.Length)
+        {
+            break;
+        }
 
-        code.Open(
-            $"private static long ReadBigEndian({Sys}.ReadOnlySpan<byte> payload, long start, int width)"
-        );
-        code.Open("if (start + width > payload.Length)");
-        code.Line("return payload.Length;");
-        code.Close();
-        code.Line("long value = 0;");
-        code.Open("for (var k = 0; k < width; k++)");
-        code.Line("value = (value << 8) | payload[(int)start + k];");
-        code.Close();
-        code.Line("return value;");
-        code.Close();
-
-        code.Open($"private static int CountJsonValues({Sys}.ReadOnlySpan<byte> payload)");
-        code.Line("var count = 0;");
-        code.Line("var i = 0;");
-        code.Open("while (i < payload.Length)");
-        code.Line("var b = payload[i];");
-        code.Open(
-            "if (b == ' ' || b == '\\t' || b == '\\r' || b == '\\n' || b == ',' || b == ':' || b == '}' || b == ']')"
-        );
-        code.Line("i++;");
-        code.Line("continue;");
-        code.Close();
-        code.Open("if (b == '{' || b == '[')");
-        code.Line("count++;");
-        code.Line("i++;");
-        code.Line("continue;");
-        code.Close();
-        code.Open("if (b == '\"')");
-        code.Line("i++;");
-        code.Open("while (i < payload.Length && payload[i] != '\"')");
-        code.Line("i += payload[i] == '\\\\' ? 2 : 1;");
-        code.Close();
-        code.Line("i++;");
-        code.Line("var after = i;");
-        code.Open(
-            "while (after < payload.Length && (payload[after] == ' ' || payload[after] == '\\t' || payload[after] == '\\r' || payload[after] == '\\n'))"
-        );
-        code.Line("after++;");
-        code.Close();
-        code.Open("if (after >= payload.Length || payload[after] != ':')");
-        code.Line("count++;");
-        code.Close();
-        code.Line("continue;");
-        code.Close();
-        code.Line("count++;");
-        code.Open(
-            "while (i < payload.Length && payload[i] != ' ' && payload[i] != '\\t' && payload[i] != '\\r' && payload[i] != '\\n' && payload[i] != ',' && payload[i] != ':' && payload[i] != '}' && payload[i] != ']' && payload[i] != '\"')"
-        );
-        code.Line("i++;");
-        code.Close();
-        code.Close();
-        code.Line("return count;");
-        code.Close();
+        position += header + data;
+        remaining += children;
     }
 
-    private static void MessagePackCase(
-        CodeBuilder code,
-        string[] bytes,
-        params string[] statements
-    )
+    return count;
+}
+
+// The header length, the data length after it and the tokens that follow, of the token at the position; a header the
+// payload ends inside gives -1.
+private static (int Header, long Data, long Children) WalkDescribe(global::System.ReadOnlySpan<byte> p, int at)
+{
+    var b = p[at];
+    if (b is <= 0x7f or >= 0xe0)
     {
-        for (var k = 0; k < bytes.Length - 1; k++)
+        return (1, 0, 0);
+    }
+
+    if (b <= 0x8f)
+    {
+        return (1, 0, 2L * (b & 0x0f));
+    }
+
+    if (b <= 0x9f)
+    {
+        return (1, 0, b & 0x0f);
+    }
+
+    if (b <= 0xbf)
+    {
+        return (1, b & 0x1f, 0);
+    }
+
+    return b switch
+    {
+        0xc0 or 0xc2 or 0xc3 => (1, 0, 0),
+        0xc4 or 0xd9 => WalkWithLength(p, at, 1, 2, 1, 0),
+        0xc5 or 0xda => WalkWithLength(p, at, 2, 3, 1, 0),
+        0xc6 or 0xdb => WalkWithLength(p, at, 4, 5, 1, 0),
+        0xc7 => WalkWithLength(p, at, 1, 3, 1, 0),
+        0xc8 => WalkWithLength(p, at, 2, 4, 1, 0),
+        0xc9 => WalkWithLength(p, at, 4, 6, 1, 0),
+        0xca => (1, 4, 0),
+        0xcb => (1, 8, 0),
+        0xcc or 0xd0 => (1, 1, 0),
+        0xcd or 0xd1 => (1, 2, 0),
+        0xce or 0xd2 => (1, 4, 0),
+        0xcf or 0xd3 => (1, 8, 0),
+        0xd4 => (2, 1, 0),
+        0xd5 => (2, 2, 0),
+        0xd6 => (2, 4, 0),
+        0xd7 => (2, 8, 0),
+        0xd8 => (2, 16, 0),
+        0xdc => WalkWithLength(p, at, 2, 3, 0, 1),
+        0xdd => WalkWithLength(p, at, 4, 5, 0, 1),
+        0xde => WalkWithLength(p, at, 2, 3, 0, 2),
+        _ => WalkWithLength(p, at, 4, 5, 0, 2),
+    };
+}
+
+// A header that carries a length of the given width: the data it announces, or the tokens that follow it.
+private static (int Header, long Data, long Children) WalkWithLength(
+    global::System.ReadOnlySpan<byte> p,
+    int at,
+    int width,
+    int header,
+    long dataFactor,
+    long childFactor
+)
+{
+    if (at + 1 + width > p.Length)
+    {
+        return (-1, 0, 0);
+    }
+
+    long n = 0;
+    for (var i = 0; i < width; i++)
+    {
+        n = (n << 8) | p[at + 1 + i];
+    }
+
+    return (header, dataFactor * n, childFactor * n);
+}
+
+private static long CountJsonValues(global::System.ReadOnlySpan<byte> payload)
+{
+    long count = 0;
+    var depth = 0L;
+    var i = 0;
+    while (i < payload.Length)
+    {
+        var b = payload[i];
+        if (b is (byte)' ' or (byte)'\t' or (byte)'\n' or (byte)'\r' or (byte)',' or (byte)':')
         {
-            code.Line($"case {bytes[k]}:");
+            i++;
+            continue;
         }
 
-        code.Open($"case {bytes[^1]}:");
-        foreach (var statement in statements)
+        if (b is (byte)'[' or (byte)'{')
         {
-            code.Line(statement);
+            count++;
+            depth++;
+            i++;
+            continue;
         }
 
-        code.Line("break;");
-        code.Close();
+        if (b is (byte)']' or (byte)'}')
+        {
+            if (depth == 0)
+            {
+                break;
+            }
+
+            depth--;
+            i++;
+            if (depth == 0)
+            {
+                break;
+            }
+
+            continue;
+        }
+
+        if (b == (byte)'"')
+        {
+            count++;
+            i++;
+            while (i < payload.Length && payload[i] != (byte)'"')
+            {
+                i += payload[i] == (byte)'\\' ? 2 : 1;
+            }
+
+            i++;
+            if (depth == 0)
+            {
+                break;
+            }
+
+            continue;
+        }
+
+        if (b is (byte)'-' or (byte)'t' or (byte)'f' or (byte)'n' or (>= (byte)'0' and <= (byte)'9'))
+        {
+            count++;
+            while (i < payload.Length && !WalkIsDelimiter(payload[i]))
+            {
+                i++;
+            }
+
+            if (depth == 0)
+            {
+                break;
+            }
+
+            continue;
+        }
+
+        break;
+    }
+
+    return count;
+}
+
+private static bool WalkIsDelimiter(byte b) =>
+    b is (byte)' ' or (byte)'\t' or (byte)'\n' or (byte)'\r' or (byte)',' or (byte)']' or (byte)'}' or (byte)':';
+""";
+
+    /// <summary>Writes the private walk the dispatcher charges a kept message with (OT-SES-353, OT-SES-354).</summary>
+    private static void ValueCounter(CodeBuilder code)
+    {
+        foreach (var line in ValueWalk.Split('\n'))
+        {
+            code.Line(line.TrimEnd('\r'));
+        }
     }
 }

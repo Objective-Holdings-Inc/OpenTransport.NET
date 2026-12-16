@@ -584,6 +584,12 @@ public sealed partial class SessionServer
                 }
             }
 
+            // OT-SES-353: a patch is charged from its bytes before the hub decodes it, and released when the hub has answered.
+            if (!TryChargeFrame(frame.Payload.Span, out var patchCharge))
+            {
+                return;
+            }
+
             RecordApplyResult applied;
             try
             {
@@ -598,13 +604,17 @@ public sealed partial class SessionServer
             }
             catch (OperationCanceledException)
             {
+                ReleaseFrameCharge(patchCharge);
                 return;
             }
             catch (Exception)
             {
+                ReleaseFrameCharge(patchCharge);
                 OfferStrict(live, [], ends: true, problem: ProblemCodes.InternalError);
                 return;
             }
+
+            ReleaseFrameCharge(patchCharge);
 
             // A snapshot and an in-band response are encoded values, and no encoded value is empty. An empty one is a
             // hub that broke its contract (OT-SES-410); it must not enter the queue as a note that costs nothing.

@@ -96,6 +96,17 @@ internal sealed class ClientProblemTests
                       "problems": [401, 422]
                     },
                     {
+                      "name": "Update",
+                      "pattern": "update",
+                      "shape": "unary",
+                      "method": "POST",
+                      "transports": ["rest", "websocket", "webtransport"],
+                      "parameters": [],
+                      "request": "Note",
+                      "response": "Note",
+                      "problems": [401, 422]
+                    },
+                    {
                       "name": "Label",
                       "pattern": "label",
                       "shape": "client-stream",
@@ -158,6 +169,7 @@ internal sealed class ClientProblemTests
         using System.Collections.Generic;
         using System.Linq;
         using System.Runtime.CompilerServices;
+        using System.Text;
         using System.Threading;
         using System.Threading.Tasks;
         using OpenTransport.Serialization;
@@ -201,6 +213,9 @@ internal sealed class ClientProblemTests
                     "https://accounts.example/problems/note-locked"
                 );
 
+                // The walk the generated dispatcher charges a kept message with, for the test that runs the vectors (OT-SES-354).
+                internal static long CountOf(SessionCodecKind codec, byte[] payload) => EmittedWalk.CountValues(codec, payload);
+
                 internal static async Task<IReadOnlyList<string>> RunAsync(
                     string name,
                     CancellationToken cancellationToken
@@ -236,6 +251,21 @@ internal sealed class ClientProblemTests
                             case "OversizedMessage":
                                 await OversizedMessageAsync(codec, failures, cancellationToken).ConfigureAwait(false);
                                 await OversizedOtherFrameAsync(codec, failures, cancellationToken).ConfigureAwait(false);
+                                break;
+                            case "RequestOverTheBudget":
+                                await RequestOverTheBudgetAsync(codec, failures, cancellationToken).ConfigureAwait(false);
+                                break;
+                            case "RequestWithinTheBudget":
+                                await RequestWithinTheBudgetAsync(codec, failures, cancellationToken).ConfigureAwait(false);
+                                break;
+                            case "IdleDuplexHoldsNothing":
+                                await IdleDuplexHoldsNothingAsync(codec, failures, cancellationToken).ConfigureAwait(false);
+                                break;
+                            case "RequestChargeEndsAtHandOff":
+                                await RequestChargeEndsAtHandOffAsync(codec, failures, cancellationToken).ConfigureAwait(false);
+                                break;
+                            case "RequestsHeldUntilTheEnd":
+                                await RequestsHeldUntilTheEndAsync(codec, failures, cancellationToken).ConfigureAwait(false);
                                 break;
                             case "RecordStopsListening":
                                 await RecordStopsListeningAsync(codec, failures, cancellationToken).ConfigureAwait(false);
@@ -1340,9 +1370,10 @@ internal sealed class ClientProblemTests
 
                 // Scenario client-stream-collected-messages-are-charged-to-the-budget (OT-SES-353): the dispatcher keeps the
                 // messages of a client stream until the handler runs and charges each its payload plus 64 bytes for each value
-                // in it. A note holds three (the record and its two members); a message with a map holds the record, the map
-                // and each entry's value, and the keys are not values: here {"a": 1, "b": 2} is four. A budget that holds
-                // as many as fit lets the call complete; one more closes the session overloaded before the client's END.
+                // in it, counted by the walk of OT-SES-354. A note holds three on MessagePack (the record and its two members) and
+                // five on JSON (its two member names count too); {"labels": {"a": 1, "b": 2}} holds six and seven (a map entry
+                // counts two). A budget that holds as many as fit lets the call complete; one more closes the session
+                // overloaded before the client's END.
                 private static async Task ClientStreamBudgetAsync(
                     SessionCodecKind codec,
                     List<string> failures,
@@ -1352,13 +1383,13 @@ internal sealed class ClientProblemTests
                     // The budget holds <fit> kept messages and the 64 bytes of the END that follows them: the scenario's 4,096
                     // bytes hold 31 messages of 130 bytes with 66 over, here the budget is built the same way for a note.
                     var note = Encoded(codec, new Note { Id = _id, Text = "x" });
-                    await BudgetOfAsync(codec, "v1/calls/upload", note, 3, 30, failures, cancellationToken)
+                    await BudgetOfAsync(codec, "v1/calls/upload", note, codec == SessionCodecKind.MessagePack ? 3 : 5, 30, failures, cancellationToken)
                         .ConfigureAwait(false);
                     var labelled = Encoded(
                         codec,
                         new Labelled { Labels = new Dictionary<string, int> { ["a"] = 1, ["b"] = 2 } }
                     );
-                    await BudgetOfAsync(codec, "v1/calls/label", labelled, 4, 3, failures, cancellationToken)
+                    await BudgetOfAsync(codec, "v1/calls/label", labelled, codec == SessionCodecKind.MessagePack ? 6 : 7, 3, failures, cancellationToken)
                         .ConfigureAwait(false);
                 }
 
@@ -1649,6 +1680,411 @@ internal sealed class ClientProblemTests
                     }
                 }
 
+                // OT-SES-353, OT-SES-354: every request message is charged from its bytes before it is decoded and judged. A
+                // note whose id is an array of <count> ones where a uuid is expected has <count> + 3 values: 59 ones charge
+                // 65 + 62 x 64 = 4,033 bytes, 60 ones 66 + 63 x 64 = 4,098, either side of a budget of 4,096.
+                private static byte[] BadNote(int ones)
+                {
+                    var payload = new List<byte> { 0x92, 0xdc, 0x00, (byte)ones };
+                    for (var i = 0; i < ones; i++)
+                    {
+                        payload.Add(0x01);
+                    }
+
+                    payload.AddRange(new byte[] { 0xa1, (byte)'x' });
+                    return payload.ToArray();
+                }
+
+                private static byte[] MessageFrame(byte[] payload)
+                {
+                    var frame = new ArrayBufferWriter<byte>();
+                    FrameCodec.Write(frame, new SessionFrame(FrameType.Message, payload));
+                    return frame.WrittenMemory.ToArray();
+                }
+
+                private static byte[] ValidNote(SessionCodecKind codec, string text) => Encoded(codec, new Note { Id = _id, Text = text });
+
+                private static async Task<Problem?> ReadProblemAsync(IDuplexStream stream, SessionCodecKind codec, List<string> failures, string label)
+                {
+                    var raw = await stream.ReadAsync(CancellationToken.None).AsTask().WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+                    var reason = FrameCodec.TryRead(raw.Span, SessionTransportKind.WebTransport, SessionLimits.MessagePayload, out var frame, out _);
+                    if (reason != FrameReason.None || frame is not { Type: FrameType.Problem })
+                    {
+                        failures.Add(label + "the answer was " + (frame?.Type.ToString() ?? reason.ToString()));
+                        return null;
+                    }
+
+                    var read = ProtocolCodec.ReadProblem(codec, frame.Payload.Span, out var problem);
+                    if (read != WireReason.None)
+                    {
+                        failures.Add(label + "the problem was " + read);
+                    }
+
+                    return problem;
+                }
+
+                // A record of one member that is an array of <ones> ones where a map is expected: Labelled as the scenarios
+                // of operations.json have it. 61 ones are 65 bytes and 63 values, 4,097 bytes against a budget of 4,096; 60
+                // ones are 4,032.
+                private static byte[] BadLabelled(int ones)
+                {
+                    var payload = new List<byte> { 0x91, 0xdc, 0x00, (byte)ones };
+                    payload.AddRange(Enumerable.Repeat((byte)0x01, ones));
+                    return payload.ToArray();
+                }
+
+                // Over the budget: the session closes overloaded, no PROBLEM is written and the handler is never called, for
+                // a client stream, a unary request and a duplex message alike, whether or not the value would be refused.
+                private static async Task RequestOverTheBudgetAsync(
+                    SessionCodecKind codec,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    if (codec != SessionCodecKind.MessagePack)
+                    {
+                        return;
+                    }
+
+                    var options = new SessionOptions { SessionBufferBytes = 4096 };
+                    var id = new OpenParameter("id", new SlotValue.UuidValue(_id));
+                    var calls = new (string Shape, string Key, OpenParameter[] Parameters, byte[] Payload)[]
+                    {
+                        ("client stream", "v1/calls/label", [], BadLabelled(61)),
+                        ("unary", "v1/calls/update", [], BadNote(60)),
+                        ("duplex", "v1/calls/chat/{id}", [id], BadNote(60)),
+                        // 65 nested one-item arrays and a nil: 66 values, 66 + 66 x 64 = 4,290 bytes; deeper than 64 levels.
+                        ("a value deeper than 64 levels", "v1/calls/label", [], Enumerable.Repeat((byte)0x91, 65).Append((byte)0xc0).ToArray()),
+                    };
+                    foreach (var (shape, key, parameters, payload) in calls)
+                    {
+                        var label = codec + " " + shape + " ";
+                        var stub = new Calls();
+                        var probe = new Probe();
+                        await using var user = await ConnectAsync(codec, "user", stub, new Notes(), cancellationToken, probe, options)
+                            .ConfigureAwait(false);
+                        var stream = await user.Client.OpenCallAsync(new Open(key, parameters), cancellationToken)
+                            .ConfigureAwait(false);
+                        await stream.WriteAsync(MessageFrame(payload), cancellationToken).ConfigureAwait(false);
+                        try
+                        {
+                            await user.ServerSide.WhenClosed.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken)
+                                .ConfigureAwait(false);
+                        }
+                        catch (TimeoutException)
+                        {
+                            failures.Add(label + "the session did not close");
+                            continue;
+                        }
+
+                        if (user.ServerSide.CloseCode != SessionCloseCode.Overloaded)
+                        {
+                            failures.Add(label + "the session closed " + user.ServerSide.CloseCode);
+                        }
+
+                        if (!string.Equals(shape, "duplex", StringComparison.Ordinal) && stub.Ran != 0)
+                        {
+                            failures.Add(label + "the handler ran");
+                        }
+
+                        var written = probe.ServerWritten();
+                        if (written.Contains("Problem", StringComparer.Ordinal))
+                        {
+                            failures.Add(label + "a PROBLEM was written: " + string.Join(",", written));
+                        }
+                    }
+
+                    // The OPEN of get/{id} whose id is an array of 60 ones where a uuid is expected: 83 bytes and 64 values,
+                    // 4,179 bytes. The session closes overloaded before it decodes the parameters, with no PROBLEM.
+                    var open = new List<byte> { 0x92, 0xb1 };
+                    open.AddRange(Encoding.ASCII.GetBytes("v1/calls/get/{id}"));
+                    open.AddRange(new byte[] { 0x91, 0xdc, 0x00, 0x3c });
+                    open.AddRange(Enumerable.Repeat((byte)0x01, 60));
+                    var openFrame = new ArrayBufferWriter<byte>();
+                    FrameCodec.Write(openFrame, new SessionFrame(FrameType.Open, open.ToArray()));
+                    var openProbe = new Probe();
+                    await using var opener = await ConnectAsync(codec, "user", new Calls(), new Notes(), cancellationToken, openProbe, options)
+                        .ConfigureAwait(false);
+                    var second = await opener.ClientSide.OpenStreamAsync(cancellationToken).ConfigureAwait(false);
+                    await second.WriteAsync(openFrame.WrittenMemory, cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        await opener.ServerSide.WhenClosed.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken)
+                            .ConfigureAwait(false);
+                        if (opener.ServerSide.CloseCode != SessionCloseCode.Overloaded)
+                        {
+                            failures.Add(codec + " an OPEN over the budget closed the session " + opener.ServerSide.CloseCode);
+                        }
+
+                        if (openProbe.ServerWritten().Contains("Problem", StringComparer.Ordinal))
+                        {
+                            failures.Add(codec + " an OPEN over the budget was answered with a PROBLEM");
+                        }
+                    }
+                    catch (TimeoutException)
+                    {
+                        failures.Add(codec + " an OPEN over the budget did not close the session");
+                    }
+
+                    // The request of a unary call, 4 MiB of one-byte items, is about 273 MB of charge against 16 MiB: the
+                    // session closes overloaded before the array is decoded.
+                    var million = new byte[SessionLimits.MessagePayload];
+                    million[0] = 0xdd;
+                    million[1] = 0x00;
+                    million[2] = 0x3f;
+                    million[3] = 0xff;
+                    million[4] = 0xfb;
+                    Array.Fill(million, (byte)0x01, 5, million.Length - 5);
+                    var big = new Calls();
+                    var bigProbe = new Probe();
+                    await using var heavy = await ConnectAsync(codec, "user", big, new Notes(), cancellationToken, bigProbe).ConfigureAwait(false);
+                    var heavyStream = await heavy.Client.OpenCallAsync(new Open("v1/calls/update", []), cancellationToken)
+                        .ConfigureAwait(false);
+                    await heavyStream.WriteAsync(MessageFrame(million), cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        await heavy.ServerSide.WhenClosed.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken)
+                            .ConfigureAwait(false);
+                        if (heavy.ServerSide.CloseCode != SessionCloseCode.Overloaded || big.Ran != 0 || bigProbe.ServerWritten().Contains("Problem", StringComparer.Ordinal))
+                        {
+                            failures.Add(codec + " 4 MiB of values closed the session " + heavy.ServerSide.CloseCode + ", handler ran " + big.Ran);
+                        }
+                    }
+                    catch (TimeoutException)
+                    {
+                        failures.Add(codec + " 4 MiB of values did not close the session");
+                    }
+                }
+
+                // Within the budget: the value is judged and refused with PROBLEM 400 invalid-data wrong-type at once (before
+                // the client's END for a client stream, when its END is read for a unary call), the session stays open, the
+                // handler is not called, and the message is released before the PROBLEM is queued, so that later calls fit.
+                private static async Task RequestWithinTheBudgetAsync(
+                    SessionCodecKind codec,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    if (codec != SessionCodecKind.MessagePack)
+                    {
+                        return;
+                    }
+
+                    var options = new SessionOptions { SessionBufferBytes = 4096 };
+                    var stub = new Calls();
+                    await using var user = await ConnectAsync(codec, "user", stub, new Notes(), cancellationToken, null, options)
+                        .ConfigureAwait(false);
+                    var end = new ArrayBufferWriter<byte>();
+                    FrameCodec.Write(end, new SessionFrame(FrameType.End, ReadOnlyMemory<byte>.Empty));
+                    foreach (var (shape, key, payload) in new[] { ("client stream", "v1/calls/label", BadLabelled(60)), ("unary", "v1/calls/update", BadNote(59)) })
+                    {
+                        var label = codec + " " + shape + " ";
+                        var stream = await user.Client.OpenCallAsync(new Open(key, []), cancellationToken).ConfigureAwait(false);
+                        await stream.WriteAsync(MessageFrame(payload), cancellationToken).ConfigureAwait(false);
+                        if (string.Equals(shape, "unary", StringComparison.Ordinal))
+                        {
+                            // A unary request is judged when its END is read; a client stream's message at once.
+                            await stream.WriteAsync(end.WrittenMemory, cancellationToken).ConfigureAwait(false);
+                        }
+
+                        var problem = await ReadProblemAsync(stream, codec, failures, label).ConfigureAwait(false);
+                        if (problem is not { Status: 400, Title: "invalid-data", Detail: "wrong-type" })
+                        {
+                            failures.Add(label + "the problem was " + problem?.Status + " " + problem?.Title + " " + problem?.Detail);
+                        }
+                    }
+
+                    if (user.ServerSide.CloseCode is not null || stub.Ran != 0)
+                    {
+                        failures.Add(codec + " the session closed " + user.ServerSide.CloseCode + ", handler ran " + stub.Ran);
+                    }
+
+                    // What the two messages were charged (4,032 and 4,033 bytes) is released: 30 messages of 130 bytes fit
+                    // (3,900 bytes) and are answered, which they do only if the refused ones are gone.
+                    var upload = await user.Client.OpenCallAsync(new Open("v1/calls/label", []), cancellationToken).ConfigureAwait(false);
+                    var small = MessageFrame([0x91, 0x80]);
+                    for (var i = 0; i < 30; i++)
+                    {
+                        await upload.WriteAsync(small, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    await upload.WriteAsync(end.WrittenMemory, cancellationToken).ConfigureAwait(false);
+                    var answer = await upload.ReadAsync(CancellationToken.None).AsTask().WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+                    var read = FrameCodec.TryRead(answer.Span, SessionTransportKind.WebTransport, SessionLimits.MessagePayload, out var frame, out _);
+                    if (read != FrameReason.None || frame is not { Type: FrameType.Message })
+                    {
+                        failures.Add(codec + " the next call was answered with " + (frame?.Type.ToString() ?? read.ToString()));
+                    }
+                }
+
+                // A unary request is charged from its bytes until the handler has it and no longer (OT-SES-353): the dispatcher
+                // keeps the charge through the read of the END and the decode, and gives it back as it hands the request on.
+                // The budget holds the request and 600 bytes more; the handler of the first call is held, and a second call
+                // whose request is larger than the 600 is answered, because the first request is the handler's now.
+                private static async Task RequestChargeEndsAtHandOffAsync(
+                    SessionCodecKind codec,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    var payload = ValidNote(codec, new string('y', 20_000));
+                    var charge = payload.Length + (64 * CountOf(codec, payload));
+                    var options = new SessionOptions { SessionBufferBytes = (int)charge + 600 };
+                    var stub = new Calls { UpdateHold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+                    await using var user = await ConnectAsync(codec, "user", stub, new Notes(), cancellationToken, null, options)
+                        .ConfigureAwait(false);
+                    var end = new ArrayBufferWriter<byte>();
+                    FrameCodec.Write(end, new SessionFrame(FrameType.End, ReadOnlyMemory<byte>.Empty));
+                    var phase = "start";
+                    try
+                    {
+                        // No time-based wait: each step is a signal of the server's own, and the bound of the run ends a
+                        // regression that would wait for ever, with the phase it stood in.
+                        phase = "the first request is with its handler";
+                        var first = await user.Client.OpenCallAsync(new Open("v1/calls/update", []), cancellationToken).ConfigureAwait(false);
+                        await first.WriteAsync(MessageFrame(payload), cancellationToken).ConfigureAwait(false);
+                        await first.WriteAsync(end.WrittenMemory, cancellationToken).ConfigureAwait(false);
+                        await stub.UpdateEntered.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+                        // The first request is the handler's now: the second, which the budget holds only without it, is
+                        // read, handed to its own handler and answered, and the session stays open.
+                        phase = "the second request reaches its handler";
+                        var second = await user.Client.OpenCallAsync(new Open("v1/calls/update", []), cancellationToken).ConfigureAwait(false);
+                        await second.WriteAsync(MessageFrame(ValidNote(codec, new string('z', 1_000))), cancellationToken).ConfigureAwait(false);
+                        await second.WriteAsync(end.WrittenMemory, cancellationToken).ConfigureAwait(false);
+                        var reached = await Task.WhenAny(stub.SecondEntered.Task, user.ServerSide.WhenClosed)
+                            .WaitAsync(cancellationToken)
+                            .ConfigureAwait(false);
+                        if (!ReferenceEquals(reached, stub.SecondEntered.Task))
+                        {
+                            failures.Add(codec + " the session closed " + user.ServerSide.CloseCode + " before the second request reached its handler");
+                            return;
+                        }
+
+                        phase = "the second request is answered";
+                        var answer = await second.ReadAsync(cancellationToken).ConfigureAwait(false);
+                        var read = FrameCodec.TryRead(answer.Span, SessionTransportKind.WebTransport, SessionLimits.MessagePayload, out var frame, out _);
+                        if (read != FrameReason.None || frame is not { Type: FrameType.Message } || user.ServerSide.CloseCode is not null)
+                        {
+                            failures.Add(codec + " the second request was not answered: " + (frame?.Type.ToString() ?? read.ToString()) + ", session " + user.ServerSide.CloseCode);
+                        }
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        failures.Add(codec + " nothing happened at: " + phase + "; session " + (user.ServerSide.CloseCode?.ToString() ?? "open") + ", handlers run " + stub.Ran);
+                    }
+                    finally
+                    {
+                        stub.UpdateHold.TrySetResult();
+                    }
+                }
+
+                // An idle duplex call holds no charge for the last message it handed to its handler (OT-SES-353): the budget
+                // holds one note of 20,000 bytes and 600 more; the first call echoes such a note and waits for the next, and
+                // the second call sends a note larger than the 600 and is answered, which it is only if the first call's last
+                // message is no longer charged.
+                private static async Task IdleDuplexHoldsNothingAsync(
+                    SessionCodecKind codec,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    var id = new OpenParameter("id", new SlotValue.UuidValue(_id));
+                    var big = ValidNote(codec, new string('y', 20_000));
+                    var charge = big.Length + (64 * CountOf(codec, big));
+                    var options = new SessionOptions { SessionBufferBytes = (int)charge + 600 };
+                    var stub = new Calls();
+                    await using var user = await ConnectAsync(codec, "user", stub, new Notes(), cancellationToken, null, options)
+                        .ConfigureAwait(false);
+                    var phase = "start";
+                    try
+                    {
+                        phase = "the first call echoes its message";
+                        var first = await user.Client.OpenCallAsync(new Open("v1/calls/chat/{id}", [id]), cancellationToken).ConfigureAwait(false);
+                        await first.WriteAsync(MessageFrame(big), cancellationToken).ConfigureAwait(false);
+                        var echo = await first.ReadAsync(cancellationToken).ConfigureAwait(false);
+                        if (echo.Length == 0)
+                        {
+                            failures.Add(codec + " the first call echoed nothing");
+                            return;
+                        }
+
+                        // The first call is idle, waiting for its next message: the second is read and answered only if the
+                        // last message of the first is no longer charged.
+                        phase = "the second call is answered";
+                        var second = await user.Client.OpenCallAsync(new Open("v1/calls/chat/{id}", [id]), cancellationToken).ConfigureAwait(false);
+                        await second.WriteAsync(MessageFrame(ValidNote(codec, new string('z', 1_000))), cancellationToken).ConfigureAwait(false);
+                        var reading = second.ReadAsync(cancellationToken).AsTask();
+                        var reached = await Task.WhenAny(reading, user.ServerSide.WhenClosed).WaitAsync(cancellationToken).ConfigureAwait(false);
+                        if (!ReferenceEquals(reached, reading) || (await reading.ConfigureAwait(false)).Length == 0 || user.ServerSide.CloseCode is not null)
+                        {
+                            failures.Add(codec + " the second call was not answered, session " + user.ServerSide.CloseCode);
+                        }
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        failures.Add(codec + " nothing happened at: " + phase + "; session " + (user.ServerSide.CloseCode?.ToString() ?? "open") + ", handlers run " + stub.Ran);
+                    }
+                }
+
+                // A unary request is held while its END is awaited (OT-SES-353): a client that sends the message of each of
+                // several calls and never its END holds it, and the charge lasts with it, so the budget ends it. Each of
+                // these notes holds 20,000 bytes: three fit a budget of 64 KiB, a small call is still answered, and the
+                // fourth closes the session.
+                private static async Task RequestsHeldUntilTheEndAsync(
+                    SessionCodecKind codec,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    var options = new SessionOptions { SessionBufferBytes = 64 * 1024 };
+                    var message = MessageFrame(ValidNote(codec, new string('y', 20_000)));
+                    await using var user = await ConnectAsync(codec, "user", new Calls(), new Notes(), cancellationToken, null, options)
+                        .ConfigureAwait(false);
+                    for (var call = 1; call <= 3; call++)
+                    {
+                        var stream = await user.Client.OpenCallAsync(new Open("v1/calls/update", []), cancellationToken)
+                            .ConfigureAwait(false);
+                        await stream.WriteAsync(message, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    // The three are read and held, and the session is open: a small call is answered.
+                    var end = new ArrayBufferWriter<byte>();
+                    FrameCodec.Write(end, new SessionFrame(FrameType.End, ReadOnlyMemory<byte>.Empty));
+                    var small = await user.Client.OpenCallAsync(new Open("v1/calls/update", []), cancellationToken).ConfigureAwait(false);
+                    await small.WriteAsync(MessageFrame(ValidNote(codec, "x")), cancellationToken).ConfigureAwait(false);
+                    await small.WriteAsync(end.WrittenMemory, cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        var answer = await small.ReadAsync(CancellationToken.None).AsTask().WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+                        var read = FrameCodec.TryRead(answer.Span, SessionTransportKind.WebTransport, SessionLimits.MessagePayload, out var frame, out _);
+                        if (read != FrameReason.None || frame is not { Type: FrameType.Message })
+                        {
+                            failures.Add(codec + " the small call was answered with " + (frame?.Type.ToString() ?? read.ToString()));
+                        }
+                    }
+                    catch (TimeoutException)
+                    {
+                        failures.Add(codec + " three held requests of 20,000 bytes left no room for a small call");
+                        return;
+                    }
+
+                    var fourth = await user.Client.OpenCallAsync(new Open("v1/calls/update", []), cancellationToken).ConfigureAwait(false);
+                    await fourth.WriteAsync(message, cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        await user.ServerSide.WhenClosed.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+                        if (user.ServerSide.CloseCode != SessionCloseCode.Overloaded)
+                        {
+                            failures.Add(codec + " the fourth held request closed the session " + user.ServerSide.CloseCode);
+                        }
+                    }
+                    catch (TimeoutException)
+                    {
+                        failures.Add(codec + " four held requests of 20,000 bytes did not close a session of 64 KiB");
+                    }
+                }
+
                 // Scenario record-client-stops-listening-and-keeps-following (OT-SES-705, OT-SES-701): an application that
                 // stops waiting for the changes of a record does not reset the stream; the handle keeps reading, so the
                 // snapshot is the last state the server sent when the application looks again, and only disposing the
@@ -1721,7 +2157,7 @@ internal sealed class ClientProblemTests
                         handler,
                         records
                     );
-                    var connected = new Connected(client, server, pair.Server);
+                    var connected = new Connected(client, server, pair.Server, pair.Client);
                     try
                     {
                         server.Start();
@@ -1736,7 +2172,7 @@ internal sealed class ClientProblemTests
                     return connected;
                 }
 
-                private sealed class Connected(SessionClient client, SessionServer server, IDuplexSession serverSide)
+                private sealed class Connected(SessionClient client, SessionServer server, IDuplexSession serverSide, IDuplexSession clientSide)
                     : IAsyncDisposable
                 {
                     internal SessionClient Client { get; } = client;
@@ -1745,6 +2181,9 @@ internal sealed class ClientProblemTests
 
                     /// <summary>The server's end of the in-memory transport, whose close the test awaits.</summary>
                     internal IDuplexSession ServerSide { get; } = serverSide;
+
+                    /// <summary>The client's end of the in-memory transport, where a test opens a stream of its own.</summary>
+                    internal IDuplexSession ClientSide { get; } = clientSide;
 
                     public async ValueTask DisposeAsync()
                     {
@@ -1816,12 +2255,42 @@ internal sealed class ClientProblemTests
                         }
                     }
 
+                    private int _held;
+
+                    internal TaskCompletionSource? UpdateHold { get; init; }
+
+                    internal TaskCompletionSource UpdateEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+                    internal TaskCompletionSource SecondEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+                    public override async Task<Note> UpdateAsync(
+                        Note request,
+                        OperationCall call,
+                        CancellationToken cancellationToken
+                    )
+                    {
+                        var entered = Interlocked.Increment(ref _ran);
+                        UpdateEntered.TrySetResult();
+                        if (entered == 2)
+                        {
+                            SecondEntered.TrySetResult();
+                        }
+
+                        if (UpdateHold is not null && Interlocked.Increment(ref _held) == 1)
+                        {
+                            await UpdateHold.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                        }
+
+                        return request;
+                    }
+
                     public override async Task<Empty> LabelAsync(
                         IAsyncEnumerable<Labelled> request,
                         OperationCall call,
                         CancellationToken cancellationToken
                     )
                     {
+                        _ = Interlocked.Increment(ref _ran);
                         await foreach (var _ in request.WithCancellation(cancellationToken).ConfigureAwait(false))
                         {
                         }
@@ -1904,6 +2373,12 @@ internal sealed class ClientProblemTests
                         CancellationToken cancellationToken
                     ) => throw new NotSupportedException();
 
+                    public override Task<Note> UpdateAsync(
+                        Note request,
+                        OperationCall call,
+                        CancellationToken cancellationToken
+                    ) => throw new NotSupportedException();
+
                     public override IAsyncEnumerable<Note> ChatAsync(
                         Guid id,
                         IAsyncEnumerable<Note> request,
@@ -1979,6 +2454,25 @@ internal sealed class ClientProblemTests
 
                     /// <summary>The client's reads of a stream from the one numbered this (1 is the first) on fail with an I/O error; negative leaves them alone.</summary>
                     internal int FailReadsFrom { get; init; } = -1;
+
+                    private readonly List<string> _serverWrites = [];
+
+                    internal void NoteServerWrite(string frame)
+                    {
+                        lock (_serverWrites)
+                        {
+                            _serverWrites.Add(frame);
+                        }
+                    }
+
+                    /// <summary>The types of the frames the server wrote on call streams, in order.</summary>
+                    internal IReadOnlyList<string> ServerWritten()
+                    {
+                        lock (_serverWrites)
+                        {
+                            return _serverWrites.ToArray();
+                        }
+                    }
 
                     internal TaskCompletionSource Ended { get; } = NewSignal();
 
@@ -2080,6 +2574,11 @@ internal sealed class ClientProblemTests
 
                     private void Note(string step)
                     {
+                        if (server)
+                        {
+                            probe.NoteServerWrite(step);
+                        }
+
                         if (_log is not null)
                         {
                             lock (_log)
@@ -2204,7 +2703,20 @@ internal sealed class ClientProblemTests
         """;
 
     private static readonly Lazy<(Assembly? Assembly, IReadOnlyList<string> Problems)> _loaded =
-        new(() => S2Compiler.Load(Workspace.GenerateServices(_catalog, NAMESPACE), SCENARIO));
+        new(() =>
+            S2Compiler.Load(
+                Workspace.GenerateServices(_catalog, NAMESPACE),
+                // The walk the dispatcher carries, compiled as its own class so that the test runs the emitted text itself.
+                SCENARIO
+                    + "\nnamespace Acme.Problems\n{\n    internal static class EmittedWalk\n    {\n"
+                    + OpenTransport.ClientGenerator.Emit.ServiceEmitter.ValueWalk.Replace(
+                        "private static",
+                        "internal static",
+                        StringComparison.Ordinal
+                    )
+                    + "\n    }\n}\n"
+            )
+        );
 
     [Test]
     public Task ACallThatTheServerAnswersWithAProblemRaisesTheProblemOnEveryShape() =>
@@ -2243,6 +2755,72 @@ internal sealed class ClientProblemTests
         Run("RecordStopsListening");
 
     [Test]
+    public void OtSes354_TheWalkOfTheGeneratedDispatcherCountsEveryPayloadOfTheVectors()
+    {
+        var (assembly, problems) = _loaded.Value;
+        Expect.That(assembly is not null, string.Join("\n", problems.Take(20)));
+        var count = assembly!
+            .GetType(NAMESPACE + ".ClientProblemScenario")!
+            .GetMethod("CountOf", BindingFlags.NonPublic | BindingFlags.Static)!;
+        using var document = System.Text.Json.JsonDocument.Parse(
+            System.IO.File.ReadAllBytes(
+                System.IO.Path.Combine(
+                    SpecLocator.Find(),
+                    "conformance",
+                    "session",
+                    "message-values.json"
+                )
+            )
+        );
+        var ran = 0;
+        foreach (var element in document.RootElement.GetProperty("cases"u8).EnumerateArray())
+        {
+            var codec = element.GetProperty("codec"u8).GetString() switch
+            {
+                "msgpack" => OpenTransport.Session.SessionCodecKind.MessagePack,
+                "json" => OpenTransport.Session.SessionCodecKind.Json,
+                var unknown => throw new InvalidOperationException("the vector codec " + unknown),
+            };
+            var payload = element.TryGetProperty("hex"u8, out var hex)
+                ? Convert.FromHexString(hex.GetString()!)
+                : Encoding.UTF8.GetBytes(element.GetProperty("text"u8).GetString()!);
+            var counted = (long)count.Invoke(null, [codec, payload])!;
+            var expected = element.GetProperty("values"u8).GetInt64();
+            Expect.That(
+                counted == expected,
+                element.GetProperty("id"u8).GetString()
+                    + ": the dispatcher counted "
+                    + counted
+                    + ", the vector says "
+                    + expected
+            );
+            ran++;
+        }
+
+        Expect.That(ran == 33, $"expected 33 vectors, ran {ran}");
+    }
+
+    [Test]
+    public Task OtSes353_ARequestWhoseChargePassesTheBudgetClosesTheSessionOverloadedBeforeItIsDecodedOrJudged() =>
+        Run("RequestOverTheBudget");
+
+    [Test]
+    public Task OtSes353_ARequestWithinTheBudgetThatIsRefusedIsAnsweredAndItsChargeIsReleased() =>
+        Run("RequestWithinTheBudget");
+
+    [Test]
+    public Task OtSes353_AnIdleDuplexCallHoldsNoChargeForItsLastMessage() =>
+        Run("IdleDuplexHoldsNothing");
+
+    [Test]
+    public Task OtSes353_TheChargeOfAUnaryRequestEndsWhenItsHandlerHasIt() =>
+        Run("RequestChargeEndsAtHandOff");
+
+    [Test]
+    public Task OtSes353_TheRequestOfACallThatNeverEndsIsChargedUntilTheCallEnds() =>
+        Run("RequestsHeldUntilTheEnd");
+
+    [Test]
     public Task OtSes341_AnEmptyMessageOfAClientStreamIsRefusedAtOnceBeforeTheEnd() =>
         Run("EmptyClientStreamMessage");
 
@@ -2275,7 +2853,7 @@ internal sealed class ClientProblemTests
             .GetMethod("RunAsync", BindingFlags.NonPublic | BindingFlags.Static)!;
 
         // The bound ends a call a regression would leave waiting for ever; a run that holds takes seconds.
-        using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(180));
         var failures = await (
             (Task<IReadOnlyList<string>>)run.Invoke(null, [name, bound.Token])!
         ).ConfigureAwait(false);

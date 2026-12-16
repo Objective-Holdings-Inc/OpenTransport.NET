@@ -253,10 +253,10 @@ internal sealed class ResetRuleTests
         // What the call had not read is gone with the budget it was charged, and the id waits for the answer.
         var read = await stream.ReadAsync(CancellationToken.None).Bound().ConfigureAwait(false);
         Expect.That(read.Length == 0, $"the stream still held {read.Length} bytes");
-        Expect.That(
-            peer.Subject.BufferedBytes == 0,
-            $"{peer.Subject.BufferedBytes} bytes are held"
-        );
+        // The RESET frame itself is charged until its write ends, a moment after the peer has read it.
+        await BudgetTests
+            .WaitUntil(() => peer.Subject.BufferedBytes == 0, "the budget is at rest")
+            .ConfigureAwait(false);
         Expect.That(
             peer.Subject.AwaitingResetIds == 1,
             $"{peer.Subject.AwaitingResetIds} ids wait"

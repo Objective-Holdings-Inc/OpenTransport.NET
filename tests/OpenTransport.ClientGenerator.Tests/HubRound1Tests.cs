@@ -646,7 +646,8 @@ internal sealed class HubRound1Tests
             server,
             pair.Server.Codec,
             pair.Server.Transport,
-            _ => true
+            _ => true,
+            _ => { }
         );
         return (call, client);
     }

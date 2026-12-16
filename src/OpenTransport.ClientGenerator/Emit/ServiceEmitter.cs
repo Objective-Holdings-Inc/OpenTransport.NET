@@ -547,11 +547,13 @@ internal static partial class ServiceEmitter
         if (expect)
         {
             code.Line($"{CSharpType(op.Model, op.Operation.Request!)} request;");
-            code.Open(
-                $"if (Read(operation.Codec, requestBytes, out request) != {Ser}.WireReason.None)"
-            );
+            code.Line($"var requestReason = Read(operation.Codec, requestBytes, out request);");
             code.Line(
-                $"await operation.WriteProblemAsync({S}.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);"
+                "operation.ReleaseRetained((int)(requestBytes.Length + 64 * CountValues(operation.Codec, requestBytes)));"
+            );
+            code.Open($"if (requestReason != {Ser}.WireReason.None)");
+            code.Line(
+                $"await operation.WriteProblemAsync({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode(requestReason)), cancellationToken).ConfigureAwait(false);"
             );
             code.Line("return;");
             code.Close();
@@ -586,11 +588,13 @@ internal static partial class ServiceEmitter
         code.Line("return;");
         code.Close();
         code.Line($"{CSharpType(op.Model, op.Operation.Request!)} request;");
-        code.Open(
-            $"if (Read(operation.Codec, requestBytes, out request) != {Ser}.WireReason.None)"
-        );
+        code.Line($"var requestReason = Read(operation.Codec, requestBytes, out request);");
         code.Line(
-            $"await operation.WriteProblemAsync({S}.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);"
+            "operation.ReleaseRetained((int)(requestBytes.Length + 64 * CountValues(operation.Codec, requestBytes)));"
+        );
+        code.Open($"if (requestReason != {Ser}.WireReason.None)");
+        code.Line(
+            $"await operation.WriteProblemAsync({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode(requestReason)), cancellationToken).ConfigureAwait(false);"
         );
         code.Line("return;");
         code.Close();
@@ -701,12 +705,14 @@ internal static partial class ServiceEmitter
         code.Line("yield break;");
         code.Close();
         code.Line($"{requestType} item;");
-        code.Open(
-            $"if (Read(operation.Codec, frame.Payload.Span, out item) != {Ser}.WireReason.None)"
+        code.Line($"var itemReason = Read(operation.Codec, frame.Payload.Span, out item);");
+        code.Line(
+            "operation.ReleaseRetained((int)(frame.Payload.Length + 64 * CountValues(operation.Codec, frame.Payload.Span)));"
         );
+        code.Open($"if (itemReason != {Ser}.WireReason.None)");
         code.Line("incomingFault = true;");
         code.Line(
-            $"await operation.WriteProblemAsync({S}.ProblemCodes.InvalidData, ct).ConfigureAwait(false);"
+            $"await operation.WriteProblemAsync({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode(itemReason)), ct).ConfigureAwait(false);"
         );
         code.Line("yield break;");
         code.Close();
@@ -779,6 +785,7 @@ internal static partial class ServiceEmitter
 
     private static void FrameHelpers(CodeBuilder code, bool clientStreams)
     {
+        ValueCounter(code);
         code.Open(
             $"private static async {Tasks}.ValueTask<byte[]?> DrainUnaryAsync({S}.OperationCall operation, bool expectMessage, {Threading}.CancellationToken cancellationToken)"
         );
@@ -837,6 +844,14 @@ internal static partial class ServiceEmitter
         );
         code.Line(
             $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Line("return null;");
+        code.Close();
+        // The request is held until the handler has it: its payload plus 64 bytes for each value in it stay charged from the
+        // bytes (OT-SES-353, OT-SES-354) through the read of the END, which releases the charge of the read itself, and
+        // through the decode, whether or not the client ever sends its END.
+        code.Open(
+            "if (!operation.TryRetain((int)(frame.Payload.Length + 64 * CountValues(operation.Codec, frame.Payload.Span))))"
         );
         code.Line("return null;");
         code.Close();
@@ -902,10 +917,10 @@ internal static partial class ServiceEmitter
             code.Line("return false;");
             code.Close();
             // The server keeps the message until the call ends: its payload plus 64 bytes for each value in it (OT-SES-353).
-            // The scanner reads bytes only and charges before anything is decoded, so what the codec builds from a message is
-            // already paid for; a message the codec then refuses ends the call and the charge is released with it.
+            // The walk reads bytes only and the charge is taken before anything is decoded, so what the codec builds from a
+            // message is already paid for; a message the codec then refuses is released before its PROBLEM is queued.
             code.Open(
-                "if (!operation.TryRetain(frame.Payload.Length + 64 * CountValues(operation.Codec, frame.Payload.Span)))"
+                "if (!operation.TryRetain((int)(frame.Payload.Length + 64 * CountValues(operation.Codec, frame.Payload.Span))))"
             );
             code.Line("return false;");
             code.Close();
@@ -921,7 +936,6 @@ internal static partial class ServiceEmitter
             code.Line("messages.Add(item);");
             code.Close();
             code.Close();
-            ValueCounter(code);
             code.Open(
                 $"private static async {Coll}.IAsyncEnumerable<T> Enumerate<T>({Coll}.IReadOnlyList<T> items)"
             );

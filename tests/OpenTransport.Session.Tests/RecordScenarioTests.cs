@@ -1,5 +1,7 @@
 using System;
 using System.Buffers;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using OpenTransport.Serialization;
@@ -55,6 +57,69 @@ internal sealed class RecordScenarioTests
             .ConfigureAwait(false);
         await ExpectPlanAsync(harness, second).ConfigureAwait(false);
         Expect.That(harness.Duplex.Server.CloseCode is null, "the session stayed up");
+    }
+
+    /// <summary>
+    /// OT-SES-353, OT-SES-354: a patch is charged from its bytes before the hub decodes it; one whose charge passes the budget
+    /// closes the session <c>overloaded</c> and the hub never sees it.
+    /// </summary>
+    [Test]
+    public async Task OtSes353_APatchWhoseChargePassesTheBudgetClosesOverloadedBeforeTheHubSeesIt()
+    {
+        var hub = SeededHub();
+        await using var harness = SessionHarness.StartReady(
+            recordHubs: [hub],
+            sessionBufferBytes: 4096
+        );
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        var stream = await LongLivedTests
+            .OpenBoardAsync(harness, BoardHub.PlanId)
+            .ConfigureAwait(false);
+        await ExpectPlanAsync(harness, stream).ConfigureAwait(false);
+
+        // An array of 70 ones: 73 bytes and 71 values, 73 + 71 x 64 = 4,617 bytes against a budget of 4,096.
+        var patch = new List<byte> { 0xdc, 0x00, 0x46 };
+        patch.AddRange(Enumerable.Repeat((byte)1, 70));
+        await LongLivedTests.WriteMessageAsync(stream, patch.ToArray()).ConfigureAwait(false);
+
+        await harness.WaitClosedAsync(SessionCloseCode.Overloaded).ConfigureAwait(false);
+        Expect.That(hub.Applied == 0, $"the hub applied {hub.Applied}");
+    }
+
+    /// <summary>
+    /// A patch that fits is released once the hub has answered: patches of about 770 bytes of charge, one after the other,
+    /// stay under a budget of 2,000 only if each is released (a leak of three would pass it).
+    /// </summary>
+    [Test]
+    public async Task OtSes353_APatchThatFitsIsReleasedOnceTheHubHasAnswered()
+    {
+        var hub = SeededHub();
+        await using var harness = SessionHarness.StartReady(
+            recordHubs: [hub],
+            sessionBufferBytes: 2000
+        );
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        var stream = await LongLivedTests
+            .OpenBoardAsync(harness, BoardHub.PlanId)
+            .ConfigureAwait(false);
+        await ExpectPlanAsync(harness, stream).ConfigureAwait(false);
+
+        var title = new string('t', 500);
+        for (var i = 0; i < 4; i++)
+        {
+            await LongLivedTests
+                .WriteMessageAsync(stream, LongLivedTests.Patch(title, i))
+                .ConfigureAwait(false);
+            await LongLivedTests
+                .ExpectBoardAsync(harness, stream, BoardHub.PlanId, title, i)
+                .ConfigureAwait(false);
+        }
+
+        Expect.That(
+            harness.Duplex.Server.CloseCode is null,
+            $"closed {harness.Duplex.Server.CloseCode}"
+        );
+        Expect.That(hub.Applied == 4, $"the hub applied {hub.Applied}");
     }
 
     /// <summary>Scenario <c>record-hub.json::refused-patch-kept-open</c>: an in-band refusal keeps the stream.</summary>
@@ -723,7 +788,9 @@ internal sealed class RecordScenarioTests
     [Test]
     public async Task OtSes700_950_RefusedOpenDoesNotChargeAChangeDuringTheOpen()
     {
-        const int Room = 64;
+        // The room holds the OPEN, charged from its bytes before it is decoded (OT-SES-353: about 300 bytes), and not the
+        // change, which is twice the room.
+        const int Room = 512;
         var budget = new LocalSessionBuffer(SessionLimits.SessionBufferedBytes);
         Expect.That(budget.TryHold(SessionLimits.SessionBufferedBytes - Room), "fill the budget");
         var hub = SeededHub();

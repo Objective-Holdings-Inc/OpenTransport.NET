@@ -1452,12 +1452,19 @@ public sealed partial class SessionServer : IAsyncDisposable
                 return;
             }
 
+            // OT-SES-353: the OPEN is charged from its bytes before it is decoded, and released when it is.
+            if (!TryChargeFrame(frame.Payload.Span, out var openCharge))
+            {
+                return;
+            }
+
             var openReason = ProtocolCodec.ReadOpen(
                 _transport.Codec,
                 frame.Payload.Span,
                 _catalog,
                 out var open
             );
+            ReleaseFrameCharge(openCharge);
             if (openReason == WireReason.UnknownMember)
             {
                 await WriteStreamProblemAsync(
@@ -1600,7 +1607,8 @@ public sealed partial class SessionServer : IAsyncDisposable
                 live.Gated,
                 _transport.Codec,
                 _transport.Transport,
-                bytes => Retain(live, bytes)
+                bytes => Retain(live, bytes),
+                bytes => ReleaseKept(live, bytes)
             );
             try
             {
@@ -1682,6 +1690,8 @@ public sealed partial class SessionServer : IAsyncDisposable
                     releasedRecord = CloseRecordLocked(live);
                     ReleaseLiveQueueLocked(live);
                     live.RetainClosed = true;
+                    ReleaseReadChargeLocked(live);
+                    live.LastKept = 0;
                     if (live.Retained > 0)
                     {
                         ReleaseReservedLocked((int)live.Retained);
@@ -2066,15 +2076,180 @@ public sealed partial class SessionServer : IAsyncDisposable
                 return false;
             }
 
-            if (TryReserveLocked(bytes))
+            // The message last read is charged already, from its bytes (OT-SES-353): keeping it adopts that charge, and
+            // what the application counts beyond it is charged more. The charge then lasts until the call ends.
+            var adopted = (int)Math.Min(live.ReadCharge, bytes);
+            var more = bytes - adopted;
+            if (more == 0 || TryReserveLocked(more))
             {
+                live.ReadCharge -= adopted;
                 live.Retained += bytes;
+                live.LastKept = bytes;
                 return true;
             }
         }
 
         CloseFireAndForget(SessionCloseCode.Overloaded);
         return false;
+    }
+
+    /// <summary>
+    /// The call has handed on a message (OT-SES-353): at most what is charged for the message it read last and for what it
+    /// kept goes back to the budget, and the message the call kept last is that much less. Nothing after the call ended.
+    /// </summary>
+    private void ReleaseKept(LiveStream live, int bytes)
+    {
+        lock (_gate)
+        {
+            if (live.RetainClosed)
+            {
+                return;
+            }
+
+            // What the call read last and has not kept is given back first, then what it kept.
+            var fromRead = (int)Math.Min(bytes, live.ReadCharge);
+            if (fromRead > 0)
+            {
+                ReleaseReservedLocked(fromRead);
+                live.ReadCharge -= fromRead;
+            }
+
+            var given = (int)Math.Min(bytes - fromRead, live.Retained);
+            if (given > 0)
+            {
+                ReleaseReservedLocked(given);
+                live.Retained -= given;
+                live.LastKept = Math.Max(0, live.LastKept - given);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Charges a frame a client sent, from its bytes, when the call reads it (OT-SES-353, OT-SES-354): the payload plus 64
+    /// bytes for each value the walk counts, in place of the frame's own charge, until the call reads again, writes its
+    /// <c>PROBLEM</c> or ends. Each read releases the charge of the message before it, which the call has decoded and handed
+    /// on by then. False when the charge passes the budget: the session is closing <c>overloaded</c> and nothing is read.
+    /// </summary>
+    private bool ChargeRead(LiveStream live, ReadOnlyMemory<byte> raw)
+    {
+        long charge = 0;
+        var ended = raw.Length == 0;
+        if (
+            raw.Length > 0
+            && FrameCodec.TryRead(
+                raw.Span,
+                _transport.Transport,
+                SessionLimits.MessagePayload,
+                out var frame,
+                out var consumed
+            ) == FrameReason.None
+            && consumed == raw.Length
+            && frame is not null
+        )
+        {
+            ended = frame.Type == FrameType.End;
+            if (frame.Type == FrameType.Message)
+            {
+                charge = MessageWalk.Charge(_transport.Codec, frame.Payload.Span);
+            }
+        }
+
+        lock (_gate)
+        {
+            ReleaseReadChargeLocked(live);
+
+            // The message a call kept last is the message a PROBLEM refuses only while nothing but the end of the request has
+            // been read since: a frame that is read and not kept (a message over its limit, a frame out of order) is the one
+            // that is refused then, and what the call kept before it stays charged (OT-SES-353).
+            if (!ended)
+            {
+                live.LastKept = 0;
+            }
+
+            if (charge == 0)
+            {
+                return true;
+            }
+
+            if (live.RetainClosed)
+            {
+                return false;
+            }
+
+            if (TryReserveLocked((int)charge))
+            {
+                live.ReadCharge = charge;
+                return true;
+            }
+        }
+
+        CloseFireAndForget(SessionCloseCode.Overloaded);
+        return false;
+    }
+
+    /// <summary>
+    /// The call writes its <c>PROBLEM</c>: the message it refused is released before the <c>PROBLEM</c> is queued (OT-SES-353),
+    /// the one it read last and the one it kept last, which is the refused one when the call keeps before it judges.
+    /// </summary>
+    private void ReleaseRefusedMessage(LiveStream live)
+    {
+        lock (_gate)
+        {
+            if (live.RetainClosed)
+            {
+                return;
+            }
+
+            ReleaseReadChargeLocked(live);
+            if (live.LastKept > 0)
+            {
+                ReleaseReservedLocked((int)live.LastKept);
+                live.Retained -= live.LastKept;
+                live.LastKept = 0;
+            }
+        }
+    }
+
+    private void ReleaseReadChargeLocked(LiveStream live)
+    {
+        if (live.ReadCharge > 0)
+        {
+            ReleaseReservedLocked((int)live.ReadCharge);
+            live.ReadCharge = 0;
+        }
+    }
+
+    /// <summary>
+    /// Charges the payload of a frame the server decodes outside a call's reads (an <c>OPEN</c>, a record patch) from its
+    /// bytes, before it is decoded (OT-SES-353, OT-SES-354). False when the charge passes the budget: the session is closing
+    /// <c>overloaded</c>. The caller releases the charge with <see cref="ReleaseFrameCharge"/> once the value is handed on.
+    /// </summary>
+    private bool TryChargeFrame(ReadOnlySpan<byte> payload, out int charge)
+    {
+        var wanted = (int)MessageWalk.Charge(_transport.Codec, payload);
+        charge = 0;
+        lock (_gate)
+        {
+            if (TryReserveLocked(wanted))
+            {
+                charge = wanted;
+                return true;
+            }
+        }
+
+        CloseFireAndForget(SessionCloseCode.Overloaded);
+        return false;
+    }
+
+    private void ReleaseFrameCharge(int charge)
+    {
+        if (charge > 0)
+        {
+            lock (_gate)
+            {
+                ReleaseReservedLocked(charge);
+            }
+        }
     }
 
     private LiveStream CreateLive(OperationDescriptor descriptor, IDuplexStream inner)
@@ -2091,6 +2266,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             SessionEnding = IsEnding,
         };
+        live.ChargeRead = raw => ChargeRead(live, raw);
+        live.ReleaseRead = () => ReleaseRefusedMessage(live);
         if (inner is IResetObservable resets)
         {
             live.ObserveReset(resets);
@@ -2279,6 +2456,18 @@ public sealed partial class SessionServer : IAsyncDisposable
 
         /// <summary>What the application keeps of the call, charged to the session budget; guarded by the server's gate (OT-SES-353).</summary>
         internal long Retained { get; set; }
+
+        /// <summary>The charge of the message the call read last, from its bytes (OT-SES-353); under the session's lock.</summary>
+        internal long ReadCharge { get; set; }
+
+        /// <summary>What the call kept of the message it kept last, which a <c>PROBLEM</c> on that message releases; under the session's lock.</summary>
+        internal long LastKept { get; set; }
+
+        /// <summary>Charges a frame the call read and releases the charge of the one before it; false when the session is closing.</summary>
+        internal Func<ReadOnlyMemory<byte>, bool>? ChargeRead { get; set; }
+
+        /// <summary>Releases the charge of the message the call read last: its <c>PROBLEM</c> is about to be queued (OT-SES-353).</summary>
+        internal Action? ReleaseRead { get; set; }
 
         /// <summary>True once the call ended: nothing more is retained (OT-SES-353).</summary>
         internal bool RetainClosed { get; set; }
@@ -2713,6 +2902,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                 CancellationToken cancellationToken
             )
             {
+                ReleaseReadForProblem(frame);
                 if (!_live.TryAddUser())
                 {
                     throw new OperationCanceledException();
@@ -2799,6 +2989,13 @@ public sealed partial class SessionServer : IAsyncDisposable
             )
             {
                 var raw = await _live.Inner.ReadAsync(cancellationToken).ConfigureAwait(false);
+                if (_live.ChargeRead is { } charge && !charge(raw))
+                {
+                    throw new OperationCanceledException(
+                        "The session is closing: a message passed its budget."
+                    );
+                }
+
                 if (raw.Length == 0 || raw.Span.SequenceEqual(EndFrame.Span))
                 {
                     _live.ClientEnded = true;
@@ -2889,12 +3086,22 @@ public sealed partial class SessionServer : IAsyncDisposable
                 CancellationToken cancellationToken
             ) => WriteTerminalCoreAsync(frame, stopSending, cancellationToken);
 
+            // A message that is refused is released before the PROBLEM that answers it is queued (OT-SES-353).
+            private void ReleaseReadForProblem(ReadOnlyMemory<byte> frame)
+            {
+                if (frame.Length > 0 && frame.Span[0] == (byte)FrameType.Problem)
+                {
+                    _live.ReleaseRead?.Invoke();
+                }
+            }
+
             private async ValueTask WriteTerminalCoreAsync(
                 ReadOnlyMemory<byte> frame,
                 StreamResetCode? stopSending,
                 CancellationToken cancellationToken
             )
             {
+                ReleaseReadForProblem(frame);
                 if (!_live.TryAddUser())
                 {
                     throw new OperationCanceledException();

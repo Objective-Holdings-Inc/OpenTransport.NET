@@ -32,10 +32,12 @@ public sealed class OperationCall
         IDuplexStream stream,
         SessionCodecKind codec,
         SessionTransportKind transport,
-        Func<int, bool> retain
+        Func<int, bool> retain,
+        Action<int> release
     )
     {
         _retain = retain ?? throw new ArgumentNullException(nameof(retain));
+        _release = release ?? throw new ArgumentNullException(nameof(release));
         Operation = operation;
         Open = open;
         Principal = principal;
@@ -45,12 +47,15 @@ public sealed class OperationCall
     }
 
     private readonly Func<int, bool> _retain;
+    private readonly Action<int> _release;
 
     /// <summary>
-    /// Charges <paramref name="bytes"/> to the per-session byte budget for what the application keeps of this call until the
-    /// call ends (OT-SES-353): the payload of each message it keeps plus 64 bytes for each value in it (the value of the
-    /// message and each member, item and entry inside it). Call it when a message is judged, before keeping it. A call that
-    /// keeps no message calls it never.
+    /// Keeps what is charged for the message the call read last, and charges <paramref name="bytes"/> in all for it until the
+    /// call ends (OT-SES-353): the server charges every message a client sends from its bytes when the call reads it, its
+    /// payload plus 64 bytes for each value the walk of OT-SES-354 counts (a map entry counts two), and releases that charge
+    /// when the call reads again, answers with a <c>PROBLEM</c> or ends. A dispatcher that keeps the messages of a call for its
+    /// application calls this with the same count before it keeps one; the charge it adopts is not charged twice. A
+    /// <c>PROBLEM</c> the call writes releases the message it kept last, which is the one it refuses (OT-SES-353).
     /// </summary>
     /// <param name="bytes">The charge, zero or more.</param>
     /// <returns>
@@ -63,6 +68,22 @@ public sealed class OperationCall
     {
         ArgumentOutOfRangeException.ThrowIfNegative(bytes);
         return _retain(bytes);
+    }
+
+    /// <summary>
+    /// Gives back what is charged for a message the caller has handed on (OT-SES-353: a charge lasts until the message is
+    /// handed to the handler): the charge of the message the call read last, which the next read would release, and what
+    /// <see cref="TryRetain"/> charged for a message it kept. A dispatcher that decoded a duplex message releases it right
+    /// after, so that an idle call holds no charge for its last message, and one that kept a request to decode it does
+    /// the same, so that the charge of a request ends when its handler has it and not when the call ends. At most what is
+    /// charged is released; a call that has ended releases nothing.
+    /// </summary>
+    /// <param name="bytes">The charge to give back: the charge of the message by the walk of OT-SES-354, or what was passed to <see cref="TryRetain"/> for it.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="bytes"/> is negative.</exception>
+    public void ReleaseRetained(int bytes)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(bytes);
+        _release(bytes);
     }
 
     /// <summary>The catalog descriptor.</summary>

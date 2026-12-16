@@ -43,7 +43,8 @@ internal sealed class StopSendingCodeTests
             stream,
             SessionCodecKind.MessagePack,
             SessionTransportKind.WebTransport,
-            _ => true
+            _ => true,
+            _ => { }
         );
 
         await call.WriteProblemAsync(problem, CancellationToken.None).ConfigureAwait(false);
