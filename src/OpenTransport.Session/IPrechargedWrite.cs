@@ -11,8 +11,9 @@ namespace OpenTransport.Session;
 internal interface IPrechargedWrite
 {
     /// <summary>
-    /// Writes <paramref name="frame"/>. <paramref name="charged"/> bytes of it are already on the session buffer
-    /// and stay there until this write returns.
+    /// Writes <paramref name="frame"/>. The frame counts its payload plus 64 bytes against the session buffer
+    /// (OT-SES-930); <paramref name="charged"/> of those bytes are already on it and stay there until this write
+    /// returns, and the transport holds the rest.
     /// </summary>
     ValueTask WriteChargedAsync(
         ReadOnlyMemory<byte> frame,

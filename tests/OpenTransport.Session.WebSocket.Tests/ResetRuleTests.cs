@@ -19,6 +19,8 @@ internal sealed class ResetRuleTests
 
     private const int Awaiting = 1024;
 
+    private const ulong RefusedEnds = 6;
+
     private static readonly byte[] Cancel = Frames.Reset(StreamResetCode.Cancel);
 
     [Test]
@@ -201,21 +203,16 @@ internal sealed class ResetRuleTests
             .StartAsync(subjectIsServer: true)
             .ConfigureAwait(false);
 
-        // A call that reads nothing: the OPEN and 15 messages fill the 16 frames of its queue, and the END that follows is
+        // A call that reads nothing: the OPEN and a MESSAGE fill the 4 MiB cap of its queue, and the END that follows is
         // refused, so the stream is reset overloaded. The END was the client's last frame, so the client answers nothing
-        // and the RESET holds no id: more than 1,024 such calls leave the session open.
-        for (ulong id = 1; id <= Awaiting + 1; id++)
+        // and the RESET holds no id: a refused END that held its id would leave one for each call. Each call moves the
+        // whole cap, so the calls are few; the bound of 1,024 ids that wait is run in the tests above. The call is over when
+        // its stream is reset: the session drops what it did not read, and the budget is at rest after every call, so the
+        // calls hold no more than the 16 MiB of the budget between them.
+        for (ulong id = 1; id <= RefusedEnds; id++)
         {
-            _ = await AcceptAsync(peer, id).ConfigureAwait(false);
-            for (var i = 0; i < 15; i++)
-            {
-                await peer.SendAsync(
-                        id,
-                        FrameBytes.Encode(new SessionFrame(FrameType.Message, new byte[1]))
-                    )
-                    .ConfigureAwait(false);
-            }
-
+            var stream = await AcceptAsync(peer, id).ConfigureAwait(false);
+            await peer.SendAsync(id, FillingMessage()).ConfigureAwait(false);
             await peer.SendAsync(id, Frames.End()).ConfigureAwait(false);
             var reset = await peer.ReceiveAsync().ConfigureAwait(false);
             Expect.That(
@@ -226,6 +223,11 @@ internal sealed class ResetRuleTests
                 StreamResetCodeExtensions.FromByte(reset!.Value.Frame.ResetCode ?? 0)
                     == StreamResetCode.Overloaded,
                 $"call {id} was reset {reset.Value.Frame.ResetCode}"
+            );
+            ((IDroppableStream)stream).DropUnread();
+            Expect.That(
+                peer.Subject.BufferedBytes == 0,
+                $"{peer.Subject.BufferedBytes} bytes held after call {id}"
             );
         }
 
@@ -303,18 +305,15 @@ internal sealed class ResetRuleTests
         var stream = await AcceptAsync(peer, 1).ConfigureAwait(false);
         await stream.FinishAsync(CancellationToken.None).Bound().ConfigureAwait(false);
 
-        // The OPEN and 15 messages fill the queue, and the END that follows is refused. Both directions have ended, so no
-        // RESET is owed; the call must see the stream end and not wait for ever, and what it did not read is released.
-        for (var i = 0; i < 15; i++)
-        {
-            await peer.SendAsync(1, Message(1)).ConfigureAwait(false);
-        }
-
+        // The OPEN and a MESSAGE fill the 4 MiB cap of the queue, and the END that follows is refused. Both directions have
+        // ended, so no RESET is owed; the call must see the stream end and not wait for ever, and what it did not read is
+        // released.
+        await peer.SendAsync(1, FillingMessage()).ConfigureAwait(false);
         await peer.SendAsync(1, Frames.End()).ConfigureAwait(false);
 
         // The next OPEN is accepted only after the receive loop has judged the END; the call reads after that.
         _ = await AcceptAsync(peer, 2).ConfigureAwait(false);
-        for (var i = 0; i < 16; i++)
+        for (var i = 0; i < 2; i++)
         {
             var frame = await stream
                 .ReadAsync(CancellationToken.None)
@@ -331,7 +330,7 @@ internal sealed class ResetRuleTests
             $"{peer.Subject.RoutedStreams} streams are routed, the one of the next call expected"
         );
         Expect.That(
-            peer.Subject.BufferedBytes == Frames.Chat().Length,
+            peer.Subject.BufferedBytes == SessionLimits.HeldFrameCharge(Frames.Chat()),
             $"{peer.Subject.BufferedBytes} bytes are held, the OPEN of the next call expected"
         );
         Expect.That(
@@ -483,6 +482,14 @@ internal sealed class ResetRuleTests
 
     private static byte[] Message(int payload) =>
         FrameBytes.Encode(new SessionFrame(FrameType.Message, new byte[payload]));
+
+    /// <summary>
+    /// The MESSAGE that, behind the OPEN of <see cref="AcceptAsync"/> that is queued unread, fills the cap of a stream's
+    /// queue exactly (the payload limit of the operation, 4 MiB): it fits, and the next frame does not. Its header is the
+    /// type byte and a four-byte length.
+    /// </summary>
+    private static byte[] FillingMessage() =>
+        Message(SessionLimits.MessagePayload - Frames.Chat().Length - 5);
 
     private static async Task FillOperationCapAsync(Rfc6455Client raw, HoldHandler hold)
     {

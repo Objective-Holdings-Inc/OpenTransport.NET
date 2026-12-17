@@ -1675,6 +1675,13 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
         finally
         {
+            // Whatever ended the call, the frames the transport kept for it, which nobody reads now, go with their charge
+            // (OT-SES-930): a refused OPEN, a stream the peer reset before it was read, a call that ended on a timeout.
+            if ((live is null ? stream : live.Inner) is IDroppableStream unread)
+            {
+                unread.DropUnread();
+            }
+
             live?.Completed.TrySetResult();
             var channelEnded = live?.Channel is not null;
             var releasedRecord = false;
@@ -2865,8 +2872,14 @@ public sealed partial class SessionServer : IAsyncDisposable
             CallCts.Dispose();
             WriteLock.Dispose();
 
-            // No user is left: the call and every writer of its ending are done. The transport stream goes with it,
-            // or its stream credit never returns to the peer (OT-SES-951).
+            // No user is left: the call and every writer of its ending are done. What the stream still holds of the peer's
+            // frames goes with it, or the session is charged for it as long as it lives (OT-SES-930), and the transport
+            // stream, or its stream credit never returns to the peer (OT-SES-951).
+            if (Inner is IDroppableStream droppable)
+            {
+                droppable.DropUnread();
+            }
+
             if (Inner is IReleasableStream releasable)
             {
                 _ = _release(releasable);
@@ -2973,12 +2986,8 @@ public sealed partial class SessionServer : IAsyncDisposable
                 if (charged > 0 && _live.Inner is IPrechargedWrite chargedWrite)
                 {
                     // The session holds the frame's payload and 64 bytes for the object that holds it (OT-SES-930); the
-                    // transport is told how much of the frame's own bytes the session already holds, never more than the frame.
-                    return chargedWrite.WriteChargedAsync(
-                        frame,
-                        Math.Min(charged, frame.Length),
-                        cancellationToken
-                    );
+                    // transport is told how much of the frame's charge the session already holds, and holds the rest.
+                    return chargedWrite.WriteChargedAsync(frame, charged, cancellationToken);
                 }
 
                 return _live.Inner.WriteAsync(frame, cancellationToken);

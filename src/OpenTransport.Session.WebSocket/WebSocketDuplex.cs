@@ -314,15 +314,18 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         CancellationToken cancellationToken
     )
     {
-        if (charged < 0 || charged > frame.Length)
+        // A frame to send counts its payload plus 64 bytes (OT-SES-930); what the session already holds for it is not
+        // held again (one cap, OT-SES-950).
+        var frameCharge = SessionLimits.HeldFrameCharge(frame.Span);
+        if (charged < 0 || charged > frameCharge)
         {
             throw new ArgumentOutOfRangeException(
                 nameof(charged),
-                "A precharged write cannot exceed the frame."
+                "A precharged write cannot exceed the charge of the frame."
             );
         }
 
-        var extra = frame.Length - charged;
+        var extra = frameCharge - charged;
         var held = extra > 0 && _limits.Budget.TryHold(extra);
         if (extra > 0 && !held)
         {
@@ -520,7 +523,8 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         CancellationToken wireToken
     )
     {
-        StreamResetCode? deferred;
+        var deferred = (Code: (StreamResetCode?)null, Charge: 0);
+        var written = false;
         stream.BeginWrite();
         try
         {
@@ -532,23 +536,36 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
                     wireToken
                 )
                 .ConfigureAwait(false);
+            written = true;
         }
         finally
         {
             deferred = stream.EndWrite();
+            if (!written && deferred.Charge > 0)
+            {
+                // The frame did not finish: the RESET asked for meanwhile is not written here, and what it was charged goes back.
+                _limits.Budget.Release(deferred.Charge);
+            }
         }
 
-        if (deferred is { } code)
+        if (deferred.Code is { } code)
         {
-            var reset = FrameBytes.Encode(SessionFrame.Reset(code));
-            await _socket
-                .SendAsync(
-                    Encode(streamId, reset),
-                    WebSocketMessageType.Binary,
-                    endOfMessage: true,
-                    wireToken
-                )
-                .ConfigureAwait(false);
+            // The RESET was charged, at its payload plus 64 bytes, when it was asked for (OT-SES-930).
+            try
+            {
+                await _socket
+                    .SendAsync(
+                        Encode(streamId, FrameBytes.Encode(SessionFrame.Reset(code))),
+                        WebSocketMessageType.Binary,
+                        endOfMessage: true,
+                        wireToken
+                    )
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                _limits.Budget.Release(deferred.Charge);
+            }
         }
     }
 
@@ -601,19 +618,30 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             return;
         }
 
-        // A frame of this stream is on the wire: its writer sends the RESET after it (OT-SES-920).
-        if (stream.TryDeferReset(code))
+        // A frame to send counts its payload plus 64 bytes, the RESET too (OT-SES-930).
+        var frame = FrameBytes.Encode(SessionFrame.Reset(code));
+        var resetCharge = SessionLimits.HeldFrameCharge(frame);
+        if (!_limits.Budget.TryHold(resetCharge))
+        {
+            await CloseAsync(SessionCloseCode.Overloaded, CancellationToken.None)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        // A frame of this stream is on the wire: its writer sends the RESET after it (OT-SES-920), and releases what the
+        // RESET was charged.
+        if (stream.TryDeferReset(code, resetCharge))
         {
             stream.ResetSentFinished();
             return;
         }
 
-        var frame = FrameBytes.Encode(SessionFrame.Reset(code));
         stream.MarkResetSent();
         stream.ResetSentFinished();
         try
         {
-            await SendFrameAsync(stream, frame, charged: 0, bound, cancellationToken)
+            // The write holds nothing more: the RESET was charged above, and the charge goes back when the write ends.
+            await SendFrameAsync(stream, frame, resetCharge, bound, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (bound)
@@ -627,6 +655,10 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             // The RESET did not reach the wire (the write was cancelled while it waited for the writer): the id still waits,
             // for the peer's terminal frame now, and holds its place in the count (OT-SES-923).
             throw;
+        }
+        finally
+        {
+            _limits.Budget.Release(resetCharge);
         }
     }
 
@@ -757,14 +789,17 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
                         return;
                     }
 
-                    if (result.Count > 0 && !_limits.Budget.TryHold(result.Count))
+                    // A message being read counts its payload plus 64 bytes from its first byte (OT-SES-930); its stream
+                    // id, type byte and length are inside the 64.
+                    var target = next > 0 ? PartialMessageCharge(buffer.AsSpan(0, next)) : 0;
+                    if (target > scratchHeld && !_limits.Budget.TryHold(target - scratchHeld))
                     {
                         await CloseAsync(SessionCloseCode.Overloaded, CancellationToken.None)
                             .ConfigureAwait(false);
                         return;
                     }
 
-                    scratchHeld += result.Count;
+                    scratchHeld = Math.Max(scratchHeld, target);
                     if (count == 0 && !result.EndOfMessage)
                     {
                         frameDeadline ??= ArmStartedFrameDeadline();
@@ -833,6 +868,24 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             EndStreams();
             _operations.Writer.TryComplete();
         }
+    }
+
+    /// <summary>
+    /// What the bytes of a message read so far count against the session budget (OT-SES-930): the payload bytes read, plus
+    /// 64. The stream id, the type byte and the length are not counted, as they are not for the frame once it is queued.
+    /// Until the header is read, only the 64 bytes are held. A stream id that is not a whole varint in its shortest form
+    /// ends the message in a refusal, and its bytes count as they come.
+    /// </summary>
+    private static int PartialMessageCharge(ReadOnlySpan<byte> message)
+    {
+        var offset = 0;
+        var reason = SessionVarint.TryRead(message, ref offset, out _);
+        return reason switch
+        {
+            FrameReason.None => SessionLimits.HeldFrameCharge(message[offset..]),
+            FrameReason.UnderRead => SessionLimits.HeldFrameOverhead,
+            _ => SessionLimits.HeldFrameOverhead + message.Length,
+        };
     }
 
     /// <summary>
@@ -1593,18 +1646,31 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         }
     }
 
-    internal sealed class WebSocketMuxStream : IDuplexStream, IPrechargedWrite, IResetObservable
+    internal sealed class WebSocketMuxStream
+        : IDuplexStream,
+            IPrechargedWrite,
+            IResetObservable,
+            IDroppableStream
     {
         private readonly WebSocketDuplex _duplex;
         private readonly ISessionBuffer _budget;
-        private readonly Channel<ReadOnlyMemory<byte>> _inbound;
         private readonly object _queue = new();
         private readonly object _send = new();
         private int _queuedBytes;
+        private int _queuedCharge;
         private bool _writing;
         private StreamResetCode? _deferredReset;
+        private int _deferredCharge;
         private bool _abandoned;
-        private bool _budgetReleased;
+
+        // The frames the call has not read, one node each: a frame held at its payload plus 64 bytes (OT-SES-930) costs about
+        // that in memory, and the queue keeps no storage of its own when it is read empty. Under _queue.
+        private Node? _head;
+        private Node? _tail;
+        private bool _completed;
+        private bool _dropped;
+        private bool _started;
+        private TaskCompletionSource? _arrived;
 
         [SuppressMessage(
             "Design",
@@ -1622,15 +1688,20 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             _duplex = duplex;
             _budget = budget;
             Id = id;
-            _inbound = Channel.CreateBounded<ReadOnlyMemory<byte>>(
-                new BoundedChannelOptions(16)
-                {
-                    FullMode = BoundedChannelFullMode.Wait,
-                    // The call reads, and a RESET of ours drops what the call has not read.
-                    SingleReader = false,
-                    SingleWriter = true,
-                }
-            );
+        }
+
+        /// <summary>
+        /// The queue has no count of its own: what it holds is bounded by the stream's byte cap and by the session budget,
+        /// which counts every frame at its payload plus 64 bytes (OT-SES-930). A count of 16 would reset the stream of a
+        /// peer that sent 17 small frames the budget holds.
+        /// </summary>
+        private sealed class Node(ReadOnlyMemory<byte> frame, int charge)
+        {
+            internal ReadOnlyMemory<byte> Frame { get; } = frame;
+
+            internal int Charge { get; } = charge;
+
+            internal Node? Next { get; set; }
         }
 
         internal ulong? Id { get; private set; }
@@ -1726,34 +1797,40 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
 
         public async ValueTask<ReadOnlyMemory<byte>> ReadAsync(CancellationToken cancellationToken)
         {
-            try
+            while (true)
             {
-                var frame = await _inbound
-                    .Reader.ReadAsync(cancellationToken)
-                    .ConfigureAwait(false);
+                Task arrival;
                 lock (_queue)
                 {
-                    if (!_budgetReleased)
+                    if (_head is { } node)
                     {
-                        // A frame is counted once when queued and released once here: an underflow is the
-                        // double release OpenTransport.NET-archive#111 fixed, and it fails loudly rather than being clamped (OpenTransport.NET-archive#125).
-                        if (frame.Length > _queuedBytes)
+                        _started = true;
+                        _head = node.Next;
+                        if (_head is null)
                         {
-                            throw new InvalidOperationException(
-                                "The stream released more queued bytes than it held."
-                            );
+                            _tail = null;
                         }
 
-                        _queuedBytes -= frame.Length;
-                        _budget.Release(frame.Length);
+                        // A frame is counted once when queued and released once here, or by the drop that takes the
+                        // frames still queued (OpenTransport.NET-archive#111, #125): the two never both see it.
+                        _queuedBytes -= node.Frame.Length;
+                        _queuedCharge -= node.Charge;
+                        _budget.Release(node.Charge);
+                        return node.Frame;
                     }
+
+                    if (_completed)
+                    {
+                        return ReadOnlyMemory<byte>.Empty;
+                    }
+
+                    _arrived ??= new TaskCompletionSource(
+                        TaskCreationOptions.RunContinuationsAsynchronously
+                    );
+                    arrival = _arrived.Task;
                 }
 
-                return frame;
-            }
-            catch (ChannelClosedException)
-            {
-                return ReadOnlyMemory<byte>.Empty;
+                await arrival.WaitAsync(cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -1772,17 +1849,40 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         public ValueTask StopSendingAsync(
             StreamResetCode code,
             CancellationToken cancellationToken
-        ) => _duplex.ResetStreamAsync(this, code, bound: false, cancellationToken);
+        ) => ResetByCallAsync(code, cancellationToken);
 
-        public ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken)
+        public ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken) =>
+            ResetByCallAsync(code, cancellationToken);
+
+        /// <summary>
+        /// The call resets its stream, and reads no more: what it had not read goes with the budget it was charged. A reset
+        /// the duplex refuses (the control stream is never reset alone, OT-SES-202) leaves the queue as it is.
+        /// </summary>
+        private async ValueTask ResetByCallAsync(
+            StreamResetCode code,
+            CancellationToken cancellationToken
+        )
         {
-            if (ResetSent || _abandoned)
+            try
             {
-                return ValueTask.CompletedTask;
+                if (!ResetSent && !_abandoned)
+                {
+                    await _duplex
+                        .ResetStreamAsync(this, code, bound: false, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                Drop();
+                throw;
             }
 
-            return _duplex.ResetStreamAsync(this, code, bound: false, cancellationToken);
+            Drop();
         }
+
+        /// <summary>The call is over: the frames it did not read are dropped with their charge (OT-SES-930).</summary>
+        public void DropUnread() => Drop();
 
         internal async ValueTask<bool> EnqueueAsync(
             ReadOnlyMemory<byte> frame,
@@ -1793,10 +1893,23 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             if (isReset)
             {
                 PeerReset = resetCode;
+                var endedBefore = PeerEnded;
                 EndDirection(PeerEndedBit);
                 IsOver = true;
-                _inbound.Writer.TryComplete();
-                ReleaseQueuedBudget();
+                if (endedBefore || !HasBeenRead)
+                {
+                    // The peer's terminal frame came first, and a RESET after it only ends the id: the frames up to it are the
+                    // call's to read. A stream no call has read from yet keeps its OPEN, which the session reads to start the
+                    // call it then cancels. Either way the frames stay charged until they are read.
+                    Complete();
+                }
+                else
+                {
+                    // The peer abandoned a call that reads: the frames it has not read are dropped with the budget they were
+                    // charged (OT-SES-920, OT-SES-922).
+                    Drop();
+                }
+
                 if (resetCode is { } code)
                 {
                     ResetObserved?.Invoke(code);
@@ -1820,6 +1933,29 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             var terminal = IsTerminal(frame.Span);
             var peerEndedBefore = PeerEnded;
             var over = terminal && EndDirection(PeerEndedBit);
+
+            // The call is over and dropped what it had not read: a frame the peer still sends for it is read off the wire
+            // and discarded, held by no one. Its terminal frame ends the id as it does for a stream that is read.
+            if (IsDropped)
+            {
+                if (peerEndedBefore)
+                {
+                    // Nothing but a RESET follows the peer's terminal frame (OT-SES-910), a dropped stream or not.
+                    await _duplex
+                        .CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    return false;
+                }
+
+                if (over)
+                {
+                    IsOver = true;
+                    _duplex.Forget(this);
+                }
+
+                return true;
+            }
+
             var charged = Charge(frame);
             if (charged == Charged.Refused && ResetSent)
             {
@@ -1852,7 +1988,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             {
                 if (charged == Charged.StreamCap)
                 {
-                    ReleaseQueuedBudget();
+                    Complete();
                 }
 
                 if (Id == 0)
@@ -1875,8 +2011,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
                     // reset overloaded: what it had not read stays readable, and nothing follows.
                     PeerReset ??= StreamResetCode.Overloaded;
                     IsOver = true;
-                    _inbound.Writer.TryComplete();
-                    ReleaseQueuedBudget();
+                    Complete();
                     ResetObserved?.Invoke(StreamResetCode.Overloaded);
                     _duplex.Forget(this);
                 }
@@ -1887,7 +2022,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
 
             if (terminal)
             {
-                _inbound.Writer.TryComplete();
+                Complete();
                 if (over)
                 {
                     IsOver = true;
@@ -1909,7 +2044,8 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             var cap = Id == 0 ? SessionLimits.ControlPayload : SessionLimits.MessagePayload;
             lock (_queue)
             {
-                if (_budgetReleased)
+                // A stream that takes no more frames (completed or dropped) holds nothing and queues nothing.
+                if (_completed)
                 {
                     return Charged.Refused;
                 }
@@ -1920,18 +2056,37 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
                     return Charged.StreamCap;
                 }
 
-                if (!_budget.TryHold(frame.Length))
+                // A queued frame counts its payload plus 64 bytes against the session (OT-SES-930); the stream's cap
+                // counts the bytes of the frame.
+                var charge = SessionLimits.HeldFrameCharge(frame.Span);
+                if (!_budget.TryHold(charge))
                 {
                     return Charged.SessionCap;
                 }
 
-                if (!_inbound.Writer.TryWrite(frame))
+                // The budget may have closed this stream while it held the bytes: nothing is queued then.
+                if (_completed)
                 {
-                    _budget.Release(frame.Length);
+                    _budget.Release(charge);
                     return Charged.Refused;
                 }
 
+                var node = new Node(frame, charge);
+                if (_tail is null)
+                {
+                    _head = node;
+                }
+                else
+                {
+                    _tail.Next = node;
+                }
+
+                _tail = node;
                 _queuedBytes += frame.Length;
+                _queuedCharge += charge;
+                var waiting = _arrived;
+                _arrived = null;
+                waiting?.TrySetResult();
                 return Charged.Queued;
             }
         }
@@ -1948,8 +2103,8 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             SessionCap,
 
             /// <summary>
-            /// The stream takes no more frames: it was abandoned (closed by a reset or the session end) or its
-            /// queue refused the write. Nothing is held (OpenTransport.NET-archive#125).
+            /// The stream takes no more frames: it was completed or abandoned (closed by a reset or the session end).
+            /// Nothing is held for the frame (OpenTransport.NET-archive#125).
             /// </summary>
             Refused,
         }
@@ -1968,20 +2123,21 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         /// </summary>
         internal void ResetSentFinished()
         {
-            _inbound.Writer.TryComplete();
-            ReleaseQueuedBudget();
-
             // The frames the call did not read are dropped with the budget they were charged: an id that waits for an
-            // answer keeps no buffer (OT-SES-923). The RESET that answers the peer's keeps them readable: the peer's frames
-            // before its RESET are the call's to read.
+            // answer keeps no buffer (OT-SES-923). The RESET that answers the peer's keeps them readable, and charged until
+            // the call reads them: the peer's frames before its RESET are the call's to read.
             if (HoldsResetId)
             {
-                while (_inbound.Reader.TryRead(out _)) { }
+                Drop();
 
                 if (!PeerEnded)
                 {
                     _duplex.ReleaseStreamKeepingNumber(this);
                 }
+            }
+            else
+            {
+                Complete();
             }
 
             if (PeerEnded)
@@ -2000,13 +2156,14 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         }
 
         /// <summary>Ends the frame on the wire and returns the RESET asked for meanwhile, if any.</summary>
-        internal StreamResetCode? EndWrite()
+        internal (StreamResetCode? Code, int Charge) EndWrite()
         {
             lock (_send)
             {
                 _writing = false;
-                var deferred = _deferredReset;
+                var deferred = (_deferredReset, _deferredCharge);
                 _deferredReset = null;
+                _deferredCharge = 0;
                 return deferred;
             }
         }
@@ -2015,7 +2172,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         /// While a frame of this stream is on the wire, a RESET waits for that frame's boundary: the writer sends
         /// it under the same hold of the write lock, and the caller does not wait (OT-SES-920).
         /// </summary>
-        internal bool TryDeferReset(StreamResetCode code)
+        internal bool TryDeferReset(StreamResetCode code, int charge)
         {
             lock (_send)
             {
@@ -2025,6 +2182,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
                 }
 
                 _deferredReset = code;
+                _deferredCharge = charge;
                 MarkResetSent();
                 return true;
             }
@@ -2035,8 +2193,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             var observed = PeerReset ??= code;
             EndDirection(PeerEndedBit);
             IsOver = true;
-            _inbound.Writer.TryComplete();
-            ReleaseQueuedBudget();
+            Complete();
             ResetObserved?.Invoke(observed);
 
             // The answer or the terminal frame that OT-SES-920 waits for is read: the id is forgotten.
@@ -2047,29 +2204,74 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         {
             _abandoned = true;
             IsOver = true;
-            _inbound.Writer.TryComplete();
-            ReleaseQueuedBudget();
+            Drop();
         }
 
-        private void ReleaseQueuedBudget()
+        /// <summary>The call is over, or the stream was abandoned: what the peer sends for it is discarded.</summary>
+        private bool IsDropped
         {
-            int n;
+            get
+            {
+                lock (_queue)
+                {
+                    return _dropped;
+                }
+            }
+        }
+
+        private bool HasBeenRead
+        {
+            get
+            {
+                lock (_queue)
+                {
+                    return _started;
+                }
+            }
+        }
+
+        /// <summary>
+        /// No frame is queued after this; what is queued stays readable, and charged until the call reads it.
+        /// </summary>
+        private void Complete()
+        {
+            TaskCompletionSource? waiting;
             lock (_queue)
             {
-                if (_budgetReleased)
-                {
-                    return;
-                }
+                _completed = true;
+                waiting = _arrived;
+                _arrived = null;
+            }
 
-                _budgetReleased = true;
-                n = _queuedBytes;
+            waiting?.TrySetResult();
+        }
+
+        /// <summary>
+        /// No frame is queued after this, and the frames queued are dropped with the budget they were charged.
+        /// </summary>
+        private void Drop()
+        {
+            int n;
+            TaskCompletionSource? waiting;
+            lock (_queue)
+            {
+                _completed = true;
+                _dropped = true;
+                _head = null;
+                _tail = null;
+                n = _queuedCharge;
                 _queuedBytes = 0;
+                _queuedCharge = 0;
+                waiting = _arrived;
+                _arrived = null;
             }
 
             if (n > 0)
             {
                 _budget.Release(n);
             }
+
+            waiting?.TrySetResult();
         }
 
         private static bool IsTerminal(ReadOnlySpan<byte> frame) =>

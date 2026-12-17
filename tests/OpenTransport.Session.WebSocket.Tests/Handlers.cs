@@ -114,8 +114,6 @@ internal sealed class FloodHandler : IOperationHandler
         var payload = new byte[_payloadBytes];
         try
         {
-            // Stay under the inbound queue of 16 so unread frames do not RESET the stream
-            // before the control-loop refresh (OT-SES-253, OT-SES-930).
             for (var i = 0; i < _messages; i++)
             {
                 await operation.WriteMessageAsync(payload, cancellationToken).ConfigureAwait(false);

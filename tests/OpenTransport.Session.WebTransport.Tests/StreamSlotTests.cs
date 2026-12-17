@@ -483,7 +483,7 @@ internal sealed class StreamSlotTests
         );
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition)
+    internal static async Task WaitUntilAsync(Func<bool> condition)
     {
         using var bound = new CancellationTokenSource(TestBounds.Limit);
         while (!condition())

@@ -41,6 +41,7 @@ internal sealed class WebTransportFrameStream
     private byte[] _buffer = new byte[StartCapacity];
     private int _count;
     private int _offset;
+    private readonly object _chargeSync = new();
     private int _charged;
     private bool _peerFinished;
     private StreamResetCode? _peerReset;
@@ -196,17 +197,18 @@ internal sealed class WebTransportFrameStream
         CancellationToken cancellationToken
     )
     {
-        if (charged < 0 || charged > frame.Length)
+        // A frame to send counts its payload plus 64 bytes (OT-SES-930). Bytes already on the session buffer stay
+        // there until the caller releases them. Holding them again would be a second cap (OT-SES-950).
+        var frameCharge = SessionLimits.HeldFrameCharge(frame.Span);
+        if (charged < 0 || charged > frameCharge)
         {
             throw new ArgumentOutOfRangeException(
                 nameof(charged),
-                "A precharged write cannot exceed the frame."
+                "A precharged write cannot exceed the charge of the frame."
             );
         }
 
-        // Bytes already on the session buffer stay there until the caller releases them. Holding them
-        // again would be a second cap (OT-SES-950).
-        var extra = frame.Length - charged;
+        var extra = frameCharge - charged;
         var held = extra > 0 && _limits.Budget.TryHold(extra);
         if (extra > 0 && !held)
         {
@@ -264,7 +266,7 @@ internal sealed class WebTransportFrameStream
                     return _count == _offset ? ReadOnlyMemory<byte>.Empty : TakeRemainder();
                 }
 
-                var want = NextReadCount();
+                var want = NextReadCount(out var payloadBytes);
                 if (want == 0)
                 {
                     if (TryTake(out var header))
@@ -277,14 +279,24 @@ internal sealed class WebTransportFrameStream
                     );
                 }
 
-                if (!_limits.Budget.TryHold(want))
+                // A frame counts its payload plus 64 bytes from its first byte (OT-SES-930): the first byte is held before
+                // it is pulled from QUIC (OT-SES-950), and the rest of the 64 when it has come, so a stream that waits for
+                // a frame holds one byte, not 64. The type byte and the length are inside the 64; the payload bytes are
+                // held before they are pulled.
+                var startsFrame = _charged == 0;
+                var charge = payloadBytes + (startsFrame ? 1 : 0);
+                if (!_limits.Budget.TryHold(charge))
                 {
                     DropBuffered();
                     await _limits.Close(SessionCloseCode.Overloaded).ConfigureAwait(false);
                     return ReadOnlyMemory<byte>.Empty;
                 }
 
-                _charged += want;
+                lock (_chargeSync)
+                {
+                    _charged += charge;
+                }
+
                 EnsureRoom(want);
                 if (_count > _offset)
                 {
@@ -309,7 +321,7 @@ internal sealed class WebTransportFrameStream
                 {
                     ReadReturned();
                     linked?.Dispose();
-                    Uncharge(want);
+                    Uncharge(charge);
                     continue;
                 }
 
@@ -346,7 +358,7 @@ internal sealed class WebTransportFrameStream
                 {
                     // OT-SES-102: a reset inside a frame ends it as a FIN does. The bytes of the frame so far go to the
                     // codec, which refuses them (`under-read`); the empty end follows.
-                    Uncharge(want);
+                    Uncharge(charge);
                     _peerFinished = true;
                     var buffered = _count == _offset ? ReadOnlyMemory<byte>.Empty : TakeRemainder();
                     ObservePeerReset(ex);
@@ -384,7 +396,7 @@ internal sealed class WebTransportFrameStream
 
                 if (read == 0)
                 {
-                    Uncharge(want);
+                    Uncharge(charge);
                     _peerFinished = true;
                     if (_role == StreamRole.ClientOperation)
                     {
@@ -395,8 +407,24 @@ internal sealed class WebTransportFrameStream
                     continue;
                 }
 
-                Uncharge(want - read);
+                Uncharge(payloadBytes - read);
                 _count += read;
+                if (startsFrame)
+                {
+                    // The frame has its first byte: it counts its 64 bytes now.
+                    const int Rest = SessionLimits.HeldFrameOverhead - 1;
+                    if (!_limits.Budget.TryHold(Rest))
+                    {
+                        DropBuffered();
+                        await _limits.Close(SessionCloseCode.Overloaded).ConfigureAwait(false);
+                        return ReadOnlyMemory<byte>.Empty;
+                    }
+
+                    lock (_chargeSync)
+                    {
+                        _charged += Rest;
+                    }
+                }
             }
         }
         finally
@@ -811,7 +839,7 @@ internal sealed class WebTransportFrameStream
         {
             frame = Copy(_offset, headerLength);
             _offset += headerLength;
-            Uncharge(headerLength);
+            UnchargeAll();
             Compact();
             return true;
         }
@@ -824,13 +852,18 @@ internal sealed class WebTransportFrameStream
 
         frame = Copy(_offset, total);
         _offset += total;
-        Uncharge(total);
+        UnchargeAll();
         Compact();
         return true;
     }
 
-    private int NextReadCount()
+    /// <summary>
+    /// How many bytes the next read pulls from QUIC, never past the frame in progress. <paramref name="payloadBytes"/> is
+    /// how many of them are payload: the header bytes are inside the 64 bytes of the frame's charge (OT-SES-930).
+    /// </summary>
+    private int NextReadCount(out int payloadBytes)
     {
+        payloadBytes = 0;
         var available = _count - _offset;
         if (available < 2)
         {
@@ -858,7 +891,8 @@ internal sealed class WebTransportFrameStream
             return 0;
         }
 
-        return Math.Min(missing, Chunk);
+        payloadBytes = Math.Min(missing, Chunk);
+        return payloadBytes;
     }
 
     private static bool RefusesPayload(byte typeByte, ulong length, int headerLength)
@@ -932,7 +966,7 @@ internal sealed class WebTransportFrameStream
         var length = _count - _offset;
         var copy = Copy(_offset, length);
         _offset = _count;
-        Uncharge(length);
+        UnchargeAll();
         return copy;
     }
 
@@ -945,10 +979,18 @@ internal sealed class WebTransportFrameStream
 
     private void DropBuffered()
     {
-        Uncharge(_charged);
+        UnchargeAll();
         _count = _offset;
     }
 
+    private void UnchargeAll() => Uncharge(int.MaxValue);
+
+    /// <summary>
+    /// Releases <paramref name="bytes"/> of what this stream holds on the budget, never more than it holds. A reset of the
+    /// stream drops what a read in flight holds (<see cref="DropBuffered"/>) from another thread: the read, which then
+    /// releases what it charged, finds it released already. What is held is the one account, under a lock, so no byte is
+    /// released twice.
+    /// </summary>
     private void Uncharge(int bytes)
     {
         if (bytes <= 0)
@@ -956,8 +998,17 @@ internal sealed class WebTransportFrameStream
             return;
         }
 
-        _limits.Budget.Release(bytes);
-        _charged -= bytes;
+        int release;
+        lock (_chargeSync)
+        {
+            release = Math.Min(bytes, _charged);
+            _charged -= release;
+        }
+
+        if (release > 0)
+        {
+            _limits.Budget.Release(release);
+        }
     }
 
     private void Compact(bool force = false)

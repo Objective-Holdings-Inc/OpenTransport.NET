@@ -62,9 +62,11 @@ closes `overloaded`. The other ceilings are the section 12 table: a `MESSAGE` or
 4 MiB, control frames 16 KiB, a `PROBLEM` 64 KiB, a token 8 KiB, and 98 operation streams at once
 ([OT-SES-951](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
 
-Every frame the server holds counts its payload plus 64 bytes against the budget (OT-SES-930): a push queued for a client
-channel and each message a record hub holds. So a lower `SessionBufferBytes` holds fewer small frames than payload bytes
-alone would say.
+Every frame the server holds, received or to send, counts its payload plus 64 bytes against the budget (OT-SES-930), on both
+transports: a push queued for a client channel, each message a record hub holds, a frame queued for a stream that has not read
+it, and a frame that is being read or written. So a lower `SessionBufferBytes` holds fewer small frames than payload bytes
+alone would say. A WebSocket stream's queue has no count of its own: a call that reads nothing of what a peer sends is bounded
+by the stream's byte cap and this budget.
 
 The server charges every `MESSAGE` a client sends, and the payload of every `OPEN` and of a record patch, to the same budget at
 its payload plus 64 bytes for each value the walk of

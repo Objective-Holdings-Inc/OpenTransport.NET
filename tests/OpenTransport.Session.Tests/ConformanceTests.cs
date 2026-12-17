@@ -198,17 +198,21 @@ internal sealed class ConformanceTests
         "ws-reset-after-the-end-of-the-call-is-dropped",
         "ws-reset-for-an-id-never-opened-closes-the-server",
         "ws-reset-for-an-id-never-opened-closes-the-client",
-    };
-
-    // Cleared by the WebSocket PRs 2c-2 (OT-SES-930) and 2c-3 (OT-SES-942, 943); the reset rules (OT-SES-922, 923) ran in 2c-1.
-    private static readonly HashSet<string> WebSocketLaterSlice = new(System.StringComparer.Ordinal)
-    {
+        // OT-SES-930: run in OpenTransport.Session.WebSocket.Tests (AcceptBackpressureTests, HeldFrameChargeTests). The
+        // control queue scenario runs the REFRESH frames of the scenario against the duplex, which the validator that
+        // does not return only holds.
         "ws-accept-queue-full-closes-overloaded",
         "ws-control-queue-over-cap-closes-overloaded",
+        "ws-small-frames-are-charged-their-overhead",
+    };
+
+    // Cleared by the WebSocket PR 2c-3 (OT-SES-942, 943); the reset rules (OT-SES-922, 923) ran in 2c-1, the charge of
+    // held frames (OT-SES-930) in 2c-2.
+    private static readonly HashSet<string> WebSocketLaterSlice = new(System.StringComparer.Ordinal)
+    {
         "ws-close-answered-while-a-frame-write-is-held",
         "ws-frame-the-peer-does-not-take-ends-the-session",
         "ws-cancel-does-not-abandon-a-frame-on-the-wire",
-        "ws-small-frames-are-charged-their-overhead",
         "ws-partial-message-is-no-activity",
     };
 

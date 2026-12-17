@@ -50,7 +50,7 @@ internal sealed class BudgetReleaseTests
             .Bound()
             .ConfigureAwait(false);
         Expect.That(accepted, "the frame was refused");
-        Expect.That(budget.Held == FrameLength, $"held {budget.Held} after the enqueue");
+        Expect.That(budget.Held == FrameLength - 2 + 64, $"held {budget.Held} after the enqueue");
 
         var read = await stream.ReadAsync(CancellationToken.None).Bound().ConfigureAwait(false);
         Expect.That(read.Length == FrameLength, $"read {read.Length} bytes");

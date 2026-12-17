@@ -4,6 +4,46 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Every frame a transport holds is charged its payload plus 64 bytes; the WebSocket client reads what the server sends with its answer (OT-SES-930; #215, #224)
+
+- **Behaviour change (OT-SES-930, point P99; #215):** on both transports every frame a side holds, received or to send, counts
+  its payload plus 64 bytes against the per-session budget (the type byte and the length are inside the 64), from its first
+  byte read or its enqueue until it is handed on, refused, dropped or fully written. Until now the transports counted the
+  bytes of the frame alone (the session already counted the 64 for what it held), so a peer that sent many small frames cost
+  a handful of bytes each and was bounded by nothing but the count of its queue.
+  - WebSocket: a frame queued for a stream counts its payload plus 64 (released when the call reads it, or the stream is reset,
+    stopped, dropped by the call's end or closed); a message being read counts the payload bytes read so far plus 64, from its first byte; a frame to send counts
+    its payload plus 64 for the write, less what the session already holds for it.
+  - WebTransport: a frame being read counts one byte before that byte is pulled from QUIC and the 64 from the moment it has
+    come (a stream that waits for a frame holds one byte, not 64), then the payload bytes before they are pulled; a frame to
+    send counts its payload plus 64 for the write, less what the session already holds for it.
+- **Behaviour change (OT-SES-930):** a `RESET`, an `END` or a `PROBLEM` to send counts its payload plus 64 bytes too, so on a
+  budget with less than about 65 bytes free a `RESET` the receive loop owes (the `overloaded` reset of a stream past its cap,
+  the answer to a peer's `RESET`) closes the session `overloaded`, with its close frame, where it used to reset one stream. A
+  `RESET` that waits for the frame on the wire is charged when it is asked for and released when it is written.
+- **Behaviour change (OT-SES-930):** the inbound queue of a WebSocket stream no longer has a count of 16 frames. A peer that
+  sent 17 small frames to a call that had read none of them had its stream reset `overloaded`; the spec bounds the objects a
+  side holds by the 64 bytes each counts, so the queue is bounded by the stream's byte cap and the session budget alone.
+  The queue is one node per frame, so what is held in memory is what the budget counts, and nothing is kept once it is read
+  empty. The frames a call has not read when the peer abandons the stream with a `RESET` are dropped with the budget they were
+  charged (they were released at the `RESET` while they stayed in memory, readable); after the peer's terminal frame a `RESET`
+  only ends the id, and a stream no call has read from yet keeps its OPEN: their frames stay readable and charged until the
+  call reads them, resets or stops the stream, or ends (a new internal hook, `IDroppableStream`, which the server calls
+  when the driver of a stream ends, whatever ended it). A frame the peer still sends for a call that is over is read off the
+  wire and discarded, held by no one. Scenario
+  `ws-small-frames-are-charged-their-overhead` (a budget of 4,096 bytes and 64 messages of 20 bytes close the session
+  `overloaded`) runs, with `ws-accept-queue-full-closes-overloaded` and `ws-control-queue-over-cap-closes-overloaded`
+  (the REFRESH frames of the scenario against the duplex).
+- **Fix (#224, RFC 6455 section 4.1):** the WebSocket client read the answer to its upgrade in blocks and dropped the bytes
+  after the blank line, so a server that sent its first message in the segment of its answer lost it. The answer is read to
+  its blank line and no further.
+- **Generated client:** a request write that failed because the server ended the call, and whose answer is no `PROBLEM`, gives
+  the call up with a `RESET` `cancel` (the emitted `RaiseServerAnswerAsync`; the three golden clients change by one call), so
+  what the server sent after its answer is dropped with its charge and not kept for a call that is over.
+- **Fix (WebTransport):** a reset of a stream that dropped the bytes of a frame being read from another thread, while the read
+  was in flight, could release the budget of that read twice. What a stream holds is one account under a lock, and a release
+  never takes more than it holds.
+
 ### WebSocket resets: at most 1,024 ids that wait for an answer, the client checks the upgrade answer (OT-SES-922, 923; #207, #203)
 
 - **Behaviour change (OT-SES-923, point P129; #207):** a WebSocket side holds at most **1,024** operation-stream ids whose `RESET` it

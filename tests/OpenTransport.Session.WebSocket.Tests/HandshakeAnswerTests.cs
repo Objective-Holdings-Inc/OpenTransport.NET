@@ -3,6 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -142,6 +143,35 @@ internal sealed class HandshakeAnswerTests
         Expect.That(wire.SubProtocol == ProtocolTokens.MessagePack, $"protocol {wire.SubProtocol}");
     }
 
+    /// <summary>
+    /// The server may send its first message in the same segment as its answer (RFC 6455 section 4.1: nothing follows the
+    /// answer's blank line but WebSocket frames). The bytes after the blank line are the first bytes of the socket; the
+    /// handshake must not read them (OpenTransport.NET#224).
+    /// </summary>
+    [Test]
+    public async Task Rfc6455_AMessageSentWithTheAnswerIsReadByTheSocket()
+    {
+        byte[] payload = [0x00, 0x01, 0x02, 0x03, 0x04];
+        byte[] frame = [0x82, (byte)payload.Length, .. payload];
+        await using var wire = await ConnectAsync(
+                Answer(Accept, "Upgrade: websocket", "Connection: Upgrade"),
+                frame
+            )
+            .ConfigureAwait(false);
+        var buffer = new byte[16];
+        var received = await wire
+            .Socket.ReceiveAsync(buffer.AsMemory(), CancellationToken.None)
+            .AsTask()
+            .Bound()
+            .ConfigureAwait(false);
+        Expect.That(
+            received.MessageType == WebSocketMessageType.Binary
+                && received.EndOfMessage
+                && buffer.AsSpan(0, received.Count).SequenceEqual(payload),
+            $"the first message was {received.MessageType} of {received.Count} bytes"
+        );
+    }
+
     /// <summary>An answer with every required header right and one more line, which the answer must be refused for.</summary>
     private static Func<string, string> WithExtra(string line) =>
         key =>
@@ -225,7 +255,10 @@ internal sealed class HandshakeAnswerTests
         "CA2000:Dispose objects before losing scope",
         Justification = "The listener and the accepted client are disposed with the scripted server task."
     )]
-    private static async Task<WebSocketWire> ConnectAsync(Func<string, string> answer)
+    private static async Task<WebSocketWire> ConnectAsync(
+        Func<string, string> answer,
+        byte[]? afterTheAnswer = null
+    )
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -258,7 +291,11 @@ internal sealed class HandshakeAnswerTests
                 }
             }
 
-            await stream.WriteAsync(Encoding.ASCII.GetBytes(answer(key))).ConfigureAwait(false);
+            // One write: the bytes after the answer reach the client in the segment of the answer.
+            var text = Encoding.ASCII.GetBytes(answer(key));
+            await stream
+                .WriteAsync(afterTheAnswer is null ? text : [.. text, .. afterTheAnswer])
+                .ConfigureAwait(false);
         });
         try
         {

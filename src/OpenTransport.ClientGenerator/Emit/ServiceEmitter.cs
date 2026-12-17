@@ -2185,6 +2185,12 @@ internal static partial class ServiceEmitter
             );
             code.Line("await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);");
             code.Line(
+                "// The frame was no PROBLEM: the call is given up, and what the server sent after it is not read."
+            );
+            code.Line(
+                $"await ResetOnTheWireAsync(stream, {S}.StreamResetCode.Cancel).ConfigureAwait(false);"
+            );
+            code.Line(
                 $"{Sys}.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(sendFault).Throw();"
             );
             code.Close();

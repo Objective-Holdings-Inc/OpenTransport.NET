@@ -46,7 +46,10 @@ internal sealed class RawPeer : IAsyncDisposable
         "CA2000:Dispose objects before losing scope",
         Justification = "The RawPeer owns both TCP clients and disposes them."
     )]
-    internal static async Task<RawPeer> StartAsync(bool subjectIsServer)
+    internal static async Task<RawPeer> StartAsync(
+        bool subjectIsServer,
+        int sessionBufferBytes = SessionLimits.SessionBufferedBytes
+    )
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -83,7 +86,7 @@ internal sealed class RawPeer : IAsyncDisposable
                 TimeSpan.FromSeconds(SessionOptions.DefaultStreamResetDisposeSeconds),
                 time,
                 pingInterval: null,
-                SessionLimits.SessionBufferedBytes
+                sessionBufferBytes
             )
             : WebSocketDuplex.ForClient(wire, SessionCodecKind.MessagePack, time, time);
         var peer = NetWebSocket.CreateFromStream(

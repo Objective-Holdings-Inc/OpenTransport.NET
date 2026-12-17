@@ -158,6 +158,8 @@ public sealed class ConnectorsHubClient
     private async global::System.Threading.Tasks.Task RaiseServerAnswerAsync(global::OpenTransport.Session.IDuplexStream stream, global::System.OperationCanceledException sendFault, global::System.Threading.CancellationToken cancellationToken)
     {
         await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);
+        // The frame was no PROBLEM: the call is given up, and what the server sent after it is not read.
+        await ResetOnTheWireAsync(stream, global::OpenTransport.Session.StreamResetCode.Cancel).ConfigureAwait(false);
         global::System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(sendFault).Throw();
     }
     /// <summary>The exception of a <c>PROBLEM</c> frame: the problem the server sent, or the refusal of a problem that is not one (OT-SES-401).</summary>

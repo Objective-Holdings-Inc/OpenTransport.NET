@@ -63,9 +63,16 @@ still closes. There is no FIN; a direction ends with
 a terminal frame. `RESET` (type 20) is WebSocket-only (OT-SES-920). Ids are not reused
 (OT-SES-910).
 
-The receive loop always reads the socket. Each stream has a bounded inbound queue of 16
-frames. `TryWrite` (not `Wait`) so one unread stream does not stall control. Past the
-per-stream cap or a full queue, that stream resets `overloaded`. The session budget is the
+The receive loop always reads the socket. Each stream has an inbound queue with no count of its
+own, one node per frame: a frame is queued without waiting, so one unread stream does not stall control, and
+what the queue holds is bounded by the per-stream byte cap and by the session budget, in which every frame
+held, received or to send, counts its payload plus 64 bytes (OT-SES-930). Past the per-stream cap,
+that stream resets `overloaded`. The frames a call has not read are released with their charge when the peer
+abandons the stream with a `RESET` after the call began to read, when the call resets or stops the stream, when
+the server's call ends (whatever ended it), and when the session ends; after the peer's terminal frame, and before any
+read, a `RESET` leaves them readable and charged until one of those. A frame the peer sends for a call that is over is
+discarded, except one after its terminal frame, which closes the session `protocol-violation` (OT-SES-910). A client call reads to the peer's terminal frame, or resets its stream, and the frames it leaves are charged
+until it does. The session budget is the
 same `SessionByteBudget` the WebTransport binding uses (`SessionOptions.SessionBufferBytes`, 16 MiB by default, OT-SES-930, OT-SES-950). Past it the
 session closes `overloaded`.
 

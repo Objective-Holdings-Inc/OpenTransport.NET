@@ -1,3 +1,5 @@
+using System;
+
 namespace OpenTransport.Session;
 
 /// <summary>The defaults and ceilings of spec/session.md section 12 (OT-SES-950).</summary>
@@ -17,6 +19,22 @@ public static class SessionLimits
     /// header and the object that holds it.
     /// </summary>
     internal const int HeldFrameOverhead = 64;
+
+    /// <summary>
+    /// What a whole frame (the type byte, the length and the payload) counts against the per-session byte budget while a
+    /// side holds it, to send or received: its payload plus <see cref="HeldFrameOverhead"/> (OT-SES-930). The type byte and
+    /// the length are inside the 64 bytes. A frame cut short inside its header has no payload.
+    /// </summary>
+    internal static int HeldFrameCharge(ReadOnlySpan<byte> frame)
+    {
+        if (frame.Length < 2)
+        {
+            return HeldFrameOverhead;
+        }
+
+        var header = 1 + (1 << (frame[1] >> 6));
+        return Math.Max(0, frame.Length - header) + HeldFrameOverhead;
+    }
 
     /// <summary>Payload of a <c>PROBLEM</c>: 64 KiB.</summary>
     public const int ProblemPayload = 64 * 1024;

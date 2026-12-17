@@ -240,8 +240,10 @@ internal sealed class WebSocketWire : IAsyncDisposable
         var total = 0;
         while (true)
         {
+            // One byte at a time, so the read ends with the blank line of the answer: what the server sends right after it
+            // is the first bytes of the WebSocket, which the socket must read, not this handshake (OpenTransport.NET#224).
             var read = await stream
-                .ReadAsync(buffer.AsMemory(total), cancellationToken)
+                .ReadAsync(buffer.AsMemory(total, 1), cancellationToken)
                 .ConfigureAwait(false);
             if (read == 0)
             {
@@ -249,9 +251,7 @@ internal sealed class WebSocketWire : IAsyncDisposable
             }
 
             total += read;
-            var header = Encoding.ASCII.GetString(buffer, 0, total);
-            var split = header.IndexOf("\r\n\r\n", StringComparison.Ordinal);
-            if (split < 0)
+            if (!buffer.AsSpan(0, total).EndsWith("\r\n\r\n"u8))
             {
                 if (total == buffer.Length)
                 {
@@ -262,6 +262,9 @@ internal sealed class WebSocketWire : IAsyncDisposable
 
                 continue;
             }
+
+            var header = Encoding.ASCII.GetString(buffer, 0, total);
+            var split = total - 4;
 
             if (
                 !header.StartsWith("HTTP/1.1 101", StringComparison.Ordinal)
