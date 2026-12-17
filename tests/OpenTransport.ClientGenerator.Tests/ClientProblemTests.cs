@@ -224,6 +224,12 @@ internal sealed class ClientProblemTests
                     var failures = new List<string>();
                     foreach (var codec in new[] { SessionCodecKind.MessagePack, SessionCodecKind.Json })
                     {
+                        if (cancellationToken.IsCancellationRequested)
+                        {
+                            failures.Add(codec + " did not run: the run bound was canceled");
+                            break;
+                        }
+
                         switch (name)
                         {
                             case "EveryShape":
@@ -2019,20 +2025,29 @@ internal sealed class ClientProblemTests
                     var end = new ArrayBufferWriter<byte>();
                     FrameCodec.Write(end, new SessionFrame(FrameType.End, ReadOnlyMemory<byte>.Empty));
                     var phase = "start";
+                    IDuplexStream? first = null;
+                    IDuplexStream? second = null;
                     try
                     {
                         // No time-based wait: each step is a signal of the server's own, and the bound of the run ends a
                         // regression that would wait for ever, with the phase it stood in.
                         phase = "the first request is with its handler";
-                        var first = await user.Client.OpenCallAsync(new Open("v1/calls/update", []), cancellationToken).ConfigureAwait(false);
+                        first = await user.Client.OpenCallAsync(new Open("v1/calls/update", []), cancellationToken).ConfigureAwait(false);
                         await first.WriteAsync(MessageFrame(payload), cancellationToken).ConfigureAwait(false);
                         await first.WriteAsync(end.WrittenMemory, cancellationToken).ConfigureAwait(false);
-                        await stub.UpdateEntered.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                        var entered = await Task.WhenAny(stub.UpdateEntered.Task, user.ServerSide.WhenClosed)
+                            .WaitAsync(cancellationToken)
+                            .ConfigureAwait(false);
+                        if (!ReferenceEquals(entered, stub.UpdateEntered.Task))
+                        {
+                            failures.Add(codec + " the session closed " + user.ServerSide.CloseCode + " before the first request reached its handler");
+                            return;
+                        }
 
                         // The first request is the handler's now: the second, which the budget holds only without it, is
                         // read, handed to its own handler and answered, and the session stays open.
                         phase = "the second request reaches its handler";
-                        var second = await user.Client.OpenCallAsync(new Open("v1/calls/update", []), cancellationToken).ConfigureAwait(false);
+                        second = await user.Client.OpenCallAsync(new Open("v1/calls/update", []), cancellationToken).ConfigureAwait(false);
                         await second.WriteAsync(MessageFrame(ValidNote(codec, new string('z', 1_000))), cancellationToken).ConfigureAwait(false);
                         await second.WriteAsync(end.WrittenMemory, cancellationToken).ConfigureAwait(false);
                         var reached = await Task.WhenAny(stub.SecondEntered.Task, user.ServerSide.WhenClosed)
@@ -2054,7 +2069,19 @@ internal sealed class ClientProblemTests
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                     {
-                        failures.Add(codec + " nothing happened at: " + phase + "; session " + (user.ServerSide.CloseCode?.ToString() ?? "open") + ", handlers run " + stub.Ran);
+                        failures.Add(
+                            codec
+                                + " nothing happened at: "
+                                + phase
+                                + "; session "
+                                + (user.ServerSide.CloseCode?.ToString() ?? "open")
+                                + ", handlers run "
+                                + stub.Ran
+                                + ", first reset "
+                                + (first?.PeerReset?.ToString() ?? "none")
+                                + ", second reset "
+                                + (second?.PeerReset?.ToString() ?? "none")
+                        );
                     }
                     finally
                     {
@@ -2080,10 +2107,12 @@ internal sealed class ClientProblemTests
                     await using var user = await ConnectAsync(codec, "user", stub, new Notes(), cancellationToken, null, options)
                         .ConfigureAwait(false);
                     var phase = "start";
+                    IDuplexStream? first = null;
+                    IDuplexStream? second = null;
                     try
                     {
                         phase = "the first call echoes its message";
-                        var first = await user.Client.OpenCallAsync(new Open("v1/calls/chat/{id}", [id]), cancellationToken).ConfigureAwait(false);
+                        first = await user.Client.OpenCallAsync(new Open("v1/calls/chat/{id}", [id]), cancellationToken).ConfigureAwait(false);
                         await first.WriteAsync(MessageFrame(big), cancellationToken).ConfigureAwait(false);
                         var echo = await first.ReadAsync(cancellationToken).ConfigureAwait(false);
                         if (echo.Length == 0)
@@ -2095,7 +2124,7 @@ internal sealed class ClientProblemTests
                         // The first call is idle, waiting for its next message: the second is read and answered only if the
                         // last message of the first is no longer charged.
                         phase = "the second call is answered";
-                        var second = await user.Client.OpenCallAsync(new Open("v1/calls/chat/{id}", [id]), cancellationToken).ConfigureAwait(false);
+                        second = await user.Client.OpenCallAsync(new Open("v1/calls/chat/{id}", [id]), cancellationToken).ConfigureAwait(false);
                         await second.WriteAsync(MessageFrame(ValidNote(codec, new string('z', 1_000))), cancellationToken).ConfigureAwait(false);
                         var reading = second.ReadAsync(cancellationToken).AsTask();
                         var reached = await Task.WhenAny(reading, user.ServerSide.WhenClosed).WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -2106,7 +2135,19 @@ internal sealed class ClientProblemTests
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                     {
-                        failures.Add(codec + " nothing happened at: " + phase + "; session " + (user.ServerSide.CloseCode?.ToString() ?? "open") + ", handlers run " + stub.Ran);
+                        failures.Add(
+                            codec
+                                + " nothing happened at: "
+                                + phase
+                                + "; session "
+                                + (user.ServerSide.CloseCode?.ToString() ?? "open")
+                                + ", handlers run "
+                                + stub.Ran
+                                + ", first reset "
+                                + (first?.PeerReset?.ToString() ?? "none")
+                                + ", second reset "
+                                + (second?.PeerReset?.ToString() ?? "none")
+                        );
                     }
                 }
 
@@ -2341,8 +2382,6 @@ internal sealed class ClientProblemTests
                         }
                     }
 
-                    private int _held;
-
                     internal TaskCompletionSource? UpdateHold { get; init; }
 
                     internal TaskCompletionSource UpdateEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -2355,16 +2394,21 @@ internal sealed class ClientProblemTests
                         CancellationToken cancellationToken
                     )
                     {
+                        // Hold strictly the first call (entered == 1) and arm its wait before signaling UpdateEntered,
+                        // so a second call opened after UpdateEntered can never race ahead and claim the hold itself.
                         var entered = Interlocked.Increment(ref _ran);
-                        UpdateEntered.TrySetResult();
-                        if (entered == 2)
+                        if (entered == 1)
+                        {
+                            var hold = UpdateHold?.Task.WaitAsync(cancellationToken);
+                            UpdateEntered.TrySetResult();
+                            if (hold is not null)
+                            {
+                                await hold.ConfigureAwait(false);
+                            }
+                        }
+                        else if (entered == 2)
                         {
                             SecondEntered.TrySetResult();
-                        }
-
-                        if (UpdateHold is not null && Interlocked.Increment(ref _held) == 1)
-                        {
-                            await UpdateHold.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
                         }
 
                         return request;
@@ -2944,6 +2988,33 @@ internal sealed class ClientProblemTests
     [Test]
     public Task OtSes330_TheClientFinishesItsDirectionRightAfterEndOnEveryShape() =>
         Run("FinishAfterEnd");
+
+    [Test]
+    public async Task RunAsyncRecordsFailureWhenRunBoundIsAlreadyCanceled()
+    {
+        var (assembly, problems) = _loaded.Value;
+        Expect.That(assembly is not null, string.Join("\n", problems.Take(20)));
+        var run = assembly!
+            .GetType(NAMESPACE + ".ClientProblemScenario")!
+            .GetMethod("RunAsync", BindingFlags.NonPublic | BindingFlags.Static)!;
+
+        var failures = await (
+            (Task<IReadOnlyList<string>>)
+                run.Invoke(
+                    null,
+                    ["RequestChargeEndsAtHandOff", new CancellationToken(canceled: true)]
+                )!
+        ).ConfigureAwait(false);
+        Expect.That(
+            failures.Count == 1
+                && string.Equals(
+                    failures[0],
+                    "MessagePack did not run: the run bound was canceled",
+                    StringComparison.Ordinal
+                ),
+            $"expected canceled-bound failure, got ({failures.Count}): {string.Join("; ", failures)}"
+        );
+    }
 
     private static async Task Run(string name)
     {
