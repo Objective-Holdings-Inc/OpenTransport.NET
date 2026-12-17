@@ -95,7 +95,7 @@ public sealed class AccountsDispatcher : global::OpenTransport.Session.IOperatio
                 var payload = new global::System.Buffers.ArrayBufferWriter<byte>();
                 if (Write(operation.Codec, payload, item) != global::OpenTransport.Serialization.WireReason.None)
                 {
-                    await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);
+                    await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);
                     return;
                 }
                 await operation.WriteMessageAsync(payload.WrittenMemory, cancellationToken).ConfigureAwait(false);

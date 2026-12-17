@@ -15,11 +15,13 @@ namespace OpenTransport.ClientGenerator.Tests;
 /// the generator would refuse, so a generic that expands for ever, a type expression nested too deep or a fractional
 /// number cannot hang or crash it.
 /// </summary>
+[NotInParallel]
 internal sealed class EmitOpenApiRefusalTests
 {
-    // The bound ends a call that would never return. A case takes well under a second alone, but this assembly runs its
-    // tests in parallel on a busy machine (some start processes and compile), so the bound is far above what a case needs.
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(60);
+    // The bound ends a call that would never return, and it is CPU time (#226): a case that loops spends its budget however
+    // fast the host is, and a case that is only starved of CPU by a busy host spends none. A case takes well under a second
+    // of CPU, so the budget is far above what one needs. The class runs alone, so the CPU of the process is the CPU of the case.
+    private static readonly TimeSpan CpuBudget = TimeSpan.FromSeconds(30);
 
     [Test]
     public void EveryRefusedCatalogIsRefusedByEmitOpenApiAtOnceAndWritesNothing()
@@ -44,28 +46,33 @@ internal sealed class EmitOpenApiRefusalTests
                 File.Delete(output);
 
                 var result = (Code: -1, Error: string.Empty);
-                var thread = new Thread(() =>
+                var outcome = CpuBound.Run(
+                    () =>
+                    {
+                        using var stdout = new StringWriter();
+                        using var stderr = new StringWriter();
+                        var exit = GeneratorCli.Run(
+                            ["emit-openapi", "--catalog", catalog, "--output", output],
+                            stdout,
+                            stderr,
+                            folder
+                        );
+                        result = (exit, stderr.ToString());
+                    },
+                    CpuBudget
+                );
+                if (outcome != CpuBound.Outcome.Finished)
                 {
-                    using var stdout = new StringWriter();
-                    using var stderr = new StringWriter();
-                    var exit = GeneratorCli.Run(
-                        ["emit-openapi", "--catalog", catalog, "--output", output],
-                        stdout,
-                        stderr,
-                        folder
+                    failures.Add(
+                        id
+                            + ": no answer within "
+                            + CpuBudget.TotalSeconds
+                            + " s of CPU ("
+                            + outcome
+                            + ")"
                     );
-                    result = (exit, stderr.ToString());
-                })
-                {
-                    IsBackground = true,
-                };
-                thread.Start();
-                if (!thread.Join(Bound))
-                {
-                    failures.Add(id + ": no answer in " + Bound.TotalSeconds + " s");
-                    // The thread still uses the files of this case: the next case gets a folder of its own.
-                    folder = Workspace.TempFolder("emit-openapi-refusals");
-                    continue;
+                    // The thread still spends CPU and uses the files of this case: the run ends here, one failure is the answer.
+                    break;
                 }
 
                 if (result.Code != GeneratorCli.REFUSED)

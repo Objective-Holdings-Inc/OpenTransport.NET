@@ -234,13 +234,10 @@ public sealed partial class SessionServer
         CancellationToken cancellationToken
     )
     {
-        var hubKey = descriptor.HubKey;
-        if (string.IsNullOrEmpty(hubKey))
-        {
-            await WriteStreamProblemAsync(stream, ProblemCodes.InvalidData, cancellationToken)
-                .ConfigureAwait(false);
-            return;
-        }
+        // The descriptor of a client channel names its hub: the constructor refuses one that does not.
+        var hubKey =
+            descriptor.HubKey
+            ?? throw new InvalidOperationException("A client channel names its hub.");
 
         var box = new ClientChannelBox(hubKey);
         var occupied = false;

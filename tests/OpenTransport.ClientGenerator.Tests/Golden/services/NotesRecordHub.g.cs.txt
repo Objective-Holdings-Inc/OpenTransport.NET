@@ -17,9 +17,14 @@ public abstract class NotesRecordHub : global::OpenTransport.Session.IRecordHub
     async global::System.Threading.Tasks.ValueTask<global::OpenTransport.Session.RecordApplyResult> global::OpenTransport.Session.IRecordHub.ApplyAsync(global::System.Guid id, global::System.ReadOnlyMemory<byte> message, global::OpenTransport.Session.SessionPrincipal principal, global::OpenTransport.Session.SessionCodecKind codec, global::System.Threading.CancellationToken cancellationToken)
     {
         NotePatch? patch;
-        if (ReadPatch(codec, message.Span, out patch) != global::OpenTransport.Serialization.WireReason.None || patch is null)
+        var patchReason = ReadPatch(codec, message.Span, out patch);
+        if (patchReason != global::OpenTransport.Serialization.WireReason.None)
         {
-            return global::OpenTransport.Session.RecordApplyResult.Fault(global::OpenTransport.Session.ProblemCodes.InvalidData);
+            return global::OpenTransport.Session.RecordApplyResult.Fault(global::OpenTransport.Session.ProblemCodes.Create(400, "invalid-data", global::OpenTransport.Serialization.WireReasonExtensions.ToCode(patchReason)));
+        }
+        if (patch is null)
+        {
+            return global::OpenTransport.Session.RecordApplyResult.Fault(global::OpenTransport.Session.ProblemCodes.InternalError);
         }
         return await ApplyAsync(id, patch, principal, codec, cancellationToken).ConfigureAwait(false);
     }

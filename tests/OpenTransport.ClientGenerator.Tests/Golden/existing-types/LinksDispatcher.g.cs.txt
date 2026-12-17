@@ -62,7 +62,7 @@ public sealed class LinksDispatcher : global::OpenTransport.Session.IOperationHa
             var payload = new global::System.Buffers.ArrayBufferWriter<byte>();
             if (Write(operation.Codec, payload, response) != global::OpenTransport.Serialization.WireReason.None)
             {
-                await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);
+                await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);
                 return;
             }
             await operation.WriteMessageAsync(payload.WrittenMemory, cancellationToken).ConfigureAwait(false);
@@ -152,7 +152,7 @@ public sealed class LinksDispatcher : global::OpenTransport.Session.IOperationHa
                 var payload = new global::System.Buffers.ArrayBufferWriter<byte>();
                 if (Write(operation.Codec, payload, item) != global::OpenTransport.Serialization.WireReason.None)
                 {
-                    await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);
+                    await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);
                     return;
                 }
                 await operation.WriteMessageAsync(payload.WrittenMemory, cancellationToken).ConfigureAwait(false);
@@ -197,7 +197,7 @@ public sealed class LinksDispatcher : global::OpenTransport.Session.IOperationHa
                 var payload = new global::System.Buffers.ArrayBufferWriter<byte>();
                 if (Write(operation.Codec, payload, item) != global::OpenTransport.Serialization.WireReason.None)
                 {
-                    await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);
+                    await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);
                     return;
                 }
                 await operation.WriteMessageAsync(payload.WrittenMemory, cancellationToken).ConfigureAwait(false);

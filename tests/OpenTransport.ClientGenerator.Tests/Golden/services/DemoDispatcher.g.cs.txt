@@ -54,14 +54,14 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
         var indexSlot = operation.Open.Parameters[0].Value;
         if (indexSlot is not global::OpenTransport.Session.SlotValue.Int32Value indexValue)
         {
-            await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);
+            await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.Create(400, "invalid-data", global::OpenTransport.Serialization.WireReasonExtensions.ToCode(indexSlot is global::OpenTransport.Session.SlotValue.NullValue ? global::OpenTransport.Serialization.WireReason.NullNotAllowed : global::OpenTransport.Serialization.WireReason.WrongType)), cancellationToken).ConfigureAwait(false);
             return;
         }
         var index = indexValue.Value;
         var daySlot = operation.Open.Parameters[1].Value;
         if (daySlot is not global::OpenTransport.Session.SlotValue.DateValue dayValue)
         {
-            await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);
+            await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.Create(400, "invalid-data", global::OpenTransport.Serialization.WireReasonExtensions.ToCode(daySlot is global::OpenTransport.Session.SlotValue.NullValue ? global::OpenTransport.Serialization.WireReason.NullNotAllowed : global::OpenTransport.Serialization.WireReason.WrongType)), cancellationToken).ConfigureAwait(false);
             return;
         }
         var day = dayValue.Value;
@@ -80,7 +80,7 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
             var payload = new global::System.Buffers.ArrayBufferWriter<byte>();
             if (Write(operation.Codec, payload, response) != global::OpenTransport.Serialization.WireReason.None)
             {
-                await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);
+                await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);
                 return;
             }
             await operation.WriteMessageAsync(payload.WrittenMemory, cancellationToken).ConfigureAwait(false);
@@ -104,7 +104,7 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
         var idSlot = operation.Open.Parameters[0].Value;
         if (idSlot is not global::OpenTransport.Session.SlotValue.UuidValue idValue)
         {
-            await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);
+            await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.Create(400, "invalid-data", global::OpenTransport.Serialization.WireReasonExtensions.ToCode(idSlot is global::OpenTransport.Session.SlotValue.NullValue ? global::OpenTransport.Serialization.WireReason.NullNotAllowed : global::OpenTransport.Serialization.WireReason.WrongType)), cancellationToken).ConfigureAwait(false);
             return;
         }
         var id = idValue.Value;
@@ -177,7 +177,7 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
                 var payload = new global::System.Buffers.ArrayBufferWriter<byte>();
                 if (Write(operation.Codec, payload, item) != global::OpenTransport.Serialization.WireReason.None)
                 {
-                    await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);
+                    await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);
                     return;
                 }
                 await operation.WriteMessageAsync(payload.WrittenMemory, cancellationToken).ConfigureAwait(false);
@@ -205,7 +205,7 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
         var idSlot = operation.Open.Parameters[0].Value;
         if (idSlot is not global::OpenTransport.Session.SlotValue.UuidValue idValue)
         {
-            await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);
+            await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.Create(400, "invalid-data", global::OpenTransport.Serialization.WireReasonExtensions.ToCode(idSlot is global::OpenTransport.Session.SlotValue.NullValue ? global::OpenTransport.Serialization.WireReason.NullNotAllowed : global::OpenTransport.Serialization.WireReason.WrongType)), cancellationToken).ConfigureAwait(false);
             return;
         }
         var id = idValue.Value;
@@ -224,7 +224,7 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
             var payload = new global::System.Buffers.ArrayBufferWriter<byte>();
             if (Write(operation.Codec, payload, response) != global::OpenTransport.Serialization.WireReason.None)
             {
-                await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);
+                await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);
                 return;
             }
             await operation.WriteMessageAsync(payload.WrittenMemory, cancellationToken).ConfigureAwait(false);
@@ -268,7 +268,7 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
             var payload = new global::System.Buffers.ArrayBufferWriter<byte>();
             if (Write(operation.Codec, payload, response) != global::OpenTransport.Serialization.WireReason.None)
             {
-                await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);
+                await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);
                 return;
             }
             await operation.WriteMessageAsync(payload.WrittenMemory, cancellationToken).ConfigureAwait(false);
@@ -304,7 +304,7 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
             var payload = new global::System.Buffers.ArrayBufferWriter<byte>();
             if (Write(operation.Codec, payload, response) != global::OpenTransport.Serialization.WireReason.None)
             {
-                await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);
+                await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);
                 return;
             }
             await operation.WriteMessageAsync(payload.WrittenMemory, cancellationToken).ConfigureAwait(false);
@@ -328,7 +328,7 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
         var idSlot = operation.Open.Parameters[0].Value;
         if (idSlot is not global::OpenTransport.Session.SlotValue.UuidValue idValue)
         {
-            await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);
+            await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.Create(400, "invalid-data", global::OpenTransport.Serialization.WireReasonExtensions.ToCode(idSlot is global::OpenTransport.Session.SlotValue.NullValue ? global::OpenTransport.Serialization.WireReason.NullNotAllowed : global::OpenTransport.Serialization.WireReason.WrongType)), cancellationToken).ConfigureAwait(false);
             return;
         }
         var id = idValue.Value;
@@ -352,7 +352,7 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
                 var payload = new global::System.Buffers.ArrayBufferWriter<byte>();
                 if (Write(operation.Codec, payload, item) != global::OpenTransport.Serialization.WireReason.None)
                 {
-                    await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);
+                    await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);
                     return;
                 }
                 await operation.WriteMessageAsync(payload.WrittenMemory, cancellationToken).ConfigureAwait(false);

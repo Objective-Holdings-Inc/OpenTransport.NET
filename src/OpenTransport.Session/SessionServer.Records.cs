@@ -104,12 +104,9 @@ public sealed partial class SessionServer
         CancellationToken cancellationToken
     )
     {
-        if (!TryRecordId(open, out var requested))
-        {
-            await WriteStreamProblemAsync(stream, ProblemCodes.InvalidData, cancellationToken)
-                .ConfigureAwait(false);
-            return;
-        }
+        // The descriptor of a record hub's Open has the one slot of a nullable uuid, and the OPEN was decoded against it:
+        // its value is a uuid or null.
+        var requested = (open.Parameters[0].Value as SlotValue.UuidValue)?.Value;
 
         // OT-SES-253: a duplex whose server direction has not ended is re-judged at REFRESHED.
         // The open is that stream, so it joins the set before OpenAsync can outlast a refresh.
@@ -643,11 +640,11 @@ public sealed partial class SessionServer
                         live,
                         [],
                         ends: true,
-                        problem: applied.Problem?.OrInternalError() ?? ProblemCodes.InvalidData
+                        problem: applied.Problem?.OrInternalError() ?? ProblemCodes.InternalError
                     );
                     return;
                 default:
-                    OfferStrict(live, [], ends: true, problem: ProblemCodes.InvalidData);
+                    OfferStrict(live, [], ends: true, problem: ProblemCodes.InternalError);
                     return;
             }
         }
@@ -1112,26 +1109,6 @@ public sealed partial class SessionServer
     {
         box.Signal.TrySetResult();
         box.Signal = NewSignal();
-    }
-
-    private static bool TryRecordId(Open open, out Guid? id)
-    {
-        id = null;
-        if (open.Parameters.Count != 1)
-        {
-            return false;
-        }
-
-        switch (open.Parameters[0].Value)
-        {
-            case SlotValue.NullValue:
-                return true;
-            case SlotValue.UuidValue uuid:
-                id = uuid.Value;
-                return true;
-            default:
-                return false;
-        }
     }
 
     private static TaskCompletionSource NewSignal() =>

@@ -48,6 +48,14 @@ public sealed class OperationDescriptor
             throw new ArgumentException("A record hub Open is duplex.", nameof(recordHub));
         }
 
+        if (recordHub && !(parameters.Count == 1 && parameters[0].Kind == SlotKind.NullableUuid))
+        {
+            throw new ArgumentException(
+                "A record hub Open takes the id of the record, a nullable uuid, and nothing else (spec/session.md section 9).",
+                nameof(parameters)
+            );
+        }
+
         if (anonymous && (shape is CallShape.ClientChannel or CallShape.Push || recordHub))
         {
             throw new ArgumentException(

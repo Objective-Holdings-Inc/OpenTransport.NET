@@ -247,6 +247,67 @@ internal sealed class HubRound1Tests
         );
     }
 
+    /// <summary>
+    /// OT-SES-341: an <c>OPEN</c> parameter whose value is not of the kind its slot declares is refused as the value that
+    /// was read: <c>PROBLEM</c> 400 <c>invalid-data</c> with the reason code as its detail (a null in a slot that is not
+    /// nullable is <c>null-not-allowed</c>, any other kind is <c>wrong-type</c>), and the handler never runs. The server's
+    /// own decoding of the OPEN refuses these first; the dispatcher's check is the second line, for a catalog that
+    /// disagrees with the dispatcher.
+    /// </summary>
+    [Test]
+    [Arguments("null", "null-not-allowed")]
+    [Arguments("int32", "wrong-type")]
+    public async Task OtSes341_AParameterOfTheWrongKindIsRefusedWithTheReasonCode(
+        string kind,
+        string reason
+    )
+    {
+        var loaded = LoadShapes();
+        var dispatcher = Dispatcher(loaded);
+        var ran = false;
+        loaded
+            .GetType("Acme.Shapes.Round1Calls")!
+            .GetProperty("Get")!
+            .SetValue(
+                null,
+                new Func<Guid, OperationCall, CancellationToken, Task<object>>(
+                    (_, _, _) =>
+                    {
+                        ran = true;
+                        return Task.FromResult<object>(new object());
+                    }
+                )
+            );
+        SlotValue wrong = string.Equals(kind, "null", StringComparison.Ordinal)
+            ? SlotValue.NullValue.Instance
+            : new SlotValue.Int32Value(7);
+        var (call, client) = await OpenShapeAsync(
+                new OperationDescriptor(
+                    "v1/calls/get/{id}",
+                    CallShape.Unary,
+                    [new ParameterSlot("id", SlotKind.Uuid)],
+                    ["reader"],
+                    "v1/calls",
+                    problems: [401, 404]
+                ),
+                new OpenParameter("id", wrong)
+            )
+            .ConfigureAwait(false);
+        await dispatcher.HandleAsync(call, CancellationToken.None).ConfigureAwait(false);
+        var problem = await ReadProblemAsync(client, call.Codec, call.Transport)
+            .ConfigureAwait(false);
+        Expect.That(problem.Status == 400, problem.Status.ToString(CultureInfo.InvariantCulture));
+        Expect.That(
+            string.Equals(problem.Title, "invalid-data", StringComparison.Ordinal),
+            problem.Title
+        );
+        Expect.That(
+            string.Equals(problem.Detail, reason, StringComparison.Ordinal),
+            problem.Detail ?? "null"
+        );
+        Expect.That(!ran, "the handler ran");
+    }
+
     [Test]
     public async Task AClientStreamFinishWithoutEndResetsFrameError()
     {

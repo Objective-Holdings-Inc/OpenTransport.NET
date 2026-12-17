@@ -134,7 +134,7 @@ internal sealed class AnonymousOperationTests
             _ = new OperationDescriptor(
                 "a/open",
                 CallShape.Duplex,
-                [],
+                [new ParameterSlot("id", SlotKind.NullableUuid)],
                 [],
                 "a",
                 recordHub: true,

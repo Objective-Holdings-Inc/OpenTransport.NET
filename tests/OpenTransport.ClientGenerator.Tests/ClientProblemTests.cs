@@ -252,6 +252,12 @@ internal sealed class ClientProblemTests
                                 await OversizedMessageAsync(codec, failures, cancellationToken).ConfigureAwait(false);
                                 await OversizedOtherFrameAsync(codec, failures, cancellationToken).ConfigureAwait(false);
                                 break;
+                            case "EncodingFaultIsTheServers":
+                                await EncodingFaultIsTheServersAsync(codec, failures, cancellationToken).ConfigureAwait(false);
+                                break;
+                            case "RefusedPatch":
+                                await RefusedPatchAsync(codec, failures, cancellationToken).ConfigureAwait(false);
+                                break;
                             case "RequestOverTheBudget":
                                 await RequestOverTheBudgetAsync(codec, failures, cancellationToken).ConfigureAwait(false);
                                 break;
@@ -1402,6 +1408,15 @@ internal sealed class ClientProblemTests
                     return bytes.WrittenMemory.ToArray();
                 }
 
+                private static byte[] Encoded(SessionCodecKind codec, Empty empty)
+                {
+                    var bytes = new ArrayBufferWriter<byte>();
+                    _ = codec == SessionCodecKind.MessagePack
+                        ? OpenTransport.Serialization.Generated.EmptyCodec.MessagePack.Write(empty, bytes)
+                        : OpenTransport.Serialization.Generated.EmptyCodec.Json.Write(empty, bytes);
+                    return bytes.WrittenMemory.ToArray();
+                }
+
                 private static byte[] Encoded(SessionCodecKind codec, Labelled labelled)
                 {
                     var bytes = new ArrayBufferWriter<byte>();
@@ -1721,6 +1736,74 @@ internal sealed class ClientProblemTests
                     }
 
                     return problem;
+                }
+
+                // OT-SES-410: a value the server cannot write itself (a handler returned a string the encoder refuses) is the
+                // server's fault: PROBLEM 500 internal-error with no detail, never a 400 that blames the request, for a unary
+                // response and for the item of a server stream alike.
+                private static async Task EncodingFaultIsTheServersAsync(
+                    SessionCodecKind codec,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    var id = new OpenParameter("id", new SlotValue.UuidValue(_id));
+                    var end = new ArrayBufferWriter<byte>();
+                    FrameCodec.Write(end, new SessionFrame(FrameType.End, ReadOnlyMemory<byte>.Empty));
+                    foreach (var (shape, key, request) in new (string, string, bool)[] { ("unary", "v1/calls/get/{id}", false), ("server stream", "v1/calls/watch/{id}", true) })
+                    {
+                        var label = codec + " " + shape + " ";
+                        await using var user = await ConnectAsync(codec, "user", new Calls { ReturnText = "\ud800", FailAfterItems = 1 }, new Notes(), cancellationToken)
+                            .ConfigureAwait(false);
+                        var stream = await user.Client.OpenCallAsync(new Open(key, [id]), cancellationToken).ConfigureAwait(false);
+                        if (request)
+                        {
+                            await stream.WriteAsync(MessageFrame(Encoded(codec, new Empty())), cancellationToken).ConfigureAwait(false);
+                        }
+
+                        await stream.WriteAsync(end.WrittenMemory, cancellationToken).ConfigureAwait(false);
+                        var problem = await ReadProblemAsync(stream, codec, failures, label).ConfigureAwait(false);
+                        if (problem is not { Status: 500, Detail: null } || !string.Equals(problem.Title, "internal-error", StringComparison.Ordinal))
+                        {
+                            failures.Add(label + "the answer was " + problem?.Status + " " + problem?.Title + " " + problem?.Detail);
+                        }
+                    }
+                }
+
+                // OT-SES-341: a patch of an open record that its codec refuses ends the stream with PROBLEM 400 invalid-data and the
+                // reason code as the detail, and the hub never sees it.
+                private static async Task RefusedPatchAsync(
+                    SessionCodecKind codec,
+                    List<string> failures,
+                    CancellationToken cancellationToken
+                )
+                {
+                    var id = new OpenParameter("id", new SlotValue.UuidValue(_id));
+                    var notes = new Notes();
+                    await using var user = await ConnectAsync(codec, "user", new Calls(), notes, cancellationToken)
+                        .ConfigureAwait(false);
+                    var stream = await user.Client.OpenCallAsync(new Open("v1/notes/open/{id}", [id]), cancellationToken)
+                        .ConfigureAwait(false);
+                    var snapshot = await stream.ReadAsync(cancellationToken).ConfigureAwait(false);
+                    if (snapshot.Length == 0)
+                    {
+                        failures.Add(codec + " the record sent no snapshot");
+                        return;
+                    }
+
+                    // A record is an array on MessagePack, so a map is wrong-type; a record is an object on JSON, so an array is.
+                    var refused = codec == SessionCodecKind.MessagePack ? new byte[] { 0x82 } : "[]"u8.ToArray();
+                    await stream.WriteAsync(MessageFrame(refused), cancellationToken).ConfigureAwait(false);
+                    var problem = await ReadProblemAsync(stream, codec, failures, codec + " patch ").ConfigureAwait(false);
+                    if (problem is not { Status: 400, Title: "invalid-data", Detail: "wrong-type" })
+                    {
+                        failures.Add(codec + " the patch was refused with " + problem?.Status + " " + problem?.Title + " " + problem?.Detail);
+                    }
+
+                    if (notes.Applied != 0)
+                    {
+                        failures.Add(codec + " the hub saw the refused patch");
+                    }
                 }
 
                 // A record of one member that is an array of <ones> ones where a map is expected: Labelled as the scenarios
@@ -2225,13 +2308,16 @@ internal sealed class ClientProblemTests
 
                     internal Problem? Fail { get; init; }
 
+                    /// <summary>The text of the note a call answers with, when it is not the default.</summary>
+                    internal string? ReturnText { get; init; }
+
                     internal int FailAfterItems { get; init; }
 
                     public override Task<Note> GetAsync(Guid id, OperationCall call, CancellationToken cancellationToken)
                     {
                         _ = Interlocked.Increment(ref _ran);
                         return Fail is null
-                            ? Task.FromResult(new Note { Id = id, Text = "ok" })
+                            ? Task.FromResult(new Note { Id = id, Text = ReturnText ?? "ok" })
                             : Task.FromException<Note>(new ProblemException(Fail));
                     }
 
@@ -2246,7 +2332,7 @@ internal sealed class ClientProblemTests
                         for (var i = 0; i < FailAfterItems; i++)
                         {
                             await Task.CompletedTask.ConfigureAwait(false);
-                            yield return new Note { Id = id, Text = "item" };
+                            yield return new Note { Id = id, Text = ReturnText ?? "item" };
                         }
 
                         if (Fail is not null)
@@ -2392,6 +2478,10 @@ internal sealed class ClientProblemTests
                 {
                     internal bool Missing { get; init; }
 
+                    private int _applied;
+
+                    internal int Applied => Volatile.Read(ref _applied);
+
                     internal Problem? ApplyFault { get; init; }
 
                     public override ValueTask<RecordOpenResult> OpenAsync(
@@ -2415,12 +2505,15 @@ internal sealed class ClientProblemTests
                         SessionPrincipal principal,
                         SessionCodecKind codec,
                         CancellationToken cancellationToken
-                    ) =>
-                        ValueTask.FromResult(
+                    )
+                    {
+                        _ = Interlocked.Increment(ref _applied);
+                        return ValueTask.FromResult(
                             ApplyFault is not null
                                 ? RecordApplyResult.Fault(ApplyFault)
                                 : RecordApplyResult.Snapshot(Encode(new Note { Id = id, Text = patch.Text }, codec))
                         );
+                    }
 
                     public override bool MayRead(Guid id, SessionPrincipal principal) => true;
                 }
@@ -2799,6 +2892,14 @@ internal sealed class ClientProblemTests
 
         Expect.That(ran == 33, $"expected 33 vectors, ran {ran}");
     }
+
+    [Test]
+    public Task OtSes410_AValueTheServerCannotWriteIsAnInternalErrorAndNotABadRequest() =>
+        Run("EncodingFaultIsTheServers");
+
+    [Test]
+    public Task OtSes341_APatchTheCodecRefusesEndsTheRecordWithTheReasonCode() =>
+        Run("RefusedPatch");
 
     [Test]
     public Task OtSes353_ARequestWhoseChargePassesTheBudgetClosesTheSessionOverloadedBeforeItIsDecodedOrJudged() =>

@@ -511,7 +511,7 @@ internal static partial class ServiceEmitter
             code.Close();
             code.Open("else");
             code.Line(
-                $"await operation.WriteProblemAsync({S}.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);"
+                $"await operation.WriteProblemAsync({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode({Ser}.WireReason.WrongType)), cancellationToken).ConfigureAwait(false);"
             );
             code.Line("return;");
             code.Close();
@@ -521,7 +521,7 @@ internal static partial class ServiceEmitter
         var pattern = $"{S}.SlotValue.{SlotValueType(info.Kind)} {name}Value";
         code.Open($"if ({name}Slot is not {pattern})");
         code.Line(
-            $"await operation.WriteProblemAsync({S}.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);"
+            $"await operation.WriteProblemAsync({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode({name}Slot is {S}.SlotValue.NullValue ? {Ser}.WireReason.NullNotAllowed : {Ser}.WireReason.WrongType)), cancellationToken).ConfigureAwait(false);"
         );
         code.Line("return;");
         code.Close();
@@ -756,7 +756,7 @@ internal static partial class ServiceEmitter
         code.Line($"var payload = new {Buffers}.ArrayBufferWriter<byte>();");
         code.Open($"if (Write(operation.Codec, payload, {name}) != {Ser}.WireReason.None)");
         code.Line(
-            $"await operation.WriteProblemAsync({S}.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);"
+            $"await operation.WriteProblemAsync({S}.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);"
         );
         code.Line("return;");
         code.Close();
@@ -771,7 +771,7 @@ internal static partial class ServiceEmitter
         code.Line($"var payload = new {Buffers}.ArrayBufferWriter<byte>();");
         code.Open($"if (Write(operation.Codec, payload, {name}) != {Ser}.WireReason.None)");
         code.Line(
-            $"await operation.WriteProblemAsync({S}.ProblemCodes.InvalidData, cancellationToken).ConfigureAwait(false);"
+            $"await operation.WriteProblemAsync({S}.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);"
         );
         code.Line("return;");
         code.Close();
@@ -1319,10 +1319,15 @@ internal static partial class ServiceEmitter
             $"async {Tasks}.ValueTask<{S}.RecordApplyResult> {S}.IRecordHub.ApplyAsync({Sys}.Guid id, {Sys}.ReadOnlyMemory<byte> message, {S}.SessionPrincipal principal, {S}.SessionCodecKind codec, {Threading}.CancellationToken cancellationToken)"
         );
         code.Line($"{patchType}? patch;");
-        code.Open(
-            $"if (ReadPatch(codec, message.Span, out patch) != {Ser}.WireReason.None || patch is null)"
+        code.Line("var patchReason = ReadPatch(codec, message.Span, out patch);");
+        code.Open($"if (patchReason != {Ser}.WireReason.None)");
+        code.Line(
+            $"return {S}.RecordApplyResult.Fault({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode(patchReason)));"
         );
-        code.Line($"return {S}.RecordApplyResult.Fault({S}.ProblemCodes.InvalidData);");
+        code.Close();
+        // The codec read the patch and gave none: its contract is broken, which is the server's fault (OT-SES-410).
+        code.Open("if (patch is null)");
+        code.Line($"return {S}.RecordApplyResult.Fault({S}.ProblemCodes.InternalError);");
         code.Close();
         code.Line(
             "return await ApplyAsync(id, patch, principal, codec, cancellationToken).ConfigureAwait(false);"
