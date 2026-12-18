@@ -7,7 +7,7 @@
 # The OpenTransport line must equal build/spec-pin.txt and the OpenTransport.Quic line must equal
 # build/quic-pin.txt: move the pair in one change.
 OpenTransport 76b8ceff6fa2d553ea6e2959da1e5dd816ec898b
-OpenTransport.Quic a07fd5cff8d6753b005b902d20a423c4c444b9ab
+OpenTransport.Quic 0247355024aacac324dda3c0069151ccfc3a2513
 OpenTransport.NET self
 OpenSerializers 98bbef66d7d5eb1f1683f99cf6f8494cd48319f1
 OpenEndpoints 9c765ec0d54094b1d6ee4f226c4f2e5008f427a7

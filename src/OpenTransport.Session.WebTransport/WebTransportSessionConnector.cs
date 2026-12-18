@@ -17,7 +17,11 @@ public static class WebTransportSessionConnector
     /// <paramref name="transportOptions"/>, not <see cref="SessionClientOptions.TimeProvider"/>.
     /// </summary>
     /// <param name="uri">The absolute https URL of the mount. No query, fragment, or user info.</param>
-    /// <param name="transportOptions">The WebTransport options. Certificate hashes and headers are copied.</param>
+    /// <param name="transportOptions">
+    /// The WebTransport options. The certificate-hash, client-certificate, and header collections are copied without
+    /// cloning certificate instances or hash arrays; callers must keep client certificates undisposed and hash array
+    /// contents unchanged until <c>ConnectAsync</c> completes.
+    /// </param>
     /// <param name="sessionOptions">
     /// The session client options. <see cref="SessionClientOptions.IdleTimeout"/> and
     /// <see cref="SessionClientOptions.KeepAliveInterval"/> replace the transport values before the connection opens
@@ -164,7 +168,7 @@ public static class WebTransportSessionConnector
         }
     }
 
-    private static WebTransportClientOptions CopyOptions(
+    internal static WebTransportClientOptions CopyOptions(
         WebTransportClientOptions source,
         IReadOnlyList<string> offered,
         SessionClientOptions sessionOptions
@@ -193,12 +197,16 @@ public static class WebTransportSessionConnector
             BufferedStreamTimeout = source.BufferedStreamTimeout,
             CapsuleReadTimeout = source.CapsuleReadTimeout,
             Drafts = source.Drafts,
+            ConnectionReceiveWindow = source.ConnectionReceiveWindow,
+            StreamReceiveWindow = source.StreamReceiveWindow,
             TimeProvider = source.TimeProvider,
         };
         foreach (var hash in source.ServerCertificateHashes)
         {
             copy.ServerCertificateHashes.Add(hash);
         }
+
+        copy.ClientCertificates.AddRange(source.ClientCertificates);
 
         foreach (var header in source.Headers)
         {

@@ -4,6 +4,37 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### OpenTransport.Quic pin moves to `0247355`
+
+- `build/quic-pin.txt`, the `OpenTransport.Quic` line of `build/release-pins.txt`, and the pin named in
+  `docs/design/session-webtransport.md` move together from `a07fd5cff8d6753b005b902d20a423c4c444b9ab` to
+  `0247355024aacac324dda3c0069151ccfc3a2513`.
+- **Fix (`WebTransportSessionConnector.CopyOptions`):** forward `ClientCertificates`, `ConnectionReceiveWindow`, and
+  `StreamReceiveWindow` when copying `WebTransportClientOptions` (keeping the caller's `ClientCertificates` collection
+  untouched so `WebTransportSession.ConnectAsync` validates every entry fail-closed before connecting). These three
+  properties were previously dropped.
+- **OpenTransport.Quic `#44`, `#45` (certificates):** adds `ServerCertificateSelector`, `ClientCertificates`,
+  `ClientCertificateRequired`, and `ClientCertificateValidationCallback` on the WebTransport layer. Server-side
+  client-certificate validation skips the SNI target-name check (removing the spurious `RemoteCertificateNameMismatch`
+  on Linux and macOS while still verifying the chain and client-authentication purpose).
+  `WebTransportListener.ListenAsync` rejects setting both or neither of `ServerCertificate` and
+  `ServerCertificateSelector`, or setting `ClientCertificateValidationCallback` without `ClientCertificateRequired`
+  (`ArgumentException`), and enforces `DisableCertificateDownloads = true` and
+  `RevocationMode = X509RevocationMode.NoCheck` on client-certificate chains. Post-handshake TLS alerts
+  (`AuthenticationException`) now terminate immediately as `WebTransportException(WebTransportError.ConnectionFailed)`
+  instead of waiting for `SettingsTimeout`.
+- **OpenTransport.Quic `#42`, `#47`, `#59` (close and disposal):** a cancelled `WebTransportSession.CloseAsync` still
+  closes the owned connection (`#42`); a failed connect disposes its CONNECT stream, peer control and QPACK streams are
+  disposed when their connection ends, and `WebTransportSession.CloseAsync` bounds `WriteCapsuleAsync` by
+  `CloseTimeout` (`#47`); disposing a session or stream no longer waits indefinitely for the peer or strands queued
+  writers (`#59`).
+- **OpenTransport.Quic `#21`:** O(1) `MaxConnectionsPerAddress` lookup (avoiding per-`ClientHello` connection walks and
+  IPv6 `IPAddress` allocations), plus receive-window-on-the-wire and C1 `obs-text` (`0x80`, `0x9B`, `0x9F`) tests and
+  two-phase listener field documentation.
+- **OpenTransport.Quic `#51`:** reverse-proxy `MaxHandshakesPerAddress` documentation and tests (no default change).
+- **OpenTransport.Quic `#29`, `#32`, `#61`:** test-stability fixes (`CapTests` refusal reads observed, `#29`; QPACK and
+  control-stream reset timing, `#32`) and macOS loopback-alias (`127.0.0.2+`) skip fixes (`#61`).
+
 ### WebSocket close and write bounds: the frame on the wire is finished, 30 s from the start of every write, a close after the frame (OT-SES-942, 943, 940; #201, #223)
 
 - **Behaviour change (OT-SES-943):** every frame on the WebSocket has a bound of 30 s on the session clock **from the start of
