@@ -19,8 +19,9 @@ public sealed class MemoryDuplexPair
         SessionCodecKind codec = SessionCodecKind.MessagePack
     )
     {
-        var clientControl = new MemoryStream();
-        var serverControl = new MemoryStream();
+        var isWebSocket = transport == SessionTransportKind.WebSocket;
+        var clientControl = new MemoryStream(isWebSocket, isControl: true);
+        var serverControl = new MemoryStream(isWebSocket, isControl: true);
         clientControl.Pair(serverControl);
         serverControl.Pair(clientControl);
         var clientIncoming = Channel.CreateBounded<IDuplexStream>(
@@ -116,8 +117,9 @@ public sealed class MemoryDuplexPair
 
         public async ValueTask<IDuplexStream> OpenStreamAsync(CancellationToken cancellationToken)
         {
-            var local = new MemoryStream();
-            var remote = new MemoryStream();
+            var isWebSocket = Transport == SessionTransportKind.WebSocket;
+            var local = new MemoryStream(isWebSocket, isControl: false);
+            var remote = new MemoryStream(isWebSocket, isControl: false);
             local.Pair(remote);
             remote.Pair(local);
             await _peerIncoming.Writer.WriteAsync(remote, cancellationToken).ConfigureAwait(false);
@@ -195,11 +197,14 @@ public sealed class MemoryDuplexPair
             DatagramReceived?.Invoke(payload);
     }
 
-    private sealed class MemoryStream : IDuplexStream, IResetObservable
+    private readonly record struct InboundEntry(ReadOnlyMemory<byte> Frame, bool Fin);
+
+    private sealed class MemoryStream(bool isWebSocket, bool isControl)
+        : IDuplexStream,
+            IResetObservable,
+            IAtomicFinishStream
     {
-        private readonly Channel<ReadOnlyMemory<byte>> _inbound = Channel.CreateBounded<
-            ReadOnlyMemory<byte>
-        >(
+        private readonly Channel<InboundEntry> _inbound = Channel.CreateBounded<InboundEntry>(
             new BoundedChannelOptions(32)
             {
                 FullMode = BoundedChannelFullMode.Wait,
@@ -210,6 +215,9 @@ public sealed class MemoryDuplexPair
         private MemoryStream? _peer;
         private StreamResetCode? _peerReset;
         private int _reset;
+        private int _localEnded;
+        private int _peerTerminalRead;
+        private int _peerFinished;
 
         [SuppressMessage(
             "Design",
@@ -222,21 +230,45 @@ public sealed class MemoryDuplexPair
 
         public StreamResetCode? PeerReset => _peerReset;
 
-        public async ValueTask WriteAsync(
+        public ValueTask WriteAsync(
             ReadOnlyMemory<byte> frame,
+            CancellationToken cancellationToken
+        ) => WriteCoreAsync(frame, finish: false, cancellationToken);
+
+        public ValueTask WriteAndFinishAsync(
+            ReadOnlyMemory<byte> frame,
+            CancellationToken cancellationToken
+        ) => WriteCoreAsync(frame, finish: true, cancellationToken);
+
+        private async ValueTask WriteCoreAsync(
+            ReadOnlyMemory<byte> frame,
+            bool finish,
             CancellationToken cancellationToken
         )
         {
             var peer = _peer ?? throw new InvalidOperationException("The stream is not paired.");
+            var copy = frame.ToArray();
+            if (finish || (isWebSocket && IsWellFramedTerminal(copy)))
+            {
+                Volatile.Write(ref _localEnded, 1);
+            }
+
             try
             {
                 await peer
-                    ._inbound.Writer.WriteAsync(frame.ToArray(), cancellationToken)
+                    ._inbound.Writer.WriteAsync(new InboundEntry(copy, finish), cancellationToken)
                     .ConfigureAwait(false);
             }
             catch (ChannelClosedException) when (_peerReset is not null)
             {
                 // The peer already reset this stream (OT-SES-223).
+            }
+            finally
+            {
+                if (finish)
+                {
+                    peer._inbound.Writer.TryComplete();
+                }
             }
         }
 
@@ -251,13 +283,24 @@ public sealed class MemoryDuplexPair
 
             if (
                 await _inbound.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false)
-                && _inbound.Reader.TryRead(out var frame)
+                && _inbound.Reader.TryRead(out var entry)
                 && Volatile.Read(ref _reset) == 0
             )
             {
-                return frame;
+                if (entry.Fin || _inbound.Reader.Completion.IsCompleted)
+                {
+                    Volatile.Write(ref _peerFinished, 1);
+                }
+
+                if (IsWellFramedTerminal(entry.Frame.Span))
+                {
+                    Volatile.Write(ref _peerTerminalRead, 1);
+                }
+
+                return entry.Frame;
             }
 
+            Volatile.Write(ref _peerFinished, 1);
             return ReadOnlyMemory<byte>.Empty;
         }
 
@@ -265,6 +308,7 @@ public sealed class MemoryDuplexPair
         public ValueTask FinishAsync(CancellationToken cancellationToken)
         {
             _ = cancellationToken;
+            Volatile.Write(ref _localEnded, 1);
             _peer?._inbound.Writer.TryComplete();
             return ValueTask.CompletedTask;
         }
@@ -278,13 +322,17 @@ public sealed class MemoryDuplexPair
         public ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken)
         {
             _ = cancellationToken;
+            var localEnded = Volatile.Read(ref _localEnded) != 0;
+            var peerFin = IsPeerFinObserved();
+            var peerTerminal = Volatile.Read(ref _peerTerminalRead) != 0;
             Volatile.Write(ref _reset, 1);
-            if (_peer is not null)
+            var suppress = !isControl && localEnded && (isWebSocket ? peerTerminal : peerFin);
+            if (!suppress && _peer is not null)
             {
                 _peer.NoteReset(code);
-                _peer._inbound.Writer.TryComplete();
             }
 
+            _peer?._inbound.Writer.TryComplete();
             _inbound.Writer.TryComplete();
             return ValueTask.CompletedTask;
         }
@@ -292,15 +340,51 @@ public sealed class MemoryDuplexPair
         public ValueTask StopSendingAsync(StreamResetCode code, CancellationToken cancellationToken)
         {
             _ = cancellationToken;
+            var peerFin = IsPeerFinObserved();
+            var peerTerminal = Volatile.Read(ref _peerTerminalRead) != 0;
+            var suppress =
+                !isControl
+                && (isWebSocket ? (Volatile.Read(ref _localEnded) != 0 && peerTerminal) : peerFin);
             // Their writes land in our inbound. Completing it stops our read and fails their write.
             // Their inbound stays open so frames already sent remain readable (OT-SES-332).
-            if (_peer is not null)
+            if (!suppress && _peer is not null)
             {
                 _peer.NoteReset(code);
             }
 
             _inbound.Writer.TryComplete();
             return ValueTask.CompletedTask;
+        }
+
+        private bool IsPeerFinObserved() =>
+            Volatile.Read(ref _peerFinished) != 0
+            || (
+                !isWebSocket && _inbound.Reader.Count == 0 && _inbound.Reader.Completion.IsCompleted
+            );
+
+        private bool IsWellFramedTerminal(ReadOnlySpan<byte> frame)
+        {
+            if (isControl || frame.Length < 2)
+            {
+                return false;
+            }
+
+            if (frame[0] is not ((byte)FrameType.End or (byte)FrameType.Problem))
+            {
+                return false;
+            }
+
+            var transport = isWebSocket
+                ? SessionTransportKind.WebSocket
+                : SessionTransportKind.WebTransport;
+            return FrameCodec.TryRead(
+                    frame,
+                    transport,
+                    SessionLimits.MessagePayload,
+                    out _,
+                    out var consumed
+                ) == FrameReason.None
+                && consumed == frame.Length;
         }
 
         private void NoteReset(StreamResetCode code)

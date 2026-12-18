@@ -173,6 +173,13 @@ internal sealed class CancelUnderWriteTests
                 value.Status == 403 && value.Type == ProblemCodes.Forbidden.Type,
                 $"{value.Status} {value.Type}"
             );
+            Volatile.Write(ref holdOnRefresh, false);
+            loop.Time.Advance(TimeSpan.FromSeconds(10));
+            loop.Tokens.Next = "member-renewed";
+            _ = await connected
+                .Client.Client.RefreshAuthenticationAsync(CancellationToken.None)
+                .Bound()
+                .ConfigureAwait(false);
             await LoopbackTests.RoundTripAsync(connected.Client).ConfigureAwait(false);
         }
         finally
@@ -322,6 +329,13 @@ internal sealed class CancelUnderWriteTests
             );
             Expect.That(connected.Client.Client.CloseCode is null, "client closed");
             Expect.That(connected.Server.Server.CloseCode is null, "server closed");
+            Volatile.Write(ref holdOnRefresh, false);
+            loop.Time.Advance(TimeSpan.FromSeconds(10));
+            loop.Tokens.Next = "member-renewed";
+            _ = await connected
+                .Client.Client.RefreshAuthenticationAsync(CancellationToken.None)
+                .Bound()
+                .ConfigureAwait(false);
             await LoopbackTests.RoundTripAsync(connected.Client).ConfigureAwait(false);
         }
         finally
@@ -801,12 +815,12 @@ internal sealed class CancelUnderWriteTests
         connected.Server.Server.OnRejudgeWaiting = () => rejudgeWaiting.TrySetResult();
         try
         {
-            // Stream 1 (chat): ready to send a frame held on the wire ignoring abort (not demoted by refresh).
+            // Stream 1 (feed, roles: null): ready to send a frame held on the wire ignoring abort (not demoted by refresh).
             var chat = await connected
                 .Client.Transport.OpenStreamAsync(CancellationToken.None)
                 .Bound()
                 .ConfigureAwait(false);
-            await chat.WriteAsync(Frames.Chat(), CancellationToken.None)
+            await chat.WriteAsync(Frames.Open("v1/public/feed"), CancellationToken.None)
                 .Bound()
                 .ConfigureAwait(false);
             await handler.ChatStarted.Bound().ConfigureAwait(false);
@@ -890,7 +904,7 @@ internal sealed class CancelUnderWriteTests
             CancellationToken cancellationToken
         )
         {
-            if (operation.Operation.Key == "v1/items/chat/{id}")
+            if (operation.Operation.Key == "v1/public/feed")
             {
                 _chatStarted.TrySetResult();
                 await _chatSend.Task.WaitAsync(cancellationToken).ConfigureAwait(false);

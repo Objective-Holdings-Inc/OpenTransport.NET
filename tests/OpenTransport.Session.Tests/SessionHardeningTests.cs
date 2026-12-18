@@ -872,9 +872,14 @@ internal sealed class SessionHardeningTests
         roles.Add("admin");
         Expect.That(principal.HoldsAny(["member"]), "the principal followed the caller's list");
         Expect.That(!principal.HoldsAny(["admin"]), "the principal gained a role");
+        Expect.That(!principal.HoldsAny([]), "empty roles must deny all callers (OT-SES-312)");
         Expect.That(
-            operation.Roles.Count == 1 && operation.Roles[0] == "member",
+            operation.Roles is { Count: 1 } && operation.Roles[0] == "member",
             "the descriptor followed the caller"
+        );
+        Expect.That(
+            new OperationDescriptor("v1/public/welcome", CallShape.Unary, [], null).Roles is null,
+            "null roles marks an operation anonymous"
         );
     }
 

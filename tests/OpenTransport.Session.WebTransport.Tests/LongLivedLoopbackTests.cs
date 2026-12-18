@@ -65,24 +65,32 @@ internal sealed class LongLivedLoopbackTests
     }
 
     [Test]
-    public async Task OtSes253_312_DemoteEndsTheRecordAndKeepsTheClientChannel()
+    public async Task OtSes253_312_DemoteEndsTheAdminChannelAndKeepsTheMemberChannel()
     {
-        var hub = new BoardHub();
-        hub.Seed(BoardHub.PlanId, "Plan", 0);
-        await using var loop = await Loopback.StartAsync(recordHubs: [hub]).ConfigureAwait(false);
+        await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
+        loop.Tokens.Next = "member-promoted";
         await using var connected = await loop.OpenAsync().ConfigureAwait(false);
-        var board = await OpenBoardAsync(connected.Client.Client, BoardHub.PlanId)
+        var alertsReady = connected
+            .Server.Server.WhenClientChannelReadyAsync("v1/alerts", CancellationToken.None)
+            .AsTask();
+        var alerts = await connected
+            .Client.Client.OpenClientChannelAsync(
+                "v1/alerts/client",
+                new HashSet<string>(StringComparer.Ordinal) { "v1/alerts/alert" },
+                CancellationToken.None
+            )
+            .Bound()
             .ConfigureAwait(false);
-        await ExpectBoardAsync(board, BoardHub.PlanId, "Plan", 0).ConfigureAwait(false);
+        Expect.That(await alertsReady.Bound().ConfigureAwait(false), "alerts channel is not ready");
         var channel = await OpenItemsChannelAsync(connected).ConfigureAwait(false);
         loop.Time.Advance(TimeSpan.FromMilliseconds(150_000));
-        loop.Tokens.Next = "member-demoted";
+        loop.Tokens.Next = "member-renewed";
         var lifetime = await connected
             .Client.Client.RefreshAuthenticationAsync(CancellationToken.None)
             .Bound()
             .ConfigureAwait(false);
         Expect.That(lifetime == TimeSpan.FromSeconds(300), $"{lifetime}");
-        await ExpectProblemAsync(board, 403, "forbidden").ConfigureAwait(false);
+        await ExpectProblemAsync(alerts.Stream, 403, "forbidden").ConfigureAwait(false);
         var pushed = await connected
             .Server.Server.PushAsync(
                 ItemsNotify,
@@ -95,6 +103,58 @@ internal sealed class LongLivedLoopbackTests
         await ExpectPushAsync(channel, ItemsNotify, 3).ConfigureAwait(false);
         Expect.That(connected.Client.Client.CloseCode is null, "client closed");
         Expect.That(connected.Server.Server.CloseCode is null, "server closed");
+    }
+
+    [Test]
+    public async Task OtSes253_312_DemoteEndsTheRecordAndKeepsNullRolesStream()
+    {
+        var hub = new BoardHub();
+        hub.Seed(BoardHub.PlanId, "Plan", 0);
+        var handler = new GateHandler();
+        await using var loop = await Loopback
+            .StartAsync(handler, recordHubs: [hub])
+            .ConfigureAwait(false);
+        await using var connected = await loop.OpenAsync().ConfigureAwait(false);
+        try
+        {
+            var board = await OpenBoardAsync(connected.Client.Client, BoardHub.PlanId)
+                .ConfigureAwait(false);
+            await ExpectBoardAsync(board, BoardHub.PlanId, "Plan", 0).ConfigureAwait(false);
+            var feed = await connected
+                .Client.Client.OpenCallAsync(new Open("v1/public/feed", []), CancellationToken.None)
+                .Bound()
+                .ConfigureAwait(false);
+            await handler.Entered.Task.Bound().ConfigureAwait(false);
+            var feedRead = feed.ReadAsync(CancellationToken.None).AsTask();
+            var rejudged = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            connected.Server.Server.OnRejudgeFinished = () => rejudged.TrySetResult();
+            loop.Time.Advance(TimeSpan.FromMilliseconds(150_000));
+            loop.Tokens.Next = "member-demoted";
+            var lifetime = await connected
+                .Client.Client.RefreshAuthenticationAsync(CancellationToken.None)
+                .Bound()
+                .ConfigureAwait(false);
+            Expect.That(lifetime == TimeSpan.FromSeconds(300), $"{lifetime}");
+            await rejudged.Task.Bound().ConfigureAwait(false);
+            await ExpectProblemAsync(board, 403, "forbidden").ConfigureAwait(false);
+            Expect.That(!feedRead.IsCompleted, "the null-roles stream was ended on refresh");
+            Expect.That(
+                !handler.Cancelled.Task.IsCompleted,
+                "the null-roles handler was cancelled on refresh"
+            );
+            handler.Gate.TrySetResult();
+            var end = Frames.Read(await feedRead.Bound().ConfigureAwait(false));
+            Expect.That(end.Type == FrameType.End, $"got {end.Type}");
+            await handler.Completed.Task.Bound().ConfigureAwait(false);
+            Expect.That(connected.Client.Client.CloseCode is null, "client closed");
+            Expect.That(connected.Server.Server.CloseCode is null, "server closed");
+        }
+        finally
+        {
+            handler.Gate.TrySetResult();
+        }
     }
 
     /// <summary>Scenario <c>hubs.json::client-channel-push-before-ready</c> (OT-SES-613).</summary>

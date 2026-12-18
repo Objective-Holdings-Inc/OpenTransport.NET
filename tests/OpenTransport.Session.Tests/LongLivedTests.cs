@@ -137,18 +137,15 @@ internal sealed class LongLivedTests
     [Test]
     public async Task OtSes253_312_DemoteEndsTheRecordAndKeepsTheClientChannel()
     {
-        var hub = new BoardHub(SessionCodecKind.MessagePack);
-        hub.Seed(BoardHub.PlanId, "Plan", 0);
-        await using var harness = SessionHarness.StartReady(recordHubs: [hub]);
-        await harness.HandshakeAsync().ConfigureAwait(false);
-        var board = await OpenBoardAsync(harness, BoardHub.PlanId).ConfigureAwait(false);
-        await ExpectBoardAsync(harness, board, BoardHub.PlanId, "Plan", 0).ConfigureAwait(false);
-        var channel = await OpenReadyChannelAsync(harness, "v1/items/client").ConfigureAwait(false);
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync("member-promoted").ConfigureAwait(false);
+        var alerts = await OpenReadyChannelAsync(harness, "v1/alerts/client").ConfigureAwait(false);
+        var items = await OpenReadyChannelAsync(harness, "v1/items/client").ConfigureAwait(false);
         harness.Time.Advance(TimeSpan.FromMilliseconds(150_000));
-        await harness.WriteRefreshAsync("member-demoted").ConfigureAwait(false);
+        await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
         var refreshed = await harness.ReadControlAsync().ConfigureAwait(false);
         Expect.That(refreshed is { Type: FrameType.Refreshed }, $"got {refreshed?.Type}");
-        await ExpectProblemAsync(harness, board, 403, "forbidden").ConfigureAwait(false);
+        await ExpectProblemAsync(harness, alerts, 403, "forbidden").ConfigureAwait(false);
         var pushed = await harness
             .Server.PushAsync(
                 "v1/items/notify",
@@ -157,7 +154,34 @@ internal sealed class LongLivedTests
             )
             .ConfigureAwait(false);
         Expect.That(pushed == ClientPushResult.Queued, pushed.ToString());
-        await ExpectPushAsync(harness, channel, "v1/items/notify", 3).ConfigureAwait(false);
+        await ExpectPushAsync(harness, items, "v1/items/notify", 3).ConfigureAwait(false);
+    }
+
+    /// <summary>Scenario <c>refresh.json::refresh-demotes-keeps-null-roles-stream</c> (OT-SES-253, OT-SES-316).</summary>
+    [Test]
+    public async Task OtSes253_316_DemoteEndsMemberChannelAndKeepsNullRolesStream()
+    {
+        await using var harness = SessionHarness.StartReady();
+        harness.Handler.Holds["v1/public/feed"] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        await harness.HandshakeAsync("member").ConfigureAwait(false);
+        var items = await OpenReadyChannelAsync(harness, "v1/items/client").ConfigureAwait(false);
+        var feed = await harness.OpenOperationAsync("v1/public/feed").ConfigureAwait(false);
+        await harness.Handler.Entered.Task.WaitAsync(Wait).ConfigureAwait(false);
+        var feedRead = harness.ReadStreamAsync(feed);
+        var rejudged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Server.OnRejudgeFinished = () => rejudged.TrySetResult();
+        harness.Time.Advance(TimeSpan.FromMilliseconds(150_000));
+        await harness.WriteRefreshAsync("member-demoted").ConfigureAwait(false);
+        var refreshed = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(refreshed is { Type: FrameType.Refreshed }, $"got {refreshed?.Type}");
+        await rejudged.Task.WaitAsync(Wait).ConfigureAwait(false);
+        await ExpectProblemAsync(harness, items, 403, "forbidden").ConfigureAwait(false);
+        Expect.That(!feedRead.IsCompleted, "the null-roles server-stream was ended on refresh");
+        harness.Handler.Holds["v1/public/feed"].TrySetResult();
+        var end = await feedRead.WaitAsync(Wait).ConfigureAwait(false);
+        Expect.That(end is { Type: FrameType.End }, $"got {end?.Type}");
     }
 
     [Test]
@@ -463,6 +487,23 @@ internal sealed class LongLivedTests
         var stream = await OpenReadyChannelAsync(harness, "v1/alerts/client").ConfigureAwait(false);
         await PushTickAsync(harness, "v1/alerts/alert", 9).ConfigureAwait(false);
         await ExpectPushAsync(harness, stream, "v1/alerts/alert", 9).ConfigureAwait(false);
+    }
+
+    /// <summary>Scenarios <c>hubs.json::client-channel-empty-roles-forbidden</c> and <c>client-channel-empty-roles-unauthenticated</c>.</summary>
+    [Test]
+    public async Task OtSes312_316_612_ClientChannelEmptyRolesIs401Then403()
+    {
+        await using (var authed = SessionHarness.StartReady())
+        {
+            await authed.HandshakeAsync("admin").ConfigureAwait(false);
+            var stream = await authed.OpenOperationAsync("v1/public/client").ConfigureAwait(false);
+            await ExpectProblemAsync(authed, stream, 403, "forbidden").ConfigureAwait(false);
+        }
+
+        await using var anon = SessionHarness.StartReady(allowAnonymous: true);
+        await anon.HandshakeAsync(null).ConfigureAwait(false);
+        var denied = await anon.OpenOperationAsync("v1/public/client").ConfigureAwait(false);
+        await ExpectProblemAsync(anon, denied, 401, "unauthenticated").ConfigureAwait(false);
     }
 
     [Test]

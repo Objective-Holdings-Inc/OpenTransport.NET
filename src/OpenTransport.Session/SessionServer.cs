@@ -1108,7 +1108,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             }
 
             bool checkRead;
-            if (!next.HoldsAny(stream.Descriptor.Roles))
+            if (stream.Descriptor.Roles is { } required && !next.HoldsAny(required))
             {
                 checkRead = false;
             }
@@ -1595,11 +1595,11 @@ public sealed partial class SessionServer : IAsyncDisposable
                 principalVersion = _principalVersion;
             }
 
-            if (principal is null || anonymous)
+            if (descriptor.Roles is { } requiredRoles)
             {
-                // OT-SES-316: an anonymous session opens only an operation the catalog marks anonymous. Such an
-                // operation has no role gate (OT-CAT-121), so OT-SES-312 has nothing to judge.
-                if (!descriptor.IsAnonymous)
+                // OT-SES-316 before OT-SES-312: an operation with non-null roles (including empty deny-all []) requires
+                // an authenticated principal first (401), then at least one matching role (403).
+                if (principal is null || anonymous)
                 {
                     await WriteStreamProblemAsync(
                             stream,
@@ -1609,12 +1609,13 @@ public sealed partial class SessionServer : IAsyncDisposable
                         .ConfigureAwait(false);
                     return;
                 }
-            }
-            else if (!principal.HoldsAny(descriptor.Roles))
-            {
-                await WriteStreamProblemAsync(stream, ProblemCodes.Forbidden, cancellationToken)
-                    .ConfigureAwait(false);
-                return;
+
+                if (!principal.HoldsAny(requiredRoles))
+                {
+                    await WriteStreamProblemAsync(stream, ProblemCodes.Forbidden, cancellationToken)
+                        .ConfigureAwait(false);
+                    return;
+                }
             }
 
             if (
@@ -1930,7 +1931,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             _transport.Codec,
             (codec, output) => ProtocolCodec.WriteProblem(codec, output, problem)
         );
-        await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+        await stream.WriteAndFinishAsync(bytes, cancellationToken).ConfigureAwait(false);
         if (stopSending)
         {
             // OT-SES-332: a PROBLEM sent before the client's END stops the read.
@@ -1938,8 +1939,6 @@ public sealed partial class SessionServer : IAsyncDisposable
                 .StopSendingAsync(StreamResetCode.Cancel, cancellationToken)
                 .ConfigureAwait(false);
         }
-
-        await stream.FinishAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask RefuseAuthenticateAsync()
@@ -2152,7 +2151,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         lock (_gate)
         {
             var stored = StoredSinceLocked(descriptor, judgedVersion);
-            if (stored is not null && !stored.HoldsAny(descriptor.Roles))
+            if (
+                stored is not null
+                && descriptor.Roles is { } required
+                && !stored.HoldsAny(required)
+            )
             {
                 principal = judged;
                 joinedVersion = judgedVersion;
@@ -2179,7 +2182,8 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     private bool RoleLostSinceLocked(OperationDescriptor descriptor, long judgedVersion) =>
         StoredSinceLocked(descriptor, judgedVersion) is { } stored
-        && !stored.HoldsAny(descriptor.Roles);
+        && descriptor.Roles is { } required
+        && !stored.HoldsAny(required);
 
     // The session is closing, its run has been cancelled or its transport is closed: the end of the session ends every
     // stream (OT-SES-241).
@@ -3005,8 +3009,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                 }
 
                 onWaiting?.Invoke();
-                await Inner.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
-                await Inner.FinishAsync(cancellationToken).ConfigureAwait(false);
+                await Inner.WriteAndFinishAsync(frame, cancellationToken).ConfigureAwait(false);
                 ServerEnded = true;
             }
             finally
@@ -3448,8 +3451,7 @@ public sealed partial class SessionServer : IAsyncDisposable
 
                     writing = true;
 
-                    await _live.Inner.WriteAsync(frame, bounded).ConfigureAwait(false);
-                    await _live.Inner.FinishAsync(bounded).ConfigureAwait(false);
+                    await _live.Inner.WriteAndFinishAsync(frame, bounded).ConfigureAwait(false);
                     var stopClientAfterTerminal =
                         _live.CompleteTerminalWriteAndTakeDeferredClientStop(
                             hasExplicitStop: stopSending is not null,

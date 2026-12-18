@@ -29,7 +29,8 @@ internal sealed class AnonymousTests
                   "id": "account",
                   "pattern": "account",
                   "operations": [
-                    { "name": "Profile", "pattern": "profile", "shape": "unary", "method": "GET", "transports": ["rest"], "parameters": [], "response": "string", "problems": [] }
+                    { "name": "Profile", "pattern": "profile", "shape": "unary", "method": "GET", "transports": ["rest"], "parameters": [], "response": "string", "problems": [] },
+                    { "name": "Settings", "pattern": "settings", "shape": "unary", "method": "GET", "transports": ["rest"], "parameters": [], "response": "string", "problems": [], "security": { "roles": ["Admin", "User"] } }
                   ]
                 },
                 {
@@ -37,19 +38,21 @@ internal sealed class AnonymousTests
                   "pattern": "welcome",
                   "security": { "roles": [] },
                   "operations": [
-                    { "name": "Hello", "pattern": "hello", "shape": "unary", "method": "GET", "transports": ["rest"], "parameters": [], "response": "string", "problems": [], "security": { "anonymous": true } },
+                    { "name": "Hello", "pattern": "hello", "shape": "unary", "method": "GET", "transports": ["rest"], "parameters": [], "response": "string", "problems": [], "security": { "roles": null } },
                     { "name": "Whoami", "pattern": "whoami", "shape": "unary", "method": "GET", "transports": ["rest"], "parameters": [], "response": "string", "problems": [] }
                   ]
                 }
               ],
-              "operations": []
+              "operations": [
+                { "name": "Health", "pattern": "health", "shape": "unary", "method": "GET", "transports": ["rest"], "parameters": [], "response": "string", "problems": [], "security": { "roles": null } }
+              ]
             },
             {
               "id": "open",
               "pattern": "open",
               "hubs": [],
               "operations": [
-                { "name": "Ping", "pattern": "ping", "shape": "unary", "method": "GET", "transports": ["rest"], "parameters": [], "response": "string", "problems": [], "security": { "anonymous": true } },
+                { "name": "Ping", "pattern": "ping", "shape": "unary", "method": "GET", "transports": ["rest"], "parameters": [], "response": "string", "problems": [], "security": { "roles": null } },
                 { "name": "Status", "pattern": "status", "shape": "unary", "method": "GET", "transports": ["rest"], "parameters": [], "response": "string", "problems": [] }
               ]
             }
@@ -63,7 +66,7 @@ internal sealed class AnonymousTests
     public void AnAnonymousOperationHasTheEmptySecurityRequirementAndNoRoles()
     {
         var paths = Paths();
-        foreach (var path in new[] { "/open/ping", "/members/welcome/hello" })
+        foreach (var path in new[] { "/open/ping", "/members/welcome/hello", "/members/health" })
         {
             var operation = paths[path]!["get"]!.AsObject();
             Expect.That(
@@ -84,6 +87,7 @@ internal sealed class AnonymousTests
                 "/open/status",
                 "/members/welcome/whoami",
                 "/members/account/profile",
+                "/members/account/settings",
             }
         )
         {
@@ -94,11 +98,18 @@ internal sealed class AnonymousTests
             );
         }
 
-        var roles = paths["/members/account/profile"]!["get"]!["x-roles"]!.AsArray();
-        Expect.That(
-            roles.Select(r => r!.GetValue<string>()).SequenceEqual(["User"]),
-            roles.ToJsonString()
-        );
+        ExpectRoles(paths, "/open/status", []);
+        ExpectRoles(paths, "/members/welcome/whoami", []);
+        ExpectRoles(paths, "/members/account/profile", ["User"]);
+        ExpectRoles(paths, "/members/account/settings", ["Admin", "User"]);
+    }
+
+    private static void ExpectRoles(JsonObject paths, string path, string[] expected)
+    {
+        var node = paths[path]!["get"]!["x-roles"];
+        Expect.That(node is JsonArray, path + " missing x-roles");
+        var actual = node!.AsArray().Select(r => r!.GetValue<string>()).ToArray();
+        Expect.That(actual.SequenceEqual(expected), path + ": " + node.ToJsonString());
     }
 
     private static string Operation(string name, string security, string shape = "unary")
@@ -128,7 +139,7 @@ internal sealed class AnonymousTests
             """;
     }
 
-    private const string MARKER = ", \"security\": { \"anonymous\": true }";
+    private const string MARKER = ", \"security\": { \"roles\": null }";
 
     private static string Marked(string shape = "unary") => Operation("Op", MARKER, shape);
 
@@ -140,21 +151,20 @@ internal sealed class AnonymousTests
     public void AMarkerThatIsNotTheOneFormOrIsOutOfPlaceIsRefusedAndNothingIsWritten()
     {
         const string GATED = ", \"security\": { \"roles\": [\"Admin\"] }";
-        const string LIFTED = ", \"security\": { \"roles\": [] }";
         const string RECORD = ", \"record\": { \"type\": \"Item\", \"patch\": \"ItemPatch\" }";
         var cases = new (string Label, string Catalog, string Code)[]
         {
             (
-                "false",
+                "legacy anonymous true",
+                Service("", "", "", Operation("Op", ", \"security\": { \"anonymous\": true }")),
+                "schema"
+            ),
+            (
+                "legacy anonymous false",
                 Service("", "", "", Operation("Op", ", \"security\": { \"anonymous\": false }")),
                 "schema"
             ),
             ("empty", Service("", "", "", Operation("Op", ", \"security\": {}")), "schema"),
-            (
-                "roles on the operation",
-                Service("", "", "", Operation("Op", ", \"security\": { \"roles\": [\"Admin\"] }")),
-                "schema"
-            ),
             (
                 "marker and roles",
                 Service(
@@ -166,27 +176,46 @@ internal sealed class AnonymousTests
                 "schema"
             ),
             (
-                "a string",
-                Service("", "", "", Operation("Op", ", \"security\": { \"anonymous\": \"true\" }")),
+                "roles string on operation",
+                Service("", "", "", Operation("Op", ", \"security\": { \"roles\": \"Admin\" }")),
+                "schema"
+            ),
+            (
+                "roles null item on operation",
+                Service("", "", "", Operation("Op", ", \"security\": { \"roles\": [null] }")),
+                "schema"
+            ),
+            (
+                "roles false on operation",
+                Service("", "", "", Operation("Op", ", \"security\": { \"roles\": false }")),
+                "schema"
+            ),
+            (
+                "bad role name on operation",
+                Service("", "", "", Operation("Op", ", \"security\": { \"roles\": [\"1a\"] }")),
+                "invalid-name"
+            ),
+            (
+                "unsorted roles on operation",
+                Service(
+                    "",
+                    "",
+                    "",
+                    Operation("Op", ", \"security\": { \"roles\": [\"User\", \"Admin\"] }")
+                ),
+                "roles-order"
+            ),
+            (
+                "duplicate roles on operation",
+                Service(
+                    "",
+                    "",
+                    "",
+                    Operation("Op", ", \"security\": { \"roles\": [\"Admin\", \"Admin\"] }")
+                ),
                 "schema"
             ),
             ("null", Service("", "", "", Operation("Op", ", \"security\": null")), "schema"),
-            (
-                "service roles, own operation",
-                Service(GATED, "", "", Marked(), inHub: false),
-                "anonymous-with-roles"
-            ),
-            (
-                "hub inherits service roles",
-                Service(GATED, "", "", Marked()),
-                "anonymous-with-roles"
-            ),
-            ("hub roles", Service("", GATED, "", Marked()), "anonymous-with-roles"),
-            (
-                "hub roles win over a lifted service gate",
-                Service(LIFTED, GATED, "", Marked()),
-                "anonymous-with-roles"
-            ),
             ("push", Service("", "", "", Marked("push")), "anonymous-on-push"),
             ("record hub", Service("", "", RECORD, Marked()), "anonymous-on-record"),
         };
@@ -222,44 +251,46 @@ internal sealed class AnonymousTests
         string gated
     )
     {
-        var badGates = new[]
+        var badGates = new (string Label, string Gate, string Code)[]
         {
-            ("array in roles", "{ \"roles\": [[\"Admin\"]] }"),
-            ("object in roles", "{ \"roles\": [{ \"x\": \"Admin\" }] }"),
-            ("null in roles", "{ \"roles\": [null] }"),
-            ("empty role", "{ \"roles\": [\"\"] }"),
-            ("repeated role", "{ \"roles\": [\"Admin\", \"Admin\"] }"),
-            ("role that is not a name", "{ \"roles\": [\"1a\"] }"),
-            ("roles a string", "{ \"roles\": \"Admin\" }"),
-            ("Roles in another case", "{ \"Roles\": [\"Admin\"] }"),
-            ("no roles key", "{}"),
-            ("an anonymous key", "{ \"roles\": [], \"anonymous\": true }"),
-            ("another key", "{ \"roles\": [\"Admin\"], \"x\": 1 }"),
-            ("an array", "[]"),
-            ("null", "null"),
+            ("array in roles", "{ \"roles\": [[\"Admin\"]] }", "schema"),
+            ("object in roles", "{ \"roles\": [{ \"x\": \"Admin\" }] }", "schema"),
+            ("null in roles", "{ \"roles\": [null] }", "schema"),
+            ("roles null", "{ \"roles\": null }", "schema"),
+            ("empty role", "{ \"roles\": [\"\"] }", "invalid-name"),
+            ("repeated role", "{ \"roles\": [\"Admin\", \"Admin\"] }", "schema"),
+            ("unsorted roles", "{ \"roles\": [\"User\", \"Admin\"] }", "roles-order"),
+            ("role that is not a name", "{ \"roles\": [\"1a\"] }", "invalid-name"),
+            ("roles a string", "{ \"roles\": \"Admin\" }", "schema"),
+            ("Roles in another case", "{ \"Roles\": [\"Admin\"] }", "schema"),
+            ("no roles key", "{}", "schema"),
+            ("an anonymous key", "{ \"roles\": [], \"anonymous\": true }", "schema"),
+            ("another key", "{ \"roles\": [\"Admin\"], \"x\": 1 }", "schema"),
+            ("an array", "[]", "schema"),
+            ("null", "null", "schema"),
         };
-        foreach (var (label, gate) in badGates)
+        foreach (var (label, gate, code) in badGates)
         {
             // under a service whose gate is fine, the hub's malformed gate must not beat it as an empty one
             yield return (
                 "hub " + label + ", marked",
                 Service(gated, Security(gate), "", Marked()),
-                "schema"
+                code
             );
             yield return (
                 "hub " + label + ", not marked",
                 Service("", Security(gate), "", Operation("Op", "")),
-                "schema"
+                code
             );
             yield return (
                 "service " + label + ", marked",
                 Service(Security(gate), "", "", Marked()),
-                "schema"
+                code
             );
             yield return (
                 "service " + label + ", not marked",
                 Service(Security(gate), "", "", Operation("Op", ""), inHub: false),
-                "schema"
+                code
             );
         }
 
@@ -285,12 +316,7 @@ internal sealed class AnonymousTests
 
         yield return (
             "repeated anonymous key",
-            Service(
-                "",
-                "",
-                "",
-                Operation("Op", Security("{ \"anonymous\": false, \"anonymous\": true }"))
-            ),
+            Service("", "", "", Operation("Op", Security("{ \"roles\": [], \"roles\": null }"))),
             "invalid-catalog"
         );
         yield return (
@@ -318,6 +344,10 @@ internal sealed class AnonymousTests
                 Service("", "", "", Marked(), inHub: false),
                 Service("", "", "", Marked()),
                 Service(GATED, LIFTED, "", Marked()),
+                Service(GATED, "", "", Marked(), inHub: false),
+                Service(GATED, "", "", Marked()),
+                Service("", GATED, "", Marked()),
+                Service(LIFTED, GATED, "", Marked()),
             }
         )
         {
@@ -359,6 +389,7 @@ internal sealed class AnonymousTests
 
         var expectedOpen = new[]
         {
+            "get /members/health",
             "get /members/welcome/hello",
             "get /public/ping",
             "post /public/lobby/upload",
@@ -368,6 +399,7 @@ internal sealed class AnonymousTests
         var expectedBearer = new[]
         {
             "get /members/account/profile",
+            "get /members/account/settings",
             "get /members/welcome/whoami",
             "get /public/status",
         };

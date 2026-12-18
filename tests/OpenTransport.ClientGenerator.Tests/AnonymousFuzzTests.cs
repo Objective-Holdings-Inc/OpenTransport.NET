@@ -38,16 +38,21 @@ internal sealed class AnonymousFuzzTests
         "",
         "",
         "",
-        "{ \"anonymous\": true }",
+        "{ \"roles\": null }",
+        "{ \"roles\": null }",
+        "{ \"roles\": [] }",
+        "{ \"roles\": [\"Admin\"] }",
+        "{ \"roles\": [\"Admin\", \"User\"] }",
         "{ \"anonymous\": true }",
         "{ \"anonymous\": false }",
         "{}",
         "null",
         "{ \"anonymous\": true, \"roles\": [] }",
-        "{ \"roles\": [\"Admin\"] }",
-        "{ \"anonymous\": 1 }",
-        "{ \"anonymous\": \"true\" }",
-        "{ \"anonymous\": [true] }",
+        "{ \"roles\": \"Admin\" }",
+        "{ \"roles\": [null] }",
+        "{ \"roles\": [\"User\", \"Admin\"] }",
+        "{ \"roles\": null, \"x\": 1 }",
+        "{ \"roles\": false }",
         "[]",
     ];
 
@@ -60,6 +65,8 @@ internal sealed class AnonymousFuzzTests
         "{ \"roles\": [\"Admin\"] }",
         "{ \"roles\": [\"Admin\"] }",
         "{ \"roles\": [] }",
+        "{ \"roles\": null }",
+        "{ \"roles\": [\"User\", \"Admin\"] }",
         "{ \"roles\": \"Admin\" }",
         "{ \"Roles\": [\"Admin\"] }",
         "{ \"roles\": [[\"Admin\"]] }",
@@ -171,7 +178,7 @@ internal sealed class AnonymousFuzzTests
             random.Next(10) < 9 ? pool[random.Next(valid)] : pool[random.Next(pool.Length)];
         string Security(string value) =>
             value.Length == 0 ? string.Empty : ", \"security\": " + value;
-        string Op(string head) => "{ " + head + Security(Pick(OperationSecurity, 6)) + " }";
+        string Op(string head) => "{ " + head + Security(Pick(OperationSecurity, 9)) + " }";
 
         var open = Op(
             "\"name\": \"Open\", \"pattern\": \"open/{id}\", \"shape\": \"duplex\", \"transports\": [\"websocket\", \"webtransport\"], \"parameters\": [{ \"name\": \"id\", \"type\": \"uuid\" }], \"request\": \"ItemPatch\", \"response\": \"Item\", \"problems\": [401]"
@@ -206,8 +213,8 @@ internal sealed class AnonymousFuzzTests
         if (random.Next(100) < 8)
         {
             text = text.Replace(
-                "\"anonymous\": true",
-                "\"anonymous\": false, \"anonymous\": true",
+                "\"roles\": null",
+                "\"roles\": [], \"roles\": null",
                 StringComparison.Ordinal
             );
         }
@@ -262,7 +269,10 @@ internal sealed class AnonymousFuzzTests
             }
 
             count += operations.Count(o =>
-                o.TryGetProperty("security"u8, out _)
+                o.TryGetProperty("security"u8, out var security)
+                && security.ValueKind == JsonValueKind.Object
+                && security.TryGetProperty("roles"u8, out var roles)
+                && roles.ValueKind == JsonValueKind.Null
                 && o.GetProperty("transports"u8).EnumerateArray().Any(t => t.GetString() == "rest")
             );
         }

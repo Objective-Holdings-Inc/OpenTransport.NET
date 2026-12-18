@@ -42,20 +42,34 @@ internal sealed class AnonymousCatalogTests
     public void TheDescriptorsOfExactlyTheMarkedOperationsAreAnonymous()
     {
         var files = Workspace.GenerateServices(Fixture(), NAMESPACE);
+        var members = AnonymousConstants(files, "MembersCatalog.g.cs");
         Expect.That(
-            AnonymousConstants(files, "MembersCatalog.g.cs").SequenceEqual(["Op_Welcome_Hello"]),
-            "members"
+            members.SequenceEqual(["Op_Health", "Op_Welcome_Hello"]),
+            "members: " + string.Join(", ", members)
         );
-        // Ping lists only rest, so it has no descriptor; Notify is a push and Status is not marked.
+        // Ping lists only rest, so it has no descriptor; Notify is a push and Status inherits deny-all [].
+        var pub = AnonymousConstants(files, "PublicCatalog.g.cs");
         Expect.That(
-            AnonymousConstants(files, "PublicCatalog.g.cs")
-                .SequenceEqual([
-                    "Op_Lobby_Chat",
-                    "Op_Lobby_Upload",
-                    "Op_Lobby_Watch",
-                    "Op_Register",
-                ]),
-            "public"
+            pub.SequenceEqual([
+                "Op_Lobby_Chat",
+                "Op_Lobby_Upload",
+                "Op_Lobby_Watch",
+                "Op_Register",
+            ]),
+            "public: " + string.Join(", ", pub)
+        );
+        var membersText = files.Single(f => f.Name == "MembersCatalog.g.cs").Text;
+        Expect.That(
+            membersText.Contains("[Op_Account_Settings]", StringComparison.Ordinal)
+                && membersText.Contains("[\"Admin\", \"User\"]", StringComparison.Ordinal),
+            "settings roles"
+        );
+        Expect.That(
+            membersText.Contains(
+                "[Op_Welcome_Whoami] = new(Op_Welcome_Whoami, global::OpenTransport.Session.CallShape.Unary, [], []",
+                StringComparison.Ordinal
+            ),
+            "whoami empty roles"
         );
     }
 
@@ -66,7 +80,7 @@ internal sealed class AnonymousCatalogTests
         Expect.That(problems.Count == 0, string.Join("\n", problems.Take(20)));
     }
 
-    /// <summary>The constants of the descriptor lines that end in <c>anonymous: true)</c>, in order.</summary>
+    /// <summary>The constants of the descriptor lines whose effective roles literal is <c>null</c>, in order.</summary>
     private static List<string> AnonymousConstants(IReadOnlyList<GeneratedFile> files, string name)
     {
         var text = files.Single(f => f.Name == name).Text;
@@ -76,10 +90,7 @@ internal sealed class AnonymousCatalogTests
                 .Select(line => line.Trim())
                 .Where(line =>
                     line.StartsWith("[Op_", StringComparison.Ordinal)
-                    && (
-                        line.EndsWith(", anonymous: true),", StringComparison.Ordinal)
-                        || line.EndsWith(", anonymous: true)", StringComparison.Ordinal)
-                    )
+                    && line.Contains("], null", StringComparison.Ordinal)
                 )
                 .Select(line => line[1..line.IndexOf(']', StringComparison.Ordinal)])
                 .Order(StringComparer.Ordinal),

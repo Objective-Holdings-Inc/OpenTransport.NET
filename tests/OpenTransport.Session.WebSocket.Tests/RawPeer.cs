@@ -41,6 +41,12 @@ internal sealed class RawPeer : IAsyncDisposable
     /// <summary>The stream ids of the RESET frames the subject sent, in the order the peer read them.</summary>
     internal System.Collections.Generic.List<ulong> Resets { get; } = [];
 
+    /// <summary>The stream id and code of each RESET frame the subject sent, in the order the peer read them.</summary>
+    internal System.Collections.Generic.List<(
+        ulong StreamId,
+        StreamResetCode Code
+    )> ResetEvents { get; } = [];
+
     [SuppressMessage(
         "Reliability",
         "CA2000:Dispose objects before losing scope",
@@ -144,6 +150,9 @@ internal sealed class RawPeer : IAsyncDisposable
             if (frame!.Type == FrameType.Reset)
             {
                 Resets.Add(streamId);
+                ResetEvents.Add(
+                    (streamId, StreamResetCodeExtensions.FromByte(frame.ResetCode ?? 0))
+                );
             }
 
             return (streamId, frame);

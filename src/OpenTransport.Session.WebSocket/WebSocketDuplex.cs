@@ -427,6 +427,18 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
                         );
                     }
 
+                    // A terminal frame of this stream started ahead of the RESET and the peer's direction already
+                    // ended: the stream is over, so no RESET may follow (OT-SES-342, OT-SES-920).
+                    if (
+                        isReset
+                        && stream.Id is not null and not 0
+                        && stream.LocalTerminalEnded
+                        && stream.PeerEnded
+                    )
+                    {
+                        return;
+                    }
+
                     if (stream.Id is null)
                     {
                         streamId = _nextOutgoing++;
@@ -634,7 +646,11 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
     {
         var deferred = (Code: (StreamResetCode?)null, Charge: 0);
         var written = false;
-        stream.BeginWrite();
+        var terminal = streamId != 0 && WebSocketMuxStream.IsTerminal(frame.Span);
+        if (stream.BeginWrite(terminal))
+        {
+            Forget(stream);
+        }
         try
         {
             await _socket
@@ -747,9 +763,17 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             return;
         }
 
-        // A frame of this stream is on the wire: its writer sends the RESET after it (OT-SES-920), and releases what the
-        // RESET was charged.
-        if (stream.TryDeferReset(code, resetCharge))
+        // A frame of this stream is on the wire: its writer sends the RESET after it (OT-SES-920), unless the frame
+        // on the wire is already this side's terminal frame and the peer's direction ended (OT-SES-342).
+        var defer = stream.TryDeferReset(code, resetCharge);
+        if (defer == DeferResetResult.Suppressed)
+        {
+            _limits.Budget.Release(resetCharge);
+            Forget(stream);
+            return;
+        }
+
+        if (defer == DeferResetResult.Deferred)
         {
             stream.ResetSentFinished();
             return;
@@ -1083,7 +1107,12 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
 
         typeStart = offset;
         var typeByte = message[offset];
-        if (typeByte != (byte)FrameType.Message && typeByte != (byte)FrameType.Open)
+        if (
+            typeByte != (byte)FrameType.Message
+            && typeByte != (byte)FrameType.Open
+            && typeByte != (byte)FrameType.Problem
+            && typeByte != (byte)FrameType.Push
+        )
         {
             return false;
         }
@@ -1332,16 +1361,42 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         );
         ReadOnlyMemory<byte> encoded;
         FrameType type;
+        var wellFramed = true;
         if (
             reason == FrameReason.FrameTooLarge
-            && TryReadOversizedHeader(message.Span, out streamId, out var header, out type)
+            && TryReadOversizedHeader(
+                message.Span,
+                out var oversizedStreamId,
+                out var header,
+                out type
+            )
         )
         {
-            // OT-SES-340, OT-SES-342: the message holds the whole header of one frame, so a MESSAGE over its limit or an
-            // OPEN over 16 KiB, from a client or from a server, is refused on its stream from its length, never by
-            // closing the session. The stream gets the header alone, as a WebTransport stream does, and its reader
-            // refuses it from the length (OT-WIRE-602).
+            // OT-SES-340, OT-SES-342: the message holds the whole header of one frame, so an oversized MESSAGE, OPEN,
+            // PROBLEM, or PUSH is refused on its stream from its length, never by closing the session. The stream gets
+            // the header alone, as a WebTransport stream does, and its reader refuses it from the length (OT-WIRE-602).
+            streamId = oversizedStreamId;
             encoded = header;
+            wellFramed = false;
+        }
+        else if (
+            reason != FrameReason.None
+            && TryReadMalformedOperationFrame(
+                message.Span,
+                reason,
+                out var malformedStreamId,
+                out var malformed,
+                out type
+            )
+        )
+        {
+            // OT-SES-106, OT-SES-342: the WebSocket message carries one complete frame (no OT-SES-900 truncation or
+            // trailing bytes) with a shortest non-zero stream id, failing a frame-level check (such as END with a
+            // payload or an unknown frame or non-shortest frame length). Route it to its stream without marking the
+            // peer's direction ended so the reader resets the stream.
+            streamId = malformedStreamId;
+            encoded = malformed;
+            wellFramed = false;
         }
         else if (reason != FrameReason.None || frame is null)
         {
@@ -1375,7 +1430,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         // finds it in one of them.
         WeakReference<WebSocketMuxStream>? waiting;
         WebSocketMuxStream? existing = null;
-        var answered = type is FrameType.Reset or FrameType.End or FrameType.Problem;
+        var answered = wellFramed && type is FrameType.Reset or FrameType.End or FrameType.Problem;
         lock (_gate)
         {
             if (_awaitingResets.TryGetValue(streamId, out waiting))
@@ -1407,7 +1462,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
 
         if (existing is not null)
         {
-            var reset = type == FrameType.Reset;
+            var reset = wellFramed && type == FrameType.Reset;
             var resetCode = reset
                 ? StreamResetCodeExtensions.FromByte(frame?.ResetCode ?? 0)
                 : (StreamResetCode?)null;
@@ -1424,7 +1479,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
                 }
 
                 return await existing
-                    .EnqueueAsync(encoded, isReset: false, resetCode: null)
+                    .EnqueueAsync(encoded, isReset: false, resetCode: null, wellFramed)
                     .ConfigureAwait(false);
             }
 
@@ -1440,7 +1495,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
                 // The call learns of the reset first, so it stops while the answer waits for a frame of
                 // another stream on the wire (OpenTransport.NET-archive#142); a stopping call writes nothing, so no second RESET.
                 var kept = await existing
-                    .EnqueueAsync(encoded, isReset: true, resetCode)
+                    .EnqueueAsync(encoded, isReset: true, resetCode, wellFramed: true)
                     .ConfigureAwait(false);
                 await AnswerResetAsync(existing).ConfigureAwait(false);
 
@@ -1450,11 +1505,11 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             }
 
             return await existing
-                .EnqueueAsync(encoded, isReset: false, resetCode: null)
+                .EnqueueAsync(encoded, isReset: false, resetCode: null, wellFramed)
                 .ConfigureAwait(false);
         }
 
-        if (type == FrameType.Reset && IsOverId(streamId))
+        if (wellFramed && type == FrameType.Reset && IsOverId(streamId))
         {
             // OT-SES-910, OT-SES-920: a RESET that crosses the end of a stream that is over and forgotten changes nothing:
             // the stream's own direction ended, so there is no answer to send either.
@@ -1468,7 +1523,11 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             return false;
         }
 
-        if (streamId != _nextIncoming || type != FrameType.Open)
+        if (
+            streamId != _nextIncoming
+            || type != FrameType.Open
+            || (!wellFramed && reason != FrameReason.FrameTooLarge)
+        )
         {
             await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
                 .ConfigureAwait(false);
@@ -1484,7 +1543,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
 
         if (
             !await opened
-                .EnqueueAsync(encoded, isReset: false, resetCode: null)
+                .EnqueueAsync(encoded, isReset: false, resetCode: null, wellFramed)
                 .ConfigureAwait(false)
         )
         {
@@ -1531,6 +1590,105 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         }
 
         header = message[typeStart..headerEnd].ToArray();
+        return true;
+    }
+
+    /// <summary>
+    /// Extracts a single, un-truncated, non-control frame whose message boundary satisfies OT-SES-900 (shortest
+    /// stream id, declared length matching the exact remaining bytes, no trailing bytes) when the frame itself failed
+    /// a stream-scoped OT-SES-106 check (<c>frame-length</c>, <c>unknown-frame</c>, or non-shortest frame length).
+    /// </summary>
+    private static bool TryReadMalformedOperationFrame(
+        ReadOnlySpan<byte> message,
+        FrameReason reason,
+        out ulong streamId,
+        out ReadOnlyMemory<byte> raw,
+        out FrameType type
+    )
+    {
+        raw = default;
+        type = default;
+        streamId = 0;
+        if (
+            reason
+            is not (FrameReason.FrameLength or FrameReason.UnknownFrame or FrameReason.NonShortest)
+        )
+        {
+            return false;
+        }
+
+        var offset = 0;
+        if (
+            SessionVarint.TryRead(message, ref offset, out streamId) != FrameReason.None
+            || streamId == 0
+            || offset >= message.Length
+        )
+        {
+            return false;
+        }
+
+        var typeStart = offset;
+        var typeByte = message[offset++];
+        ulong length;
+        if (reason == FrameReason.NonShortest)
+        {
+            if (!TryReadRawVarint(message, ref offset, out length))
+            {
+                return false;
+            }
+        }
+        else
+        {
+            if (SessionVarint.TryRead(message, ref offset, out length) != FrameReason.None)
+            {
+                return false;
+            }
+
+            if (
+                reason == FrameReason.FrameLength
+                && typeByte
+                    is not ((byte)FrameType.End or (byte)FrameType.Drain or (byte)FrameType.Reset)
+            )
+            {
+                return false;
+            }
+        }
+
+        if (
+            length > (ulong)SessionLimits.FrameCeiling
+            || (ulong)(message.Length - offset) != length
+        )
+        {
+            return false;
+        }
+
+        type = (FrameType)typeByte;
+        raw = message[typeStart..].ToArray();
+        return true;
+    }
+
+    private static bool TryReadRawVarint(ReadOnlySpan<byte> input, ref int offset, out ulong value)
+    {
+        value = 0;
+        if (offset >= input.Length)
+        {
+            return false;
+        }
+
+        var first = input[offset];
+        var width = 1 << (first >> 6);
+        if (input.Length - offset < width)
+        {
+            return false;
+        }
+
+        value = (ulong)(first & 0x3F);
+        for (var i = 1; i < width; i++)
+        {
+            value = (value << 8) | input[offset + i];
+        }
+
+        offset += width;
         return true;
     }
 
@@ -1920,6 +2078,13 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         }
     }
 
+    internal enum DeferResetResult
+    {
+        NotWriting,
+        Deferred,
+        Suppressed,
+    }
+
     internal sealed class WebSocketMuxStream
         : IDuplexStream,
             IPrechargedWrite,
@@ -1933,6 +2098,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         private int _queuedBytes;
         private int _queuedCharge;
         private bool _writing;
+        private bool _writingTerminal;
         private StreamResetCode? _deferredReset;
         private int _deferredCharge;
         private bool _abandoned;
@@ -1984,9 +2150,12 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
 
         private const int LocalEnded = 1;
         private const int PeerEndedBit = 2;
+        private const int LocalTerminalBit = 4;
         private int _ends;
 
         internal bool LocalSendEnded => (Volatile.Read(ref _ends) & LocalEnded) != 0;
+
+        internal bool LocalTerminalEnded => (Volatile.Read(ref _ends) & LocalTerminalBit) != 0;
 
         internal bool ResetSent { get; private set; }
 
@@ -2038,7 +2207,8 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         {
             var before = Interlocked.Or(ref _ends, bit);
             const int both = LocalEnded | PeerEndedBit;
-            return before != (before | bit) && (before | bit) == both;
+            var after = before | bit;
+            return (before & both) != both && (after & both) == both;
         }
 
         public StreamResetCode? PeerReset { get; private set; }
@@ -2062,7 +2232,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             await _duplex
                 .SendFrameAsync(this, frame, charged, bound: false, cancellationToken)
                 .ConfigureAwait(false);
-            if (IsTerminal(frame.Span) && EndDirection(LocalEnded))
+            if (Id != 0 && IsTerminal(frame.Span) && EndDirection(LocalEnded | LocalTerminalBit))
             {
                 IsOver = true;
                 _duplex.Forget(this);
@@ -2111,7 +2281,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         public ValueTask FinishAsync(CancellationToken cancellationToken)
         {
             _ = cancellationToken;
-            if (EndDirection(LocalEnded))
+            if (Id != 0 && EndDirection(LocalEnded | LocalTerminalBit))
             {
                 IsOver = true;
                 _duplex.Forget(this);
@@ -2161,7 +2331,8 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         internal async ValueTask<bool> EnqueueAsync(
             ReadOnlyMemory<byte> frame,
             bool isReset,
-            StreamResetCode? resetCode
+            StreamResetCode? resetCode,
+            bool wellFramed = true
         )
         {
             if (isReset)
@@ -2194,7 +2365,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
 
             if (AwaitingResetAnswer)
             {
-                if (IsTerminal(frame.Span))
+                if (wellFramed && IsTerminal(frame.Span))
                 {
                     TakeResetAnswer(StreamResetCode.Cancel);
                 }
@@ -2202,9 +2373,10 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
                 return true;
             }
 
-            // A terminal frame ends the peer's direction before it can be read (OT-SES-923): a RESET that the application sends
-            // right after it reads that frame, or because the queue refused it, waits for nothing and holds no id.
-            var terminal = IsTerminal(frame.Span);
+            // A well-framed terminal frame on an operation stream ends the peer's direction before it can be read
+            // (OT-SES-923, OT-SES-106): a RESET sent right after waits for nothing and holds no id, and when the local
+            // direction already ended no RESET is sent (OT-SES-342).
+            var terminal = wellFramed && Id != 0 && IsTerminal(frame.Span);
             var peerEndedBefore = PeerEnded;
             var over = terminal && EndDirection(PeerEndedBit);
 
@@ -2420,12 +2592,23 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             }
         }
 
-        /// <summary>Marks a frame of this stream on the wire; the write lock is held.</summary>
-        internal void BeginWrite()
+        /// <summary>
+        /// Marks a frame of this stream on the wire; the write lock is held. Returns <see langword="true"/> when
+        /// starting a terminal frame completes both directions so the caller should forget the stream (OT-SES-920).
+        /// </summary>
+        internal bool BeginWrite(bool terminal)
         {
             lock (_send)
             {
                 _writing = true;
+                _writingTerminal = terminal;
+                if (terminal && EndDirection(LocalEnded | LocalTerminalBit))
+                {
+                    IsOver = true;
+                    return true;
+                }
+
+                return false;
             }
         }
 
@@ -2435,6 +2618,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             lock (_send)
             {
                 _writing = false;
+                _writingTerminal = false;
                 var deferred = (_deferredReset, _deferredCharge);
                 _deferredReset = null;
                 _deferredCharge = 0;
@@ -2444,21 +2628,28 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
 
         /// <summary>
         /// While a frame of this stream is on the wire, a RESET waits for that frame's boundary: the writer sends
-        /// it under the same hold of the write lock, and the caller does not wait (OT-SES-920).
+        /// it under the same hold of the write lock, and the caller does not wait (OT-SES-920). When the frame on the
+        /// wire is already this side's terminal frame and the peer's direction ended, the RESET is suppressed (OT-SES-342).
         /// </summary>
-        internal bool TryDeferReset(StreamResetCode code, int charge)
+        internal DeferResetResult TryDeferReset(StreamResetCode code, int charge)
         {
             lock (_send)
             {
                 if (!_writing)
                 {
-                    return false;
+                    return DeferResetResult.NotWriting;
+                }
+
+                if (_writingTerminal && PeerEnded)
+                {
+                    IsOver = true;
+                    return DeferResetResult.Suppressed;
                 }
 
                 _deferredReset = code;
                 _deferredCharge = charge;
                 MarkResetSent();
-                return true;
+                return DeferResetResult.Deferred;
             }
         }
 
@@ -2548,7 +2739,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             waiting?.TrySetResult();
         }
 
-        private static bool IsTerminal(ReadOnlySpan<byte> frame) =>
+        internal static bool IsTerminal(ReadOnlySpan<byte> frame) =>
             frame.Length > 0 && frame[0] is 0x12 or 0x13;
     }
 }

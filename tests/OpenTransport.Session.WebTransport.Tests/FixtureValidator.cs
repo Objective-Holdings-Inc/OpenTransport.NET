@@ -44,6 +44,13 @@ internal sealed class FixtureValidator : ICredentialValidator
             "member-renewed" => Member("s1", Issuer, ["member"], now, now.AddSeconds(300)),
             "member-stale" => Member("s1", Issuer, ["member"], now, now.AddSeconds(60)),
             "admin" => Member("s2", Issuer, ["admin"], now, now.AddSeconds(300)),
+            "member-promoted" => Member(
+                "s1",
+                Issuer,
+                ["member", "admin"],
+                now,
+                now.AddSeconds(300)
+            ),
             "member-demoted" => Member("s1", Issuer, [], now, now.AddSeconds(300)),
             _ => CredentialValidation.Refused,
         };

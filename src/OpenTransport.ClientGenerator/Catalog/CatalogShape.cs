@@ -468,7 +468,7 @@ internal sealed partial class CatalogShape
                     Text(value, 1);
                     break;
                 case "security":
-                    Security(value);
+                    Security(value, allowNull: false);
                     break;
                 case "hubs":
                     Array(value, 0, Hub);
@@ -486,7 +486,8 @@ internal sealed partial class CatalogShape
         }
     }
 
-    private void Security(JsonValue security)
+    /// <summary>Unified <c>security</c> object: <c>{ "roles": [...] }</c>, or also <c>{ "roles": null }</c> on operations (OT-CAT-120).</summary>
+    private void Security(JsonValue security, bool allowNull)
     {
         if (!Closed(security, ["roles"], out var keys))
         {
@@ -497,7 +498,15 @@ internal sealed partial class CatalogShape
         {
             if (name == "roles")
             {
-                if (Array(value, 0, Role))
+                if (allowNull && value.Kind == JsonValueKind.Null)
+                {
+                    continue;
+                }
+
+                if (
+                    Array(value, 0, Role)
+                    && value.Items.All(item => item.Kind == JsonValueKind.String)
+                )
                 {
                     Unique(value, SCHEMA, "the roles are not unique");
                 }
@@ -505,27 +514,6 @@ internal sealed partial class CatalogShape
             else
             {
                 Unknown(security, name);
-            }
-        }
-    }
-
-    /// <summary>The one form of the marker: <c>{ "anonymous": true }</c> and nothing else (OT-CAT-120).</summary>
-    private void OperationSecurity(JsonValue security)
-    {
-        if (!Closed(security, ["anonymous"], out var keys))
-        {
-            return;
-        }
-
-        foreach (var (name, value) in keys)
-        {
-            if (name != "anonymous")
-            {
-                Unknown(security, name);
-            }
-            else if (value.Kind != JsonValueKind.Boolean || !value.Boolean)
-            {
-                Add(SCHEMA, value.Path, "the only value of anonymous is true (OT-CAT-120)");
             }
         }
     }
@@ -556,7 +544,7 @@ internal sealed partial class CatalogShape
                     Text(value, 1, MAX_PATTERN_LENGTH);
                     break;
                 case "security":
-                    Security(value);
+                    Security(value, allowNull: false);
                     break;
                 case "record":
                     Record(value);
@@ -641,7 +629,7 @@ internal sealed partial class CatalogShape
                     Problems(value);
                     break;
                 case "security":
-                    OperationSecurity(value);
+                    Security(value, allowNull: true);
                     break;
                 case "summary" or "description" or "obsolete":
                     Text(value, 1);

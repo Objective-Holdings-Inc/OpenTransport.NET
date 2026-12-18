@@ -51,6 +51,42 @@ internal sealed class OperationTests
         Expect.That(body.Status == 403 && body.Title == "forbidden", body.Title);
     }
 
+    /// <summary>Scenario <c>operations.json::empty-roles-denies-all</c> (OT-SES-312).</summary>
+    [Test]
+    public async Task OtSes312_EmptyRolesDeniesAllAuthenticatedCallers()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync("admin").ConfigureAwait(false);
+        var stream = await harness.OpenOperationAsync("v1/public/locked").ConfigureAwait(false);
+        var problem = await harness.ReadStreamAsync(stream).ConfigureAwait(false);
+        var body = harness.ReadProblem(problem!);
+        Expect.That(body.Status == 403 && body.Title == "forbidden", body.Title);
+        Expect.That(harness.Handler.EnteredCount == 0, "handler must not run");
+    }
+
+    /// <summary>Scenarios <c>operations.json::operation-role-override-forbidden</c> and <c>operation-role-override-allowed</c>.</summary>
+    [Test]
+    public async Task OtSes312_OperationRoleOverrideGovernsAccess()
+    {
+        await using (var denied = SessionHarness.StartReady())
+        {
+            await denied.HandshakeAsync("member").ConfigureAwait(false);
+            var stream = await denied.OpenOperationAsync("v1/items/audit").ConfigureAwait(false);
+            var problem = await denied.ReadStreamAsync(stream).ConfigureAwait(false);
+            var body = denied.ReadProblem(problem!);
+            Expect.That(body.Status == 403 && body.Title == "forbidden", body.Title);
+        }
+
+        await using var allowed = SessionHarness.StartReady();
+        await allowed.HandshakeAsync("admin").ConfigureAwait(false);
+        var ok = await allowed.OpenOperationAsync("v1/items/audit").ConfigureAwait(false);
+        await allowed.WriteEndAsync(ok).ConfigureAwait(false);
+        var message = await allowed.ReadStreamAsync(ok).ConfigureAwait(false);
+        Expect.That(message is { Type: FrameType.Message }, $"got {message?.Type}");
+        var end = await allowed.ReadStreamAsync(ok).ConfigureAwait(false);
+        Expect.That(end is { Type: FrameType.End }, $"got {end?.Type}");
+    }
+
     [Test]
     public async Task OtSes221_ReadyUnaryReturnsItemThenEnd()
     {

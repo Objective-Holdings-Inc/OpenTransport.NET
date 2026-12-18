@@ -54,7 +54,12 @@ public sealed class SessionClientChannel
         );
         if (reason != FrameReason.None || frame is null || consumed != raw.Length)
         {
-            await ResetAsync().ConfigureAwait(false);
+            await StopAsync(
+                    reason == FrameReason.FrameTooLarge
+                        ? StreamResetCode.TooLarge
+                        : StreamResetCode.FrameError
+                )
+                .ConfigureAwait(false);
             return null;
         }
 
@@ -65,7 +70,7 @@ public sealed class SessionClientChannel
 
         if (frame.Type != FrameType.Push)
         {
-            await ResetAsync().ConfigureAwait(false);
+            await StopAsync(StreamResetCode.FrameError).ConfigureAwait(false);
             return null;
         }
 
@@ -76,13 +81,13 @@ public sealed class SessionClientChannel
             || !_pushOperations.Contains(push.Operation)
         )
         {
-            await ResetAsync().ConfigureAwait(false);
+            await StopAsync(StreamResetCode.FrameError).ConfigureAwait(false);
             return null;
         }
 
         return frame;
     }
 
-    private ValueTask ResetAsync() =>
-        _stream.ResetAsync(StreamResetCode.FrameError, CancellationToken.None);
+    private ValueTask StopAsync(StreamResetCode code) =>
+        _stream.StopSendingAsync(code, CancellationToken.None);
 }

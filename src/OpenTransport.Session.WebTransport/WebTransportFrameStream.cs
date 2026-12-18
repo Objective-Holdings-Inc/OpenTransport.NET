@@ -23,13 +23,17 @@ internal sealed class WebTransportFrameStream
     : IDuplexStream,
         IPrechargedWrite,
         IResetObservable,
-        IReleasableStream
+        IReleasableStream,
+        IAtomicFinishStream
 {
     private const int StartCapacity = 256;
     private const int CompactAt = 4096;
     private const int Chunk = 16 * 1024;
     private const int FinishedByUs = 1;
-    private const int EndedByPeer = 2;
+    private const int PeerTerminalRead = 2;
+    private const int PeerFinSeen = 4;
+    private const int SendAborted = 8;
+    private const int PeerAborted = 16;
     private static readonly ReadOnlyMemory<byte> EndFrame = FrameBytes.Encode(SessionFrame.End);
     private readonly WebTransportStream _stream;
     private readonly WebTransportSession _session;
@@ -49,6 +53,7 @@ internal sealed class WebTransportFrameStream
     private bool _watchingResets;
     private bool _resetRaised;
     private int _directionsEnded;
+    private int _writesCompleted;
     private int _released;
     private int _readWaiting;
     private int _watchingWrites;
@@ -189,11 +194,23 @@ internal sealed class WebTransportFrameStream
     }
 
     public ValueTask WriteAsync(ReadOnlyMemory<byte> frame, CancellationToken cancellationToken) =>
-        WriteChargedAsync(frame, charged: 0, cancellationToken);
+        WriteCoreAsync(frame, charged: 0, completeWrites: false, cancellationToken);
 
-    public async ValueTask WriteChargedAsync(
+    public ValueTask WriteAndFinishAsync(
+        ReadOnlyMemory<byte> frame,
+        CancellationToken cancellationToken
+    ) => WriteCoreAsync(frame, charged: 0, completeWrites: true, cancellationToken);
+
+    public ValueTask WriteChargedAsync(
         ReadOnlyMemory<byte> frame,
         int charged,
+        CancellationToken cancellationToken
+    ) => WriteCoreAsync(frame, charged, completeWrites: false, cancellationToken);
+
+    private async ValueTask WriteCoreAsync(
+        ReadOnlyMemory<byte> frame,
+        int charged,
+        bool completeWrites,
         CancellationToken cancellationToken
     )
     {
@@ -216,9 +233,10 @@ internal sealed class WebTransportFrameStream
             throw new OperationCanceledException();
         }
 
+        var fin = completeWrites && Interlocked.Exchange(ref _writesCompleted, 1) == 0;
         try
         {
-            await _stream.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
+            await _stream.WriteAsync(frame, fin, cancellationToken).ConfigureAwait(false);
         }
         catch (WebTransportException ex) when (StreamIsGone(ex))
         {
@@ -237,6 +255,11 @@ internal sealed class WebTransportFrameStream
             {
                 _limits.Budget.Release(extra);
             }
+        }
+
+        if (fin)
+        {
+            DirectionEnded(FinishedByUs);
         }
     }
 
@@ -362,6 +385,7 @@ internal sealed class WebTransportFrameStream
                     _peerFinished = true;
                     var buffered = _count == _offset ? ReadOnlyMemory<byte>.Empty : TakeRemainder();
                     ObservePeerReset(ex);
+                    DirectionEnded(PeerAborted);
                     ClientStreamStopped();
                     return buffered;
                 }
@@ -398,12 +422,7 @@ internal sealed class WebTransportFrameStream
                 {
                     Uncharge(charge);
                     _peerFinished = true;
-                    if (_role == StreamRole.ClientOperation)
-                    {
-                        // The server finished without a terminal frame it could have sent: its direction is over.
-                        DirectionEnded(EndedByPeer);
-                    }
-
+                    DirectionEnded(PeerFinSeen);
                     continue;
                 }
 
@@ -455,9 +474,9 @@ internal sealed class WebTransportFrameStream
     public ValueTask FinishAsync(CancellationToken cancellationToken)
     {
         _ = cancellationToken;
-        if (Volatile.Read(ref _released) != 0)
+        if (Volatile.Read(ref _released) != 0 || Interlocked.Exchange(ref _writesCompleted, 1) != 0)
         {
-            // The release finished this direction.
+            // The release or an atomic terminal write already finished this direction.
             return ValueTask.CompletedTask;
         }
 
@@ -503,12 +522,11 @@ internal sealed class WebTransportFrameStream
         }
 
         var bytes = frame.Span;
-        if (bytes.SequenceEqual(EndFrame.Span))
-        {
-            DirectionEnded(EndedByPeer);
-        }
-        else if (
-            bytes[0] == (byte)FrameType.Problem
+        var isEnd = bytes.SequenceEqual(EndFrame.Span);
+        var isProblem =
+            !isEnd
+            && bytes.Length > 0
+            && bytes[0] == (byte)FrameType.Problem
             && FrameCodec.TryRead(
                 bytes,
                 SessionTransportKind.WebTransport,
@@ -516,13 +534,22 @@ internal sealed class WebTransportFrameStream
                 out _,
                 out var consumed
             ) == FrameReason.None
-            && consumed == bytes.Length
-        )
+            && consumed == bytes.Length;
+        if (!isEnd && !isProblem)
+        {
+            return;
+        }
+
+        // OT-SES-333, OT-SES-342: check any already-received FIN without blocking. A well-framed terminal without FIN
+        // leaves the server direction open until FIN arrives or the caller sends STOP_SENDING.
+        var fin =
+            _peerFinished || (_count == _offset && _stream.ReadsClosed.IsCompletedSuccessfully);
+        DirectionEnded(PeerTerminalRead | (fin ? PeerFinSeen : 0));
+        if (isProblem && fin)
         {
             // The PROBLEM stops the client's own sending, which the server's STOP_SENDING (cancel) reports as the
             // peer's reset (OT-SES-332): the stream is released only when our direction has closed, so the reset is
             // seen before the stream is gone.
-            DirectionEnded(EndedByPeer);
             ClientStreamStopped();
         }
     }
@@ -540,7 +567,6 @@ internal sealed class WebTransportFrameStream
             && Interlocked.Exchange(ref _watchingWrites, 1) == 0
         )
         {
-            DirectionEnded(EndedByPeer);
             _ = EndWhenWritesClosedAsync();
         }
     }
@@ -556,8 +582,11 @@ internal sealed class WebTransportFrameStream
             // The server stopped our sending, or the session ended: either way our direction is over.
         }
 
-        DirectionEnded(FinishedByUs);
+        DirectionEnded(SendAborted);
     }
+
+    private static bool IsBothClosed(int bits) =>
+        (bits & (FinishedByUs | SendAborted)) != 0 && (bits & (PeerFinSeen | PeerAborted)) != 0;
 
     /// <summary>
     /// A QUIC stream that is over returns its stream credit and its slot in the session only when it is disposed
@@ -567,12 +596,17 @@ internal sealed class WebTransportFrameStream
     private void DirectionEnded(int direction)
     {
         var before = Interlocked.Or(ref _directionsEnded, direction);
-        const int both = FinishedByUs | EndedByPeer;
-        if (_role == StreamRole.ClientOperation && (before | direction) == both && before != both)
+        var after = before | direction;
+        if (_role == StreamRole.ClientOperation && !IsBothClosed(before) && IsBothClosed(after))
         {
             _ = ReleaseAsync().AsTask();
         }
     }
+
+    private bool IsPeerFinSeen(bool bufferEmpty) =>
+        (Volatile.Read(ref _directionsEnded) & PeerFinSeen) != 0
+        || _peerFinished
+        || (bufferEmpty && _stream.ReadsClosed.IsCompletedSuccessfully);
 
     public async ValueTask ReleaseAsync()
     {
@@ -603,16 +637,30 @@ internal sealed class WebTransportFrameStream
 
             // The peer's direction is let end first, up to its FIN: the dispose aborts a read side that is not finished,
             // and a client that is still writing its END would see its write fail (OT-SES-333).
-            if (drain && PeerReset is null && !_stream.ReadsClosed.IsCompleted)
+            var ended = Volatile.Read(ref _directionsEnded);
+            var peerDone = (ended & (PeerFinSeen | PeerAborted)) != 0;
+            var drained = false;
+            if (drain && !peerDone && PeerReset is null && !_stream.ReadsClosed.IsCompleted)
             {
-                await DrainPeerAsync(bound.Token).ConfigureAwait(false);
+                drained = await DrainPeerAsync(bound.Token).ConfigureAwait(false);
             }
 
             // What the peer still sends is stopped with cancel (OT-SES-332), not with the session-gone code that the
-            // dispose would use. A direction of ours that did not finish is aborted, not finished: a FIN would pass for
-            // a stream that ended with no terminal frame (OT-SES-331).
-            StopReading(_stream);
-            if ((Volatile.Read(ref _directionsEnded) & FinishedByUs) == 0)
+            // dispose would use. Skip STOP_SENDING when the peer's FIN or abort was already observed (OT-SES-342,
+            // OT-SES-500). A direction of ours that did not finish is aborted, not finished: a FIN would pass for a
+            // stream that ended with no terminal frame (OT-SES-331).
+            ended = Volatile.Read(ref _directionsEnded);
+            if (
+                !peerDone
+                && !drained
+                && (ended & (PeerFinSeen | PeerAborted)) == 0
+                && !_stream.ReadsClosed.IsCompleted
+            )
+            {
+                StopReading(_stream);
+            }
+
+            if ((ended & (FinishedByUs | SendAborted)) == 0)
             {
                 _stream.Abort(QuicAbortDirection.Write, (uint)StreamResetCode.Cancel);
             }
@@ -621,7 +669,20 @@ internal sealed class WebTransportFrameStream
             // the stream (OT-SES-951).
             if (!await SendSideClosedAsync(bound.Token).ConfigureAwait(false))
             {
-                _stream.Abort(QuicAbortDirection.Both, (uint)StreamResetCode.Cancel);
+                if (!_stream.WritesClosed.IsCompleted)
+                {
+                    _stream.Abort(QuicAbortDirection.Write, (uint)StreamResetCode.Cancel);
+                }
+
+                if (
+                    !peerDone
+                    && !drained
+                    && (Volatile.Read(ref _directionsEnded) & (PeerFinSeen | PeerAborted)) == 0
+                    && !_stream.ReadsClosed.IsCompleted
+                )
+                {
+                    _stream.Abort(QuicAbortDirection.Read, (uint)StreamResetCode.Cancel);
+                }
             }
         }
         catch (QuicException)
@@ -658,7 +719,7 @@ internal sealed class WebTransportFrameStream
         }
     }
 
-    private async ValueTask DrainPeerAsync(CancellationToken bound)
+    private async ValueTask<bool> DrainPeerAsync(CancellationToken bound)
     {
         var scratch = ArrayPool<byte>.Shared.Rent(Chunk);
         // The bound stops the read with cancel. A cancelled QUIC read would abort with the session-gone default.
@@ -676,14 +737,18 @@ internal sealed class WebTransportFrameStream
             {
                 // The call is over: what the peer still sends is dropped, not held.
             }
+
+            return true;
         }
         catch (WebTransportException)
         {
             // The peer reset the stream, the bound stopped the read, or the session ended: the direction is over.
+            return false;
         }
         catch (ObjectDisposedException)
         {
             // The stream was disposed by a reset.
+            return false;
         }
         finally
         {
@@ -694,17 +759,96 @@ internal sealed class WebTransportFrameStream
     public ValueTask StopSendingAsync(StreamResetCode code, CancellationToken cancellationToken)
     {
         _ = cancellationToken;
-        // Read abort is STOP_SENDING. The send direction, including a FIN already written, stays.
-        _stream.Abort(QuicAbortDirection.Read, (uint)code);
+        var bufferEmpty = _count == _offset;
+        var peerFin = IsPeerFinSeen(bufferEmpty);
+        if ((Volatile.Read(ref _directionsEnded) & PeerAborted) != 0 || peerFin)
+        {
+            if (peerFin)
+            {
+                DirectionEnded(PeerFinSeen);
+            }
+
+            return ValueTask.CompletedTask;
+        }
+
+        if (Volatile.Read(ref _released) == 0)
+        {
+            // Read abort is STOP_SENDING. The send direction, including a FIN already written, stays.
+            try
+            {
+                _stream.Abort(QuicAbortDirection.Read, (uint)code);
+            }
+            catch (QuicException)
+            {
+                // The connection is already gone, and the stream with it.
+            }
+            catch (ObjectDisposedException)
+            {
+                // The stream was already disposed.
+            }
+        }
+
+        DirectionEnded(PeerAborted);
         return ValueTask.CompletedTask;
     }
 
     public async ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken)
     {
+        var bufferEmpty = _count == _offset;
         DropBuffered();
-        // Abort both directions now. DisposeAsync would otherwise finish a blocked send gracefully
-        // and wait until a peer that is not reading acknowledges it.
-        _stream.Abort(QuicAbortDirection.Both, (uint)code);
+        var ended = Volatile.Read(ref _directionsEnded);
+        var sendClosed = (ended & (FinishedByUs | SendAborted)) != 0;
+        var peerFin = IsPeerFinSeen(bufferEmpty);
+        var readClosed = (ended & PeerAborted) != 0 || peerFin;
+        if (sendClosed && readClosed)
+        {
+            // OT-SES-342, OT-SES-500: both directions have already ended (or receive is in Data Recvd/Data Read
+            // per RFC 9000 section 3.5); emit neither RESET_STREAM nor STOP_SENDING.
+            if (peerFin)
+            {
+                DirectionEnded(PeerFinSeen);
+            }
+
+            return;
+        }
+
+        if (Interlocked.Exchange(ref _released, 1) != 0)
+        {
+            return;
+        }
+
+        var abortWrite = !sendClosed;
+        var abortRead = !readClosed;
+        var direction = (abortWrite, abortRead) switch
+        {
+            (true, true) => QuicAbortDirection.Both,
+            (true, false) => QuicAbortDirection.Write,
+            _ => QuicAbortDirection.Read,
+        };
+        try
+        {
+            // Abort only the still-open direction(s) now (OT-SES-500).
+            _stream.Abort(direction, (uint)code);
+        }
+        catch (QuicException)
+        {
+            // The connection is already gone, and the stream with it.
+        }
+        catch (ObjectDisposedException)
+        {
+            // The stream was already disposed.
+        }
+
+        if (abortWrite)
+        {
+            Interlocked.Or(ref _directionsEnded, SendAborted);
+        }
+
+        if (abortRead)
+        {
+            Interlocked.Or(ref _directionsEnded, PeerAborted);
+        }
+
         using var bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         using var timer = _limits.Clock.CreateTimer(
             static state => CancelBound((CancellationTokenSource)state!),

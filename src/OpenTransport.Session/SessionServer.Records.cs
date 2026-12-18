@@ -251,7 +251,10 @@ public sealed partial class SessionServer
                 bound.Token
             );
             var read = Task.Run(() =>
-                latest is { } now && now.HoldsAny(descriptor.Roles) && hub.MayRead(opened.Id, now)
+                latest is { } now
+                && descriptor.Roles is { } required
+                && now.HoldsAny(required)
+                && hub.MayRead(opened.Id, now)
             );
             try
             {
@@ -462,9 +465,8 @@ public sealed partial class SessionServer
             try
             {
                 await stream
-                    .WriteAsync(FrameBytes.Encode(SessionFrame.End), linked.Token)
+                    .WriteAndFinishAsync(FrameBytes.Encode(SessionFrame.End), linked.Token)
                     .ConfigureAwait(false);
-                await stream.FinishAsync(linked.Token).ConfigureAwait(false);
                 finished = true;
                 if (!live.ClientEnded)
                 {

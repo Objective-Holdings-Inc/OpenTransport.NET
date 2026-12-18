@@ -496,11 +496,10 @@ public sealed class SessionClient : IAsyncDisposable
             .ConfigureAwait(false);
         try
         {
-            // OT-SES-330: END, then the direction finishes right after it.
+            // OT-SES-330: END and the direction finish together so FIN travels with the final byte.
             await stream
-                .WriteAsync(FrameBytes.Encode(SessionFrame.End), cancellationToken)
+                .WriteAndFinishAsync(FrameBytes.Encode(SessionFrame.End), cancellationToken)
                 .ConfigureAwait(false);
-            await stream.FinishAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {

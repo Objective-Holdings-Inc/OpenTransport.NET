@@ -14,8 +14,9 @@ internal sealed class DeskCatalog : IOperationCatalog
             "v1/items/get/{id}",
             CallShape.Unary,
             [new ParameterSlot("id", SlotKind.Uuid)],
-            []
+            ["member"]
         ),
+        ["v1/items/audit"] = new("v1/items/audit", CallShape.Unary, [], ["admin"]),
         ["v1/boards/open/{id}"] = new(
             "v1/boards/open/{id}",
             CallShape.Duplex,
@@ -24,12 +25,37 @@ internal sealed class DeskCatalog : IOperationCatalog
             "v1/boards",
             recordHub: true
         ),
-        ["v1/items/watch"] = new("v1/items/watch", CallShape.ServerStream, [], []),
-        ["v1/items/upload"] = new("v1/items/upload", CallShape.ClientStream, [], []),
-        ["v1/public/welcome"] = new("v1/public/welcome", CallShape.Unary, [], [], anonymous: true),
-        ["v1/items/sync"] = new("v1/items/sync", CallShape.Duplex, [], []),
-        ["v1/items/client"] = new("v1/items/client", CallShape.ClientChannel, [], [], "v1/items"),
-        ["v1/items/notify"] = new("v1/items/notify", CallShape.Push, [], [], "v1/items"),
+        ["v1/items/watch"] = new("v1/items/watch", CallShape.ServerStream, [], ["member"]),
+        ["v1/items/upload"] = new("v1/items/upload", CallShape.ClientStream, [], ["member"]),
+        ["v1/public/announce"] = new("v1/public/announce", CallShape.Push, [], [], "v1/public"),
+        ["v1/public/client"] = new(
+            "v1/public/client",
+            CallShape.ClientChannel,
+            [],
+            [],
+            "v1/public"
+        ),
+        ["v1/public/feed"] = new("v1/public/feed", CallShape.ServerStream, [], null),
+        ["v1/public/locked"] = new("v1/public/locked", CallShape.Unary, [], []),
+        ["v1/public/submit"] = new("v1/public/submit", CallShape.Unary, [], null),
+        ["v1/public/welcome"] = new("v1/public/welcome", CallShape.Unary, [], null),
+        ["v1/items/sync"] = new("v1/items/sync", CallShape.Duplex, [], ["member"]),
+        ["v1/items/client"] = new(
+            "v1/items/client",
+            CallShape.ClientChannel,
+            [],
+            ["member"],
+            "v1/items"
+        ),
+        ["v1/items/notify"] = new("v1/items/notify", CallShape.Push, [], ["member"], "v1/items"),
+        ["v1/alerts/client"] = new(
+            "v1/alerts/client",
+            CallShape.ClientChannel,
+            [],
+            ["admin"],
+            "v1/alerts"
+        ),
+        ["v1/alerts/alert"] = new("v1/alerts/alert", CallShape.Push, [], ["admin"], "v1/alerts"),
     };
 
     public string Version => "2.1";

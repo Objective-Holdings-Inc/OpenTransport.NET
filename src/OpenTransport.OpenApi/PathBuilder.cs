@@ -149,9 +149,8 @@ internal sealed class PathBuilder
             ? SchemaNamer.Pascal(service.Id) + "_" + op.Name
             : SchemaNamer.Pascal(service.Id) + "_" + SchemaNamer.Pascal(hub.Id) + "_" + op.Name;
         var tag = hub?.Id ?? service.Id;
-        var roles = hub?.Roles ?? service.Roles;
         JsonArray? rolesNode = null;
-        if (roles is { Count: > 0 })
+        if (op.Roles is { } roles)
         {
             rolesNode = new JsonArray();
             foreach (var role in roles)
@@ -168,10 +167,13 @@ internal sealed class PathBuilder
             ("deprecated", op.Obsolete ? JsonValue.Create(true) : null),
             ("requestBody", RequestBody(op)),
             ("responses", Responses(op)),
-            // session.md 10.7: the empty requirement on an anonymous operation, the bearer one on every other.
+            // session.md 10.7: three-state projection of effective security.roles:
+            // null -> security: [], no x-roles; non-empty -> bearer + x-roles: [...]; [] (deny-all) -> bearer + x-roles: [].
             (
                 "security",
-                op.Anonymous ? new JsonArray() : Nodes.Arr(Nodes.Obj(("bearer", new JsonArray())))
+                op.Roles is null
+                    ? new JsonArray()
+                    : Nodes.Arr(Nodes.Obj(("bearer", new JsonArray())))
             ),
             ("x-roles", rolesNode),
             ("x-opentransport", Extension(service, hub, op, composed, sessionKey: false))

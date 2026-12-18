@@ -10,29 +10,27 @@ public sealed class OperationDescriptor
     /// <param name="key">The composed path.</param>
     /// <param name="shape">The shape.</param>
     /// <param name="parameters">The parameters in catalog order.</param>
-    /// <param name="roles">The effective <c>security.roles</c>; empty means no role gate (OT-SES-312).</param>
+    /// <param name="roles">
+    /// The effective <c>security.roles</c>: <see langword="null"/> means anonymous (no authentication or role gate;
+    /// never a client channel, a <c>push</c>, or a record hub's <c>Open</c>, OT-CAT-120), empty means fail-closed
+    /// deny-all (401 unauthenticated, 403 forbidden), and non-empty requires an authenticated principal holding at
+    /// least one listed role (OT-SES-312, OT-SES-316).
+    /// </param>
     /// <param name="hubKey">The hub path of a client channel, a <c>push</c>, or a record <c>Open</c>.</param>
     /// <param name="recordHub"><see langword="true"/> when this descriptor is a record hub's <c>Open</c> (OT-SES-700).</param>
     /// <param name="problems">The operation's catalog <c>problems</c> statuses (OT-CAT-063, OT-SES-410).</param>
-    /// <param name="anonymous">
-    /// <see langword="true"/> when the catalog marks the operation anonymous (<c>security.anonymous</c>, OT-CAT-120): an
-    /// anonymous session may open it (OT-SES-316). Never a client channel, a <c>push</c> or a record hub's <c>Open</c>,
-    /// and never with roles (OT-CAT-120, OT-CAT-121).
-    /// </param>
     public OperationDescriptor(
         string key,
         CallShape shape,
         IReadOnlyList<ParameterSlot> parameters,
-        IReadOnlyList<string> roles,
+        IReadOnlyList<string>? roles,
         string? hubKey = null,
         bool recordHub = false,
-        IReadOnlyList<int>? problems = null,
-        bool anonymous = false
+        IReadOnlyList<int>? problems = null
     )
     {
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(parameters);
-        ArgumentNullException.ThrowIfNull(roles);
         if (shape == CallShape.ClientChannel && string.IsNullOrEmpty(hubKey))
         {
             throw new ArgumentException("A client channel names its hub.", nameof(hubKey));
@@ -56,36 +54,35 @@ public sealed class OperationDescriptor
             );
         }
 
-        if (anonymous && (shape is CallShape.ClientChannel or CallShape.Push || recordHub))
+        if (roles is null && (shape is CallShape.ClientChannel or CallShape.Push || recordHub))
         {
             throw new ArgumentException(
                 "A client channel, a push and a record hub Open are never anonymous (OT-CAT-120).",
-                nameof(anonymous)
-            );
-        }
-
-        if (anonymous && roles.Count > 0)
-        {
-            throw new ArgumentException(
-                "An anonymous operation has no roles (OT-CAT-121).",
-                nameof(anonymous)
+                nameof(roles)
             );
         }
 
         Key = key;
         Shape = shape;
         Parameters = parameters;
-        var copied = new string[roles.Count];
-        for (var i = 0; i < copied.Length; i++)
+        if (roles is null)
         {
-            copied[i] = roles[i];
+            Roles = null;
+        }
+        else
+        {
+            var copied = new string[roles.Count];
+            for (var i = 0; i < copied.Length; i++)
+            {
+                copied[i] = roles[i];
+            }
+
+            Roles = Array.AsReadOnly(copied);
         }
 
-        Roles = Array.AsReadOnly(copied);
         HubKey = hubKey;
         IsRecordHub = recordHub;
         Problems = problems ?? [];
-        IsAnonymous = anonymous;
     }
 
     /// <summary>The composed path.</summary>
@@ -97,8 +94,8 @@ public sealed class OperationDescriptor
     /// <summary>The parameters in catalog order.</summary>
     public IReadOnlyList<ParameterSlot> Parameters { get; }
 
-    /// <summary>The effective roles; empty means no role gate.</summary>
-    public IReadOnlyList<string> Roles { get; }
+    /// <summary>The effective roles; <see langword="null"/> means anonymous and empty means deny-all (OT-SES-312, OT-SES-316).</summary>
+    public IReadOnlyList<string>? Roles { get; }
 
     /// <summary>The hub path, when this operation belongs to a hub.</summary>
     public string? HubKey { get; }
@@ -108,9 +105,6 @@ public sealed class OperationDescriptor
 
     /// <summary>The catalog <c>problems</c> statuses this operation may raise (OT-SES-410).</summary>
     public IReadOnlyList<int> Problems { get; }
-
-    /// <summary>Whether the catalog marks this operation anonymous: a session with no principal may open it (OT-SES-316).</summary>
-    public bool IsAnonymous { get; }
 
     /// <summary>Whether this stream lives on across a refresh and must be re-judged (OT-SES-253).</summary>
     public bool IsLongLived =>

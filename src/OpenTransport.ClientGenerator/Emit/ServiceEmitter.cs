@@ -254,7 +254,6 @@ internal static partial class ServiceEmitter
         var roles = RolesLiteral(op.Operation.Roles);
         var hub = op.Hub is null ? string.Empty : ", " + HubPathConst(op.Hub.Id);
         var record = op.IsRecordOpen ? ", recordHub: true" : string.Empty;
-        var anonymous = op.Operation.Anonymous ? ", anonymous: true" : string.Empty;
         var problems =
             op.Operation.Problems.Count == 0
                 ? "[]"
@@ -264,13 +263,13 @@ internal static partial class ServiceEmitter
                         op.Operation.Problems.Select(p => p.ToString(CultureInfo.InvariantCulture))
                     )
                     + "]";
-        return $"[{op.Constant}] = new({op.Constant}, {S}.CallShape.{shape}, [{slots}], {roles}{hub}{record}, problems: {problems}{anonymous})";
+        return $"[{op.Constant}] = new({op.Constant}, {S}.CallShape.{shape}, [{slots}], {roles}{hub}{record}, problems: {problems})";
     }
 
-    private static string RolesLiteral(IReadOnlyList<string> roles) =>
-        roles.Count == 0
-            ? "[]"
-            : "[" + string.Join(", ", roles.Select(DtoEmitter.CSharpString)) + "]";
+    private static string RolesLiteral(IReadOnlyList<string>? roles) =>
+        roles is null ? "null"
+        : roles.Count == 0 ? "[]"
+        : "[" + string.Join(", ", roles.Select(DtoEmitter.CSharpString)) + "]";
 
     private static string StubText(
         string stubName,
@@ -1464,11 +1463,11 @@ internal static partial class ServiceEmitter
                 GuardedEnd(code);
                 ReadOne(code, CSharpType(op.Model, op.Operation.Response), "response");
                 code.Line(
-                    "var end = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);"
+                    "var end = await ReadFrameAsync(stream, cancellationToken, sendEnded: true).ConfigureAwait(false);"
                 );
                 code.Open($"if (end.Type != {S}.FrameType.End)");
                 code.Line(
-                    "throw await RefusedAsync(stream, end.Type.ToString()).ConfigureAwait(false);"
+                    "throw await RefusedAsync(stream, end.Type.ToString(), sendEnded: true).ConfigureAwait(false);"
                 );
                 code.Close();
                 code.Line("return response;");
@@ -1505,7 +1504,7 @@ internal static partial class ServiceEmitter
                 code.Line($"{S}.SessionFrame frame;");
                 code.Open("try");
                 code.Line(
-                    "frame = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);"
+                    "frame = await ReadFrameAsync(stream, cancellationToken, sendEnded: true).ConfigureAwait(false);"
                 );
                 code.Close();
                 code.Open(
@@ -1521,7 +1520,7 @@ internal static partial class ServiceEmitter
                 code.Open($"if (frame.Type != {S}.FrameType.Message)");
                 code.Line("open = false;");
                 code.Line(
-                    "throw await RefusedAsync(stream, frame.Type.ToString()).ConfigureAwait(false);"
+                    "throw await RefusedAsync(stream, frame.Type.ToString(), sendEnded: true).ConfigureAwait(false);"
                 );
                 code.Close();
                 code.Line($"{CSharpType(op.Model, op.Operation.Response)} item;");
@@ -1530,7 +1529,7 @@ internal static partial class ServiceEmitter
                 );
                 code.Line("open = false;");
                 code.Line(
-                    "throw await RefusedAsync(stream, \"invalid-data\").ConfigureAwait(false);"
+                    "throw await RefusedAsync(stream, \"invalid-data\", sendEnded: true).ConfigureAwait(false);"
                 );
                 code.Close();
                 code.Line("yield return item;");
@@ -1563,11 +1562,11 @@ internal static partial class ServiceEmitter
                 GuardedEnd(code);
                 ReadOne(code, CSharpType(op.Model, op.Operation.Response), "response");
                 code.Line(
-                    "var end = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);"
+                    "var end = await ReadFrameAsync(stream, cancellationToken, sendEnded: true).ConfigureAwait(false);"
                 );
                 code.Open($"if (end.Type != {S}.FrameType.End)");
                 code.Line(
-                    "throw await RefusedAsync(stream, end.Type.ToString()).ConfigureAwait(false);"
+                    "throw await RefusedAsync(stream, end.Type.ToString(), sendEnded: true).ConfigureAwait(false);"
                 );
                 code.Close();
                 code.Line("return response;");
@@ -1586,6 +1585,7 @@ internal static partial class ServiceEmitter
                 code.Line(
                     $"using var sendCancellation = {Threading}.CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);"
                 );
+                code.Line("var sendEnded = 0;");
                 code.Open(
                     $"async {Tasks}.Task SendAsync({Coll}.IAsyncEnumerable<{CSharpType(op.Model, op.Operation.Request!)}> outgoing)"
                 );
@@ -1597,6 +1597,7 @@ internal static partial class ServiceEmitter
                 code.Line(
                     "await WriteEndAsync(stream, sendCancellation.Token).ConfigureAwait(false);"
                 );
+                code.Line($"{Threading}.Volatile.Write(ref sendEnded, 1);");
                 code.Close();
                 code.Line($"{Tasks}.Task send = SendAsync(request);");
                 code.Line("var sendAwaited = false;");
@@ -1609,7 +1610,7 @@ internal static partial class ServiceEmitter
                 code.Line($"{S}.SessionFrame frame;");
                 code.Open("try");
                 code.Line(
-                    "frame = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);"
+                    $"frame = await ReadFrameAsync(stream, cancellationToken, sendEnded: {Threading}.Volatile.Read(ref sendEnded) != 0).ConfigureAwait(false);"
                 );
                 code.Close();
                 code.Open(
@@ -1628,7 +1629,7 @@ internal static partial class ServiceEmitter
                 code.Open($"if (frame.Type != {S}.FrameType.Message)");
                 code.Line("open = false;");
                 code.Line(
-                    "throw await RefusedAsync(stream, frame.Type.ToString()).ConfigureAwait(false);"
+                    $"throw await RefusedAsync(stream, frame.Type.ToString(), sendEnded: {Threading}.Volatile.Read(ref sendEnded) != 0).ConfigureAwait(false);"
                 );
                 code.Close();
                 code.Line($"{CSharpType(op.Model, op.Operation.Response)} item;");
@@ -1637,7 +1638,7 @@ internal static partial class ServiceEmitter
                 );
                 code.Line("open = false;");
                 code.Line(
-                    "throw await RefusedAsync(stream, \"invalid-data\").ConfigureAwait(false);"
+                    $"throw await RefusedAsync(stream, \"invalid-data\", sendEnded: {Threading}.Volatile.Read(ref sendEnded) != 0).ConfigureAwait(false);"
                 );
                 code.Close();
                 code.Line("yield return item;");
@@ -1752,18 +1753,20 @@ internal static partial class ServiceEmitter
     private static void ReadOne(CodeBuilder code, string type, string name)
     {
         code.Line(
-            "var message = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);"
+            "var message = await ReadFrameAsync(stream, cancellationToken, sendEnded: true).ConfigureAwait(false);"
         );
         code.Open($"if (message.Type != {S}.FrameType.Message)");
         code.Line(
-            "throw await RefusedAsync(stream, message.Type.ToString()).ConfigureAwait(false);"
+            $"throw await RefusedAsync(stream, message.Type.ToString(), sendEnded: true, suppressReset: message.Type == {S}.FrameType.End && _session.Transport == {S}.SessionTransportKind.WebSocket).ConfigureAwait(false);"
         );
         code.Close();
         code.Line($"{type} {name};");
         code.Open(
             $"if (Read(_session.Codec, message.Payload.Span, out {name}) != {Ser}.WireReason.None)"
         );
-        code.Line("throw await RefusedAsync(stream, \"invalid-data\").ConfigureAwait(false);");
+        code.Line(
+            "throw await RefusedAsync(stream, \"invalid-data\", sendEnded: true).ConfigureAwait(false);"
+        );
         code.Close();
     }
 
@@ -1825,7 +1828,7 @@ internal static partial class ServiceEmitter
             code.Line("var fault = ProblemFault(_session.Codec, frame);");
             code.Open($"if (fault is not {S}.RemoteProblemException)");
             code.Line(
-                "throw await RefusedAsync(channel.Stream, fault.Message).ConfigureAwait(false);"
+                $"throw await RefusedAsync(channel.Stream, fault.Message, sendEnded: true, suppressReset: _session.Transport == {S}.SessionTransportKind.WebSocket).ConfigureAwait(false);"
             );
             code.Close();
             code.Line("throw fault;");
@@ -1842,7 +1845,7 @@ internal static partial class ServiceEmitter
                 $"if (reason != {Ser}.WireReason.None || push is null || push.Operation != {catalogName}.{ConstName(hub.Id, push.Name)})"
             );
             code.Line(
-                "throw await RefusedAsync(channel.Stream, reason.ToString()).ConfigureAwait(false);"
+                "throw await RefusedAsync(channel.Stream, reason.ToString(), sendEnded: true).ConfigureAwait(false);"
             );
             code.Close();
             code.Line($"{CSharpType(model, push.Response)} value;");
@@ -1850,7 +1853,7 @@ internal static partial class ServiceEmitter
                 $"if (Read(_session.Codec, push.ValuePayload.Span, out value) != {Ser}.WireReason.None)"
             );
             code.Line(
-                "throw await RefusedAsync(channel.Stream, \"invalid-data\").ConfigureAwait(false);"
+                "throw await RefusedAsync(channel.Stream, \"invalid-data\", sendEnded: true).ConfigureAwait(false);"
             );
             code.Close();
             code.Line("return value;");
@@ -2127,7 +2130,7 @@ internal static partial class ServiceEmitter
         code.Line("await stream.FinishAsync(cancellationToken).ConfigureAwait(false);");
         code.Close();
         code.Open(
-            $"private async {Tasks}.Task<{S}.SessionFrame> ReadFrameAsync({S}.IDuplexStream stream, {Threading}.CancellationToken cancellationToken)"
+            $"private async {Tasks}.Task<{S}.SessionFrame> ReadFrameAsync({S}.IDuplexStream stream, {Threading}.CancellationToken cancellationToken, bool sendEnded = false)"
         );
         code.Line("var raw = await stream.ReadAsync(cancellationToken).ConfigureAwait(false);");
         code.Line(
@@ -2137,27 +2140,37 @@ internal static partial class ServiceEmitter
             $"if (reason != {S}.FrameReason.None || frame is null || consumed != raw.Length)"
         );
         code.Line(
-            "throw await RefusedAsync(stream, reason.ToString(), reason).ConfigureAwait(false);"
+            "throw await RefusedAsync(stream, reason.ToString(), reason, sendEnded: sendEnded).ConfigureAwait(false);"
         );
         code.Close();
         code.Open($"if (frame.Type == {S}.FrameType.Problem)");
         code.Line("var fault = ProblemFault(_session.Codec, frame);");
         code.Open($"if (fault is not {S}.RemoteProblemException)");
-        code.Line("throw await RefusedAsync(stream, fault.Message).ConfigureAwait(false);");
+        code.Line(
+            $"throw await RefusedAsync(stream, fault.Message, sendEnded: sendEnded, suppressReset: sendEnded && _session.Transport == {S}.SessionTransportKind.WebSocket).ConfigureAwait(false);"
+        );
         code.Close();
         code.Line("throw fault;");
         code.Close();
         code.Line("return frame;");
         code.Close();
         code.Line(
-            "/// <summary>Ends the call with a reset and returns the failure to raise: a frame or a value the server sent is refused with <c>frame-error</c> (<c>too-large</c> for a frame over its limit, OT-SES-342); the client's own request that cannot be encoded gives the call up with <c>cancel</c>.</summary>"
+            "/// <summary>Resets only still-open direction(s) and returns the failure to raise: a frame or a value the server sent is refused with <c>frame-error</c> (<c>too-large</c> for a frame over its limit, OT-SES-342, OT-SES-500); the client's own request that cannot be encoded gives the call up with <c>cancel</c>. No reset is written when both directions have ended.</summary>"
         );
         code.Open(
-            $"private static async {Tasks}.Task<{Sys}.InvalidOperationException> RefusedAsync({S}.IDuplexStream stream, string reason, {S}.FrameReason frameReason = {S}.FrameReason.None, {S}.StreamResetCode? giveUp = null)"
+            $"private static async {Tasks}.Task<{Sys}.InvalidOperationException> RefusedAsync({S}.IDuplexStream stream, string reason, {S}.FrameReason frameReason = {S}.FrameReason.None, {S}.StreamResetCode? giveUp = null, bool sendEnded = false, bool suppressReset = false)"
         );
+        code.Open("if (!suppressReset)");
         code.Line(
-            $"await ResetOnTheWireAsync(stream, giveUp ?? (frameReason == {S}.FrameReason.FrameTooLarge ? {S}.StreamResetCode.TooLarge : {S}.StreamResetCode.FrameError)).ConfigureAwait(false);"
+            $"var code = giveUp ?? (frameReason == {S}.FrameReason.FrameTooLarge ? {S}.StreamResetCode.TooLarge : {S}.StreamResetCode.FrameError);"
         );
+        code.Open("if (sendEnded)");
+        code.Line("await StopSendingOnTheWireAsync(stream, code).ConfigureAwait(false);");
+        code.Close();
+        code.Open("else");
+        code.Line("await ResetOnTheWireAsync(stream, code).ConfigureAwait(false);");
+        code.Close();
+        code.Close();
         code.Line($"return new {Sys}.InvalidOperationException(reason);");
         code.Close();
         code.Line(
@@ -2169,6 +2182,21 @@ internal static partial class ServiceEmitter
         code.Open("try");
         code.Line(
             $"await stream.ResetAsync(code, {Threading}.CancellationToken.None).ConfigureAwait(false);"
+        );
+        code.Close();
+        code.Open($"catch ({Sys}.OperationCanceledException)");
+        code.Line("// The wire is closed.");
+        code.Close();
+        code.Close();
+        code.Line(
+            "/// <summary>Stops reading a stream whose send direction already ended (OT-SES-500), without sending <c>RESET_STREAM</c>. The transport suppresses <c>STOP_SENDING</c> when the peer's <c>FIN</c> was already observed.</summary>"
+        );
+        code.Open(
+            $"private static async {Tasks}.Task StopSendingOnTheWireAsync({S}.IDuplexStream stream, {S}.StreamResetCode code)"
+        );
+        code.Open("try");
+        code.Line(
+            $"await stream.StopSendingAsync(code, {Threading}.CancellationToken.None).ConfigureAwait(false);"
         );
         code.Close();
         code.Open($"catch ({Sys}.OperationCanceledException)");

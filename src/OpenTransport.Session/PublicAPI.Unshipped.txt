@@ -115,14 +115,13 @@ OpenTransport.Session.OperationCall.WriteMessageAsync(System.ReadOnlyMemory<byte
 OpenTransport.Session.OperationCall.WriteProblemAsync(OpenTransport.Session.Problem! problem, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.OperationDescriptor
 OpenTransport.Session.OperationDescriptor.HubKey.get -> string?
-OpenTransport.Session.OperationDescriptor.IsAnonymous.get -> bool
 OpenTransport.Session.OperationDescriptor.IsLongLived.get -> bool
 OpenTransport.Session.OperationDescriptor.IsRecordHub.get -> bool
 OpenTransport.Session.OperationDescriptor.Key.get -> string!
-OpenTransport.Session.OperationDescriptor.OperationDescriptor(string! key, OpenTransport.Session.CallShape shape, System.Collections.Generic.IReadOnlyList<OpenTransport.Session.ParameterSlot!>! parameters, System.Collections.Generic.IReadOnlyList<string!>! roles, string? hubKey = null, bool recordHub = false, System.Collections.Generic.IReadOnlyList<int>? problems = null, bool anonymous = false) -> void
+OpenTransport.Session.OperationDescriptor.OperationDescriptor(string! key, OpenTransport.Session.CallShape shape, System.Collections.Generic.IReadOnlyList<OpenTransport.Session.ParameterSlot!>! parameters, System.Collections.Generic.IReadOnlyList<string!>? roles, string? hubKey = null, bool recordHub = false, System.Collections.Generic.IReadOnlyList<int>? problems = null) -> void
 OpenTransport.Session.OperationDescriptor.Parameters.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.Session.ParameterSlot!>!
 OpenTransport.Session.OperationDescriptor.Problems.get -> System.Collections.Generic.IReadOnlyList<int>!
-OpenTransport.Session.OperationDescriptor.Roles.get -> System.Collections.Generic.IReadOnlyList<string!>!
+OpenTransport.Session.OperationDescriptor.Roles.get -> System.Collections.Generic.IReadOnlyList<string!>?
 OpenTransport.Session.OperationDescriptor.Shape.get -> OpenTransport.Session.CallShape
 OpenTransport.Session.ParameterSlot
 OpenTransport.Session.ParameterSlot.Kind.get -> OpenTransport.Session.SlotKind

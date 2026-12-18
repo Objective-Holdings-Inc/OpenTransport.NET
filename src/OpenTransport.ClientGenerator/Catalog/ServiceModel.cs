@@ -19,8 +19,7 @@ internal sealed record OperationDecl(
     string? Request,
     string Response,
     IReadOnlyList<int> Problems,
-    IReadOnlyList<string> Roles,
-    bool Anonymous,
+    IReadOnlyList<string>? Roles,
     string? Summary,
     string? Description,
     string? Obsolete
@@ -129,10 +128,22 @@ internal static class ServiceModel
         JsonValue operation,
         string? servicePattern,
         string? hubPattern,
-        IReadOnlyList<string> roles
+        IReadOnlyList<string> inheritedRoles
     )
     {
         var pattern = operation.Get("pattern")!.Text;
+        IReadOnlyList<string>? effectiveRoles;
+        if (operation.Get("security") is { } security)
+        {
+            var roles = security.Get("roles")!;
+            effectiveRoles =
+                roles.Kind == JsonValueKind.Null ? null : [.. roles.Items.Select(r => r.Text)];
+        }
+        else
+        {
+            effectiveRoles = inheritedRoles;
+        }
+
         return new OperationDecl(
             operation.Get("name")!.Text,
             pattern,
@@ -148,8 +159,7 @@ internal static class ServiceModel
             operation.Get("request")?.Text,
             operation.Get("response")!.Text,
             [.. operation.Get("problems")!.Items.Select(p => (int)p.Integer)],
-            roles,
-            operation.Get("security")?.Get("anonymous")?.Boolean == true,
+            effectiveRoles,
             operation.Get("summary")?.Text,
             operation.Get("description")?.Text,
             operation.Get("obsolete")?.Text

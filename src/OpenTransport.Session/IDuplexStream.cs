@@ -71,3 +71,34 @@ internal interface ITerminalStream
         CancellationToken cancellationToken
     );
 }
+
+/// <summary>
+/// A stream that writes a terminal frame and finishes its direction (WebTransport <c>FIN</c>) in a single
+/// operation so the peer receives the final byte and <c>FIN</c> together (OT-SES-330, OT-SES-342).
+/// </summary>
+internal interface IAtomicFinishStream
+{
+    /// <summary>Writes <paramref name="frame"/> and finishes this direction together.</summary>
+    /// <param name="frame">The encoded frame bytes.</param>
+    /// <param name="cancellationToken">Cancels the write.</param>
+    ValueTask WriteAndFinishAsync(ReadOnlyMemory<byte> frame, CancellationToken cancellationToken);
+}
+
+internal static class DuplexStreamExtensions
+{
+    internal static async ValueTask WriteAndFinishAsync(
+        this IDuplexStream stream,
+        ReadOnlyMemory<byte> frame,
+        CancellationToken cancellationToken
+    )
+    {
+        if (stream is IAtomicFinishStream atomic)
+        {
+            await atomic.WriteAndFinishAsync(frame, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        await stream.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
+        await stream.FinishAsync(cancellationToken).ConfigureAwait(false);
+    }
+}

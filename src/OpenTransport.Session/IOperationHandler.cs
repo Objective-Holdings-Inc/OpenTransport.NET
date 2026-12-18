@@ -94,8 +94,8 @@ public sealed class OperationCall
 
     /// <summary>
     /// The principal at <c>OPEN</c> time. A unary or client-stream call keeps this across a refresh (OT-SES-253).
-    /// <see langword="null"/> only for an anonymous session calling an operation the catalog marks anonymous
-    /// (<see cref="OperationDescriptor.IsAnonymous"/>, OT-SES-226).
+    /// <see langword="null"/> only for an anonymous session calling an operation whose
+    /// <see cref="OperationDescriptor.Roles"/> is <see langword="null"/> (OT-SES-226, OT-SES-316).
     /// </summary>
     public SessionPrincipal? Principal { get; }
 
@@ -168,7 +168,6 @@ public sealed class OperationCall
             return;
         }
 
-        await Stream.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
-        await Stream.FinishAsync(cancellationToken).ConfigureAwait(false);
+        await Stream.WriteAndFinishAsync(frame, cancellationToken).ConfigureAwait(false);
     }
 }

@@ -72,6 +72,31 @@ internal sealed class MemoryDuplexResetTests
         );
     }
 
+    [Test]
+    [Arguments(SessionTransportKind.WebSocket)]
+    [Arguments(SessionTransportKind.WebTransport)]
+    public async Task OtSes342_OverStreamSuppressesPeerReset(SessionTransportKind transport)
+    {
+        var pair = new MemoryDuplexPair(transport, SessionCodecKind.MessagePack);
+        var local = await pair.Client.OpenStreamAsync(CancellationToken.None).ConfigureAwait(false);
+        var remote = await AcceptOneAsync(pair.Server).ConfigureAwait(false);
+        await local
+            .WriteAndFinishAsync(FrameBytes.Encode(SessionFrame.End), CancellationToken.None)
+            .ConfigureAwait(false);
+        await remote
+            .WriteAndFinishAsync(FrameBytes.Encode(SessionFrame.End), CancellationToken.None)
+            .ConfigureAwait(false);
+        _ = await local.ReadAsync(CancellationToken.None).ConfigureAwait(false);
+
+        await local
+            .ResetAsync(StreamResetCode.FrameError, CancellationToken.None)
+            .ConfigureAwait(false);
+        await local
+            .StopSendingAsync(StreamResetCode.FrameError, CancellationToken.None)
+            .ConfigureAwait(false);
+        Expect.That(remote.PeerReset is null, $"{transport}: peer saw {remote.PeerReset}");
+    }
+
     private static async Task<IDuplexStream> AcceptOneAsync(IDuplexSession session)
     {
         using var cancel = new CancellationTokenSource(Wait);

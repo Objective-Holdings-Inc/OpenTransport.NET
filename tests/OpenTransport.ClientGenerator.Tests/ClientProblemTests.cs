@@ -1011,66 +1011,106 @@ internal sealed class ClientProblemTests
                         (Name: "reserved type (OT-SES-412)", Payload: reserved, Reason: WireReason.Range),
                         (Name: "unreadable", Payload: garbage, Reason: Reason(codec, garbage)),
                     };
-                    foreach (var refusal in refused)
+                    foreach (var transport in new[] { SessionTransportKind.WebSocket, SessionTransportKind.WebTransport })
                     {
-                        var probe = new Probe { ReplaceProblem = refusal.Payload };
-                        await using var guest = await ConnectAsync(
+                        foreach (var refusal in refused)
+                        {
+                            var probe = new Probe
+                            {
+                                ReplaceProblem = refusal.Payload,
+                                WaitServerFinishOnProblem = transport == SessionTransportKind.WebTransport,
+                            };
+                            await using var guest = await ConnectAsync(
+                                    codec,
+                                    "guest",
+                                    new Calls(),
+                                    new Notes(),
+                                    cancellationToken,
+                                    probe,
+                                    transport: transport
+                                )
+                                .ConfigureAwait(false);
+                            var hub = new CallsHubClient(guest.Client);
+                            var label = transport + " " + codec + " refused " + refusal.Name;
+                            var caught = await Caught(() => hub.GetAsync(_id, cancellationToken)).ConfigureAwait(false);
+                            if (caught is null || caught.GetType() != typeof(InvalidOperationException))
+                            {
+                                failures.Add(label + ": " + (caught?.GetType().Name ?? "no exception"));
+                            }
+                            else if (caught.Message != refusal.Reason.ToString())
+                            {
+                                failures.Add(label + ": the reason is " + caught.Message + ", not " + refusal.Reason);
+                            }
+
+                            if (refusal.Reason == WireReason.None)
+                            {
+                                failures.Add(label + ": the payload reads");
+                            }
+
+                            // OT-SES-342: client already sent END (+ FIN on WT) and server ended with terminal + FIN -> no reset.
+                            ExpectNoReset(failures, label, probe, transport == SessionTransportKind.WebSocket);
+
+                            // The same payload as the PROBLEM that answers the open of the client channel: the client already
+                            // wrote END (+ FIN), so the stream is over and no reset is sent.
+                            var pushProbe = new Probe
+                            {
+                                ReplaceProblem = refusal.Payload,
+                                WaitServerFinishOnProblem = transport == SessionTransportKind.WebTransport,
+                            };
+                            await using var pushGuest = await ConnectAsync(
+                                    codec,
+                                    "guest",
+                                    new Calls(),
+                                    new Notes(),
+                                    cancellationToken,
+                                    pushProbe,
+                                    transport: transport
+                                )
+                                .ConfigureAwait(false);
+                            var pushLabel = label + " (push read)";
+                            var pushCaught = await Caught(() => ReadNotify(new CallsHubClient(pushGuest.Client), cancellationToken))
+                                .ConfigureAwait(false);
+                            if (pushCaught is null || pushCaught.GetType() != typeof(InvalidOperationException))
+                            {
+                                failures.Add(pushLabel + ": " + (pushCaught?.GetType().Name ?? "no exception"));
+                            }
+                            else if (pushCaught.Message != refusal.Reason.ToString())
+                            {
+                                failures.Add(pushLabel + ": the reason is " + pushCaught.Message + ", not " + refusal.Reason);
+                            }
+
+                            ExpectNoReset(failures, pushLabel, pushProbe, transport == SessionTransportKind.WebSocket);
+                        }
+
+                        // Half-open record open (client direction has not sent END): PROBLEM 418 resets frame-error (OT-SES-342).
+                        var openProbe = new Probe
+                        {
+                            ReplaceProblem = teapot,
+                            WaitServerFinishOnProblem = transport == SessionTransportKind.WebTransport,
+                        };
+                        await using var openGuest = await ConnectAsync(
                                 codec,
                                 "guest",
                                 new Calls(),
                                 new Notes(),
                                 cancellationToken,
-                                probe
+                                openProbe,
+                                transport: transport
                             )
                             .ConfigureAwait(false);
-                        var hub = new CallsHubClient(guest.Client);
-                        var label = codec + " refused " + refusal.Name;
-                        var caught = await Caught(() => hub.GetAsync(_id, cancellationToken)).ConfigureAwait(false);
-                        if (caught is null || caught.GetType() != typeof(InvalidOperationException))
-                        {
-                            failures.Add(label + ": " + (caught?.GetType().Name ?? "no exception"));
-                        }
-                        else if (caught.Message != refusal.Reason.ToString())
-                        {
-                            failures.Add(label + ": the reason is " + caught.Message + ", not " + refusal.Reason);
-                        }
-
-                        if (refusal.Reason == WireReason.None)
-                        {
-                            failures.Add(label + ": the payload reads");
-                        }
-
-                        ExpectFrameErrorReset(failures, label, probe);
-
-                        // The same payload as the PROBLEM that answers the open of the client channel, read by the
-                        // generated push read: refused as well, and the channel stream is reset frame-error.
-                        var pushProbe = new Probe { ReplaceProblem = refusal.Payload };
-                        await using var pushGuest = await ConnectAsync(
-                                codec,
-                                "guest",
-                                new Calls(),
-                                new Notes(),
-                                cancellationToken,
-                                pushProbe
-                            )
+                        var openLabel = transport + " " + codec + " refused record open";
+                        var openCaught = await Caught(() => new NotesHubClient(openGuest.Client).OpenAsync(_id, cancellationToken))
                             .ConfigureAwait(false);
-                        var pushLabel = label + " (push read)";
-                        var pushCaught = await Caught(() => ReadNotify(new CallsHubClient(pushGuest.Client), cancellationToken))
-                            .ConfigureAwait(false);
-                        if (pushCaught is null || pushCaught.GetType() != typeof(InvalidOperationException))
+                        if (openCaught is not InvalidOperationException { Message: "Range" })
                         {
-                            failures.Add(pushLabel + ": " + (pushCaught?.GetType().Name ?? "no exception"));
-                        }
-                        else if (pushCaught.Message != refusal.Reason.ToString())
-                        {
-                            failures.Add(pushLabel + ": the reason is " + pushCaught.Message + ", not " + refusal.Reason);
+                            failures.Add(openLabel + ": " + (openCaught?.GetType().Name + " " + openCaught?.Message));
                         }
 
-                        ExpectFrameErrorReset(failures, pushLabel, pushProbe);
+                        ExpectFrameErrorReset(failures, openLabel, openProbe);
                     }
 
-                    // OT-SES-342: a MESSAGE whose value does not read is refused the same way, on a call and on an
-                    // open record, whose reader reports the refusal instead of ending in silence.
+                    // OT-SES-342: a MESSAGE whose value does not read is refused: after END on unary it calls StopSending
+                    // (never RESET_STREAM); on an open record (client direction still open) it calls Reset.
                     var unreadable = codec == SessionCodecKind.Json ? new byte[] { (byte)'{' } : new byte[] { 0xC1 };
                     var callProbe = new Probe { ReplaceMessage = unreadable };
                     await using (
@@ -1086,7 +1126,7 @@ internal sealed class ClientProblemTests
                             failures.Add(label + ": " + (caught?.GetType().Name + " " + caught?.Message));
                         }
 
-                        ExpectFrameErrorReset(failures, label, callProbe);
+                        ExpectFrameErrorStopSending(failures, label, callProbe);
                     }
 
                     var recordProbe = new Probe { ReplaceMessage = unreadable, ReplaceMessagesFrom = 2 };
@@ -1112,6 +1152,39 @@ internal sealed class ClientProblemTests
                         }
 
                         ExpectFrameErrorReset(failures, label, recordProbe);
+                    }
+                }
+
+                private static void ExpectNoReset(List<string> failures, string label, Probe probe, bool checkClientLog)
+                {
+                    var resets = probe.ServerPeerResets();
+                    if (resets.Any(r => r is not null))
+                    {
+                        failures.Add(label + ": server observed unexpected reset: " + string.Join(", ", resets));
+                    }
+
+                    if (checkClientLog)
+                    {
+                        var logs = probe.ClientLogs();
+                        if (logs.Count != 1 || logs[0].Any(s => s.StartsWith("Reset:", StringComparison.Ordinal) || s.StartsWith("StopSending:", StringComparison.Ordinal)))
+                        {
+                            failures.Add(
+                                label + ": the client called reset/stop-sending on an over stream: "
+                                    + string.Join(" | ", logs.Select(log => string.Join(" ", log)))
+                            );
+                        }
+                    }
+                }
+
+                private static void ExpectFrameErrorStopSending(List<string> failures, string label, Probe probe)
+                {
+                    var logs = probe.ClientLogs();
+                    if (logs.Count != 1 || !logs[0].Contains("StopSending:FrameError") || logs[0].Contains("Reset:FrameError"))
+                    {
+                        failures.Add(
+                            label + ": expected StopSending:FrameError without Reset: "
+                                + string.Join(" | ", logs.Select(log => string.Join(" ", log)))
+                        );
                     }
                 }
 
@@ -2255,10 +2328,11 @@ internal sealed class ClientProblemTests
                     NotesRecordHub notes,
                     CancellationToken cancellationToken,
                     Probe? probe = null,
-                    SessionOptions? options = null
+                    SessionOptions? options = null,
+                    SessionTransportKind transport = SessionTransportKind.WebTransport
                 )
                 {
-                    var pair = new MemoryDuplexPair(SessionTransportKind.WebTransport, codec);
+                    var pair = new MemoryDuplexPair(transport, codec);
                     IDuplexSession clientSide = pair.Client;
                     IDuplexSession serverSide = pair.Server;
                     if (probe is not null)
@@ -2574,6 +2648,9 @@ internal sealed class ClientProblemTests
                     /// <summary>Replaces the payload of every PROBLEM frame the client reads.</summary>
                     internal byte[]? ReplaceProblem { get; init; }
 
+                    /// <summary>Waits for the server's finish before returning a replaced PROBLEM (mirrors atomic terminal + FIN on WebTransport).</summary>
+                    internal bool WaitServerFinishOnProblem { get; init; }
+
                     /// <summary>Replaces the payload of the MESSAGE frames the client reads from the one numbered <see cref="ReplaceMessagesFrom"/> (1 is the first) on.</summary>
                     internal byte[]? ReplaceMessage { get; init; }
 
@@ -2618,6 +2695,24 @@ internal sealed class ClientProblemTests
                     internal TaskCompletionSource ProblemDelivered { get; } = NewSignal();
 
                     private readonly List<List<string>> _clientLogs = [];
+
+                    private readonly List<IDuplexStream> _serverStreams = [];
+
+                    internal void TrackServerStream(IDuplexStream stream)
+                    {
+                        lock (_serverStreams)
+                        {
+                            _serverStreams.Add(stream);
+                        }
+                    }
+
+                    internal IReadOnlyList<StreamResetCode?> ServerPeerResets()
+                    {
+                        lock (_serverStreams)
+                        {
+                            return _serverStreams.ConvertAll(s => s.PeerReset);
+                        }
+                    }
 
                     /// <summary>A new log of what the client does on one call stream, in the order of the opens.</summary>
                     internal List<string> NewClientLog()
@@ -2679,6 +2774,11 @@ internal sealed class ClientProblemTests
                     {
                         await foreach (var stream in inner.AcceptStreamsAsync(cancellationToken).ConfigureAwait(false))
                         {
+                            if (server)
+                            {
+                                probe.TrackServerStream(stream);
+                            }
+
                             yield return new ProbeStream(stream, probe, this, server);
                         }
                     }
@@ -2793,6 +2893,11 @@ internal sealed class ClientProblemTests
                         }
 
                         probe.ProblemDelivered.TrySetResult();
+                        if (probe.WaitServerFinishOnProblem)
+                        {
+                            await probe.Ended.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                        }
+
                         if (probe.ReplaceProblem is not { } payload)
                         {
                             return raw;
@@ -2828,6 +2933,15 @@ internal sealed class ClientProblemTests
 
                     public async ValueTask StopSendingAsync(StreamResetCode code, CancellationToken cancellationToken)
                     {
+                        if (!server)
+                        {
+                            Note("StopSending:" + code);
+                            if (probe.ResetThrows)
+                            {
+                                throw new OperationCanceledException("The wire is closed.");
+                            }
+                        }
+
                         await inner.StopSendingAsync(code, cancellationToken).ConfigureAwait(false);
                         if (server)
                         {

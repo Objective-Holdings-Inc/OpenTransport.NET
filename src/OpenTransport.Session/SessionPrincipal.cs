@@ -58,15 +58,15 @@ public sealed class SessionPrincipal
             && string.Equals(Issuer, other.Issuer, StringComparison.Ordinal);
     }
 
-    /// <summary>Whether this principal holds any of <paramref name="roles"/>; an empty list is no gate (OT-SES-312).</summary>
-    /// <param name="roles">The effective roles of the operation.</param>
-    /// <returns><see langword="true"/> when the gate passes.</returns>
+    /// <summary>Whether this principal holds any of <paramref name="roles"/>; an empty list denies all callers (OT-SES-312).</summary>
+    /// <param name="roles">The effective non-null roles of the operation.</param>
+    /// <returns><see langword="true"/> when the principal holds at least one listed role.</returns>
     public bool HoldsAny(IReadOnlyList<string> roles)
     {
         ArgumentNullException.ThrowIfNull(roles);
         if (roles.Count == 0)
         {
-            return true;
+            return false;
         }
 
         foreach (var role in roles)

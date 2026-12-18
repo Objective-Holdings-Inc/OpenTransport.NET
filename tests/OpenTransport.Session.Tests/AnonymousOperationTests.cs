@@ -111,39 +111,57 @@ internal sealed class AnonymousOperationTests
     [Test]
     public void TheDescriptorRefusesWhatTheCatalogRefuses_OtCat120_OtCat121()
     {
-        var anonymous = new OperationDescriptor("a", CallShape.Unary, [], [], anonymous: true);
-        Expect.That(anonymous.IsAnonymous, "the mark was lost");
-        Expect.That(
-            !new OperationDescriptor("a", CallShape.Unary, [], []).IsAnonymous,
-            "an unmarked operation is anonymous"
+        var anonymous = new OperationDescriptor("a", CallShape.Unary, [], null);
+        Expect.That(anonymous.Roles is null, "null roles was lost");
+        var denyAll = new OperationDescriptor("a", CallShape.Unary, [], []);
+        Expect.That(denyAll.Roles is { Count: 0 }, "empty roles was lost");
+        Expect.Throws<ArgumentException>(() =>
+            _ = new OperationDescriptor("a/client", CallShape.ClientChannel, [], null, "a")
         );
         Expect.Throws<ArgumentException>(() =>
-            _ = new OperationDescriptor(
-                "a/client",
-                CallShape.ClientChannel,
-                [],
-                [],
-                "a",
-                anonymous: true
-            )
-        );
-        Expect.Throws<ArgumentException>(() =>
-            _ = new OperationDescriptor("a/p", CallShape.Push, [], [], "a", anonymous: true)
+            _ = new OperationDescriptor("a/p", CallShape.Push, [], null, "a")
         );
         Expect.Throws<ArgumentException>(() =>
             _ = new OperationDescriptor(
                 "a/open",
                 CallShape.Duplex,
                 [new ParameterSlot("id", SlotKind.NullableUuid)],
-                [],
+                null,
                 "a",
-                recordHub: true,
-                anonymous: true
+                recordHub: true
             )
         );
-        Expect.Throws<ArgumentException>(() =>
-            _ = new OperationDescriptor("a", CallShape.Unary, [], ["member"], anonymous: true)
-        );
+    }
+
+    /// <summary>
+    /// Scenario <c>operations.json::zero-role-principal-calls-null-roles-operation</c> and
+    /// <c>operations.json::empty-roles-unauthenticated</c>: an authenticated caller with zero roles may still call a
+    /// <c>roles: null</c> operation when <c>AllowAnonymous</c> is <see langword="false"/>, while an anonymous session
+    /// calling a <c>roles: []</c> operation gets 401 <c>unauthenticated</c> before OT-SES-312.
+    /// </summary>
+    [Test]
+    public async Task ZeroRolePrincipalCallsNullRolesAndEmptyRolesIs401Unauthenticated_OtSes316()
+    {
+        await using (var authed = SessionHarness.StartReady(allowAnonymous: false))
+        {
+            await authed.HandshakeAsync("outsider").ConfigureAwait(false);
+            var welcome = await authed
+                .OpenOperationAsync("v1/public/welcome")
+                .ConfigureAwait(false);
+            await authed.WriteEndAsync(welcome).ConfigureAwait(false);
+            await ExpectWelcomeAsync(authed, welcome, SessionCodecKind.MessagePack)
+                .ConfigureAwait(false);
+            Expect.That(
+                authed.Handler.LastPrincipal?.Subject == "s3",
+                authed.Handler.LastPrincipal?.Subject ?? "null"
+            );
+        }
+
+        await using var anon = SessionHarness.StartReady(allowAnonymous: true);
+        await anon.HandshakeAsync(null).ConfigureAwait(false);
+        var locked = await anon.OpenOperationAsync("v1/public/locked").ConfigureAwait(false);
+        await anon.WriteEndAsync(locked).ConfigureAwait(false);
+        await ExpectUnauthenticatedAsync(anon, locked).ConfigureAwait(false);
     }
 
     private static async Task ExpectWelcomeAsync(
