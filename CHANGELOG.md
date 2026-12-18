@@ -4,6 +4,40 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### WebSocket close and write bounds: the frame on the wire is finished, 30 s from the start of every write, a close after the frame (OT-SES-942, 943, 940; #201, #223)
+
+- **Behaviour change (OT-SES-943):** every frame on the WebSocket has a bound of 30 s on the session clock **from the start of
+  its write**, whether its stream was cancelled or not (it was counted from the cancel of the stream until now). If the
+  transport has not taken the whole frame by then it is aborted with no close frame and the session is reported
+  `overloaded`. A stream cancel never abandons a frame on the wire: the frame is written whole, and the `RESET` follows it.
+  The silence timer of OT-SES-940 keeps counting during a write: a connection that is silent while a frame is on the wire ends
+  when the frame has been taken (a close frame with no code), or at the 30 s of the frame.
+- **Behaviour change (OT-SES-942):** a side that receives a WebSocket close, or decides to close, no longer cuts the frame it is
+  writing. Its close frame goes after that frame and after no other (a frame that has not started is abandoned); if it has not
+  gone 2 s after the close was received or decided, counted on the session clock (it was real time), the connection ends
+  without a close frame, and the code the side has stands. Disposing a session object with a frame on the wire ends the
+  connection at once.
+- **Behaviour change (OT-SES-940):** a message that has not arrived whole 30 s after its first byte, whatever pings came meanwhile,
+  ends the connection with a close frame that carries no code and the session going-away. It closed `protocol-violation`
+  with a code, and, because cancelling the pending receive aborts the socket, no close frame reached the peer at all.
+- **Fix (#201):** the reset of a stream that waited for a held AUTHENTICATED write is no longer unbounded: the held write has the
+  30 s of OT-SES-943, then the session ends and the 98 operation slots are released.
+- **Fix (OT-SES-920):** a `RESET` whose caller cancels while it waits for the write lock was never sent, although its stream was
+  already marked reset, and its id waited for the peer's terminal frame; once the stream is claimed for a `RESET`, the caller's
+  token ends its own wait only, and the `RESET` goes out after the frame on the wire.
+- **Fix (#223, OT-SES-332, OT-SES-923):** a stream whose server direction ended before the client's END (a handler that writes its
+  own `END`) was kept for the life of the session when the client never ended its direction. When the handler returns
+  with the client's direction open, the server stops it with a `RESET` `cancel`, which brings the id under the cap of
+  OT-SES-923 and leaves no stream routed. A client whose `END` has not reached the server yet when the handler of a short call
+  returns may be sent this `RESET` (it is for an id that is over for that client, and dropped, OT-SES-922).
+- **Behaviour change (OT-SES-943):** the ping the server writes has the same 30 s bound as every other frame (it had 2 s of
+  real time); a wait for the writer of an answer to a peer `RESET` or of an `overloaded` reset has a 30 s total wait bound on
+  the session clock (it had 2 s of real time) and, when the session is closing meanwhile, ends without aborting the transport so
+  that the close frame goes out.
+- The four scenarios of `websocket.json` that were left (`ws-close-answered-while-a-frame-write-is-held`,
+  `ws-frame-the-peer-does-not-take-ends-the-session`, `ws-cancel-does-not-abandon-a-frame-on-the-wire`,
+  `ws-partial-message-is-no-activity`) run; every scenario of the file is implemented.
+
 ### Every frame a transport holds is charged its payload plus 64 bytes; the WebSocket client reads what the server sends with its answer (OT-SES-930; #215, #224)
 
 - **Behaviour change (OT-SES-930, point P99; #215):** on both transports every frame a side holds, received or to send, counts

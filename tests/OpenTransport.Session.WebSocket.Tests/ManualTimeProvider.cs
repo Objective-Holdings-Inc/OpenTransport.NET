@@ -106,6 +106,75 @@ internal sealed class ManualTimeProvider : TimeProvider
         }
     }
 
+    /// <summary>
+    /// Advances the clock by <paramref name="delta"/> only if at least one live timer is due at or before
+    /// <c>_utcNow + delta</c>, firing all due timers. Returns <see langword="true"/> when advanced.
+    /// </summary>
+    internal bool AdvanceIfTimerDueWithin(TimeSpan delta)
+    {
+        var fire = new List<(TimerCallback Callback, object? State)>();
+        lock (_gate)
+        {
+            var target = _utcNow + delta;
+            var any = false;
+            foreach (var timer in _timers)
+            {
+                if (timer.IsDueAtOrBefore(target))
+                {
+                    any = true;
+                    break;
+                }
+            }
+
+            if (!any)
+            {
+                return false;
+            }
+
+            _utcNow = target;
+            foreach (var timer in _timers)
+            {
+                timer.CollectDue(_utcNow, fire);
+            }
+        }
+
+        foreach (var (callback, state) in fire)
+        {
+            callback(state);
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Fires only the most recently armed timer due at <c>_utcNow + dueTime</c> without advancing the clock,
+    /// simulating timer jitter where a second concurrent deadline fires before an earlier one with the same span.
+    /// </summary>
+    internal bool FireLastTimerDueIn(TimeSpan dueTime)
+    {
+        (TimerCallback Callback, object? State)? fired = null;
+        lock (_gate)
+        {
+            var target = _utcNow + dueTime;
+            for (var i = _timers.Count - 1; i >= 0; i--)
+            {
+                if (_timers[i].TryCollectExactDue(target, out var match))
+                {
+                    fired = match;
+                    break;
+                }
+            }
+        }
+
+        if (fired is not { } hit)
+        {
+            return false;
+        }
+
+        hit.Callback(hit.State);
+        return true;
+    }
+
     /// <summary>Completes the waiters for <paramref name="due"/>. The caller holds <c>_gate</c>.</summary>
     private void CompleteWaiters(DateTimeOffset due, object? state)
     {
@@ -161,6 +230,33 @@ internal sealed class ManualTimeProvider : TimeProvider
             var due = _provider._utcNow + dueTime;
             _due = due;
             _provider.CompleteWaiters(due, _state);
+            return true;
+        }
+
+        internal bool IsDueAtOrBefore(DateTimeOffset target) =>
+            !_disposed && _due is { } due && due <= target;
+
+        internal bool TryCollectExactDue(
+            DateTimeOffset target,
+            out (TimerCallback Callback, object? State) entry
+        )
+        {
+            if (_disposed || _due is not { } due || due != target)
+            {
+                entry = default;
+                return false;
+            }
+
+            entry = (_callback, _state);
+            if (_period == Timeout.InfiniteTimeSpan || _period <= TimeSpan.Zero)
+            {
+                _due = null;
+            }
+            else
+            {
+                _due = target + _period;
+            }
+
             return true;
         }
 

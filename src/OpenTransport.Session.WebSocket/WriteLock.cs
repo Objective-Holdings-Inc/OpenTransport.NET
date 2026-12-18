@@ -18,18 +18,39 @@ internal sealed class WriteLock : IDisposable
     private int _users;
     private bool _disposed;
 
-    /// <summary>Waits for the lock. Throws <see cref="ObjectDisposedException"/> when the lock was disposed before the call.</summary>
-    internal async Task WaitAsync(CancellationToken cancellationToken)
+    /// <summary>The holder and the writers that wait for the lock. Tests order a close behind a writer with it.</summary>
+    internal int Users
     {
+        get
+        {
+            lock (_gate)
+            {
+                return _users;
+            }
+        }
+    }
+
+    /// <summary>Waits for the lock. Throws <see cref="ObjectDisposedException"/> when the lock was disposed before the call.</summary>
+    internal Task WaitAsync(CancellationToken cancellationToken)
+    {
+        Task wait;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            // Enqueue on the semaphore before exposing the incremented Users count, so a waiter that observes Users
+            // knows this caller is already queued ahead of any subsequent WaitAsync.
+            wait = _semaphore.WaitAsync(cancellationToken);
             _users++;
         }
 
+        return wait.IsCompletedSuccessfully ? Task.CompletedTask : CompleteWaitAsync(wait);
+    }
+
+    private async Task CompleteWaitAsync(Task wait)
+    {
         try
         {
-            await _semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await wait.ConfigureAwait(false);
         }
         catch
         {

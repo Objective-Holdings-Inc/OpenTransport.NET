@@ -340,41 +340,6 @@ internal sealed class ResetRuleTests
     }
 
     [Test]
-    public async Task OtSes923_AResetThatNeverReachedTheWireStillWaitsForThePeersTerminalFrame()
-    {
-        await using var peer = await RawPeer
-            .StartAsync(subjectIsServer: true)
-            .ConfigureAwait(false);
-        var stream = await AcceptAsync(peer, 1).ConfigureAwait(false);
-        using var cancelled = new CancellationTokenSource();
-        await cancelled.CancelAsync().ConfigureAwait(false);
-
-        Exception? failure = null;
-        try
-        {
-            await stream.ResetAsync(StreamResetCode.Cancel, cancelled.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException ex)
-        {
-            failure = ex;
-        }
-
-        Expect.That(failure is OperationCanceledException, $"the reset ended with {failure}");
-
-        // The id is discarded and counted until the peer's terminal frame, so the bound covers it.
-        Expect.That(
-            peer.Subject.AwaitingResetIds == 1,
-            $"{peer.Subject.AwaitingResetIds} ids wait"
-        );
-        await peer.SendAsync(1, Frames.End()).ConfigureAwait(false);
-        _ = await AcceptAsync(peer, 2).ConfigureAwait(false);
-        Expect.That(
-            peer.Subject.AwaitingResetIds == 0,
-            $"{peer.Subject.AwaitingResetIds} ids wait after the peer's END"
-        );
-    }
-
-    [Test]
     public async Task OtSes920_AResetThatIsAlreadyOnItsWayIsNotSentTwice()
     {
         await using var peer = await RawPeer

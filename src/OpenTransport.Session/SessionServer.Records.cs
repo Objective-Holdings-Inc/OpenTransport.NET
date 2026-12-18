@@ -376,7 +376,7 @@ public sealed partial class SessionServer
         "CA1031:Do not catch general exception types",
         Justification = "OT-SES-410: a handler or hub that throws is 500 internal-error with a null detail. A write that loses the race to a re-judge or a deadline is observed here, the exception text is not a wire value."
     )]
-    private async Task WriteProblemOnceAsync(
+    private async Task<bool> WriteProblemOnceAsync(
         IDuplexStream stream,
         LiveStream live,
         Problem problem,
@@ -388,7 +388,7 @@ public sealed partial class SessionServer
         // That owner writes the one ending (OT-SES-259, OT-SES-330, OT-SES-501).
         if (!live.TryClaimIdleTerminal())
         {
-            return;
+            return false;
         }
 
         // OT-SES-944: the wait for the writer and the write have one deadline; when it passes, the stream is reset. The
@@ -431,6 +431,8 @@ public sealed partial class SessionServer
             linked?.Dispose();
             deadline?.Dispose();
         }
+
+        return true;
     }
 
     // The one ending a session writes itself when a handler returned without ending its call and the row of its shape is
@@ -441,7 +443,7 @@ public sealed partial class SessionServer
         "CA1031:Do not catch general exception types",
         Justification = "A write that loses the race to a re-judge or a deadline is observed here and ends the stream with the reset; the exception text is not a wire value."
     )]
-    private static async Task WriteEndOnceAsync(
+    private static async Task<bool> WriteEndOnceAsync(
         IDuplexStream stream,
         LiveStream live,
         CancellationToken cancellationToken
@@ -449,7 +451,7 @@ public sealed partial class SessionServer
     {
         if (!live.TryClaimIdleTerminal())
         {
-            return;
+            return false;
         }
 
         var (linked, deadline) = live.TerminalWriteScope(cancellationToken);
@@ -487,6 +489,83 @@ public sealed partial class SessionServer
         }
         finally
         {
+            linked.Dispose();
+            deadline.Dispose();
+        }
+
+        return true;
+    }
+
+    // The stop of the client's sending (OT-SES-332) after a handler that wrote its own terminal frame returned: the
+    // write lock orders it after any terminal write the handler left running, and the deadline of the terminal write
+    // bounds it (OT-SES-944). If the lock wait passes the deadline before that write finished, the stream ends with
+    // internal-error; once the terminal frame has gone out, a failure of the stop after it resets nothing (as in
+    // WriteEndOnceAsync). A session that is closing owes it nothing.
+    internal enum StopClientTimeoutOutcome
+    {
+        Skip,
+        StopClientOnly,
+        DeferredToTerminalWriter,
+        ResetInternalError,
+    }
+
+    private static async Task StopClientSendingAsync(
+        IDuplexStream stream,
+        LiveStream live,
+        CancellationToken cancellationToken
+    )
+    {
+        var (linked, deadline) = live.TerminalWriteScope(cancellationToken);
+        var lockHeld = false;
+        try
+        {
+            await live.WriteLock.WaitAsync(linked.Token).ConfigureAwait(false);
+            lockHeld = true;
+            if (!live.TryClaimClientStopIfEligible())
+            {
+                return;
+            }
+
+            await stream
+                .StopSendingAsync(StreamResetCode.Cancel, linked.Token)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            if (!lockHeld && !cancellationToken.IsCancellationRequested)
+            {
+                switch (live.TryHandleStopClientTimeout())
+                {
+                    case StopClientTimeoutOutcome.StopClientOnly:
+                        if (live.TryClaimClientStopIfEligible())
+                        {
+                            try
+                            {
+                                await stream
+                                    .StopSendingAsync(StreamResetCode.Cancel, linked.Token)
+                                    .ConfigureAwait(false);
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                // The terminal frame already went out; the detached WebSocket RESET cancel goes out without resetting.
+                            }
+                        }
+
+                        break;
+
+                    case StopClientTimeoutOutcome.ResetInternalError:
+                        await ResetAfterFailedEndingAsync(stream).ConfigureAwait(false);
+                        break;
+                }
+            }
+        }
+        finally
+        {
+            if (lockHeld)
+            {
+                live.WriteLock.Release();
+            }
+
             linked.Dispose();
             deadline.Dispose();
         }
@@ -754,7 +833,8 @@ public sealed partial class SessionServer
                 {
                     try
                     {
-                        await live.ResetAbandonedAsync().ConfigureAwait(false);
+                        await AbandonAndStopWebSocketClientSendingAsync(live, token)
+                            .ConfigureAwait(false);
                     }
                     catch (Exception)
                     {
@@ -775,7 +855,8 @@ public sealed partial class SessionServer
                 {
                     try
                     {
-                        await live.ResetAbandonedAsync().ConfigureAwait(false);
+                        await AbandonAndStopWebSocketClientSendingAsync(live, token)
+                            .ConfigureAwait(false);
                     }
                     catch (Exception)
                     {

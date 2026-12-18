@@ -141,7 +141,10 @@ thread until it returns, so enough of them can starve the pool and delay the clo
 
 [OT-SES-510](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md).
 No deadline is on the wire. The server resets `timeout` when `OPEN` has not arrived 10 s after the
-stream opened, or when a frame it started reading has not finished 30 s after its first byte.
+stream opened. On the WebSocket a message that has not arrived whole 30 s after its first byte ends the connection, with a
+close frame that carries no code (going-away, OT-SES-940), and a frame the transport has not taken 30 s after its write
+started aborts it (the session is closed `overloaded`, OT-SES-943). On WebTransport a frame it started reading that has not
+finished 30 s after its first byte resets the stream `timeout`.
 
 ### Client channel
 

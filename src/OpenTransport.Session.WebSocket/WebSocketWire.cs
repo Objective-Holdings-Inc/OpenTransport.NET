@@ -134,8 +134,6 @@ internal sealed class WebSocketWire : IAsyncDisposable
         }
     }
 
-    internal void CancelInflight() => _stream.CancelInflight();
-
     internal void Abort() => _stream.Abort();
 
     internal ValueTask WriteEmptyCloseAsync(CancellationToken cancellationToken) =>
@@ -393,13 +391,22 @@ internal sealed class WebSocketWire : IAsyncDisposable
         private readonly TcpClient? _owner;
         private readonly SemaphoreSlim _send = new(1, 1);
         private readonly byte[] _header = new byte[14];
-        private CancellationTokenSource _inflight = new();
+        private readonly byte[] _sendHeader = new byte[14];
+        private readonly CancellationTokenSource _inflight = new();
         private int _headerHave;
         private int _payloadHave;
         private int _payloadLength;
         private int _opcode;
         private bool _fin;
+        private int _sendHeaderHave;
+        private ulong _sendPayloadLeft;
+        private bool _sendCloseStarted;
+        private bool _sendCloseFinished;
+        private bool _sendFrameIsClose;
         private volatile bool _aborted;
+        private int _closePayloadLength = -1;
+
+        private bool IsMidSendFrame => _sendHeaderHave > 0 || _sendPayloadLeft > 0;
 
         internal ConnectionStream(Stream inner, bool isServer, TcpClient? owner)
         {
@@ -408,7 +415,8 @@ internal sealed class WebSocketWire : IAsyncDisposable
             _owner = owner;
         }
 
-        internal int? ClosePayloadLength { get; private set; }
+        internal int? ClosePayloadLength =>
+            Volatile.Read(ref _closePayloadLength) is var length and >= 0 ? length : null;
 
         internal event Action? ControlActivity;
 
@@ -428,17 +436,19 @@ internal sealed class WebSocketWire : IAsyncDisposable
             set => throw new NotSupportedException();
         }
 
-        internal void CancelInflight()
+        private void CancelInflight()
         {
-            var next = new CancellationTokenSource();
-            var previous = Interlocked.Exchange(ref _inflight, next);
             try
             {
-                previous.Cancel();
+                _inflight.Cancel();
             }
             catch (ObjectDisposedException)
             {
                 // The stream is already released.
+            }
+            catch (AggregateException)
+            {
+                // A callback failed while cancelling an already-ending transport.
             }
         }
 
@@ -473,13 +483,24 @@ internal sealed class WebSocketWire : IAsyncDisposable
                 frame = [0x88, 0x80, mask[0], mask[1], mask[2], mask[3]];
             }
 
-            CancelInflight();
-            using var bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            bound.CancelAfter(WebSocketDuplex.CloseSendTimeout);
-            await _send.WaitAsync(bound.Token).ConfigureAwait(false);
+            // The caller bounds the wait (OT-SES-942): the frame being written is finished, and this one goes after it.
+            await _send.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                await WriteWholeAsync(frame, bound.Token).ConfigureAwait(false);
+                if (_sendCloseStarted || _sendCloseFinished)
+                {
+                    return;
+                }
+
+                if (IsMidSendFrame)
+                {
+                    Abort();
+                    throw new IOException("The WebSocket send was cut mid-frame.");
+                }
+
+                _sendCloseStarted = true;
+                await WriteWholeAsync(frame, cancellationToken).ConfigureAwait(false);
+                _sendCloseFinished = true;
             }
             finally
             {
@@ -502,10 +523,19 @@ internal sealed class WebSocketWire : IAsyncDisposable
                 throw new IOException("The WebSocket send was aborted.");
             }
 
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken,
+                _inflight.Token
+            );
+            if (_aborted)
+            {
+                throw new IOException("The WebSocket send was aborted.");
+            }
+
             try
             {
-                await _inner.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
-                await _inner.FlushAsync(cancellationToken).ConfigureAwait(false);
+                await _inner.WriteAsync(bytes, linked.Token).ConfigureAwait(false);
+                await _inner.FlushAsync(linked.Token).ConfigureAwait(false);
             }
             catch
             {
@@ -531,6 +561,17 @@ internal sealed class WebSocketWire : IAsyncDisposable
             await _send.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
+                if (_sendCloseStarted || _sendCloseFinished)
+                {
+                    return;
+                }
+
+                if (IsMidSendFrame)
+                {
+                    Abort();
+                    throw new IOException("The WebSocket send was cut mid-frame.");
+                }
+
                 await WriteWholeAsync(PingFrame, cancellationToken).ConfigureAwait(false);
             }
             finally
@@ -593,13 +634,29 @@ internal sealed class WebSocketWire : IAsyncDisposable
                     throw new IOException("The WebSocket send was aborted.");
                 }
 
+                if (_sendCloseFinished)
+                {
+                    return;
+                }
+
+                var allowed = FilterOutgoing(buffer.Span);
+                if (allowed == 0)
+                {
+                    return;
+                }
+
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(
                     cancellationToken,
                     _inflight.Token
                 );
+                if (_aborted)
+                {
+                    throw new IOException("The WebSocket send was aborted.");
+                }
+
                 try
                 {
-                    await _inner.WriteAsync(buffer, linked.Token).ConfigureAwait(false);
+                    await _inner.WriteAsync(buffer[..allowed], linked.Token).ConfigureAwait(false);
                 }
                 catch
                 {
@@ -612,6 +669,104 @@ internal sealed class WebSocketWire : IAsyncDisposable
             {
                 _send.Release();
             }
+        }
+
+        /// <summary>
+        /// Walks outgoing RFC 6455 frame boundaries under <c>_send</c>, enforcing at most one close frame on the wire
+        /// even when <see cref="WriteEmptyCloseAsync"/> bypasses <c>ManagedWebSocket</c> (OT-SES-941).
+        /// </summary>
+        private int FilterOutgoing(ReadOnlySpan<byte> data)
+        {
+            var allowed = 0;
+            while (allowed < data.Length)
+            {
+                if (_sendPayloadLeft > 0)
+                {
+                    var remaining = (ulong)(data.Length - allowed);
+                    var take =
+                        remaining < _sendPayloadLeft ? (int)remaining : (int)_sendPayloadLeft;
+                    _sendPayloadLeft -= (ulong)take;
+                    allowed += take;
+                    if (_sendPayloadLeft == 0 && _sendFrameIsClose)
+                    {
+                        _sendFrameIsClose = false;
+                        _sendCloseFinished = true;
+                        return allowed;
+                    }
+
+                    continue;
+                }
+
+                if (_sendHeaderHave == 0)
+                {
+                    if (_sendCloseStarted || _sendCloseFinished)
+                    {
+                        return allowed;
+                    }
+
+                    var opcode = data[allowed] & 0x0f;
+                    if (opcode == 0x8)
+                    {
+                        _sendCloseStarted = true;
+                        _sendFrameIsClose = true;
+                    }
+                    else
+                    {
+                        _sendFrameIsClose = false;
+                    }
+                }
+
+                if (_sendHeaderHave < 2)
+                {
+                    var take = Math.Min(2 - _sendHeaderHave, data.Length - allowed);
+                    data.Slice(allowed, take).CopyTo(_sendHeader.AsSpan(_sendHeaderHave));
+                    _sendHeaderHave += take;
+                    allowed += take;
+                    if (_sendHeaderHave < 2)
+                    {
+                        return allowed;
+                    }
+                }
+
+                var len7 = _sendHeader[1] & 0x7f;
+                var masked = (_sendHeader[1] & 0x80) != 0;
+                var headerSize =
+                    2
+                    + (
+                        len7 == 126 ? 2
+                        : len7 == 127 ? 8
+                        : 0
+                    )
+                    + (masked ? 4 : 0);
+                if (_sendHeaderHave < headerSize)
+                {
+                    var take = Math.Min(headerSize - _sendHeaderHave, data.Length - allowed);
+                    data.Slice(allowed, take).CopyTo(_sendHeader.AsSpan(_sendHeaderHave));
+                    _sendHeaderHave += take;
+                    allowed += take;
+                    if (_sendHeaderHave < headerSize)
+                    {
+                        return allowed;
+                    }
+                }
+
+                _sendPayloadLeft = len7 switch
+                {
+                    126 => BinaryPrimitives.ReadUInt16BigEndian(_sendHeader.AsSpan(2)),
+                    127 => BinaryPrimitives.ReadUInt64BigEndian(_sendHeader.AsSpan(2)),
+                    _ => (ulong)len7,
+                };
+                _sendHeaderHave = 0;
+
+                if (_sendPayloadLeft == 0 && _sendFrameIsClose)
+                {
+                    _sendFrameIsClose = false;
+                    _sendCloseFinished = true;
+                    return allowed;
+                }
+            }
+
+            return allowed;
         }
 
         public override long Seek(long offset, SeekOrigin origin) =>
@@ -722,7 +877,7 @@ internal sealed class WebSocketWire : IAsyncDisposable
             }
             else if (_opcode == 0x8)
             {
-                ClosePayloadLength = _payloadLength;
+                Interlocked.CompareExchange(ref _closePayloadLength, _payloadLength, -1);
             }
             else if (_opcode is 0x1 or 0x2 or 0x0)
             {

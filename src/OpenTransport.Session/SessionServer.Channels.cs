@@ -496,7 +496,7 @@ public sealed partial class SessionServer
                 // The transport failed a write of the channel (an invariant of the queue is not caught here). The
                 // stream ends with the reset of OT-SES-259, which is its one ending (OT-SES-330), and the writer
                 // stops: the failure is handled, so it is not left to the operation task, which nobody observes.
-                await live.ResetAbandonedAsync().ConfigureAwait(false);
+                await AbandonAndStopWebSocketClientSendingAsync(live, token).ConfigureAwait(false);
                 return;
             }
             finally

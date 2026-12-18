@@ -248,6 +248,12 @@ public sealed partial class SessionServer : IAsyncDisposable
     internal Action? HeldBoundArmed;
 
     /// <summary>
+    /// Tests run after <c>RunOperationAsync</c> sees the stream not ended and before <c>TryClaimIdleTerminal</c> runs,
+    /// so a concurrent direct-stream <c>END</c> can flip <c>HandlerEnded</c> in between. Production leaves it null.
+    /// </summary>
+    internal Action? BeforeIdleTerminalClaim;
+
+    /// <summary>
     /// Tests observe that the held write has entered. Production leaves it null. Copied onto the next stream only.
     /// </summary>
     internal TaskCompletionSource? OperationWriteEntered;
@@ -1194,14 +1200,16 @@ public sealed partial class SessionServer : IAsyncDisposable
                 {
                     Observe(read);
                     stream.StopAndCancel();
-                    await stream.ResetAbandonedAsync().ConfigureAwait(false);
+                    await AbandonAndStopWebSocketClientSendingAsync(stream, bound.Token)
+                        .ConfigureAwait(false);
                     return;
                 }
                 catch (Exception)
                 {
                     Observe(read);
                     stream.StopAndCancel();
-                    await stream.ResetAbandonedAsync().ConfigureAwait(false);
+                    await AbandonAndStopWebSocketClientSendingAsync(stream, bound.Token)
+                        .ConfigureAwait(false);
                     return;
                 }
 
@@ -1228,7 +1236,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             {
                 if (!cancellationToken.IsCancellationRequested)
                 {
-                    await stream.ResetAbandonedAsync().ConfigureAwait(false);
+                    await AbandonAndStopWebSocketClientSendingAsync(stream, bound.Token)
+                        .ConfigureAwait(false);
                 }
 
                 return;
@@ -1248,12 +1257,19 @@ public sealed partial class SessionServer : IAsyncDisposable
             }
             catch (OperationCanceledException)
             {
-                await stream.ResetAbandonedAsync().ConfigureAwait(false);
+                await AbandonAndStopWebSocketClientSendingAsync(stream, bound.Token)
+                    .ConfigureAwait(false);
                 return;
             }
 
-            if (stream.ServerEnded)
+            if (stream.TryGetEndedState(out var stopClient))
             {
+                if (stopClient)
+                {
+                    await StopWebSocketClientSendingAsync(stream, bound.Token)
+                        .ConfigureAwait(false);
+                }
+
                 return;
             }
 
@@ -1267,6 +1283,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                 await stream
                     .WriteTerminalOnceAsync(bytes, OnTerminalWriteWaiting, bound.Token)
                     .ConfigureAwait(false);
+                await StopWebSocketClientSendingAsync(stream, bound.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -1275,13 +1292,15 @@ public sealed partial class SessionServer : IAsyncDisposable
             catch (OperationCanceledException)
             {
                 // The same deadline that armed `bound` expired while PROBLEM waited on a full stream.
-                await stream.ResetAbandonedAsync().ConfigureAwait(false);
+                await AbandonAndStopWebSocketClientSendingAsync(stream, bound.Token)
+                    .ConfigureAwait(false);
             }
             catch (Exception)
             {
                 // The transport failed the write. The stream ends with the reset of OT-SES-259, and the failure does
                 // not reach the control loop (OT-SES-330, OT-SES-501).
-                await stream.ResetAbandonedAsync().ConfigureAwait(false);
+                await AbandonAndStopWebSocketClientSendingAsync(stream, bound.Token)
+                    .ConfigureAwait(false);
             }
         }
         finally
@@ -1293,6 +1312,67 @@ public sealed partial class SessionServer : IAsyncDisposable
 
             stream.ReleaseUser();
             OnRejudgeFinished?.Invoke();
+        }
+    }
+
+    private async Task AbandonAndStopWebSocketClientSendingAsync(
+        LiveStream stream,
+        CancellationToken cancellationToken
+    )
+    {
+        if (await stream.ResetAbandonedCoreAsync().ConfigureAwait(false))
+        {
+            await StopWebSocketClientSendingAsync(stream, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private Task StopEndedWebSocketClientAsync(
+        IDuplexStream stream,
+        LiveStream live,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            _transport.Transport == SessionTransportKind.WebSocket
+            && live.TryGetEndedState(out var stopClient, includeTerminalWriting: true)
+            && stopClient
+            && !live.ClientEnded
+            && !live.ClientStopSent
+            && !live.Stopping
+            && !IsEnding()
+        )
+        {
+            return StopClientSendingAsync(stream, live, cancellationToken);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private async Task StopWebSocketClientSendingAsync(
+        LiveStream stream,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            _transport.Transport != SessionTransportKind.WebSocket
+            || stream.ClientEnded
+            || stream.Inner.PeerReset is not null
+            || IsEnding()
+            || !stream.TryClaimClientStop()
+        )
+        {
+            return;
+        }
+
+        try
+        {
+            await stream
+                .Inner.StopSendingAsync(StreamResetCode.Cancel, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // The server's terminal frame already went out; a failed stop after it resets nothing.
         }
     }
 
@@ -1623,18 +1703,42 @@ public sealed partial class SessionServer : IAsyncDisposable
                 // (OT-SES-259, OT-SES-501). A handler that already started its own terminal frame (its
                 // finish failed after it) gets no second one (OT-SES-330, OpenTransport.NET-archive#119). A session
                 // that is closing ends every stream itself and is owed no frame (OT-SES-241).
-                if (call.ServerEnded || IsEnding())
+                if (IsEnding())
                 {
                     return;
                 }
 
-                await WriteProblemOnceAsync(
-                        stream,
-                        live,
-                        ProblemCodes.InternalError,
-                        cancellationToken
+                if (call.ServerEnded || live.HandlerEnded)
+                {
+                    if (
+                        _transport.Transport == SessionTransportKind.WebSocket
+                        && !live.ClientEnded
+                        && !live.ClientStopSent
+                        && !live.Stopping
                     )
-                    .ConfigureAwait(false);
+                    {
+                        await StopClientSendingAsync(stream, live, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+
+                    return;
+                }
+
+                BeforeIdleTerminalClaim?.Invoke();
+                if (
+                    !await WriteProblemOnceAsync(
+                            stream,
+                            live,
+                            ProblemCodes.InternalError,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false)
+                )
+                {
+                    await StopEndedWebSocketClientAsync(stream, live, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+
                 return;
             }
 
@@ -1653,20 +1757,35 @@ public sealed partial class SessionServer : IAsyncDisposable
                 var complete =
                     descriptor.Shape is CallShape.ServerStream or CallShape.Duplex
                     || live.MessagesWritten > 0;
-                if (complete)
-                {
-                    await WriteEndOnceAsync(stream, live, cancellationToken).ConfigureAwait(false);
-                }
-                else
-                {
-                    await WriteProblemOnceAsync(
+                BeforeIdleTerminalClaim?.Invoke();
+                var claimed = complete
+                    ? await WriteEndOnceAsync(stream, live, cancellationToken).ConfigureAwait(false)
+                    : await WriteProblemOnceAsync(
                             stream,
                             live,
                             ProblemCodes.InternalError,
                             cancellationToken
                         )
                         .ConfigureAwait(false);
+                if (!claimed)
+                {
+                    await StopEndedWebSocketClientAsync(stream, live, cancellationToken)
+                        .ConfigureAwait(false);
                 }
+            }
+            else if (
+                _transport.Transport == SessionTransportKind.WebSocket
+                && (call.ServerEnded || live.HandlerEnded)
+                && !live.ClientEnded
+                && !live.ClientStopSent
+                && !live.Stopping
+                && !IsEnding()
+            )
+            {
+                // The handler ended its own direction before the client ended its: nothing reads the client's direction any
+                // more, and a WebSocket stream that kept it open would stay in the session until the client ended it
+                // (OT-SES-332, #223). A WebTransport stream is released when its call ends, with STOP_SENDING cancel (OT-SES-951).
+                await StopClientSendingAsync(stream, live, cancellationToken).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)
@@ -2275,6 +2394,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         };
         live.ChargeRead = raw => ChargeRead(live, raw);
         live.ReleaseRead = () => ReleaseRefusedMessage(live);
+        live.Abandon = token => AbandonAndStopWebSocketClientSendingAsync(live, token);
         if (inner is IResetObservable resets)
         {
             live.ObserveReset(resets);
@@ -2314,6 +2434,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         private bool _abandoned;
         private bool _terminalClaimed;
         private bool _terminalWriting;
+        private bool _stopClientAfterTerminal;
         private IResetObservable? _resets;
         private Action<StreamResetCode>? _onReset;
 
@@ -2459,7 +2580,20 @@ public sealed partial class SessionServer : IAsyncDisposable
 
         internal TaskCompletionSource Completed { get; }
 
-        internal bool ServerEnded { get; set; }
+        internal bool ServerEnded
+        {
+            get => Volatile.Read(ref _serverEnded);
+            set => Volatile.Write(ref _serverEnded, value);
+        }
+
+        private bool _serverEnded;
+
+        /// <summary>True once the stop of the client's sending went out with the server's terminal frame (OT-SES-332).</summary>
+        internal bool ClientStopSent => Volatile.Read(ref _clientStopSent) != 0;
+
+        private int _clientStopSent;
+
+        internal bool TryClaimClientStop() => Interlocked.Exchange(ref _clientStopSent, 1) == 0;
 
         /// <summary>What the application keeps of the call, charged to the session budget; guarded by the server's gate (OT-SES-353).</summary>
         internal long Retained { get; set; }
@@ -2506,7 +2640,13 @@ public sealed partial class SessionServer : IAsyncDisposable
 
         private bool _clientEnded;
 
-        internal bool Stopping { get; private set; }
+        internal bool Stopping
+        {
+            get => Volatile.Read(ref _stopping);
+            private set => Volatile.Write(ref _stopping, value);
+        }
+
+        private bool _stopping;
 
         internal IRecordHub? RecordHub { get; set; }
 
@@ -2614,6 +2754,13 @@ public sealed partial class SessionServer : IAsyncDisposable
 
         internal Func<bool>? SessionEnding { get; set; }
 
+        internal Func<CancellationToken, Task>? Abandon { get; set; }
+
+        internal Task AbandonAsync(CancellationToken cancellationToken) =>
+            Abandon is { } abandon
+                ? abandon(cancellationToken)
+                : ResetAbandonedCoreAsync().AsTask();
+
         /// <summary>
         /// Claims the one terminal for a handler or hub failure that no re-judge is ending (OT-SES-410).
         /// A demote or a deadline that already owns the stream returns false (OT-SES-259, OT-SES-501).
@@ -2624,13 +2771,14 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             lock (_sync)
             {
-                if (Stopping || ServerEnded || _abandoned || _terminalWriting)
+                if (Stopping || ServerEnded || HandlerEnded || _abandoned || _terminalWriting)
                 {
                     return false;
                 }
 
                 ServerEnded = true;
                 _terminalClaimed = true;
+                _ = TryClaimClientStop();
             }
 
             try
@@ -2645,15 +2793,131 @@ public sealed partial class SessionServer : IAsyncDisposable
             return true;
         }
 
+        internal bool TryClaimClientStopIfEligible()
+        {
+            lock (_sync)
+            {
+                if (
+                    ClientEnded
+                    || Stopping
+                    || _abandoned
+                    || _terminalClaimed
+                    || Inner.PeerReset is not null
+                    || SessionEnding?.Invoke() == true
+                )
+                {
+                    return false;
+                }
+
+                return TryClaimClientStop();
+            }
+        }
+
+        internal StopClientTimeoutOutcome TryHandleStopClientTimeout()
+        {
+            lock (_sync)
+            {
+                if (Stopping || _abandoned || _terminalClaimed || _disposed)
+                {
+                    return StopClientTimeoutOutcome.Skip;
+                }
+
+                if (ServerEnded || HandlerEnded)
+                {
+                    return StopClientTimeoutOutcome.StopClientOnly;
+                }
+
+                if (_terminalWriting)
+                {
+                    _stopClientAfterTerminal = true;
+                    return StopClientTimeoutOutcome.DeferredToTerminalWriter;
+                }
+
+                ServerEnded = true;
+                _terminalClaimed = true;
+                _ = TryClaimClientStop();
+            }
+
+            CancelCall();
+            return StopClientTimeoutOutcome.ResetInternalError;
+        }
+
+        internal bool CompleteTerminalWriteAndTakeDeferredClientStop(
+            bool hasExplicitStop,
+            out bool claimExplicitStop
+        )
+        {
+            lock (_sync)
+            {
+                if (_abandoned)
+                {
+                    ServerEnded = true;
+                    _stopClientAfterTerminal = false;
+                    claimExplicitStop = false;
+                    return false;
+                }
+
+                claimExplicitStop = hasExplicitStop && !ClientEnded && TryClaimClientStop();
+                var deferred =
+                    !hasExplicitStop
+                    && _stopClientAfterTerminal
+                    && !ClientEnded
+                    && TryClaimClientStop();
+                _stopClientAfterTerminal = false;
+                ServerEnded = true;
+                return deferred;
+            }
+        }
+
+        internal bool CompleteHandlerTerminalWriteAndTakeDeferredClientStop()
+        {
+            lock (_sync)
+            {
+                MarkHandlerFinished();
+                if (_abandoned)
+                {
+                    _stopClientAfterTerminal = false;
+                    return false;
+                }
+
+                var deferred = _stopClientAfterTerminal && !ClientEnded && TryClaimClientStop();
+                _stopClientAfterTerminal = false;
+                return deferred;
+            }
+        }
+
+        internal bool TryGetEndedState(out bool stopClient, bool includeTerminalWriting = false)
+        {
+            lock (_sync)
+            {
+                if (!ServerEnded && !HandlerEnded && !(includeTerminalWriting && _terminalWriting))
+                {
+                    stopClient = false;
+                    return false;
+                }
+
+                stopClient = !_terminalClaimed && !_abandoned;
+                return true;
+            }
+        }
+
         /// <summary>
         /// Marks a terminal frame as being written, under the same lock as the claim, unless the stream is refused
-        /// writes already (the same test as <see cref="RefuseWrite"/>). The caller holds the write lock.
+        /// writes already (the same test as <see cref="RefuseWrite"/>) or the handler already completed a terminal
+        /// write (<see cref="HandlerEnded"/>). The caller holds the write lock.
         /// </summary>
         internal bool TryBeginTerminalWrite()
         {
             lock (_sync)
             {
-                if (Stopping || ServerEnded || _abandoned || _disposed || _terminalClaimed)
+                if (
+                    Stopping
+                    || ServerEnded
+                    || HandlerEnded
+                    || _abandoned
+                    || _disposed
+                    || _terminalClaimed
+                )
                 {
                     return false;
                 }
@@ -2668,6 +2932,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             lock (_sync)
             {
                 _terminalWriting = false;
+                _stopClientAfterTerminal = false;
             }
         }
 
@@ -2683,27 +2948,39 @@ public sealed partial class SessionServer : IAsyncDisposable
             }
         }
 
-        internal ValueTask ResetAbandonedAsync()
+        internal ValueTask<bool> ResetAbandonedCoreAsync()
         {
             lock (_sync)
             {
+                var wasAbandoned = _abandoned;
                 _abandoned = true;
                 Stopping = true;
+                _stopClientAfterTerminal = false;
                 // A terminal was already claimed. A second ending is forbidden (OT-SES-330, OT-SES-501).
-                if (ServerEnded)
+                if (ServerEnded || HandlerEnded)
                 {
-                    return ValueTask.CompletedTask;
+                    ServerEnded = true;
+                    return ValueTask.FromResult(!_terminalClaimed && !wasAbandoned);
                 }
 
                 // OT-SES-259: the reset ends this stream. A later refresh must not wait
                 // on the abandoned handler (the stall of refresh-demote-deadline-expires).
                 ServerEnded = true;
+                _ = TryClaimClientStop();
             }
 
             // The call is over: a handler that observes its token stops, and its operation slot is released with it
             // (OT-SES-944, OT-SES-951).
             CancelCall();
-            return Inner.ResetAsync(StreamResetCode.InternalError, CancellationToken.None);
+            return ResetInternalErrorAsync();
+        }
+
+        private async ValueTask<bool> ResetInternalErrorAsync()
+        {
+            await Inner
+                .ResetAsync(StreamResetCode.InternalError, CancellationToken.None)
+                .ConfigureAwait(false);
+            return false;
         }
 
         internal async Task WriteTerminalOnceAsync(
@@ -2719,7 +2996,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                 bool skip;
                 lock (_sync)
                 {
-                    skip = ServerEnded || _abandoned;
+                    skip = ServerEnded || HandlerEnded || _abandoned;
                 }
 
                 if (skip)
@@ -2922,6 +3199,8 @@ public sealed partial class SessionServer : IAsyncDisposable
                 }
 
                 var held = false;
+                var writing = false;
+                var refused = false;
                 // An END or a PROBLEM a handler writes through the stream is a terminal frame like any other (OT-SES-944): the
                 // wait for the writer and the write have the terminal write deadline, and a frame that misses it ends the stream
                 // with the reset internal-error.
@@ -2939,7 +3218,24 @@ public sealed partial class SessionServer : IAsyncDisposable
                 {
                     await _live.WriteLock.WaitAsync(token).ConfigureAwait(false);
                     held = true;
-                    ThrowIfStopping(token);
+                    if (terminal)
+                    {
+                        if (!_live.TryBeginTerminalWrite())
+                        {
+                            refused = true;
+                            token.ThrowIfCancellationRequested();
+                            throw new OperationCanceledException();
+                        }
+
+                        writing = true;
+                    }
+                    else if (_live.RefuseWrite())
+                    {
+                        refused = true;
+                        token.ThrowIfCancellationRequested();
+                        throw new OperationCanceledException();
+                    }
+
                     // A MESSAGE counts once its write is issued: a write that is still running is the response (OT-SES-334).
                     _live.CountWrittenFrame(frame);
                     if (_live.TryEnterBlockedWrite(out var block))
@@ -2954,18 +3250,32 @@ public sealed partial class SessionServer : IAsyncDisposable
                         await WriteInnerAsync(frame, charged, token).ConfigureAwait(false);
                     }
 
-                    if (terminal)
+                    if (terminal && _live.CompleteHandlerTerminalWriteAndTakeDeferredClientStop())
                     {
-                        _live.MarkHandlerFinished();
+                        try
+                        {
+                            await _live
+                                .Inner.StopSendingAsync(StreamResetCode.Cancel, token)
+                                .ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            // The terminal frame already went out; the detached WebSocket RESET cancel goes out without resetting.
+                        }
                     }
                 }
-                catch (Exception ex) when (terminal && _live.NoOneElseEnds(ex))
+                catch (Exception ex) when (terminal && !refused && _live.NoOneElseEnds(ex))
                 {
-                    await _live.ResetAbandonedAsync().ConfigureAwait(false);
+                    await _live.AbandonAsync(token).ConfigureAwait(false);
                     throw;
                 }
                 finally
                 {
+                    if (writing)
+                    {
+                        _live.EndTerminalWrite();
+                    }
+
                     if (held)
                     {
                         _live.WriteLock.Release();
@@ -3118,6 +3428,7 @@ public sealed partial class SessionServer : IAsyncDisposable
 
                 var held = false;
                 var writing = false;
+                var refused = false;
                 // OT-SES-944: one deadline for the whole terminal write, counted from now and including the wait for the
                 // writer of the stream. When it passes, the failure below ends the stream with the reset internal-error.
                 var (linked, deadline) = _live.TerminalWriteScope(cancellationToken);
@@ -3130,6 +3441,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                     // session's own claims the stream until this write has failed or finished (OT-SES-330).
                     if (!_live.TryBeginTerminalWrite())
                     {
+                        refused = true;
                         bounded.ThrowIfCancellationRequested();
                         throw new OperationCanceledException();
                     }
@@ -3138,19 +3450,36 @@ public sealed partial class SessionServer : IAsyncDisposable
 
                     await _live.Inner.WriteAsync(frame, bounded).ConfigureAwait(false);
                     await _live.Inner.FinishAsync(bounded).ConfigureAwait(false);
-                    _live.ServerEnded = true;
-                    if (stopSending is { } code && !_live.ClientEnded)
+                    var stopClientAfterTerminal =
+                        _live.CompleteTerminalWriteAndTakeDeferredClientStop(
+                            hasExplicitStop: stopSending is not null,
+                            out var claimExplicitStop
+                        );
+                    if (stopSending is { } code && claimExplicitStop)
                     {
                         // OT-SES-332: a PROBLEM sent before the client's END stops the client's sending.
                         await _live.Inner.StopSendingAsync(code, bounded).ConfigureAwait(false);
                     }
+                    else if (stopClientAfterTerminal)
+                    {
+                        try
+                        {
+                            await _live
+                                .Inner.StopSendingAsync(StreamResetCode.Cancel, bounded)
+                                .ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            // The terminal frame already went out; the detached WebSocket RESET cancel goes out without resetting.
+                        }
+                    }
                 }
-                catch (Exception ex) when (_live.NoOneElseEnds(ex))
+                catch (Exception ex) when (!refused && _live.NoOneElseEnds(ex))
                 {
                     // The terminal frame failed, so the stream has no ending: it ends with the reset of OT-SES-259 and
                     // the failure goes on to the caller (see LiveStream.NoOneElseEnds). A reset that fails in turn
                     // replaces the exception: the stream is marked ended before it is sent.
-                    await _live.ResetAbandonedAsync().ConfigureAwait(false);
+                    await _live.AbandonAsync(bounded).ConfigureAwait(false);
                     throw;
                 }
                 finally

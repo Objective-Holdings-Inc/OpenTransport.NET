@@ -204,17 +204,19 @@ internal sealed class ConformanceTests
         "ws-accept-queue-full-closes-overloaded",
         "ws-control-queue-over-cap-closes-overloaded",
         "ws-small-frames-are-charged-their-overhead",
-    };
-
-    // Cleared by the WebSocket PR 2c-3 (OT-SES-942, 943); the reset rules (OT-SES-922, 923) ran in 2c-1, the charge of
-    // held frames (OT-SES-930) in 2c-2.
-    private static readonly HashSet<string> WebSocketLaterSlice = new(System.StringComparer.Ordinal)
-    {
+        // OT-SES-942, OT-SES-943, OT-SES-940: run in OpenTransport.Session.WebSocket.Tests (CloseAcknowledgementTests,
+        // CancelUnderWriteTests, KeepAliveTests, WriteBoundTests).
         "ws-close-answered-while-a-frame-write-is-held",
         "ws-frame-the-peer-does-not-take-ends-the-session",
         "ws-cancel-does-not-abandon-a-frame-on-the-wire",
         "ws-partial-message-is-no-activity",
     };
+
+    // Every scenario of websocket.json is implemented (the reset rules in 2c-1, the charge of held frames in 2c-2, the close
+    // and write bounds in 2c-3).
+    private static readonly HashSet<string> WebSocketLaterSlice = new(
+        System.StringComparer.Ordinal
+    );
 
     // limits.json: the scenario of a MESSAGE over the operation's limit is run against the generated dispatcher, with the
     // length header of the WebTransport framing, in OpenTransport.ClientGenerator.Tests

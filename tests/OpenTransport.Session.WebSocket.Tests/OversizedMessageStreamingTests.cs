@@ -326,6 +326,9 @@ internal sealed class OversizedMessageStreamingTests
         await client
             .SendBinaryAsync(Frames.SocketMessage(2, Frames.Get()), cancellationToken)
             .ConfigureAwait(false);
+        await client
+            .SendBinaryAsync(Frames.SocketMessage(2, Frames.End()), cancellationToken)
+            .ConfigureAwait(false);
         var (id, frame) = Read(
             await client.ReceiveBinaryAsync(cancellationToken).ConfigureAwait(false)
         );

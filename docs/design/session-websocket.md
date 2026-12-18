@@ -82,13 +82,28 @@ The client assigns a stream id at the first write, under the write lock, so conc
 A peer `RESET` reaches the session's reset subscriber on the receive loop, before the answer is
 written (OpenTransport.NET-archive#178): the subscriber must not throw and must not block, or it stalls every stream.
 
-A frame on the transport is never cut for another stream. The answer to a peer `RESET` and an
-`overloaded` reset of a stream past its cap wait for the write lock behind the frame of any other
-stream, up to 2 seconds (the bound of a close frame we send); past that the transport is aborted and
-the session closes `overloaded` (OpenTransport.NET-archive#142). The reset call is cancelled before its answer is written, so
-a handler stops while the answer waits. A transport write that does not finish (cancelled by a close
-path or by a bound) may have put part of a frame on the wire: the wire aborts the transport at once,
-and no byte, not even a close frame, follows a cut frame; the peer sees the connection end (OpenTransport.NET-archive#151).
+A frame on the transport is never cut for another stream or for a close. The answer to a peer `RESET` and an
+`overloaded` reset of a stream past its cap wait for the write lock behind queued writers, up to 30 seconds total wait
+on the session clock (not per queued frame); past that wait the transport is aborted and the session closes
+`overloaded` (OpenTransport.NET-archive#142), unless the session is closing already, in which case its close frame goes out
+and the `RESET` is owed to nobody (OT-SES-241). A `RESET` that a call asked for goes out after the frame on the wire
+whatever the call's token does (OT-SES-920): once the stream is claimed for it, the token ends the call's wait (the call's
+cancel, the terminal write deadline of OT-SES-944) and not the `RESET`. Every frame on the wire has the bound of OT-SES-943: if the transport has not taken
+the whole frame 30 seconds (the session clock) after its write started, the transport is aborted with no close frame and
+the session is reported `overloaded`; a stream cancel changes nothing of it. A transport write that does not finish may
+have put part of a frame on the wire: the wire aborts the transport at once, and no byte, not even a close frame, follows
+a cut frame; the peer sees the connection end (OpenTransport.NET-archive#151).
+
+A close (OT-SES-942), the one a side decides or the one that answers a received close, sends its close frame after the
+frame it is writing and after no other: a frame that has not started is abandoned (OT-SES-241), the frame on the wire is
+finished, and if the close frame has not gone 2 seconds on the session clock after the side received or decided the close,
+the connection ends without one. The code the side has stands. Disposing the session object, which is no protocol close,
+ends the connection at once when a frame is on the wire.
+
+A handler that returns after it wrote its own terminal frame, with the client's direction still open, stops that direction with
+a `RESET` `cancel` (OT-SES-332): nothing reads it any more. The `RESET` holds the id with the ids that wait for an answer
+(OT-SES-923), the stream is no longer routed, and a client that never ends its direction costs the session one number
+and no stream object.
 
 ## Keep-alive
 
@@ -98,7 +113,7 @@ is an RFC 6455 control frame, not a session frame. The host writes a ping with n
 two bytes `89 00`) at that interval on the session's keep-alive clock. It takes the write lock,
 checks that the session has no close code and writes under that one hold, so no ping follows
 our own close frame and the ping is ordered with the close paths. A ping the transport does not
-take within 2 seconds (the bound of a close frame we send) means the peer stopped reading while
+take within 30 seconds of the start of its write (the bound of every frame, OT-SES-943) means the peer stopped reading while
 it keeps the silence timer fed: the session closes `overloaded` and the transport is aborted, as
 for a stuck frame write. The client sends no ping; it
 answers the server's ping with a pong, which the BCL socket does itself. The socket's own
@@ -108,14 +123,15 @@ ping with an 8-byte payload, which OT-SES-940 does not allow. A missing pong is 
 nothing times out on it, and only the 30 second silence close below ends the connection.
 A side that has received nothing for 30 seconds (a complete application message, a ping, or a
 pong; not a continuation fragment) writes a close frame with an empty payload: no status
-code and no reason. That close is not a session close. Each side reports `going-away`
+code and no reason, after the frame it is writing (OT-SES-942). If the timer passes while a frame is on the wire, the
+connection ends when the frame has been taken, or at the 30 seconds of that frame (OT-SES-943), whichever comes first. That close is not a session close. Each side reports `going-away`
 (OT-SES-242, OT-SES-941). BCL `1005` and an abort `1006` map the same way. `1001` is not in
 the table of section 4.7 and is `protocol-violation`. A `1000` whose reason is not `done` is
 `protocol-violation`, including a two-byte `1000` with an empty reason. A session close uses
 WebSocket codes 1000 and 4001–4009 with the code name as the reason.
 
-A started WebSocket message that does not finish within 30 seconds closes `protocol-violation`
-(OT-SES-510). The reassembly scratch is charged to the 16 MiB session budget (OT-SES-950).
+A started WebSocket message that does not finish within 30 seconds, whatever pings and pongs came meanwhile, ends the
+connection by OT-SES-940: a close frame with no code, and the session reported `going-away`. The reassembly scratch is charged to the 16 MiB session budget (OT-SES-950).
 Fragments do not reset the 30 second silence timer.
 
 The session clock (`SessionOptions.TimeProvider`) drives handshake, expiry, refresh, and the

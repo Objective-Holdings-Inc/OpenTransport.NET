@@ -88,7 +88,8 @@ internal sealed class Loopback : IAsyncDisposable
         Func<WebApplication, IEndpointRouteBuilder>? routeOn = null,
         int maxSessions = 64,
         bool allowAnonymous = false,
-        int sessionBufferBytes = SessionLimits.SessionBufferedBytes
+        int sessionBufferBytes = SessionLimits.SessionBufferedBytes,
+        TimeSpan? rejudgeDeadline = null
     )
     {
         var time = new ManualTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
@@ -137,6 +138,8 @@ internal sealed class Loopback : IAsyncDisposable
                 OnCredentialRefreshed = onCredentialRefreshed,
                 AllowAnonymous = allowAnonymous,
                 SessionBufferBytes = sessionBufferBytes,
+                RejudgeDeadline =
+                    rejudgeDeadline ?? TimeSpan.FromSeconds(SessionLimits.RejudgeDeadlineSeconds),
             },
             new FixtureValidator(),
             new DeskCatalog(),

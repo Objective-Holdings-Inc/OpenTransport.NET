@@ -12,6 +12,9 @@ internal sealed class ItemHandler : IOperationHandler
 {
     public async ValueTask HandleAsync(OperationCall operation, CancellationToken cancellationToken)
     {
+        // Drain the client's END before answering (as generated unary dispatchers do) so two-way END calls end cleanly
+        // without racing the WebSocket stop-sending RESET of OT-SES-332 (#223).
+        _ = await operation.Stream.ReadAsync(cancellationToken).ConfigureAwait(false);
         if (operation.Operation.Key == "v1/items/remove/{id}")
         {
             await operation

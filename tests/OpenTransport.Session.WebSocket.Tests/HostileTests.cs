@@ -323,8 +323,10 @@ internal sealed class HostileTests
             .ConfigureAwait(false);
         await armed.Within("started-frame deadline armed").ConfigureAwait(false);
         loop.Time.Advance(TimeSpan.FromSeconds(SessionLimits.StartedFrameSeconds));
+
+        // A message that is not whole 30 s after its first byte ends the connection by OT-SES-940: going-away, not a code.
         await LoopbackTests
-            .WaitForClose(server.Transport, SessionCloseCode.ProtocolViolation, "server")
+            .WaitForClose(server.Transport, SessionCloseCode.GoingAway, "server")
             .ConfigureAwait(false);
     }
 

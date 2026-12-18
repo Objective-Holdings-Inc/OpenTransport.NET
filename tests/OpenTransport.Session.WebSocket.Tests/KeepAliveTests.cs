@@ -70,7 +70,8 @@ internal sealed class KeepAliveTests
     /// The peer keeps its connection and the silence timer is never advanced, so no silence close can
     /// end the session, and the transport does not take the ping: the gate holds the server's next
     /// flush, as a peer that stopped reading does once the send buffer is full. The ping write holds
-    /// the write lock, so the session must end by the bound of the ping and not wait for the peer.
+    /// the write lock, so the session must end by the bound of the frame (30 s from the start of its write) and not wait for
+    /// the peer.
     /// </summary>
     [Test]
     public async Task OtSes940_PingTheTransportDoesNotTakeEndsTheSessionOverloaded(
@@ -90,12 +91,25 @@ internal sealed class KeepAliveTests
             gate.Arm();
             loop.Silence.Advance(ping);
             await gate.Holding.Within("the ping reaches the transport").ConfigureAwait(false);
+
+            // The ping is a frame like any other: 30 s from the start of its write, on the session clock (OT-SES-943).
+            loop.Time.Advance(
+                TimeSpan.FromSeconds(SessionLimits.StartedFrameSeconds)
+                    - TimeSpan.FromMilliseconds(1)
+            );
+            Expect.That(
+                server.Transport.CloseCode is null,
+                $"server closed {server.Transport.CloseCode} at 29,999 ms"
+            );
+            loop.Time.Advance(TimeSpan.FromMilliseconds(1));
             await LoopbackTests
-                .WaitForClose(
-                    server.Transport,
-                    SessionCloseCode.Overloaded,
-                    "server",
-                    WebSocketDuplex.CloseSendTimeout + TimeSpan.FromSeconds(4)
+                .WaitForClose(server.Transport, SessionCloseCode.Overloaded, "server")
+                .ConfigureAwait(false);
+            var duplex = (WebSocketDuplex)server.Transport;
+            await BudgetTests
+                .WaitUntil(
+                    () => duplex.WriteUsers == 0,
+                    "aborting the wire cancels the held ping write and releases the write lock"
                 )
                 .ConfigureAwait(false);
         }
@@ -184,6 +198,7 @@ internal sealed class KeepAliveTests
             gate.Arm(holdPastCancel: true);
             loop.Silence.Advance(ping);
             await gate.Holding.Within("the ping reaches the transport").ConfigureAwait(false);
+            loop.Time.Advance(TimeSpan.FromSeconds(SessionLimits.StartedFrameSeconds));
             await BudgetTests
                 .WaitUntil(
                     () => server.Transport.CloseCode == SessionCloseCode.Overloaded,
@@ -220,6 +235,105 @@ internal sealed class KeepAliveTests
         await LoopbackTests
             .WaitForClose(server.Transport, SessionCloseCode.GoingAway, "server")
             .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// ws-partial-message-is-no-activity: the client writes the first fragment of a message and never finishes it, and keeps
+    /// the connection alive with a pong every 15 s. The bytes of a message that has not arrived whole do not restart the
+    /// silence timer, and the message is not whole 30 s after its first byte, so the server ends the connection by OT-SES-940
+    /// at 30,000 ms: a close frame without a code, the session going-away.
+    /// </summary>
+    [Test]
+    public async Task OtSes940_APartialMessageIsNoActivityAndEndsTheConnectionAt30SecondsFromItsFirstByte(
+        CancellationToken cancellationToken
+    )
+    {
+        await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
+        var (raw, server) = await ConnectRawAsync(loop, cancellationToken).ConfigureAwait(false);
+        await using var rawClient = raw;
+        await using var serverSession = server;
+        var armed = loop.Time.WhenTimerArmed(
+            TimeSpan.FromSeconds(SessionLimits.StartedFrameSeconds)
+        );
+        await raw.SendPartialBinaryAsync(new byte[] { 0x01, 0x10, 0x26 }, cancellationToken)
+            .ConfigureAwait(false);
+        await armed.Within("started-frame deadline armed").ConfigureAwait(false);
+
+        var step = TimeSpan.FromMilliseconds(14_999);
+        for (var i = 0; i < 2; i++)
+        {
+            loop.Time.Advance(step);
+            loop.Silence.Advance(step);
+            var silenceReset = loop.Silence.WhenTimerArmed(Silence);
+            await raw.SendPongAsync(ReadOnlyMemory<byte>.Empty, cancellationToken)
+                .ConfigureAwait(false);
+            await silenceReset.Within("silence timer reset by pong").ConfigureAwait(false);
+        }
+
+        loop.Time.Advance(TimeSpan.FromMilliseconds(1));
+        loop.Silence.Advance(TimeSpan.FromMilliseconds(1));
+        Expect.That(
+            server.Transport.CloseCode is null,
+            $"the server closed {server.Transport.CloseCode} at 29,999 ms"
+        );
+
+        loop.Time.Advance(TimeSpan.FromMilliseconds(1));
+        loop.Silence.Advance(TimeSpan.FromMilliseconds(1));
+        var close = await raw.ReceiveCloseAsync(cancellationToken)
+            .Within("close frame at 30,000 ms")
+            .ConfigureAwait(false);
+        Expect.That(close.Code is null, $"close code {close.Code}");
+        await LoopbackTests
+            .WaitForClose(server.Transport, SessionCloseCode.GoingAway, "server")
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The silence timer passes while a frame of the server is on the wire (OT-SES-940, OT-SES-943): the connection does not
+    /// end under the frame. It ends when the transport has taken the frame, with a close frame that carries no code.
+    /// </summary>
+    [Test]
+    public async Task OtSes943_TheSilenceTimerThatPassesDuringAWriteEndsTheConnectionWhenTheFrameIsTaken(
+        CancellationToken cancellationToken
+    )
+    {
+        var paced = new PacedHandler();
+        var gate = new TransportGate();
+        await using var loop = await Loopback.StartAsync(paced, gate: gate).ConfigureAwait(false);
+        var (raw, server) = await ConnectRawAsync(loop, cancellationToken).ConfigureAwait(false);
+        await using var rawClient = raw;
+        await using var serverSession = server;
+        try
+        {
+            await raw.SendBinaryAsync(Frames.SocketMessage(1, Frames.Board()), cancellationToken)
+                .ConfigureAwait(false);
+            await paced.Started.Bound().ConfigureAwait(false);
+            gate.Arm();
+            paced.Next();
+            await gate.Holding.Within("the frame reaches the transport").ConfigureAwait(false);
+
+            loop.Silence.Advance(Silence);
+            Expect.That(
+                server.Transport.CloseCode is null,
+                $"the connection ended under the frame: {server.Transport.CloseCode}"
+            );
+
+            gate.Release();
+            await LoopbackTests
+                .WaitForClose(server.Transport, SessionCloseCode.GoingAway, "server")
+                .ConfigureAwait(false);
+            _ = await raw.ReceiveBinaryAsync(cancellationToken)
+                .Within("the whole frame")
+                .ConfigureAwait(false);
+            var close = await raw.ReceiveCloseAsync(cancellationToken)
+                .Within("the close frame after it")
+                .ConfigureAwait(false);
+            Expect.That(close.Code is null, $"close code {close.Code}");
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
 
     /// <summary>

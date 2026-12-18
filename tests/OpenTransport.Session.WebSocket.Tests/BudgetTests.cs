@@ -143,27 +143,61 @@ internal sealed class BudgetTests
         }
 
         await WaitUntil(() => stall.Holds >= chats.Length, "hold handlers").ConfigureAwait(false);
+        var closeBoundArmed = loop.Time.WhenTimerArmed(WebSocketDuplex.CloseSendTimeout);
         var payload = new byte[SessionLimits.MessagePayload];
-        try
+        var writes = Task.Run(async () =>
         {
-            foreach (var chat in chats)
+            try
             {
-                await chat.WriteAsync(
-                        FrameBytes.Encode(new SessionFrame(FrameType.Message, payload)),
-                        CancellationToken.None
-                    )
-                    .Bound()
-                    .ConfigureAwait(false);
+                foreach (var chat in chats)
+                {
+                    await chat.WriteAsync(
+                            FrameBytes.Encode(new SessionFrame(FrameType.Message, payload)),
+                            CancellationToken.None
+                        )
+                        .ConfigureAwait(false);
+                }
             }
-        }
-        catch (OperationCanceledException)
-        {
-            // The session close cancelled the write that passed the 16 MiB cap.
-        }
+            catch (OperationCanceledException)
+            {
+                // The session close cancelled the write that passed the 16 MiB cap.
+            }
+        });
 
+        // The server claims overloaded when the queued messages pass the cap. Its close frame goes after the frame the peer
+        // does not take (OT-SES-942): 2 s of the session clock, then the connection ends without it, the code standing.
+        await WaitUntil(
+                () => connected.Server.Transport.CloseCode == SessionCloseCode.Overloaded,
+                "the server claimed overloaded"
+            )
+            .ConfigureAwait(false);
+        await Task.WhenAny(closeBoundArmed, connected.Server.Transport.WhenClosed)
+            .Bound()
+            .ConfigureAwait(false);
+        loop.Time.Advance(WebSocketDuplex.CloseSendTimeout);
         await LoopbackTests
             .WaitForClose(connected.Server.Transport, SessionCloseCode.Overloaded, "server")
             .ConfigureAwait(false);
+
+        // If the server's close frame went out without aborting the socket while a client 4 MiB write is still
+        // blocked on the wire (the server already stopped reading on Overloaded), the client's AcknowledgeCloseAsync
+        // waits up to CloseSendTimeout on loop.Time before aborting its socket and releasing writes (OT-SES-942).
+        await connected.Client.Transport.WhenClosed.Bound().ConfigureAwait(false);
+        await WaitUntil(
+                () =>
+                {
+                    if (writes.IsCompleted)
+                    {
+                        return true;
+                    }
+
+                    loop.Time.AdvanceIfTimerDueWithin(WebSocketDuplex.CloseSendTimeout);
+                    return writes.IsCompleted;
+                },
+                "writes"
+            )
+            .ConfigureAwait(false);
+        await writes.Bound().ConfigureAwait(false);
     }
 
     [Test]
@@ -260,7 +294,7 @@ internal sealed class BudgetTests
         await armed.Within("started-frame deadline armed").ConfigureAwait(false);
         loop.Time.Advance(TimeSpan.FromSeconds(SessionLimits.StartedFrameSeconds));
         await LoopbackTests
-            .WaitForClose(connected.Server.Transport, SessionCloseCode.ProtocolViolation, "server")
+            .WaitForClose(connected.Server.Transport, SessionCloseCode.GoingAway, "server")
             .ConfigureAwait(false);
         await WaitUntil(() => connected.Server.BufferedBytes <= before, "budget after deadline")
             .ConfigureAwait(false);
@@ -289,6 +323,9 @@ internal sealed class BudgetTests
             .ConfigureAwait(false);
         await raw.SendFinalContinuationAsync(message.AsMemory(First), CancellationToken.None)
             .Within("final fragment")
+            .ConfigureAwait(false);
+        await raw.SendBinaryAsync(Frames.SocketMessage(1, Frames.End()), CancellationToken.None)
+            .Within("end of request")
             .ConfigureAwait(false);
         _ = await raw.ReceiveBinaryAsync(CancellationToken.None)
             .Within("response to the dispatched message")
