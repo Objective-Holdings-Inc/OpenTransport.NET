@@ -4,6 +4,20 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### OpenAPI 3.2 build targets and static document serving (#241)
+
+- `OpenTransport.DocumentOutput.targets` is shared with `OpenTransport.Server.Generator` (in-source import and the packed
+  `build/` file).
+- `GetOpenTransportCatalog` and `GetOpenTransportOpenApi` return the emitted files after a build so a multi-service merge
+  can discover them.
+- MSBuild confinement of catalog and OpenAPI output paths matches `DocumentPath.Inside`: trailing separators on the
+  project root are trimmed, Windows comparison is ordinal-ignore-case, and both directory separators are accepted
+  (`OTG0009`).
+- User-chosen catalog and OpenAPI files are copied to the build output and publish directories (the default catalog
+  under `IntermediateOutputPath` is not).
+- `MapOpenTransportDocument` and `MapOpenTransportDocumentFile` on `OpenTransport.Session.WebSocket` load the JSON once,
+  send a SHA-256 ETag and `Cache-Control: no-cache`, and answer 304 for a matching `If-None-Match`.
+
 ### Service and hub authoring attributes emit the catalog (`OpenTransport.Server.Generator`; #236)
 
 - **Authoring:** `[OpenTransportService]`, `[OpenTransportHub]`, `[OpenTransportRecordHub]`, `[OpenTransportOperation]`,

@@ -144,8 +144,19 @@ operation with no `security` is never written as `security: []`.
 A project that sets `OpenTransportOpenApiOutput` (a path relative to the project, for
 example `wwwroot/help/v1/openapi.json`) gets the file after the catalog extract.
 The path is confined to the project directory (a `..` escape is `OTG0009`). The same
-confinement applies to `OpenTransportCatalogOutput`. `opentransport-gen emit-openapi`
-is the tool the target runs.
+confinement applies to `OpenTransportCatalogOutput`. Confinement matches
+`DocumentPath.Inside` (trailing separators trimmed, ordinal-ignore-case on Windows).
+`opentransport-gen emit-openapi` is the tool the target runs.
+
+`OpenTransport.DocumentOutput.targets` is shared by `OpenTransport.Serialization.Generator`
+and `OpenTransport.Server.Generator`. `GetOpenTransportCatalog` and `GetOpenTransportOpenApi`
+return the emitted files for a multi-service merge. User-chosen catalog and OpenAPI files
+are copied to the build output and publish directories.
+
+A host that already references `OpenTransport.Session.WebSocket` can serve those files with
+`MapOpenTransportDocument(pattern, json)` or `MapOpenTransportDocumentFile(pattern, filePath)`:
+the bytes are loaded once, hashed with SHA-256, and sent with `Cache-Control: no-cache` and a
+strong ETag. A matching `If-None-Match` is 304. Nothing is generated while the service runs.
 
 ## What is unprojected
 

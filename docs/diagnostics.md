@@ -545,7 +545,7 @@ Fix: Rename the operation, hub, or parameter.
 
 Fix: Emit from a catalog the serialization generator wrote (format 1.0).
 
-OTG0009 also covers a catalog or OpenAPI output path that resolves outside the project directory (`escapes the project directory`) when `OpenTransportCatalogOutput` or `OpenTransportOpenApiOutput` is set, or when `emit-openapi --project` is given.
+OTG0009 also covers a catalog or OpenAPI output path that resolves outside the project directory (`escapes the project directory`) when `OpenTransportCatalogOutput` or `OpenTransportOpenApiOutput` is set, or when `emit-openapi --project` is given. The MSBuild check matches `DocumentPath.Inside` (trailing separators on the project root are trimmed; Windows comparison is ordinal-ignore-case).
 
 ### services-not-validated (catalog code, no OTG id)
 

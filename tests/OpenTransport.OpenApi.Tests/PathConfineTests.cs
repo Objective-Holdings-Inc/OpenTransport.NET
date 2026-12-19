@@ -1,3 +1,4 @@
+using System;
 using System.IO;
 using OpenTransport.OpenApi;
 using OpenTransport.Serialization.Tests;
@@ -60,6 +61,58 @@ internal sealed class PathConfineTests
     }
 
     [Test]
+    public void ATrailingSlashOnTheProjectRootDoesNotEscapeAnInsidePath()
+    {
+        var folder = Workspace.TempFolder("confine-slash");
+        try
+        {
+            var withSlash =
+                folder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            Expect.That(
+                DocumentPath.Refusal(withSlash, "wwwroot/help/v1/openapi.json") is null,
+                DocumentPath.Refusal(withSlash, "wwwroot/help/v1/openapi.json") ?? "null"
+            );
+            Expect.That(
+                DocumentPath.Inside(
+                    withSlash,
+                    Path.GetFullPath(Path.Combine(folder, "catalog.json"))
+                ),
+                "inside"
+            );
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Test]
+    public void WindowsComparisonIgnoresCaseAndAcceptsTheAltSeparator()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var folder = Workspace.TempFolder("confine-win");
+        try
+        {
+            var mixed = folder.ToUpperInvariant();
+            Expect.That(
+                DocumentPath.Refusal(mixed, "openapi.json") is null,
+                DocumentPath.Refusal(mixed, "openapi.json") ?? "null"
+            );
+            var alt = folder.TrimEnd('\\', '/') + '/' + "openapi.json";
+            Expect.That(DocumentPath.Inside(folder, Path.GetFullPath(alt)), "alt separator");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Test]
     public void AFolderWhereTheFileShouldBeIsRefused()
     {
         var folder = Workspace.TempFolder("confine-dir");
@@ -68,6 +121,28 @@ internal sealed class PathConfineTests
             var target = Path.Combine(folder, "openapi.json");
             _ = Directory.CreateDirectory(target);
             Expect.That(DocumentPath.UnsafeFile(target) == "is a folder", "folder");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Test]
+    public void AnAncestorDirectorySymbolicLinkIsRefused()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var folder = Workspace.TempFolder("confine-ancestor-link");
+        try
+        {
+            var link = Path.Combine(folder, "rootlink");
+            _ = Directory.CreateSymbolicLink(link, "/");
+            var refused = DocumentPath.Refusal(folder, "rootlink/tmp/pwned-openapi.json");
+            Expect.That(refused == "is in a folder that is a symbolic link", refused ?? "null");
         }
         finally
         {

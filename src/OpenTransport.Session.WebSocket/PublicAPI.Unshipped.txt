@@ -1,4 +1,5 @@
 #nullable enable
+OpenTransport.Session.WebSocket.OpenTransportDocumentEndpointRouteBuilderExtensions
 OpenTransport.Session.WebSocket.WebSocketClientSession
 OpenTransport.Session.WebSocket.WebSocketClientSession.Client.get -> OpenTransport.Session.SessionClient!
 OpenTransport.Session.WebSocket.WebSocketClientSession.DisposeAsync() -> System.Threading.Tasks.ValueTask
@@ -14,6 +15,8 @@ OpenTransport.Session.WebSocket.WebSocketSessionHost.AcceptAsync(System.Threadin
 OpenTransport.Session.WebSocket.WebSocketSessionHost.DisposeAsync() -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.WebSocket.WebSocketSessionHost.TakingSessions.get -> bool
 OpenTransport.Session.WebSocket.WebSocketSessionHost.TakingSessions.set -> void
+static OpenTransport.Session.WebSocket.OpenTransportDocumentEndpointRouteBuilderExtensions.MapOpenTransportDocument(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints, string! pattern, string! json) -> Microsoft.AspNetCore.Routing.IEndpointRouteBuilder!
+static OpenTransport.Session.WebSocket.OpenTransportDocumentEndpointRouteBuilderExtensions.MapOpenTransportDocumentFile(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints, string! pattern, string! filePath) -> Microsoft.AspNetCore.Routing.IEndpointRouteBuilder!
 static OpenTransport.Session.WebSocket.WebSocketSessionConnector.ConnectAsync(System.Uri! uri, OpenTransport.Session.SessionClientOptions! sessionOptions, OpenTransport.Session.AccessTokenProvider? tokens, System.Collections.Generic.IReadOnlyList<string!>! offeredProtocols, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.WebSocket.WebSocketClientSession!>
 static OpenTransport.Session.WebSocket.WebSocketSessionEndpointRouteBuilderExtensions.MapOpenTransportWebSocket(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints, string! mount, System.Collections.Generic.IReadOnlyList<string!>! allowedOrigins, OpenTransport.Session.SessionOptions! options, OpenTransport.Session.ICredentialValidator! validator, OpenTransport.Session.IOperationCatalog! catalog, int maxSessions, OpenTransport.Session.IOperationHandler? handler = null, System.Collections.Generic.IReadOnlyList<OpenTransport.Session.IRecordHub!>? recordHubs = null) -> OpenTransport.Session.WebSocket.WebSocketSessionHost!
 static OpenTransport.Session.WebSocket.WebSocketSessionEndpointRouteBuilderExtensions.MapOpenTransportWebSocket(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints, string! mount, System.Collections.Generic.IReadOnlyList<string!>! allowedOrigins, OpenTransport.Session.SessionOptions! options, OpenTransport.Session.ICredentialValidator! validator, OpenTransport.Session.IOperationCatalog! catalog, int maxSessions, System.Func<OpenTransport.Session.SessionHandlerScope!>! scopeFactory) -> OpenTransport.Session.WebSocket.WebSocketSessionHost!

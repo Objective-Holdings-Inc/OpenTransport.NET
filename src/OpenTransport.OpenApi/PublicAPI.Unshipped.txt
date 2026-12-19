@@ -16,6 +16,7 @@ OpenTransport.OpenApi.OpenApiException.OpenApiException(string! code, string! me
 static OpenTransport.OpenApi.DocumentPath.Refusal(string! projectDirectory, string! output) -> string?
 static OpenTransport.OpenApi.DocumentPath.Resolve(string! projectDirectory, string! output) -> string!
 static OpenTransport.OpenApi.DocumentPath.UnsafeFile(string! fullPath) -> string?
+static OpenTransport.OpenApi.DocumentPath.UnsafeFile(string! fullPath, string? stopAtDirectory) -> string?
 static OpenTransport.OpenApi.DocumentPath.Write(string! path, System.ReadOnlySpan<byte> bytes) -> bool
 static OpenTransport.OpenApi.OpenApiEmitter.Emit(string! catalogJson) -> byte[]!
 static OpenTransport.OpenApi.OpenApiEmitter.Emit(string! catalogJson, OpenTransport.OpenApi.OpenApiEmitOptions? options) -> byte[]!

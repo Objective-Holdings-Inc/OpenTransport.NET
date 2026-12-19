@@ -3,19 +3,33 @@
     <_OpenTransportDocumentOutputImported>true</_OpenTransportDocumentOutputImported>
   </PropertyGroup>
   <!--
-    Shared confinement and the OpenAPI emit that follows the catalog extract.
+    Shared confinement, discovery, copy, and the OpenAPI emit that follows the catalog extract.
 
     A document output (OpenTransportCatalogOutput or OpenTransportOpenApiOutput) is a path relative
     to the project, or an absolute path inside the project. A path that resolves outside the project
-    directory is OTG0009. The same rule is applied in OpenTransport.OpenApi.DocumentPath.
+    directory is OTG0009. Confinement matches OpenTransport.OpenApi.DocumentPath.Inside: trailing
+    separators on the project root are trimmed, Windows comparison is ordinal-ignore-case, and both
+    directory separators are accepted.
 
     OpenTransportOpenApiOutput     optional: the OpenAPI 3.2 file written after the catalog
     OpenTransportOpenApiServers    optional: semicolon-separated server URLs
+
+    GetOpenTransportCatalog and GetOpenTransportOpenApi return the emitted files so a multi-service
+    merge can discover them after the producing project has built.
   -->
   <PropertyGroup>
+    <!--
+      Prefer IntermediateOutputPath when it is already known (NuGet build targets import after
+      Sdk.targets). An in-project Import of these targets can run earlier, when IntermediateOutputPath
+      is still empty: fall back to BaseIntermediateOutputPath/Configuration/TargetFramework so the
+      default catalog still lands under obj and is not copied to output.
+    -->
+    <OpenTransportCatalogOutput
+      Condition="'$(OpenTransportOpenApiOutput)' != '' And '$(OpenTransportCatalogOutput)' == '' And '$(IntermediateOutputPath)' != ''"
+      >$(IntermediateOutputPath)opentransport.catalog.json</OpenTransportCatalogOutput>
     <OpenTransportCatalogOutput
       Condition="'$(OpenTransportOpenApiOutput)' != '' And '$(OpenTransportCatalogOutput)' == ''"
-      >$(IntermediateOutputPath)opentransport.catalog.json</OpenTransportCatalogOutput>
+      >$(BaseIntermediateOutputPath)$(Configuration)/$(TargetFramework)/opentransport.catalog.json</OpenTransportCatalogOutput>
   </PropertyGroup>
 
   <Target
@@ -25,11 +39,29 @@
   >
     <PropertyGroup>
       <_OpenTransportProjectRoot>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)'))</_OpenTransportProjectRoot>
+      <_OpenTransportProjectRoot>$([System.String]::Copy('$(_OpenTransportProjectRoot)').TrimEnd($([System.IO.Path]::DirectorySeparatorChar), $([System.IO.Path]::AltDirectorySeparatorChar)))</_OpenTransportProjectRoot>
       <_OpenTransportCatalogResolved>$([System.IO.Path]::GetFullPath($([System.IO.Path]::Combine('$(_OpenTransportProjectRoot)', '$(OpenTransportCatalogOutput)'))))</_OpenTransportCatalogResolved>
+      <_OpenTransportCatalogRelative>$([MSBuild]::MakeRelative('$(_OpenTransportProjectRoot)', '$(_OpenTransportCatalogResolved)'))</_OpenTransportCatalogRelative>
+      <_OpenTransportPathIgnoreCase Condition="$([MSBuild]::IsOSPlatform('Windows'))">true</_OpenTransportPathIgnoreCase>
+      <_OpenTransportPathIgnoreCase Condition="!$([MSBuild]::IsOSPlatform('Windows'))">false</_OpenTransportPathIgnoreCase>
+      <_OpenTransportCatalogPrefix>$(_OpenTransportProjectRoot)$([System.IO.Path]::DirectorySeparatorChar)</_OpenTransportCatalogPrefix>
+      <_OpenTransportCatalogAltPrefix
+        Condition="'$([System.IO.Path]::DirectorySeparatorChar)' != '$([System.IO.Path]::AltDirectorySeparatorChar)'"
+        >$(_OpenTransportProjectRoot)$([System.IO.Path]::AltDirectorySeparatorChar)</_OpenTransportCatalogAltPrefix>
+      <_OpenTransportCatalogInside>$([System.String]::Copy('$(_OpenTransportCatalogResolved)').StartsWith('$(_OpenTransportCatalogPrefix)', $(_OpenTransportPathIgnoreCase), null))</_OpenTransportCatalogInside>
+      <_OpenTransportCatalogInside
+        Condition="'$(_OpenTransportCatalogInside)' != 'True' And '$(_OpenTransportCatalogAltPrefix)' != ''"
+        >$([System.String]::Copy('$(_OpenTransportCatalogResolved)').StartsWith('$(_OpenTransportCatalogAltPrefix)', $(_OpenTransportPathIgnoreCase), null))</_OpenTransportCatalogInside>
+      <_OpenTransportCatalogInside
+        Condition="'$(_OpenTransportCatalogInside)' != 'True' And $([MSBuild]::IsOSPlatform('Windows'))"
+        >$([System.String]::Copy('$([System.String]::Copy('$(_OpenTransportCatalogResolved)').ToLowerInvariant())').Equals('$([System.String]::Copy('$(_OpenTransportProjectRoot)').ToLowerInvariant())'))</_OpenTransportCatalogInside>
+      <_OpenTransportCatalogInside
+        Condition="'$(_OpenTransportCatalogInside)' != 'True' And !$([MSBuild]::IsOSPlatform('Windows'))"
+        >$([System.String]::Copy('$(_OpenTransportCatalogResolved)').Equals('$(_OpenTransportProjectRoot)'))</_OpenTransportCatalogInside>
     </PropertyGroup>
     <Error
       Code="OTG0009"
-      Condition="'$(_OpenTransportCatalogResolved)' != '$(_OpenTransportProjectRoot)' And !$([System.String]::Copy('$(_OpenTransportCatalogResolved)').StartsWith('$(_OpenTransportProjectRoot)$([System.IO.Path]::DirectorySeparatorChar)'))"
+      Condition="'$(_OpenTransportCatalogInside)' != 'True' Or $([System.IO.Path]::IsPathRooted('$(_OpenTransportCatalogRelative)'))"
       Text="unsafe-output: $(OpenTransportCatalogOutput) escapes the project directory; nothing is written"
     />
   </Target>
@@ -41,11 +73,29 @@
   >
     <PropertyGroup>
       <_OpenTransportProjectRoot>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)'))</_OpenTransportProjectRoot>
+      <_OpenTransportProjectRoot>$([System.String]::Copy('$(_OpenTransportProjectRoot)').TrimEnd($([System.IO.Path]::DirectorySeparatorChar), $([System.IO.Path]::AltDirectorySeparatorChar)))</_OpenTransportProjectRoot>
       <_OpenTransportOpenApiResolved>$([System.IO.Path]::GetFullPath($([System.IO.Path]::Combine('$(_OpenTransportProjectRoot)', '$(OpenTransportOpenApiOutput)'))))</_OpenTransportOpenApiResolved>
+      <_OpenTransportOpenApiRelative>$([MSBuild]::MakeRelative('$(_OpenTransportProjectRoot)', '$(_OpenTransportOpenApiResolved)'))</_OpenTransportOpenApiRelative>
+      <_OpenTransportPathIgnoreCase Condition="$([MSBuild]::IsOSPlatform('Windows'))">true</_OpenTransportPathIgnoreCase>
+      <_OpenTransportPathIgnoreCase Condition="!$([MSBuild]::IsOSPlatform('Windows'))">false</_OpenTransportPathIgnoreCase>
+      <_OpenTransportOpenApiPrefix>$(_OpenTransportProjectRoot)$([System.IO.Path]::DirectorySeparatorChar)</_OpenTransportOpenApiPrefix>
+      <_OpenTransportOpenApiAltPrefix
+        Condition="'$([System.IO.Path]::DirectorySeparatorChar)' != '$([System.IO.Path]::AltDirectorySeparatorChar)'"
+        >$(_OpenTransportProjectRoot)$([System.IO.Path]::AltDirectorySeparatorChar)</_OpenTransportOpenApiAltPrefix>
+      <_OpenTransportOpenApiInside>$([System.String]::Copy('$(_OpenTransportOpenApiResolved)').StartsWith('$(_OpenTransportOpenApiPrefix)', $(_OpenTransportPathIgnoreCase), null))</_OpenTransportOpenApiInside>
+      <_OpenTransportOpenApiInside
+        Condition="'$(_OpenTransportOpenApiInside)' != 'True' And '$(_OpenTransportOpenApiAltPrefix)' != ''"
+        >$([System.String]::Copy('$(_OpenTransportOpenApiResolved)').StartsWith('$(_OpenTransportOpenApiAltPrefix)', $(_OpenTransportPathIgnoreCase), null))</_OpenTransportOpenApiInside>
+      <_OpenTransportOpenApiInside
+        Condition="'$(_OpenTransportOpenApiInside)' != 'True' And $([MSBuild]::IsOSPlatform('Windows'))"
+        >$([System.String]::Copy('$([System.String]::Copy('$(_OpenTransportOpenApiResolved)').ToLowerInvariant())').Equals('$([System.String]::Copy('$(_OpenTransportProjectRoot)').ToLowerInvariant())'))</_OpenTransportOpenApiInside>
+      <_OpenTransportOpenApiInside
+        Condition="'$(_OpenTransportOpenApiInside)' != 'True' And !$([MSBuild]::IsOSPlatform('Windows'))"
+        >$([System.String]::Copy('$(_OpenTransportOpenApiResolved)').Equals('$(_OpenTransportProjectRoot)'))</_OpenTransportOpenApiInside>
     </PropertyGroup>
     <Error
       Code="OTG0009"
-      Condition="'$(_OpenTransportOpenApiResolved)' != '$(_OpenTransportProjectRoot)' And !$([System.String]::Copy('$(_OpenTransportOpenApiResolved)').StartsWith('$(_OpenTransportProjectRoot)$([System.IO.Path]::DirectorySeparatorChar)'))"
+      Condition="'$(_OpenTransportOpenApiInside)' != 'True' Or $([System.IO.Path]::IsPathRooted('$(_OpenTransportOpenApiRelative)'))"
       Text="unsafe-output: $(OpenTransportOpenApiOutput) escapes the project directory; nothing is written"
     />
   </Target>
@@ -111,5 +161,74 @@
       WorkingDirectory="$(MSBuildProjectDirectory)"
     />
     <Touch Files="$(IntermediateOutputPath)opentransport-openapi.stamp" AlwaysCreate="true" />
+  </Target>
+
+  <Target Name="GetOpenTransportCatalog" Returns="@(OpenTransportCatalogFile)">
+    <PropertyGroup>
+      <_OpenTransportCatalogGet Condition="'$(OpenTransportCatalogOutput)' != ''"
+        >$([System.IO.Path]::GetFullPath($([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(OpenTransportCatalogOutput)'))))</_OpenTransportCatalogGet>
+    </PropertyGroup>
+    <ItemGroup>
+      <OpenTransportCatalogFile
+        Include="$(_OpenTransportCatalogGet)"
+        Condition="'$(_OpenTransportCatalogGet)' != '' And Exists('$(_OpenTransportCatalogGet)')"
+      />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="GetOpenTransportOpenApi" Returns="@(OpenTransportOpenApiFile)">
+    <PropertyGroup>
+      <_OpenTransportOpenApiGet Condition="'$(OpenTransportOpenApiOutput)' != ''"
+        >$([System.IO.Path]::GetFullPath($([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(OpenTransportOpenApiOutput)'))))</_OpenTransportOpenApiGet>
+    </PropertyGroup>
+    <ItemGroup>
+      <OpenTransportOpenApiFile
+        Include="$(_OpenTransportOpenApiGet)"
+        Condition="'$(_OpenTransportOpenApiGet)' != '' And Exists('$(_OpenTransportOpenApiGet)')"
+      />
+    </ItemGroup>
+  </Target>
+
+  <!--
+    User-chosen catalog and OpenAPI files are copied to output and publish. The default catalog that
+    lives under IntermediateOutputPath (when only OpenTransportOpenApiOutput is set) is not.
+  -->
+  <Target
+    Name="OpenTransportDocumentCopy"
+    AfterTargets="OpenTransportExtractCatalog;OpenTransportEmitOpenApi"
+    BeforeTargets="GetCopyToOutputDirectoryItems;GetCopyToPublishDirectoryItems"
+    Condition="'$(OpenTransportCatalogWrites)' == 'true' Or '$(OpenTransportOpenApiWrites)' == 'true'"
+  >
+    <PropertyGroup>
+      <_OpenTransportProjectRoot>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)'))</_OpenTransportProjectRoot>
+      <_OpenTransportIntermediateRoot>$([System.IO.Path]::GetFullPath($([System.IO.Path]::Combine('$(_OpenTransportProjectRoot)', '$(IntermediateOutputPath)'))))</_OpenTransportIntermediateRoot>
+      <_OpenTransportIntermediateRoot>$([System.String]::Copy('$(_OpenTransportIntermediateRoot)').TrimEnd($([System.IO.Path]::DirectorySeparatorChar), $([System.IO.Path]::AltDirectorySeparatorChar)))$([System.IO.Path]::DirectorySeparatorChar)</_OpenTransportIntermediateRoot>
+      <_OpenTransportPathIgnoreCase Condition="$([MSBuild]::IsOSPlatform('Windows'))">true</_OpenTransportPathIgnoreCase>
+      <_OpenTransportPathIgnoreCase Condition="!$([MSBuild]::IsOSPlatform('Windows'))">false</_OpenTransportPathIgnoreCase>
+      <_OpenTransportCatalogCopy Condition="'$(OpenTransportCatalogWrites)' == 'true'"
+        >$([System.IO.Path]::GetFullPath($([System.IO.Path]::Combine('$(_OpenTransportProjectRoot)', '$(OpenTransportCatalogOutput)'))))</_OpenTransportCatalogCopy>
+      <_OpenTransportOpenApiCopy Condition="'$(OpenTransportOpenApiWrites)' == 'true'"
+        >$([System.IO.Path]::GetFullPath($([System.IO.Path]::Combine('$(_OpenTransportProjectRoot)', '$(OpenTransportOpenApiOutput)'))))</_OpenTransportOpenApiCopy>
+      <_OpenTransportCatalogUnderObj Condition="'$(_OpenTransportCatalogCopy)' != ''"
+        >$([System.String]::Copy('$(_OpenTransportCatalogCopy)').StartsWith('$(_OpenTransportIntermediateRoot)', $(_OpenTransportPathIgnoreCase), null))</_OpenTransportCatalogUnderObj>
+      <_OpenTransportOpenApiUnderObj Condition="'$(_OpenTransportOpenApiCopy)' != ''"
+        >$([System.String]::Copy('$(_OpenTransportOpenApiCopy)').StartsWith('$(_OpenTransportIntermediateRoot)', $(_OpenTransportPathIgnoreCase), null))</_OpenTransportOpenApiUnderObj>
+    </PropertyGroup>
+    <ItemGroup>
+      <ContentWithTargetPath
+        Include="$(_OpenTransportCatalogCopy)"
+        TargetPath="$([MSBuild]::MakeRelative('$(_OpenTransportProjectRoot)', '$(_OpenTransportCatalogCopy)'))"
+        CopyToOutputDirectory="PreserveNewest"
+        CopyToPublishDirectory="PreserveNewest"
+        Condition="'$(_OpenTransportCatalogCopy)' != '' And Exists('$(_OpenTransportCatalogCopy)') And '$(_OpenTransportCatalogUnderObj)' != 'True'"
+      />
+      <ContentWithTargetPath
+        Include="$(_OpenTransportOpenApiCopy)"
+        TargetPath="$([MSBuild]::MakeRelative('$(_OpenTransportProjectRoot)', '$(_OpenTransportOpenApiCopy)'))"
+        CopyToOutputDirectory="PreserveNewest"
+        CopyToPublishDirectory="PreserveNewest"
+        Condition="'$(_OpenTransportOpenApiCopy)' != '' And Exists('$(_OpenTransportOpenApiCopy)') And '$(_OpenTransportOpenApiUnderObj)' != 'True'"
+      />
+    </ItemGroup>
   </Target>
 </Project>

@@ -92,11 +92,29 @@ internal static class CatalogExtractor
             return "is a folder";
         }
 
+        if (new FileInfo(full).LinkTarget is not null)
+        {
+            return "is a symbolic link";
+        }
+
         var folder = new DirectoryInfo(Path.GetDirectoryName(full)!);
-        return new FileInfo(full).LinkTarget is not null ? "is a symbolic link"
-            : folder.Exists && folder.LinkTarget is not null
-                ? "is in a folder that is a symbolic link"
-            : null;
+        while (true)
+        {
+            if (folder.Exists && folder.LinkTarget is not null)
+            {
+                return "is in a folder that is a symbolic link";
+            }
+
+            var parent = folder.Parent;
+            if (parent is null)
+            {
+                break;
+            }
+
+            folder = parent;
+        }
+
+        return null;
     }
 
     /// <summary>

@@ -41,6 +41,7 @@
     <AdditionalFiles Include="AnalyzerReleases.Unshipped.md" />
     <InternalsVisibleTo Include="OpenTransport.Server.Generator.Tests" />
     <None Include="build/OpenTransport.Server.Generator.targets" Pack="true" PackagePath="build" />
+    <None Include="build/OpenTransport.DocumentOutput.targets" Pack="false" />
     <None
       Include="../OpenTransport.Serialization.Generator/build/OpenTransport.DocumentOutput.targets"
       Link="build/OpenTransport.DocumentOutput.targets"

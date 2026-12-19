@@ -1,0 +1,12 @@
+<Project>
+  <!--
+    In-source sibling so OpenTransport.Server.Generator.targets can import this name, and so
+    Scripts/BannedTerms.cs can resolve the import to a tracked file. The package packs the shared
+    file from OpenTransport.Serialization.Generator as build/OpenTransport.DocumentOutput.targets
+    instead of this wrapper.
+  -->
+  <Import
+    Project="..\..\OpenTransport.Serialization.Generator\build\OpenTransport.DocumentOutput.targets"
+    Condition="'$(_OpenTransportDocumentOutputImported)' != 'true'"
+  />
+</Project>

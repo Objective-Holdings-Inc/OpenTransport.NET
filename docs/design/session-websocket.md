@@ -9,7 +9,10 @@ upgraded stream (so a silence close can be a frame with no status). The core
 ## Endpoint
 
 `MapOpenTransportWebSocket` maps `/{mount}-ws`. The adopter's pipeline must already call
-`UseWebSockets`. The CONNECT checks of OT-SES-001, 005, 010, 012 and 013 run through
+`UseWebSockets`. `MapOpenTransportDocument` and `MapOpenTransportDocumentFile` serve a
+build-time catalog or OpenAPI JSON file at a path: the bytes are loaded once, hashed with
+SHA-256, and sent with a strong ETag and `Cache-Control: no-cache`. A matching
+`If-None-Match` is 304. The CONNECT checks of OT-SES-001, 005, 010, 012 and 013 run through
 `SessionConnect` before the upgrade: path (ordinal), no query, no fragment, no
 `Authorization` header, an offered protocol token, and Origin when the client sent one.
 Credentials travel only in the `AUTHENTICATE` frame (OT-SES-013). They are never read from

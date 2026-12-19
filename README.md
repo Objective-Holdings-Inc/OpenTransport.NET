@@ -44,6 +44,8 @@ With `OpenTransport.Serialization.Generator` referenced, the catalog of every `[
 the compile by `opentransport-gen extract-catalog` (a local tool). A contract the catalog format refuses is an `OTS0029` to
 `OTS0036` error, never an invalid catalog. Services are not in this catalog (`services` is `[]`; the server generator adds them).
 A `[ClientDefault]` marker (OT-CAT-110) writes `clientDefault` from the member's constant initializer; it changes no wire form.
+`GetOpenTransportCatalog` and `GetOpenTransportOpenApi` return the emitted files. Serve them with
+`MapOpenTransportDocument` / `MapOpenTransportDocumentFile` (`OpenTransport.Session.WebSocket`).
 
 ## Build
 

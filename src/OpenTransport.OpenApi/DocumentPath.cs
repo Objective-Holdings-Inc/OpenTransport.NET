@@ -27,11 +27,19 @@ public static class DocumentPath
             return "escapes the project directory";
         }
 
-        return UnsafeFile(full);
+        return UnsafeFile(full, root);
     }
 
     /// <summary>Why <paramref name="fullPath"/> cannot be written as a regular file, or <see langword="null"/> when it can.</summary>
-    public static string? UnsafeFile(string fullPath)
+    public static string? UnsafeFile(string fullPath) =>
+        UnsafeFile(fullPath, stopAtDirectory: null);
+
+    /// <summary>
+    /// Why <paramref name="fullPath"/> cannot be written as a regular file, or <see langword="null"/> when it can.
+    /// Every ancestor directory up to <paramref name="stopAtDirectory"/> (or the volume root when that is null) is
+    /// refused when it is a symbolic link, so a link under the project cannot redirect a write outside it.
+    /// </summary>
+    public static string? UnsafeFile(string fullPath, string? stopAtDirectory)
     {
         var full = Path.GetFullPath(fullPath);
         if (Directory.Exists(full))
@@ -39,11 +47,45 @@ public static class DocumentPath
             return "is a folder";
         }
 
+        if (new FileInfo(full).LinkTarget is not null)
+        {
+            return "is a symbolic link";
+        }
+
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        var stop = stopAtDirectory is null
+            ? null
+            : Path.GetFullPath(stopAtDirectory)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var folder = new DirectoryInfo(Path.GetDirectoryName(full)!);
-        return new FileInfo(full).LinkTarget is not null ? "is a symbolic link"
-            : folder.Exists && folder.LinkTarget is not null
-                ? "is in a folder that is a symbolic link"
-            : null;
+        while (true)
+        {
+            var name = folder.FullName.TrimEnd(
+                Path.DirectorySeparatorChar,
+                Path.AltDirectorySeparatorChar
+            );
+            if (stop is not null && name.Equals(stop, comparison))
+            {
+                break;
+            }
+
+            if (folder.Exists && folder.LinkTarget is not null)
+            {
+                return "is in a folder that is a symbolic link";
+            }
+
+            var parent = folder.Parent;
+            if (parent is null)
+            {
+                break;
+            }
+
+            folder = parent;
+        }
+
+        return null;
     }
 
     /// <summary>The full path of <paramref name="output"/> under the project, after <see cref="Refusal"/> is null.</summary>

@@ -97,6 +97,10 @@ editorconfig the SDK writes, where `;` and `#` start a comment and the value is 
 | `OpenTransportCatalogOutput` | optional path of the file the extract step writes |
 | `OpenTransportCatalogTargetFramework` | optional: the framework of a multi-targeting project that writes the file (default: the first) |
 
+`GetOpenTransportCatalog` returns that file (full path) after a build. `GetOpenTransportOpenApi` is the same for
+`OpenTransportOpenApiOutput`. Both live in the shared `OpenTransport.DocumentOutput.targets`. A user-chosen output is
+copied to the build output and publish directories.
+
 A missing or malformed value is `OTS0029 catalog-info`, an error. The catalog is opt in because the catalog format refuses
 names that S2 accepts (a type named `Guid`, a member named `class`); an S2 consumer that does not publish a catalog must not
 start to fail.
