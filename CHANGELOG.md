@@ -4,6 +4,15 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Native AOT smoke for Session.Rest (#245)
+
+- `tests/AotSmoke.SessionRest` publishes with `PublishAot` and roots `MapOpenTransportRest`,
+  `MapOpenTransportNotAllowed`, `MapOpenTransportRestFallback`, `ConfigureOpenTransportKestrelLimits`,
+  `RestHostOptions`, and a minimal `RestOperation` handler. The binary exits 0 when those entry points
+  are linked. CI runs the publish-and-run step beside the other AotSmoke jobs. PackAll already lists
+  `OpenTransport.Session.Rest`; the Notes consumer smoke stays WebTransport-only because that sample
+  has no REST surface.
+
 ### REST projection runtime (`OpenTransport.Session.Rest`; #243)
 
 - Five session `ProblemCodes` for REST judging: `unsupported-media-type`, `query-not-allowed`, `token-in-url`,
