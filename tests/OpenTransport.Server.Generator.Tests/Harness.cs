@@ -63,11 +63,7 @@ internal sealed class ServerRun(
     {
         var assembly = Load();
         var catalogType =
-            assembly
-                .GetTypes()
-                .SingleOrDefault(t =>
-                    t.FullName == "OpenTransport.Serialization.Generated.OpenTransportCatalog"
-                )
+            assembly.GetType("OpenTransport.Serialization.Generated.OpenTransportCatalog")
             ?? throw new InvalidOperationException("OpenTransportCatalog was not generated.");
         var field =
             catalogType.GetField(
@@ -107,18 +103,27 @@ internal static class ServerHarness
     internal static ServerRun GenerateCatalog(
         string source,
         IReadOnlyDictionary<string, string>? properties = null,
-        IEnumerable<MetadataReference>? extraReferences = null
-    ) => GenerateRaw([PRELUDE + source], properties ?? CatalogProperties(), extraReferences);
+        IEnumerable<MetadataReference>? extraReferences = null,
+        bool includeSessionRest = true
+    ) =>
+        GenerateRaw(
+            [PRELUDE + source],
+            properties ?? CatalogProperties(),
+            extraReferences,
+            includeSessionRest
+        );
 
     internal static ServerRun GenerateCatalogFiles(
         IReadOnlyList<string> sources,
         IReadOnlyDictionary<string, string>? properties = null,
-        IEnumerable<MetadataReference>? extraReferences = null
+        IEnumerable<MetadataReference>? extraReferences = null,
+        bool includeSessionRest = true
     ) =>
         GenerateRaw(
             [.. sources.Select(s => PRELUDE + s)],
             properties ?? CatalogProperties(),
-            extraReferences
+            extraReferences,
+            includeSessionRest
         );
 
     internal static MetadataReference CompileLibrary(string source, string assemblyName)
@@ -174,14 +179,26 @@ internal static class ServerHarness
     private static ServerRun GenerateRaw(
         IReadOnlyList<string> sources,
         IReadOnlyDictionary<string, string>? buildProperties,
-        IEnumerable<MetadataReference>? extraReferences
+        IEnumerable<MetadataReference>? extraReferences,
+        bool includeSessionRest = true
     )
     {
         var parse = new CSharpParseOptions(LanguageVersion.Preview);
         var trees = sources.Select(s => CSharpSyntaxTree.ParseText(s, parse)).ToArray();
-        var references = extraReferences is null
+        IEnumerable<MetadataReference> references = extraReferences is null
             ? _references
             : [.. _references, .. extraReferences];
+        if (!includeSessionRest)
+        {
+            references = references.Where(static r =>
+                r.Display is null
+                || r.Display.IndexOf(
+                    "OpenTransport.Session.Rest",
+                    StringComparison.OrdinalIgnoreCase
+                ) < 0
+            );
+        }
+
         var compilation = CSharpCompilation.Create(
             "ServerCatalogTestAssembly_" + Guid.NewGuid().ToString("N"),
             trees,

@@ -83,7 +83,7 @@ internal static partial class ServerDispatchEmitter
             }
             else
             {
-                var codecName = type.Name + "Codec";
+                var codecName = CodecClassName(type);
                 code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
                 code.Line($"return {Gen}.{codecName}.MessagePack.Write(value, output);");
                 code.Close();
@@ -125,7 +125,7 @@ internal static partial class ServerDispatchEmitter
         }
         else
         {
-            var codecName = type.Name + "Codec";
+            var codecName = CodecClassName(type);
             var isNullableOut = csharp.EndsWith("?", StringComparison.Ordinal);
             code.Line("value = default!;");
             code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
@@ -138,6 +138,53 @@ internal static partial class ServerDispatchEmitter
         }
 
         code.Close();
+    }
+
+    private static string CodecClassName(ITypeSymbol type)
+    {
+        if (type is INamedTypeSymbol named && named.IsGenericType && !named.IsUnboundGenericType)
+        {
+            return TypeId(named.OriginalDefinition)
+                + "Of"
+                + string.Join("And", named.TypeArguments.Select(MangleCodecArgument))
+                + "Codec";
+        }
+
+        return TypeId(type) + "Codec";
+    }
+
+    private static string TypeId(ITypeSymbol type)
+    {
+        var name = type.Name;
+        var tick = name.IndexOf('`');
+        return tick >= 0 ? name.Substring(0, tick) : name;
+    }
+
+    private static string MangleCodecArgument(ITypeSymbol type)
+    {
+        if (type.SpecialType == SpecialType.System_String)
+        {
+            return "String";
+        }
+
+        if (type is INamedTypeSymbol named)
+        {
+            var scalar = TypeWalker.ScalarKind(named);
+            if (scalar is { } kind)
+            {
+                return kind.ToString();
+            }
+
+            if (named.IsGenericType && !named.IsUnboundGenericType)
+            {
+                var codec = CodecClassName(named);
+                return codec.EndsWith("Codec", StringComparison.Ordinal)
+                    ? codec.Substring(0, codec.Length - "Codec".Length)
+                    : codec;
+            }
+        }
+
+        return TypeId(type);
     }
 
     private static void NamedRead(

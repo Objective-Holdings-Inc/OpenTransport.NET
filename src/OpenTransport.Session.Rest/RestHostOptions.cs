@@ -1,0 +1,73 @@
+using System;
+using System.Collections.Generic;
+using OpenTransport.Session;
+
+namespace OpenTransport.Session.Rest;
+
+/// <summary>
+/// Host facts shared by every REST route of one service: origins, the credential validator, and
+/// optional drain. No serialization configuration.
+/// </summary>
+public sealed class RestHostOptions
+{
+    /// <summary>Builds the options of one REST host.</summary>
+    /// <param name="allowedOrigins">The origins of OT-SES-012; a request without <c>Origin</c> is not refused for it.</param>
+    /// <param name="validator">The same validator <see cref="SessionServer"/> uses.</param>
+    /// <param name="timeProvider">The clock the validator sees; <see cref="TimeProvider.System"/> when omitted.</param>
+    /// <param name="isDraining">When this returns <see langword="true"/>, step 8 answers 503 <c>unavailable</c>.</param>
+    /// <param name="messageLimit">The MESSAGE payload limit; at most <see cref="SessionLimits.MessagePayload"/>.</param>
+    public RestHostOptions(
+        IReadOnlyList<string> allowedOrigins,
+        ICredentialValidator validator,
+        TimeProvider? timeProvider = null,
+        Func<bool>? isDraining = null,
+        int messageLimit = SessionLimits.MessagePayload
+    )
+    {
+        ArgumentNullException.ThrowIfNull(allowedOrigins);
+        ArgumentNullException.ThrowIfNull(validator);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(messageLimit);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(messageLimit, SessionLimits.MessagePayload);
+        var copied = new string[allowedOrigins.Count];
+        for (var i = 0; i < copied.Length; i++)
+        {
+            var origin =
+                allowedOrigins[i]
+                ?? throw new ArgumentException(
+                    "An allowed origin must not be null.",
+                    nameof(allowedOrigins)
+                );
+            // OT-SES-832 never emits Access-Control-Allow-Origin: *; refuse a list entry that would.
+            if (origin.Length == 0 || string.Equals(origin, "*", StringComparison.Ordinal))
+            {
+                throw new ArgumentException(
+                    "An allowed origin must not be empty or '*'.",
+                    nameof(allowedOrigins)
+                );
+            }
+
+            copied[i] = origin;
+        }
+
+        AllowedOrigins = Array.AsReadOnly(copied);
+        Validator = validator;
+        TimeProvider = timeProvider ?? TimeProvider.System;
+        IsDraining = isDraining;
+        MessageLimit = messageLimit;
+    }
+
+    /// <summary>The origins a browser may use (OT-SES-012, OT-SES-832).</summary>
+    public IReadOnlyList<string> AllowedOrigins { get; }
+
+    /// <summary>The credential validator (OT-SES-830).</summary>
+    public ICredentialValidator Validator { get; }
+
+    /// <summary>The clock the validator sees.</summary>
+    public TimeProvider TimeProvider { get; }
+
+    /// <summary>When this returns <see langword="true"/>, the host is draining (503 <c>unavailable</c>).</summary>
+    public Func<bool>? IsDraining { get; }
+
+    /// <summary>The MESSAGE payload limit.</summary>
+    public int MessageLimit { get; }
+}

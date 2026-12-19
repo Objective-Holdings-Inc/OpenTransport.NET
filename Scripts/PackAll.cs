@@ -225,6 +225,7 @@ string[] projects =
         "OpenTransport.Session.WebSocket",
         "OpenTransport.Session.WebSocket.csproj"
     ),
+    Path.Combine(root, "src", "OpenTransport.Session.Rest", "OpenTransport.Session.Rest.csproj"),
     Path.Combine(
         root,
         "src",

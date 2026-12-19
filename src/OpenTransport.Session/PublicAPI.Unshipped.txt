@@ -554,12 +554,17 @@ static OpenTransport.Session.ProblemCodes.InternalError.get -> OpenTransport.Ses
 static OpenTransport.Session.ProblemCodes.InvalidData.get -> OpenTransport.Session.Problem!
 static OpenTransport.Session.ProblemCodes.NotAllowed.get -> OpenTransport.Session.Problem!
 static OpenTransport.Session.ProblemCodes.PayloadTooLarge.get -> OpenTransport.Session.Problem!
+static OpenTransport.Session.ProblemCodes.QueryNotAllowed.get -> OpenTransport.Session.Problem!
 static OpenTransport.Session.ProblemCodes.RecordNotFound.get -> OpenTransport.Session.Problem!
 static OpenTransport.Session.ProblemCodes.StaleCredential.get -> OpenTransport.Session.Problem!
 static OpenTransport.Session.ProblemCodes.SubjectChanged.get -> OpenTransport.Session.Problem!
 static OpenTransport.Session.ProblemCodes.TooManyCalls.get -> OpenTransport.Session.Problem!
+static OpenTransport.Session.ProblemCodes.TokenInUrl.get -> OpenTransport.Session.Problem!
 static OpenTransport.Session.ProblemCodes.Unauthenticated.get -> OpenTransport.Session.Problem!
 static OpenTransport.Session.ProblemCodes.UnknownOperation.get -> OpenTransport.Session.Problem!
+static OpenTransport.Session.ProblemCodes.Unavailable.get -> OpenTransport.Session.Problem!
+static OpenTransport.Session.ProblemCodes.UnsupportedMediaType.get -> OpenTransport.Session.Problem!
+static OpenTransport.Session.ProblemCodes.Validation.get -> OpenTransport.Session.Problem!
 static OpenTransport.Session.RecordApplyResult.Fault(OpenTransport.Session.Problem! problem) -> OpenTransport.Session.RecordApplyResult!
 static OpenTransport.Session.RecordApplyResult.Gone(System.ReadOnlyMemory<byte> payload) -> OpenTransport.Session.RecordApplyResult!
 static OpenTransport.Session.RecordApplyResult.InBand(System.ReadOnlyMemory<byte> payload) -> OpenTransport.Session.RecordApplyResult!

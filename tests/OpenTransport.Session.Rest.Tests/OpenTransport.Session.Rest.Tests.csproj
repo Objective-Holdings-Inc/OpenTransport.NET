@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <RootNamespace>OpenTransport.Session.Rest.Tests</RootNamespace>
+    <NoWarn>$(NoWarn);CA2007;CA1822</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.AspNetCore.TestHost" Version="11.0.1" />
+    <PackageReference Include="TUnit" Version="1.90.0" />
+    <ProjectReference Include="../../src/OpenTransport.Session.Rest/OpenTransport.Session.Rest.csproj" />
+    <ProjectReference Include="../../src/OpenTransport.Session/OpenTransport.Session.csproj" />
+    <ProjectReference Include="../../src/OpenTransport.Serialization/OpenTransport.Serialization.csproj" />
+  </ItemGroup>
+</Project>

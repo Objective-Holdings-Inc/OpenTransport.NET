@@ -4,6 +4,16 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### REST projection runtime (`OpenTransport.Session.Rest`; #243)
+
+- Five session `ProblemCodes` for REST judging: `unsupported-media-type`, `query-not-allowed`, `token-in-url`,
+  `validation`, `unavailable`.
+- New `OpenTransport.Session.Rest` package (AOT-compatible; ASP.NET Core plus `OpenTransport.Session` only) runs the
+  OT-SES-803 nine-step pipeline: raw-target matching, query refusal, CORS, Bearer credentials, media types, path
+  parameters, roles, drain, and unary/streaming bodies with `ProtocolCodec.WriteProblem` at the 64 KiB cap.
+- `OpenTransport.Server.Generator` emits `Map{Service}Rest` when the service compilation references
+  `OpenTransport.Session.Rest`. Session-only operations, duplex, push, and `{hub}/client` map to 405 `not-allowed`.
+
 ### OpenAPI 3.2 build targets and static document serving (#241)
 
 - `OpenTransport.DocumentOutput.targets` is shared with `OpenTransport.Server.Generator` (in-source import and the packed

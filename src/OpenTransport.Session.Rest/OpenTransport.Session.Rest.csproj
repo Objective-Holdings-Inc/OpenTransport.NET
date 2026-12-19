@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>OpenTransport.Session.Rest</RootNamespace>
+    <PackageId>OpenTransport.Session.Rest</PackageId>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <!--
+      Library maps endpoints with RestEndpointRuntime.HandleAsync (raw RequestDelegate), not
+      Minimal APIs lambdas. Request delegate generation is for consuming apps; keep it off here so
+      the analyzer does not warn on this package's Map* helpers.
+    -->
+    <EnableRequestDelegateGenerator>false</EnableRequestDelegateGenerator>
+    <Description>
+      OpenTransport REST projection of session protocol 1 (OT-SES-800 to OT-SES-840). The core session
+      project does not reference this. This project references ASP.NET Core; it does not reference
+      OpenTransport.Quic or WebTransport.
+    </Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference
+      Include="Microsoft.CodeAnalysis.PublicApiAnalyzers"
+      Version="5.6.0"
+      PrivateAssets="all"
+    />
+    <AdditionalFiles Include="PublicAPI.Shipped.txt" />
+    <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
+    <ProjectReference Include="../OpenTransport.Session/OpenTransport.Session.csproj" />
+    <InternalsVisibleTo Include="OpenTransport.Session.Rest.Tests" />
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+</Project>

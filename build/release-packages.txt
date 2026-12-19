@@ -18,6 +18,7 @@ OpenTransport.Session OpenTransport.NET src/OpenTransport.Session/OpenTransport.
 OpenTransport.Session.WebTransport OpenTransport.NET src/OpenTransport.Session.WebTransport/OpenTransport.Session.WebTransport.csproj snupkg
 OpenTransport.OpenApi OpenTransport.NET src/OpenTransport.OpenApi/OpenTransport.OpenApi.csproj snupkg
 OpenTransport.Session.WebSocket OpenTransport.NET src/OpenTransport.Session.WebSocket/OpenTransport.Session.WebSocket.csproj snupkg
+OpenTransport.Session.Rest OpenTransport.NET src/OpenTransport.Session.Rest/OpenTransport.Session.Rest.csproj snupkg
 OpenTransport.ClientGenerator OpenTransport.NET src/OpenTransport.ClientGenerator/OpenTransport.ClientGenerator.csproj snupkg
 OpenSerializers.Json OpenSerializers src/OpenSerializers.Json/OpenSerializers.Json.csproj snupkg
 OpenEndpoints.Abstractions OpenEndpoints src/OpenEndpoints.Abstractions/OpenEndpoints.Abstractions.csproj snupkg

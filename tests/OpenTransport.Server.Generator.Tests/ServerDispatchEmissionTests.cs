@@ -407,4 +407,169 @@ internal sealed class ServerDispatchEmissionTests
             "CreateScope attaches the push-only hub"
         );
     }
+
+    [Test]
+    public void MapRestIsEmittedWhenSessionRestIsReferenced()
+    {
+        const string source = """
+            namespace Demo;
+
+            [DataContract]
+            public sealed record Ack
+            {
+                [DataMember]
+                public required string Message { get; init; }
+            }
+
+            [OpenTransportService("demo", "api", "demo/.well-known/ot", Roles = ["User"])]
+            public sealed class DemoService
+            {
+                [OpenTransportOperation("Ping", "ping", Method = OpenTransportMethod.Post, Transports = OpenTransportTransports.All, Problems = [400])]
+                public ValueTask<Ack> PingAsync(Ack request, CallContext callContext, CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(request);
+            }
+            """;
+
+        var run = ServerHarness.GenerateCatalog(source);
+        Expect.That(
+            run.GeneratorDiagnostics.Length == 0,
+            string.Join("\n", run.GeneratorDiagnostics)
+        );
+        Expect.That(run.CompileProblems.Count == 0, string.Join("\n", run.CompileProblems));
+        Expect.That(run.Files.ContainsKey("DemoRest.g.cs"), "rest file");
+        var rest = run.Files["DemoRest.g.cs"];
+        Expect.That(rest.Contains("MapDemoRest", StringComparison.Ordinal), "MapDemoRest");
+        Expect.That(rest.Contains("Invoke_Op_Ping", StringComparison.Ordinal), "invoke");
+        Expect.That(
+            rest.Contains("GetRequiredService<global::Demo.DemoService>", StringComparison.Ordinal),
+            "per-request resolve"
+        );
+    }
+
+    [Test]
+    public void MapRestIsNotEmittedWhenSessionRestIsAbsent()
+    {
+        const string source = """
+            namespace Demo;
+
+            [DataContract]
+            public sealed record Ack
+            {
+                [DataMember]
+                public required string Message { get; init; }
+            }
+
+            [OpenTransportService("demo", "api", "demo/.well-known/ot", Roles = ["User"])]
+            public sealed class DemoService
+            {
+                [OpenTransportOperation("Ping", "ping", Method = OpenTransportMethod.Post, Transports = OpenTransportTransports.All, Problems = [400])]
+                public ValueTask<Ack> PingAsync(Ack request, CallContext callContext, CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(request);
+            }
+            """;
+
+        var run = ServerHarness.GenerateCatalog(source, includeSessionRest: false);
+        Expect.That(
+            run.GeneratorDiagnostics.Length == 0,
+            string.Join("\n", run.GeneratorDiagnostics)
+        );
+        Expect.That(run.CompileProblems.Count == 0, string.Join("\n", run.CompileProblems));
+        Expect.That(
+            !run.Files.Keys.Any(k => k.EndsWith("Rest.g.cs", StringComparison.Ordinal)),
+            "rest file without Session.Rest: " + string.Join(",", run.Files.Keys)
+        );
+    }
+
+    [Test]
+    public void RestOnlyServiceEmitsMapRestWithoutASessionCatalog()
+    {
+        const string source = """
+            namespace Demo;
+
+            [OpenTransportService("demo", "api", "demo/.well-known/ot", Roles = ["User"])]
+            public sealed class DemoService
+            {
+                [OpenTransportOperation("Ping", "ping", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
+                public ValueTask<string> PingAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult("pong");
+            }
+            """;
+
+        var run = ServerHarness.GenerateCatalog(source);
+        Expect.That(
+            run.GeneratorDiagnostics.Length == 0,
+            string.Join("\n", run.GeneratorDiagnostics)
+        );
+        Expect.That(run.CompileProblems.Count == 0, string.Join("\n", run.CompileProblems));
+        Expect.That(!run.Files.ContainsKey("DemoCatalog.g.cs"), "no session catalog");
+        Expect.That(run.Files.ContainsKey("DemoRest.g.cs"), "rest file");
+        var rest = run.Files["DemoRest.g.cs"];
+        Expect.That(rest.Contains("AddDemo(", StringComparison.Ordinal), "REST-only AddDemo");
+        Expect.That(rest.Contains("MapDemoRest", StringComparison.Ordinal), "MapDemoRest");
+    }
+
+    [Test]
+    public void SessionOnlyOperationsAreMappedNotAllowedOnRest()
+    {
+        const string source = """
+            namespace Demo;
+
+            [DataContract]
+            public sealed record Chunk
+            {
+                [DataMember]
+                public required string Tag { get; init; }
+            }
+
+            [OpenTransportService("demo", "api", "demo/.well-known/ot", Roles = ["User"])]
+            public sealed class DemoService
+            {
+            }
+
+            [OpenTransportHub(typeof(DemoService), "desk", "desk")]
+            public sealed class DeskHub
+            {
+                [OpenTransportOperation("Latest", "latest", Transports = OpenTransportTransports.Session)]
+                public ValueTask<Chunk> LatestAsync(CancellationToken cancellationToken) =>
+                    throw new NotImplementedException();
+
+                [OpenTransportOperation("Chat", "chat/{id}", Transports = OpenTransportTransports.Session, Problems = [400])]
+                public IAsyncEnumerable<Chunk> ChatAsync(Guid id, IAsyncEnumerable<Chunk> frames, CancellationToken cancellationToken) =>
+                    throw new NotImplementedException();
+            }
+            """;
+
+        var run = ServerHarness.GenerateCatalog(source);
+        Expect.That(
+            run.GeneratorDiagnostics.Length == 0,
+            string.Join("\n", run.GeneratorDiagnostics)
+        );
+        Expect.That(run.CompileProblems.Count == 0, string.Join("\n", run.CompileProblems));
+        var rest = run.Files["DemoRest.g.cs"];
+        Expect.That(
+            rest.Contains(
+                "MapOpenTransportNotAllowed(endpoints, \"api/desk/latest\")",
+                StringComparison.Ordinal
+            ),
+            "session-only 405"
+        );
+        Expect.That(
+            rest.Contains(
+                "MapOpenTransportNotAllowed(endpoints, \"api/desk/chat/{id}\")",
+                StringComparison.Ordinal
+            ),
+            "duplex 405"
+        );
+        Expect.That(
+            rest.Contains(
+                "MapOpenTransportNotAllowed(endpoints, \"api/desk/client\")",
+                StringComparison.Ordinal
+            ),
+            "hub client 405"
+        );
+        Expect.That(
+            !rest.Contains("Invoke_Op_Desk_Latest", StringComparison.Ordinal),
+            "no REST invoke"
+        );
+    }
 }

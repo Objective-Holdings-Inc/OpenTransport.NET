@@ -1,0 +1,378 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using Microsoft.CodeAnalysis;
+using OpenTransport.Serialization.Generator;
+
+namespace OpenTransport.Server.Generator;
+
+internal static partial class ServerDispatchEmitter
+{
+    private const string RestNs = "global::OpenTransport.Session.Rest";
+    private const string Di = "global::Microsoft.Extensions.DependencyInjection";
+
+    private static string RestText(
+        CatalogServiceInput service,
+        INamedTypeSymbol serviceType,
+        string serviceName,
+        string access,
+        IReadOnlyList<SessionOp> restOps,
+        INamedTypeSymbol? callContext,
+        INamedTypeSymbol? cancellationToken,
+        bool includeAdd
+    )
+    {
+        var code = new CodeWriter();
+        var restPaths = new HashSet<string>(
+            restOps.Select(o => o.ComposedPath),
+            StringComparer.Ordinal
+        );
+        var notAllowed = RestNotAllowedPaths(service, restPaths);
+        code.Line(
+            "/// <summary>Maps the REST projection of this service (OT-SES-800 to OT-SES-840).</summary>"
+        );
+        code.Open($"{access} static class {serviceName}Rest");
+        if (includeAdd)
+        {
+            WriteRestAddHelper(code, service, serviceType, serviceName, access, restOps);
+        }
+
+        code.Line(
+            "/// <summary>Maps REST operations, 405 routes for session-only and non-REST shapes, and an optional 404 fallback.</summary>"
+        );
+        code.Open(
+            $"{access} static global::Microsoft.AspNetCore.Routing.IEndpointRouteBuilder Map{serviceName}Rest(this global::Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints, {RestNs}.RestHostOptions options, bool fallback = false)"
+        );
+        code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(endpoints);");
+        code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(options);");
+        foreach (var op in restOps.OrderBy(o => o.ComposedPath, StringComparer.Ordinal))
+        {
+            code.Line(
+                $"{RestNs}.RestEndpointRouteBuilderExtensions.MapOpenTransportRest(endpoints, new {RestNs}.RestOperation({Quote(op.Operation.Method!)}, {Quote(op.ComposedPath)}, {RestDescriptor(op)}, Invoke_{op.Constant}), options);"
+            );
+        }
+
+        foreach (var path in notAllowed)
+        {
+            code.Line(
+                $"{RestNs}.RestEndpointRouteBuilderExtensions.MapOpenTransportNotAllowed(endpoints, {Quote(path)});"
+            );
+        }
+
+        code.Open("if (fallback)");
+        code.Line(
+            $"{RestNs}.RestEndpointRouteBuilderExtensions.MapOpenTransportRestFallback(endpoints);"
+        );
+        code.Close();
+        code.Line("return endpoints;");
+        code.Close();
+        foreach (var op in restOps.OrderBy(o => o.Constant, StringComparer.Ordinal))
+        {
+            WriteRestInvoker(code, op, callContext, cancellationToken);
+        }
+
+        if (restOps.Any(o => o.Operation.Shape == "client-stream"))
+        {
+            code.Open(
+                $"private static async {Coll}.IAsyncEnumerable<T> Enumerate<T>({Coll}.IReadOnlyList<T> items)"
+            );
+            code.Line($"await {Tasks}.Task.CompletedTask.ConfigureAwait(false);");
+            code.Open("foreach (var item in items)");
+            code.Line("yield return item;");
+            code.Close();
+            code.Close();
+        }
+
+        WireHelpers(code, TypesOf(restOps));
+        code.Close();
+        return code.ToString();
+    }
+
+    private static void WriteRestAddHelper(
+        CodeWriter code,
+        CatalogServiceInput service,
+        INamedTypeSymbol serviceType,
+        string serviceName,
+        string access,
+        IReadOnlyList<SessionOp> restOps
+    )
+    {
+        code.Line(
+            "/// <summary>Registers the authored handler types this REST host resolves.</summary>"
+        );
+        code.Open(
+            $"{access} static {Di}.IServiceCollection Add{serviceName}(this {Di}.IServiceCollection services)"
+        );
+        code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(services);");
+        if (restOps.Any(o => o.Hub is null))
+        {
+            code.Line(
+                $"{Di}.ServiceCollectionServiceExtensions.AddScoped<{TypeName(serviceType)}>(services);"
+            );
+        }
+
+        var registered = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        foreach (var op in restOps)
+        {
+            if (op.Hub?.Symbol is INamedTypeSymbol hubType && registered.Add(hubType))
+            {
+                code.Line(
+                    $"{Di}.ServiceCollectionServiceExtensions.AddScoped<{TypeName(hubType)}>(services);"
+                );
+            }
+        }
+
+        code.Line("return services;");
+        code.Close();
+    }
+
+    private static SortedSet<string> RestNotAllowedPaths(
+        CatalogServiceInput service,
+        HashSet<string> restPaths
+    )
+    {
+        var paths = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var op in service.Operations)
+        {
+            var path = CatalogPath.Join(service.Pattern, op.Pattern);
+            if (!restPaths.Contains(path))
+            {
+                paths.Add(path);
+            }
+        }
+
+        foreach (var hub in service.Hubs)
+        {
+            foreach (var op in hub.Operations)
+            {
+                var path = CatalogPath.Join(service.Pattern, hub.Pattern, op.Pattern);
+                if (!restPaths.Contains(path))
+                {
+                    paths.Add(path);
+                }
+            }
+
+            paths.Add(CatalogPath.Join(service.Pattern, hub.Pattern, "client"));
+        }
+
+        return paths;
+    }
+
+    private static string RestDescriptor(SessionOp op)
+    {
+        var shape = op.Operation.Shape switch
+        {
+            "unary" => "Unary",
+            "server-stream" => "ServerStream",
+            "client-stream" => "ClientStream",
+            _ => "Unary",
+        };
+        var slots = string.Join(
+            ", ",
+            op.Operation.Parameters.Select(p =>
+            {
+                var info = RequireSlot(p.Type, false);
+                return $"new {S}.ParameterSlot({Quote(p.Name)}, {S}.SlotKind.{info.Kind})";
+            })
+        );
+        var roles = RolesLiteral(
+            EffectiveRoles(op.Operation.Security, op.Hub?.Security, op.Service.Security)
+        );
+        var problems =
+            op.Operation.Problems.Count == 0
+                ? "[]"
+                : "["
+                    + string.Join(
+                        ", ",
+                        op.Operation.Problems.Select(p => p.ToString(CultureInfo.InvariantCulture))
+                    )
+                    + "]";
+        return $"new {S}.OperationDescriptor({Quote(op.ComposedPath)}, {S}.CallShape.{shape}, [{slots}], {roles}, problems: {problems})";
+    }
+
+    private static void WriteRestInvoker(
+        CodeWriter code,
+        SessionOp op,
+        INamedTypeSymbol? callContext,
+        INamedTypeSymbol? cancellationToken
+    )
+    {
+        var method = (IMethodSymbol)op.Operation.Symbol!;
+        var stubType = op.Hub is null
+            ? TypeName((INamedTypeSymbol)op.Service.Symbol!)
+            : TypeName((INamedTypeSymbol)op.Hub.Symbol!);
+        code.Open(
+            $"private static async {Tasks}.ValueTask Invoke_{op.Constant}({RestNs}.RestInvocation invocation, {Threading}.CancellationToken cancellationToken)"
+        );
+        code.Line(
+            $"var stub = {Di}.ServiceProviderServiceExtensions.GetRequiredService<{stubType}>(invocation.RequestServices);"
+        );
+        for (var i = 0; i < op.Operation.Parameters.Count; i++)
+        {
+            var p = op.Operation.Parameters[i];
+            var info = RequireSlot(p.Type, false);
+            code.Line(
+                $"var {Ident(p.Name)}Slot = invocation.Parameters[{i.ToString(CultureInfo.InvariantCulture)}];"
+            );
+            RestReadSlot(code, Ident(p.Name), info);
+        }
+
+        switch (op.Operation.Shape)
+        {
+            case "unary":
+                RestUnary(code, op, method, callContext, cancellationToken);
+                break;
+            case "server-stream":
+                RestServerStream(code, op, method, callContext, cancellationToken);
+                break;
+            case "client-stream":
+                RestClientStream(code, op, method, callContext, cancellationToken);
+                break;
+        }
+
+        code.Close();
+    }
+
+    private static void RestReadSlot(CodeWriter code, string name, SlotInfo info)
+    {
+        var pattern = $"{S}.SlotValue.{info.Kind}Value {name}Value";
+        code.Open($"if ({name}Slot is not {pattern})");
+        code.Line(
+            $"invocation.CompleteProblem({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode({name}Slot is {S}.SlotValue.NullValue ? {Ser}.WireReason.NullNotAllowed : {Ser}.WireReason.WrongType)));"
+        );
+        code.Line("return;");
+        code.Close();
+        if (info.EnumName is { } enumName)
+        {
+            code.Line($"var {name} = ({enumName}){name}Value.Value;");
+            return;
+        }
+
+        code.Line($"var {name} = {name}Value.Value;");
+    }
+
+    private static void RestUnary(
+        CodeWriter code,
+        SessionOp op,
+        IMethodSymbol method,
+        INamedTypeSymbol? callContext,
+        INamedTypeSymbol? cancellationToken
+    )
+    {
+        if (op.Operation.Request is not null)
+        {
+            RestDecodeRequest(code, op.Operation.Request);
+            RestValidate(code, "request", op.Operation.Request);
+        }
+
+        code.Line($"var callContext = invocation.Context;");
+        code.Line(
+            $"var response = await stub.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}).ConfigureAwait(false);"
+        );
+        RestCompleteUnary(code, "response");
+    }
+
+    private static void RestServerStream(
+        CodeWriter code,
+        SessionOp op,
+        IMethodSymbol method,
+        INamedTypeSymbol? callContext,
+        INamedTypeSymbol? cancellationToken
+    )
+    {
+        if (op.Operation.Request is not null)
+        {
+            RestDecodeRequest(code, op.Operation.Request);
+            RestValidate(code, "request", op.Operation.Request);
+        }
+
+        code.Line("var callContext = invocation.Context;");
+        code.Line(
+            $"var items = stub.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)});"
+        );
+        code.Line($"invocation.CompleteServerStream(Encode_{op.Constant}(invocation, items));");
+        code.Close();
+        code.Open(
+            $"private static async {Coll}.IAsyncEnumerable<{Sys}.ReadOnlyMemory<byte>> Encode_{op.Constant}({RestNs}.RestInvocation invocation, {Coll}.IAsyncEnumerable<{TypeName(op.Operation.Response)}> items)"
+        );
+        code.Open($"await foreach (var item in {AsyncEnum}.ConfigureAwait(items, false))");
+        code.Line($"var payload = new {Buffers}.ArrayBufferWriter<byte>();");
+        code.Open($"if (Write(invocation.Codec, payload, item) != {Ser}.WireReason.None)");
+        code.Line($"throw new {S}.ProblemException({S}.ProblemCodes.InternalError);");
+        code.Close();
+        code.Line("yield return payload.WrittenMemory.ToArray();");
+        code.Close();
+    }
+
+    private static void RestClientStream(
+        CodeWriter code,
+        SessionOp op,
+        IMethodSymbol method,
+        INamedTypeSymbol? callContext,
+        INamedTypeSymbol? cancellationToken
+    )
+    {
+        var requestType = TypeName(op.Operation.Request!);
+        code.Line($"var messages = new {Coll}.List<{requestType}>();");
+        code.Open("foreach (var frame in invocation.RequestFrames)");
+        code.Line($"{requestType} item;");
+        code.Line("var itemReason = Read(invocation.RequestCodec, frame.Span, out item);");
+        code.Open($"if (itemReason != {Ser}.WireReason.None)");
+        code.Line(
+            $"invocation.CompleteProblem({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode(itemReason)));"
+        );
+        code.Line("return;");
+        code.Close();
+        RestValidate(code, "item", op.Operation.Request!);
+        code.Line("messages.Add(item);");
+        code.Close();
+        code.Line("var callContext = invocation.Context;");
+        code.Line(
+            $"var response = await stub.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}).ConfigureAwait(false);"
+        );
+        RestCompleteUnary(code, "response");
+    }
+
+    private static void RestDecodeRequest(CodeWriter code, ITypeSymbol request)
+    {
+        code.Line($"{TypeName(request)} request;");
+        code.Line(
+            "var requestReason = Read(invocation.RequestCodec, invocation.RequestBody.Span, out request);"
+        );
+        code.Open($"if (requestReason != {Ser}.WireReason.None)");
+        code.Line(
+            $"invocation.CompleteProblem({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode(requestReason)));"
+        );
+        code.Line("return;");
+        code.Close();
+    }
+
+    private static void RestValidate(CodeWriter code, string expr, ITypeSymbol request)
+    {
+        code.Line(
+            $"var validator = {Di}.ServiceProviderServiceExtensions.GetService<{S}.IRequestValidator<{TypeName(request)}>>(invocation.RequestServices);"
+        );
+        code.Open("if (validator is not null)");
+        code.Line(
+            $"var validationErrors = await validator.ValidateAsync({expr}, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Open("if (validationErrors is { Count: > 0 })");
+        code.Line(
+            $"invocation.CompleteProblem({S}.ProblemCodes.Create(422, \"validation\", errors: validationErrors));"
+        );
+        code.Line("return;");
+        code.Close();
+        code.Close();
+    }
+
+    private static void RestCompleteUnary(CodeWriter code, string name)
+    {
+        code.Line($"var payload = new {Buffers}.ArrayBufferWriter<byte>();");
+        code.Open($"if (Write(invocation.Codec, payload, {name}) != {Ser}.WireReason.None)");
+        code.Line($"invocation.CompleteProblem({S}.ProblemCodes.InternalError);");
+        code.Line("return;");
+        code.Close();
+        code.Line("invocation.CompleteUnary(payload.WrittenMemory);");
+    }
+}

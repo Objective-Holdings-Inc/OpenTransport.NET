@@ -14,6 +14,7 @@ Status: **pre-release**. The source is public under the MIT license; no package 
 | `src/OpenTransport.Session` | session protocol 1: frame codec, control handshake and refresh, abstract duplex transport (no QUIC) |
 | `src/OpenTransport.Session.WebTransport` | that session over WebTransport; this repo compiles it against a sibling OpenTransport.Quic checkout (`docs/design/session-webtransport.md`). An adopter uses the local folder from `Scripts/PackAll.cs` (`docs/adoption.md`) |
 | `src/OpenTransport.Session.WebSocket` | that session over a WebSocket (`docs/design/session-websocket.md`). The core session project stays free of ASP.NET Core |
+| `src/OpenTransport.Session.Rest` | REST projection of session protocol 1 (OT-SES-800 to OT-SES-840). References ASP.NET Core; does not reference OpenTransport.Quic or WebTransport |
 | `src/OpenTransport.Serialization.Generator` | the build-time generator of the strict JSON and MessagePack codecs of `[DataContract]` types, and, when asked, of their catalog (analyzer-only package; `docs/design/catalog-writer.md`) |
 | `src/OpenTransport.OpenApi` | OpenAPI 3.2 document from a catalog of format 1.0 (`docs/design/openapi.md`); Native AOT, no reflection |
 | `src/OpenTransport.ClientGenerator` | `opentransport-gen`: the C# contract types (immutable records) of a catalog, for the generator above, `extract-catalog`, and `emit-openapi`; see its README |

@@ -9,6 +9,7 @@
     <Project Path="src/OpenTransport.Session/OpenTransport.Session.csproj" />
     <Project Path="src/OpenTransport.Session.WebTransport/OpenTransport.Session.WebTransport.csproj" />
     <Project Path="src/OpenTransport.Session.WebSocket/OpenTransport.Session.WebSocket.csproj" />
+    <Project Path="src/OpenTransport.Session.Rest/OpenTransport.Session.Rest.csproj" />
   </Folder>
   <Folder Name="/samples/">
     <Project Path="samples/Notes/OpenTransport.Samples.Notes.csproj" />
@@ -33,6 +34,7 @@
     <Project Path="tests/OpenTransport.Session.Tests/OpenTransport.Session.Tests.csproj" />
     <Project Path="tests/OpenTransport.Session.WebTransport.Tests/OpenTransport.Session.WebTransport.Tests.csproj" />
     <Project Path="tests/OpenTransport.Session.WebSocket.Tests/OpenTransport.Session.WebSocket.Tests.csproj" />
+    <Project Path="tests/OpenTransport.Session.Rest.Tests/OpenTransport.Session.Rest.Tests.csproj" />
     <Project Path="tests/AotSmoke.SessionWebSocket/AotSmoke.SessionWebSocket.csproj" />
   </Folder>
 </Solution>

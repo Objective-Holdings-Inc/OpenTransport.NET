@@ -113,4 +113,19 @@ public static class ProblemCodes
 
     /// <summary>503 <c>client-too-slow</c> (OT-SES-613).</summary>
     public static Problem ClientTooSlow { get; } = Create(503, "client-too-slow");
+
+    /// <summary>400 <c>unsupported-media-type</c> (OT-SES-810, OT-SES-811).</summary>
+    public static Problem UnsupportedMediaType { get; } = Create(400, "unsupported-media-type");
+
+    /// <summary>400 <c>query-not-allowed</c> (OT-SES-802).</summary>
+    public static Problem QueryNotAllowed { get; } = Create(400, "query-not-allowed");
+
+    /// <summary>400 <c>token-in-url</c> (OT-SES-802).</summary>
+    public static Problem TokenInUrl { get; } = Create(400, "token-in-url");
+
+    /// <summary>422 <c>validation</c> (OT-SES-315, OT-SES-803).</summary>
+    public static Problem Validation { get; } = Create(422, "validation");
+
+    /// <summary>503 <c>unavailable</c> (OT-SES-005, OT-SES-803).</summary>
+    public static Problem Unavailable { get; } = Create(503, "unavailable");
 }

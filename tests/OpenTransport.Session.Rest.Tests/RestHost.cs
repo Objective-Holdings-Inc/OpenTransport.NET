@@ -1,0 +1,393 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using OpenTransport.Session;
+
+namespace OpenTransport.Session.Rest.Tests;
+
+internal sealed class RestHost : IAsyncDisposable
+{
+    private readonly WebApplication _app;
+    private int _disposed;
+
+    private RestHost(
+        WebApplication app,
+        HttpClient client,
+        TestServer server,
+        RestValidator validator,
+        TrackingHub tracking
+    )
+    {
+        _app = app;
+        Client = client;
+        Server = server;
+        Validator = validator;
+        Tracking = tracking;
+    }
+
+    internal HttpClient Client { get; }
+
+    internal TestServer Server { get; }
+
+    internal RestValidator Validator { get; }
+
+    internal TrackingHub Tracking { get; }
+
+    internal static async Task<RestHost> StartAsync(
+        Func<bool>? draining = null,
+        Action<IServiceCollection>? configure = null,
+        bool fallback = true
+    )
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders();
+        var validator = new RestValidator();
+        var tracking = new TrackingHub();
+        builder.Services.AddSingleton(validator);
+        builder.Services.AddSingleton(tracking);
+        builder.Services.AddScoped<PerRequestHub>();
+        configure?.Invoke(builder.Services);
+        var app = builder.Build();
+        var options = new RestHostOptions(["https://app.example"], validator, isDraining: draining);
+        MapRest(app, options, tracking);
+        MapNotAllowed(app);
+        app.MapGet("/healthz", () => Results.Text("ok", "text/plain"));
+        if (fallback)
+        {
+            app.MapOpenTransportRestFallback();
+        }
+
+        await app.StartAsync().ConfigureAwait(false);
+        return new RestHost(app, app.GetTestClient(), app.GetTestServer(), validator, tracking);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        Client.Dispose();
+        await _app.DisposeAsync().ConfigureAwait(false);
+    }
+
+    private static void MapRest(WebApplication app, RestHostOptions options, TrackingHub tracking)
+    {
+        Map(
+            app,
+            options,
+            "GET",
+            "v1/items/get/{id}",
+            Op(
+                "v1/items/get/{id}",
+                CallShape.Unary,
+                [new ParameterSlot("id", SlotKind.Uuid)],
+                ["member"],
+                [404, 503]
+            ),
+            async (invocation, cancellation) =>
+            {
+                _ = cancellation;
+                tracking.Gets++;
+                var id = ((SlotValue.UuidValue)invocation.Parameters[0]).Value;
+                if (id == Wires.MissingId)
+                {
+                    invocation.CompleteProblem(
+                        new Problem(
+                            null,
+                            [],
+                            404,
+                            "No such item",
+                            "https://app.example/problems/no-such-item"
+                        )
+                    );
+                    return;
+                }
+
+                if (id == Wires.UndeclaredProblemId)
+                {
+                    // 409 is OT-SES-401-allowed but not on this operation's Problems (OT-SES-411).
+                    invocation.CompleteProblem(
+                        new Problem(
+                            null,
+                            [],
+                            409,
+                            "conflict",
+                            "https://app.example/problems/conflict"
+                        )
+                    );
+                    return;
+                }
+
+                invocation.CompleteUnary(Wires.Item(invocation.Codec, id, tracking.GetText));
+                await ValueTask.CompletedTask.ConfigureAwait(false);
+            }
+        );
+        Map(
+            app,
+            options,
+            "GET",
+            "v1/items/at/{index}/{day}",
+            Op(
+                "v1/items/at/{index}/{day}",
+                CallShape.Unary,
+                [
+                    new ParameterSlot("index", SlotKind.Int32),
+                    new ParameterSlot("day", SlotKind.Date),
+                ],
+                ["member"],
+                [404]
+            ),
+            (invocation, _) =>
+            {
+                invocation.CompleteUnary(Wires.Item(invocation.Codec, Wires.ItemId, "seventh"));
+                return ValueTask.CompletedTask;
+            }
+        );
+        Map(
+            app,
+            options,
+            "POST",
+            "v1/items",
+            Op("v1/items", CallShape.Unary, [], ["member"], [400, 409, 422]),
+            async (invocation, cancellation) =>
+            {
+                // Mirrors ServerDispatchEmitter.RestValidate (OT-SES-803 step 9 / OT-SES-315).
+                var validator =
+                    invocation.RequestServices.GetService(
+                        typeof(IRequestValidator<ReadOnlyMemory<byte>>)
+                    ) as IRequestValidator<ReadOnlyMemory<byte>>;
+                if (validator is not null)
+                {
+                    var validationErrors = await validator
+                        .ValidateAsync(invocation.RequestBody, cancellation)
+                        .ConfigureAwait(false);
+                    if (validationErrors is { Count: > 0 })
+                    {
+                        invocation.CompleteProblem(
+                            ProblemCodes.Create(422, "validation", errors: validationErrors)
+                        );
+                        return;
+                    }
+                }
+
+                tracking.Posts++;
+                invocation.CompleteUnary(Wires.Item(invocation.Codec, Wires.ItemId, "saved"));
+            }
+        );
+        Map(
+            app,
+            options,
+            "POST",
+            "v1/items/watch/{id}",
+            Op(
+                "v1/items/watch/{id}",
+                CallShape.ServerStream,
+                [new ParameterSlot("id", SlotKind.Uuid)],
+                ["member"],
+                [404]
+            ),
+            (invocation, _) =>
+            {
+                invocation.CompleteServerStream(WatchAsync(invocation, tracking));
+                return ValueTask.CompletedTask;
+            }
+        );
+        Map(
+            app,
+            options,
+            "POST",
+            "v1/items/upload",
+            Op("v1/items/upload", CallShape.ClientStream, [], ["member"], [400, 413]),
+            (invocation, _) =>
+            {
+                invocation.CompleteUnary(Wires.Tick(invocation.Codec, 3));
+                return ValueTask.CompletedTask;
+            }
+        );
+        Map(
+            app,
+            options,
+            "POST",
+            "v1/echo",
+            Op("v1/echo", CallShape.Unary, [], ["member"], [400]),
+            (invocation, _) =>
+            {
+                invocation.CompleteUnary(invocation.RequestBody);
+                return ValueTask.CompletedTask;
+            }
+        );
+        Map(
+            app,
+            options,
+            "GET",
+            "v1/public/welcome",
+            Op("v1/public/welcome", CallShape.Unary, [], null, []),
+            (invocation, _) =>
+            {
+                invocation.CompleteUnary(Wires.JsonString("welcome"));
+                return ValueTask.CompletedTask;
+            }
+        );
+        Map(
+            app,
+            options,
+            "GET",
+            "v1/public/locked",
+            Op("v1/public/locked", CallShape.Unary, [], [], []),
+            (invocation, _) =>
+            {
+                tracking.LockedCalls++;
+                invocation.CompleteUnary(Wires.JsonString("locked"));
+                return ValueTask.CompletedTask;
+            }
+        );
+        Map(
+            app,
+            options,
+            "GET",
+            "v1/items/label/{text}",
+            Op(
+                "v1/items/label/{text}",
+                CallShape.Unary,
+                [new ParameterSlot("text", SlotKind.String)],
+                ["member"],
+                []
+            ),
+            (invocation, _) =>
+            {
+                var text = ((SlotValue.StringValue)invocation.Parameters[0]).Value;
+                invocation.CompleteUnary(Wires.Item(invocation.Codec, Wires.ItemId, text));
+                return ValueTask.CompletedTask;
+            }
+        );
+        app.Map(
+                "/v1/items/scope",
+                async context =>
+                {
+                    var operation = new RestOperation(
+                        "GET",
+                        "v1/items/scope",
+                        Op("v1/items/scope", CallShape.Unary, [], ["member"], []),
+                        (invocation, _) =>
+                        {
+                            var hub = (PerRequestHub)
+                                invocation.RequestServices.GetService(typeof(PerRequestHub))!;
+                            hub.Hits++;
+                            tracking.LastScopeHits = hub.Hits;
+                            tracking.ScopeInstances++;
+                            invocation.CompleteUnary(Wires.JsonString(hub.Id.ToString("N")));
+                            return ValueTask.CompletedTask;
+                        }
+                    );
+                    await RestEndpointRuntime
+                        .HandleAsync(context, operation, options)
+                        .ConfigureAwait(false);
+                }
+            )
+            .AllowAnonymous();
+    }
+
+    private static void MapNotAllowed(WebApplication app)
+    {
+        app.MapOpenTransportNotAllowed("v1/items/chat/{id}");
+        app.MapOpenTransportNotAllowed("v1/items/notify");
+        app.MapOpenTransportNotAllowed("v1/items/client");
+        app.MapOpenTransportNotAllowed("v1/local/latest");
+        app.MapOpenTransportNotAllowed("v1/local/follow");
+        app.MapOpenTransportNotAllowed("v1/boards/open/{id}");
+        app.MapOpenTransportNotAllowed("v1/public/announce");
+    }
+
+    private static void Map(
+        WebApplication app,
+        RestHostOptions options,
+        string method,
+        string template,
+        OperationDescriptor descriptor,
+        RestInvoke invoke
+    ) => app.MapOpenTransportRest(new RestOperation(method, template, descriptor, invoke), options);
+
+    private static OperationDescriptor Op(
+        string key,
+        CallShape shape,
+        ParameterSlot[] parameters,
+        string[]? roles,
+        int[] problems
+    ) => new(key, shape, parameters, roles, problems: problems);
+
+    private static async IAsyncEnumerable<ReadOnlyMemory<byte>> WatchAsync(
+        RestInvocation invocation,
+        TrackingHub tracking
+    )
+    {
+        yield return Wires.Tick(invocation.Codec, 1);
+        if (tracking.WatchFailAfterFirst)
+        {
+            throw new ProblemException(
+                new Problem(
+                    null,
+                    [],
+                    404,
+                    "Item removed",
+                    "https://app.example/problems/item-removed"
+                )
+            );
+        }
+
+        yield return Wires.Tick(invocation.Codec, 2);
+        await Task.CompletedTask.ConfigureAwait(false);
+    }
+}
+
+internal sealed class TrackingHub
+{
+    internal int Gets;
+    internal int Posts;
+    internal int LockedCalls;
+    internal int ScopeInstances;
+    internal int LastScopeHits;
+    internal string GetText = "first";
+    internal bool WatchFailAfterFirst;
+}
+
+[SuppressMessage(
+    "Performance",
+    "CA1812:Avoid uninstantiated internal classes",
+    Justification = "Resolved from DI as IRequestValidator (OT-SES-315)."
+)]
+internal sealed class RejectingItemValidator : IRequestValidator<ReadOnlyMemory<byte>>
+{
+    public ValueTask<IReadOnlyList<ProblemError>?> ValidateAsync(
+        ReadOnlyMemory<byte> request,
+        CancellationToken cancellationToken
+    )
+    {
+        _ = request;
+        _ = cancellationToken;
+        return new([new ProblemError("tag is refused", "/tag")]);
+    }
+}
+
+[SuppressMessage(
+    "Performance",
+    "CA1812:Avoid uninstantiated internal classes",
+    Justification = "Resolved from the request DI scope (OT-SES-840)."
+)]
+internal sealed class PerRequestHub
+{
+    internal Guid Id { get; } = Guid.NewGuid();
+
+    internal int Hits;
+}

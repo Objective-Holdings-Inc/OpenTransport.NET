@@ -16,6 +16,7 @@ internal static partial class ServerDispatchEmitter
         string bindingsName,
         string access,
         IReadOnlyList<SessionOp> dispatchable,
+        IReadOnlyList<SessionOp> restOps,
         IReadOnlyList<RecordAdapter> records,
         IReadOnlyList<(CatalogHubInput Hub, INamedTypeSymbol Type)> pushPartials,
         DiSymbols di
@@ -219,7 +220,16 @@ internal static partial class ServerDispatchEmitter
 
         if (di.ServiceCollection is not null)
         {
-            WriteAddHelper(code, service, serviceType, catalogName, access, dispatchable, records);
+            WriteAddHelper(
+                code,
+                service,
+                serviceType,
+                catalogName,
+                access,
+                dispatchable,
+                restOps,
+                records
+            );
         }
 
         var emitDiScope = di.ServiceProvider is not null && di.ServiceCollection is not null;
@@ -254,6 +264,7 @@ internal static partial class ServerDispatchEmitter
         string catalogName,
         string access,
         IReadOnlyList<SessionOp> dispatchable,
+        IReadOnlyList<SessionOp> restOps,
         IReadOnlyList<RecordAdapter> records
     )
     {
@@ -268,7 +279,7 @@ internal static partial class ServerDispatchEmitter
         code.Line(
             $"global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddSingleton<{catalogName}>(services);"
         );
-        if (dispatchable.Any(o => o.Hub is null))
+        if (dispatchable.Any(o => o.Hub is null) || restOps.Any(o => o.Hub is null))
         {
             code.Line(
                 $"global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddScoped<{TypeName(serviceType)}>(services);"
@@ -276,7 +287,7 @@ internal static partial class ServerDispatchEmitter
         }
 
         var registered = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
-        foreach (var op in dispatchable)
+        foreach (var op in dispatchable.Concat(restOps))
         {
             if (op.Hub?.Symbol is INamedTypeSymbol hubType && registered.Add(hubType))
             {

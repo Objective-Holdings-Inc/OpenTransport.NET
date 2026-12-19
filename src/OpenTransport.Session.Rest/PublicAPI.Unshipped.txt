@@ -1,0 +1,39 @@
+#nullable enable
+OpenTransport.Session.Rest.KestrelServerLimitsExtensions
+OpenTransport.Session.Rest.RestEndpointRouteBuilderExtensions
+OpenTransport.Session.Rest.RestEndpointRuntime
+OpenTransport.Session.Rest.RestHostOptions
+OpenTransport.Session.Rest.RestHostOptions.AllowedOrigins.get -> System.Collections.Generic.IReadOnlyList<string!>!
+OpenTransport.Session.Rest.RestHostOptions.IsDraining.get -> System.Func<bool>?
+OpenTransport.Session.Rest.RestHostOptions.MessageLimit.get -> int
+OpenTransport.Session.Rest.RestHostOptions.RestHostOptions(System.Collections.Generic.IReadOnlyList<string!>! allowedOrigins, OpenTransport.Session.ICredentialValidator! validator, System.TimeProvider? timeProvider = null, System.Func<bool>? isDraining = null, int messageLimit = 4194304) -> void
+OpenTransport.Session.Rest.RestHostOptions.TimeProvider.get -> System.TimeProvider!
+OpenTransport.Session.Rest.RestHostOptions.Validator.get -> OpenTransport.Session.ICredentialValidator!
+OpenTransport.Session.Rest.RestInvocation
+OpenTransport.Session.Rest.RestInvocation.Codec.get -> OpenTransport.Session.SessionCodecKind
+OpenTransport.Session.Rest.RestInvocation.CompleteProblem(OpenTransport.Session.Problem! problem) -> void
+OpenTransport.Session.Rest.RestInvocation.CompleteServerStream(System.Collections.Generic.IAsyncEnumerable<System.ReadOnlyMemory<byte>>! items) -> void
+OpenTransport.Session.Rest.RestInvocation.CompleteUnary(System.ReadOnlyMemory<byte> payload) -> void
+OpenTransport.Session.Rest.RestInvocation.Context.get -> OpenTransport.Session.CallContext!
+OpenTransport.Session.Rest.RestInvocation.Parameters.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.Session.SlotValue!>!
+OpenTransport.Session.Rest.RestInvocation.Principal.get -> OpenTransport.Session.SessionPrincipal?
+OpenTransport.Session.Rest.RestInvocation.RequestBody.get -> System.ReadOnlyMemory<byte>
+OpenTransport.Session.Rest.RestInvocation.RequestCodec.get -> OpenTransport.Session.SessionCodecKind
+OpenTransport.Session.Rest.RestInvocation.RequestFrames.get -> System.Collections.Generic.IReadOnlyList<System.ReadOnlyMemory<byte>>!
+OpenTransport.Session.Rest.RestInvocation.RequestServices.get -> System.IServiceProvider!
+OpenTransport.Session.Rest.RestInvoke
+virtual OpenTransport.Session.Rest.RestInvoke.Invoke(OpenTransport.Session.Rest.RestInvocation! invocation, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.Rest.RestOperation
+OpenTransport.Session.Rest.RestOperation.Descriptor.get -> OpenTransport.Session.OperationDescriptor!
+OpenTransport.Session.Rest.RestOperation.Invoke.get -> OpenTransport.Session.Rest.RestInvoke?
+OpenTransport.Session.Rest.RestOperation.Method.get -> string!
+OpenTransport.Session.Rest.RestOperation.RestOperation(string! method, string! template, OpenTransport.Session.OperationDescriptor! descriptor, OpenTransport.Session.Rest.RestInvoke? invoke = null) -> void
+OpenTransport.Session.Rest.RestOperation.Template.get -> string!
+const OpenTransport.Session.Rest.KestrelServerLimitsExtensions.AuthorizationFieldBytes = 8217 -> int
+static OpenTransport.Session.Rest.KestrelServerLimitsExtensions.ConfigureOpenTransportKestrelLimits(this Microsoft.AspNetCore.Server.Kestrel.Core.KestrelServerLimits! limits) -> Microsoft.AspNetCore.Server.Kestrel.Core.KestrelServerLimits!
+static OpenTransport.Session.Rest.RestEndpointRouteBuilderExtensions.MapOpenTransportNotAllowed(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints, string! path) -> Microsoft.AspNetCore.Builder.IEndpointConventionBuilder!
+static OpenTransport.Session.Rest.RestEndpointRouteBuilderExtensions.MapOpenTransportRest(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints, OpenTransport.Session.Rest.RestOperation! operation, OpenTransport.Session.Rest.RestHostOptions! options) -> Microsoft.AspNetCore.Builder.IEndpointConventionBuilder!
+static OpenTransport.Session.Rest.RestEndpointRouteBuilderExtensions.MapOpenTransportRestFallback(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints) -> Microsoft.AspNetCore.Builder.IEndpointConventionBuilder!
+static OpenTransport.Session.Rest.RestEndpointRuntime.HandleAsync(Microsoft.AspNetCore.Http.HttpContext! context, OpenTransport.Session.Rest.RestOperation! operation, OpenTransport.Session.Rest.RestHostOptions! options) -> System.Threading.Tasks.Task!
+static OpenTransport.Session.Rest.RestEndpointRuntime.NotAllowedAsync(Microsoft.AspNetCore.Http.HttpContext! context) -> System.Threading.Tasks.Task!
+static OpenTransport.Session.Rest.RestEndpointRuntime.UnknownOperationAsync(Microsoft.AspNetCore.Http.HttpContext! context) -> System.Threading.Tasks.Task!

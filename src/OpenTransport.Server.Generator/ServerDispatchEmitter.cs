@@ -86,8 +86,30 @@ internal static partial class ServerDispatchEmitter
         var dispatcherName = serviceName + "Dispatcher";
         var bindingsName = serviceName + "Bindings";
         var sessionOps = SessionOperations(service).ToList();
+        var restOps = RestOperations(service).ToList();
+        var emitRest = di.RestHostOptions is not null && di.EndpointRouteBuilder is not null;
         if (sessionOps.Count == 0)
         {
+            if (emitRest)
+            {
+                yield return (
+                    serviceName + "Rest.g.cs",
+                    Wrap(
+                        ns,
+                        RestText(
+                            service,
+                            serviceType,
+                            serviceName,
+                            access,
+                            restOps,
+                            callContext,
+                            cancellationToken,
+                            includeAdd: di.ServiceCollection is not null
+                        )
+                    )
+                );
+            }
+
             yield break;
         }
 
@@ -173,12 +195,32 @@ internal static partial class ServerDispatchEmitter
                     bindingsName,
                     access,
                     dispatchable,
+                    restOps,
                     recordAdapters,
                     pushPartials,
                     di
                 )
             )
         );
+        if (emitRest)
+        {
+            yield return (
+                serviceName + "Rest.g.cs",
+                Wrap(
+                    ns,
+                    RestText(
+                        service,
+                        serviceType,
+                        serviceName,
+                        access,
+                        restOps,
+                        callContext,
+                        cancellationToken,
+                        includeAdd: false
+                    )
+                )
+            );
+        }
     }
 
     private static string Wrap(string? ns, string body)
@@ -213,6 +255,41 @@ internal static partial class ServerDispatchEmitter
 
     private static bool OnSession(CatalogOperationInput op) =>
         op.Transports.Contains("websocket", StringComparer.Ordinal);
+
+    private static bool OnRest(CatalogOperationInput op) =>
+        op.Transports.Contains("rest", StringComparer.Ordinal)
+        && op.Method is "GET" or "POST" or "PATCH" or "DELETE"
+        && op.Shape is "unary" or "server-stream" or "client-stream";
+
+    private static IEnumerable<SessionOp> RestOperations(CatalogServiceInput service)
+    {
+        foreach (var op in service.Operations.Where(OnRest))
+        {
+            yield return new SessionOp(
+                service,
+                null,
+                op,
+                false,
+                ConstName(null, op.Name),
+                CatalogPath.Join(service.Pattern, op.Pattern)
+            );
+        }
+
+        foreach (var hub in service.Hubs)
+        {
+            foreach (var op in hub.Operations.Where(OnRest))
+            {
+                yield return new SessionOp(
+                    service,
+                    hub,
+                    op,
+                    false,
+                    ConstName(hub.Id, op.Name),
+                    CatalogPath.Join(service.Pattern, hub.Pattern, op.Pattern)
+                );
+            }
+        }
+    }
 
     private static IEnumerable<SessionOp> SessionOperations(CatalogServiceInput service)
     {
@@ -603,6 +680,9 @@ internal static partial class ServerDispatchEmitter
 
         internal INamedTypeSymbol? EndpointRouteBuilder { get; } =
             compilation.GetTypeByMetadataName("Microsoft.AspNetCore.Routing.IEndpointRouteBuilder");
+
+        internal INamedTypeSymbol? RestHostOptions { get; } =
+            compilation.GetTypeByMetadataName("OpenTransport.Session.Rest.RestHostOptions");
 
         internal INamedTypeSymbol? WebSocketHost { get; } =
             compilation.GetTypeByMetadataName(
