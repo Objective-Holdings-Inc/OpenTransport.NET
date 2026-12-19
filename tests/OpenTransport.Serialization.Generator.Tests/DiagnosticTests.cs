@@ -603,6 +603,7 @@ internal sealed class DiagnosticTests
             .Concat(CatalogDiagnosticCases.All().Select(c => c.Id))
             .Append("OTS0029")
             .Append("OTS0027")
+            .Concat(ServiceCatalogDiagnosticTests.RaisedIds)
             .ToHashSet(StringComparer.Ordinal);
         var documented = File.ReadAllText(
             Path.Combine(AppContext.BaseDirectory, "diagnostics.md.txt")

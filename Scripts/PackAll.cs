@@ -205,6 +205,12 @@ string[] projects =
         "OpenTransport.Serialization.Generator",
         "OpenTransport.Serialization.Generator.csproj"
     ),
+    Path.Combine(
+        root,
+        "src",
+        "OpenTransport.Server.Generator",
+        "OpenTransport.Server.Generator.csproj"
+    ),
     Path.Combine(root, "src", "OpenTransport.Session", "OpenTransport.Session.csproj"),
     Path.Combine(
         root,

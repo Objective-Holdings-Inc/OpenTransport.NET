@@ -41,6 +41,9 @@ internal sealed class CatalogDocument(string title, string version)
     /// <summary>Every type entry, in no order; the writer sorts them.</summary>
     internal List<CatalogType> Types { get; } = [];
 
+    /// <summary>Every service entry, in no order; the writer sorts them.</summary>
+    internal List<CatalogService> Services { get; } = [];
+
     /// <summary>The minimal set of closed generic uses that no member names (OT-CAT-004), ascending by bytes.</summary>
     internal List<TypeExpr> ClosedUses { get; } = [];
 }

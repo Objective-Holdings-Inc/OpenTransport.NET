@@ -100,6 +100,71 @@ OpenTransport.Session.OpenParameter
 OpenTransport.Session.OpenParameter.Name.get -> string!
 OpenTransport.Session.OpenParameter.OpenParameter(string! name, OpenTransport.Session.SlotValue! value) -> void
 OpenTransport.Session.OpenParameter.Value.get -> OpenTransport.Session.SlotValue!
+OpenTransport.Session.OpenTransportHubAttribute
+OpenTransport.Session.OpenTransportHubAttribute.Description.get -> string?
+OpenTransport.Session.OpenTransportHubAttribute.Description.set -> void
+OpenTransport.Session.OpenTransportHubAttribute.Id.get -> string!
+OpenTransport.Session.OpenTransportHubAttribute.Obsolete.get -> string?
+OpenTransport.Session.OpenTransportHubAttribute.Obsolete.set -> void
+OpenTransport.Session.OpenTransportHubAttribute.OpenTransportHubAttribute(System.Type! service, string! id, string! pattern) -> void
+OpenTransport.Session.OpenTransportHubAttribute.Pattern.get -> string!
+OpenTransport.Session.OpenTransportHubAttribute.Roles.get -> string![]?
+OpenTransport.Session.OpenTransportHubAttribute.Roles.set -> void
+OpenTransport.Session.OpenTransportHubAttribute.Service.get -> System.Type!
+OpenTransport.Session.OpenTransportMethod
+OpenTransport.Session.OpenTransportMethod.Delete = 4 -> OpenTransport.Session.OpenTransportMethod
+OpenTransport.Session.OpenTransportMethod.Get = 1 -> OpenTransport.Session.OpenTransportMethod
+OpenTransport.Session.OpenTransportMethod.None = 0 -> OpenTransport.Session.OpenTransportMethod
+OpenTransport.Session.OpenTransportMethod.Patch = 3 -> OpenTransport.Session.OpenTransportMethod
+OpenTransport.Session.OpenTransportMethod.Post = 2 -> OpenTransport.Session.OpenTransportMethod
+OpenTransport.Session.OpenTransportOperationAttribute
+OpenTransport.Session.OpenTransportOperationAttribute.Description.get -> string?
+OpenTransport.Session.OpenTransportOperationAttribute.Description.set -> void
+OpenTransport.Session.OpenTransportOperationAttribute.Method.get -> OpenTransport.Session.OpenTransportMethod
+OpenTransport.Session.OpenTransportOperationAttribute.Method.set -> void
+OpenTransport.Session.OpenTransportOperationAttribute.Name.get -> string!
+OpenTransport.Session.OpenTransportOperationAttribute.Obsolete.get -> string?
+OpenTransport.Session.OpenTransportOperationAttribute.Obsolete.set -> void
+OpenTransport.Session.OpenTransportOperationAttribute.OpenTransportOperationAttribute(string! name, string! pattern) -> void
+OpenTransport.Session.OpenTransportOperationAttribute.Pattern.get -> string!
+OpenTransport.Session.OpenTransportOperationAttribute.Problems.get -> int[]!
+OpenTransport.Session.OpenTransportOperationAttribute.Problems.set -> void
+OpenTransport.Session.OpenTransportOperationAttribute.Roles.get -> string![]?
+OpenTransport.Session.OpenTransportOperationAttribute.Roles.set -> void
+OpenTransport.Session.OpenTransportOperationAttribute.Summary.get -> string?
+OpenTransport.Session.OpenTransportOperationAttribute.Summary.set -> void
+OpenTransport.Session.OpenTransportOperationAttribute.Transports.get -> OpenTransport.Session.OpenTransportTransports
+OpenTransport.Session.OpenTransportOperationAttribute.Transports.set -> void
+OpenTransport.Session.OpenTransportPushAttribute
+OpenTransport.Session.OpenTransportPushAttribute.Description.get -> string?
+OpenTransport.Session.OpenTransportPushAttribute.Description.set -> void
+OpenTransport.Session.OpenTransportPushAttribute.Name.get -> string!
+OpenTransport.Session.OpenTransportPushAttribute.Obsolete.get -> string?
+OpenTransport.Session.OpenTransportPushAttribute.Obsolete.set -> void
+OpenTransport.Session.OpenTransportPushAttribute.OpenTransportPushAttribute(string! name, string! pattern) -> void
+OpenTransport.Session.OpenTransportPushAttribute.Pattern.get -> string!
+OpenTransport.Session.OpenTransportPushAttribute.Summary.get -> string?
+OpenTransport.Session.OpenTransportPushAttribute.Summary.set -> void
+OpenTransport.Session.OpenTransportRecordHubAttribute
+OpenTransport.Session.OpenTransportRecordHubAttribute.OpenTransportRecordHubAttribute(System.Type! recordType, System.Type! patchType) -> void
+OpenTransport.Session.OpenTransportRecordHubAttribute.PatchType.get -> System.Type!
+OpenTransport.Session.OpenTransportRecordHubAttribute.RecordType.get -> System.Type!
+OpenTransport.Session.OpenTransportServiceAttribute
+OpenTransport.Session.OpenTransportServiceAttribute.Description.get -> string?
+OpenTransport.Session.OpenTransportServiceAttribute.Description.set -> void
+OpenTransport.Session.OpenTransportServiceAttribute.Id.get -> string!
+OpenTransport.Session.OpenTransportServiceAttribute.Mount.get -> string?
+OpenTransport.Session.OpenTransportServiceAttribute.Obsolete.get -> string?
+OpenTransport.Session.OpenTransportServiceAttribute.Obsolete.set -> void
+OpenTransport.Session.OpenTransportServiceAttribute.OpenTransportServiceAttribute(string! id, string? pattern = null, string? mount = null) -> void
+OpenTransport.Session.OpenTransportServiceAttribute.Pattern.get -> string?
+OpenTransport.Session.OpenTransportServiceAttribute.Roles.get -> string![]!
+OpenTransport.Session.OpenTransportServiceAttribute.Roles.set -> void
+OpenTransport.Session.OpenTransportTransports
+OpenTransport.Session.OpenTransportTransports.All = OpenTransport.Session.OpenTransportTransports.Rest | OpenTransport.Session.OpenTransportTransports.Session -> OpenTransport.Session.OpenTransportTransports
+OpenTransport.Session.OpenTransportTransports.None = 0 -> OpenTransport.Session.OpenTransportTransports
+OpenTransport.Session.OpenTransportTransports.Rest = 1 -> OpenTransport.Session.OpenTransportTransports
+OpenTransport.Session.OpenTransportTransports.Session = 2 -> OpenTransport.Session.OpenTransportTransports
 OpenTransport.Session.OperationCall
 OpenTransport.Session.OperationCall.Codec.get -> OpenTransport.Session.SessionCodecKind
 OpenTransport.Session.OperationCall.Open.get -> OpenTransport.Session.Open!

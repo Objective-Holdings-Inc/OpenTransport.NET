@@ -116,7 +116,7 @@ static OpenTransport.Serialization.Generator.MemberOrdering.PositionsAgree(OpenT
 static OpenTransport.Serialization.Generator.MemberOrdering.Rank(System.Collections.Generic.IReadOnlyList<OpenTransport.Serialization.Generator.DeclaredMember!>! members) -> OpenTransport.Serialization.Generator.OrderingResult!
 static OpenTransport.Serialization.Generator.MemberOrdering.ToWireName(string! name) -> string!
 static OpenTransport.Serialization.Generator.OtsDiagnostics.All.get -> System.Collections.Generic.IReadOnlyList<Microsoft.CodeAnalysis.DiagnosticDescriptor!>!
-static OpenTransport.Serialization.Generator.WireGenerator.Generate(Microsoft.CodeAnalysis.Compilation! compilation, System.Collections.Generic.IEnumerable<Microsoft.CodeAnalysis.ITypeSymbol!>! roots, OpenTransport.Serialization.Generator.CatalogInfo? catalog = null) -> OpenTransport.Serialization.Generator.GenerationResult!
+static OpenTransport.Serialization.Generator.WireGenerator.Generate(Microsoft.CodeAnalysis.Compilation! compilation, System.Collections.Generic.IEnumerable<Microsoft.CodeAnalysis.ITypeSymbol!>! roots, OpenTransport.Serialization.Generator.CatalogInfo? catalog) -> OpenTransport.Serialization.Generator.GenerationResult!
 static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.CollectionContract -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
 static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.ContractArgument -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
 static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.ContractMissing -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
@@ -156,3 +156,59 @@ static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.CatalogGene
 static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.CatalogUnion -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
 static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.UninhabitableType -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
 static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.ClientDefault -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.CatalogService -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.CatalogOperation -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.CatalogSecurity -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static readonly OpenTransport.Serialization.Generator.OtsDiagnostics.CatalogRecordHub -> Microsoft.CodeAnalysis.DiagnosticDescriptor!
+static OpenTransport.Serialization.Generator.WireGenerator.Generate(Microsoft.CodeAnalysis.Compilation! compilation, System.Collections.Generic.IEnumerable<Microsoft.CodeAnalysis.ITypeSymbol!>! roots, OpenTransport.Serialization.Generator.CatalogInfo? catalog = null, System.Collections.Generic.IReadOnlyList<OpenTransport.Serialization.Generator.CatalogServiceInput!>? services = null) -> OpenTransport.Serialization.Generator.GenerationResult!
+OpenTransport.Serialization.Generator.CatalogSecurityInput
+OpenTransport.Serialization.Generator.CatalogSecurityInput.CatalogSecurityInput(System.Collections.Generic.IReadOnlyList<string!>? roles) -> void
+OpenTransport.Serialization.Generator.CatalogSecurityInput.Roles.get -> System.Collections.Generic.IReadOnlyList<string!>?
+OpenTransport.Serialization.Generator.CatalogPathParameterInput
+OpenTransport.Serialization.Generator.CatalogPathParameterInput.CatalogPathParameterInput(string! name, Microsoft.CodeAnalysis.ITypeSymbol! type, string? description = null, Microsoft.CodeAnalysis.ISymbol? symbol = null) -> void
+OpenTransport.Serialization.Generator.CatalogPathParameterInput.Description.get -> string?
+OpenTransport.Serialization.Generator.CatalogPathParameterInput.Name.get -> string!
+OpenTransport.Serialization.Generator.CatalogPathParameterInput.Symbol.get -> Microsoft.CodeAnalysis.ISymbol?
+OpenTransport.Serialization.Generator.CatalogPathParameterInput.Type.get -> Microsoft.CodeAnalysis.ITypeSymbol!
+OpenTransport.Serialization.Generator.CatalogRecordHubInput
+OpenTransport.Serialization.Generator.CatalogRecordHubInput.CatalogRecordHubInput(Microsoft.CodeAnalysis.ITypeSymbol! recordType, Microsoft.CodeAnalysis.ITypeSymbol! patchType, Microsoft.CodeAnalysis.ISymbol? symbol = null) -> void
+OpenTransport.Serialization.Generator.CatalogRecordHubInput.PatchType.get -> Microsoft.CodeAnalysis.ITypeSymbol!
+OpenTransport.Serialization.Generator.CatalogRecordHubInput.RecordType.get -> Microsoft.CodeAnalysis.ITypeSymbol!
+OpenTransport.Serialization.Generator.CatalogRecordHubInput.Symbol.get -> Microsoft.CodeAnalysis.ISymbol?
+OpenTransport.Serialization.Generator.CatalogOperationInput
+OpenTransport.Serialization.Generator.CatalogOperationInput.CatalogOperationInput(string! name, string! pattern, string! shape, string? method, System.Collections.Generic.IReadOnlyList<string!>! transports, System.Collections.Generic.IReadOnlyList<OpenTransport.Serialization.Generator.CatalogPathParameterInput!>! parameters, Microsoft.CodeAnalysis.ITypeSymbol? request, Microsoft.CodeAnalysis.ITypeSymbol! response, System.Collections.Generic.IReadOnlyList<int>! problems, OpenTransport.Serialization.Generator.CatalogSecurityInput? security = null, string? summary = null, string? description = null, string? obsolete = null, Microsoft.CodeAnalysis.ISymbol? symbol = null) -> void
+OpenTransport.Serialization.Generator.CatalogOperationInput.Description.get -> string?
+OpenTransport.Serialization.Generator.CatalogOperationInput.Method.get -> string?
+OpenTransport.Serialization.Generator.CatalogOperationInput.Name.get -> string!
+OpenTransport.Serialization.Generator.CatalogOperationInput.Obsolete.get -> string?
+OpenTransport.Serialization.Generator.CatalogOperationInput.Parameters.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.Serialization.Generator.CatalogPathParameterInput!>!
+OpenTransport.Serialization.Generator.CatalogOperationInput.Pattern.get -> string!
+OpenTransport.Serialization.Generator.CatalogOperationInput.Problems.get -> System.Collections.Generic.IReadOnlyList<int>!
+OpenTransport.Serialization.Generator.CatalogOperationInput.Request.get -> Microsoft.CodeAnalysis.ITypeSymbol?
+OpenTransport.Serialization.Generator.CatalogOperationInput.Response.get -> Microsoft.CodeAnalysis.ITypeSymbol!
+OpenTransport.Serialization.Generator.CatalogOperationInput.Security.get -> OpenTransport.Serialization.Generator.CatalogSecurityInput?
+OpenTransport.Serialization.Generator.CatalogOperationInput.Shape.get -> string!
+OpenTransport.Serialization.Generator.CatalogOperationInput.Summary.get -> string?
+OpenTransport.Serialization.Generator.CatalogOperationInput.Symbol.get -> Microsoft.CodeAnalysis.ISymbol?
+OpenTransport.Serialization.Generator.CatalogOperationInput.Transports.get -> System.Collections.Generic.IReadOnlyList<string!>!
+OpenTransport.Serialization.Generator.CatalogHubInput
+OpenTransport.Serialization.Generator.CatalogHubInput.CatalogHubInput(string! id, string! pattern, System.Collections.Generic.IReadOnlyList<OpenTransport.Serialization.Generator.CatalogOperationInput!>! operations, OpenTransport.Serialization.Generator.CatalogSecurityInput? security = null, OpenTransport.Serialization.Generator.CatalogRecordHubInput? record = null, string? description = null, string? obsolete = null, Microsoft.CodeAnalysis.ISymbol? symbol = null) -> void
+OpenTransport.Serialization.Generator.CatalogHubInput.Description.get -> string?
+OpenTransport.Serialization.Generator.CatalogHubInput.Id.get -> string!
+OpenTransport.Serialization.Generator.CatalogHubInput.Obsolete.get -> string?
+OpenTransport.Serialization.Generator.CatalogHubInput.Operations.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.Serialization.Generator.CatalogOperationInput!>!
+OpenTransport.Serialization.Generator.CatalogHubInput.Pattern.get -> string!
+OpenTransport.Serialization.Generator.CatalogHubInput.Record.get -> OpenTransport.Serialization.Generator.CatalogRecordHubInput?
+OpenTransport.Serialization.Generator.CatalogHubInput.Security.get -> OpenTransport.Serialization.Generator.CatalogSecurityInput?
+OpenTransport.Serialization.Generator.CatalogHubInput.Symbol.get -> Microsoft.CodeAnalysis.ISymbol?
+OpenTransport.Serialization.Generator.CatalogServiceInput
+OpenTransport.Serialization.Generator.CatalogServiceInput.CatalogServiceInput(string! id, string? pattern, string? mount, System.Collections.Generic.IReadOnlyList<OpenTransport.Serialization.Generator.CatalogHubInput!>! hubs, System.Collections.Generic.IReadOnlyList<OpenTransport.Serialization.Generator.CatalogOperationInput!>! operations, OpenTransport.Serialization.Generator.CatalogSecurityInput? security = null, string? description = null, string? obsolete = null, Microsoft.CodeAnalysis.ISymbol? symbol = null) -> void
+OpenTransport.Serialization.Generator.CatalogServiceInput.Description.get -> string?
+OpenTransport.Serialization.Generator.CatalogServiceInput.Hubs.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.Serialization.Generator.CatalogHubInput!>!
+OpenTransport.Serialization.Generator.CatalogServiceInput.Id.get -> string!
+OpenTransport.Serialization.Generator.CatalogServiceInput.Mount.get -> string?
+OpenTransport.Serialization.Generator.CatalogServiceInput.Obsolete.get -> string?
+OpenTransport.Serialization.Generator.CatalogServiceInput.Operations.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.Serialization.Generator.CatalogOperationInput!>!
+OpenTransport.Serialization.Generator.CatalogServiceInput.Pattern.get -> string?
+OpenTransport.Serialization.Generator.CatalogServiceInput.Security.get -> OpenTransport.Serialization.Generator.CatalogSecurityInput?
+OpenTransport.Serialization.Generator.CatalogServiceInput.Symbol.get -> Microsoft.CodeAnalysis.ISymbol?

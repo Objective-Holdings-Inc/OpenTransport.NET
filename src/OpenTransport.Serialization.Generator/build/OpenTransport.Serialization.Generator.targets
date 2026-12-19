@@ -1,5 +1,22 @@
 <Project>
-  <Import Project="OpenTransport.DocumentOutput.targets" />
+  <PropertyGroup>
+    <_OpenTransportSerializationGeneratorImported>true</_OpenTransportSerializationGeneratorImported>
+  </PropertyGroup>
+  <Import
+    Project="OpenTransport.DocumentOutput.targets"
+    Condition="'$(_OpenTransportDocumentOutputImported)' != 'true'"
+  />
+  <!-- Guard against referencing both OpenTransport.Serialization.Generator and OpenTransport.Server.Generator in one project. -->
+  <Target
+    Name="OpenTransportGeneratorConflictCheck"
+    BeforeTargets="CoreCompile"
+    Condition="'$(_OpenTransportSerializationGeneratorImported)' == 'true' And '$(_OpenTransportServerGeneratorImported)' == 'true'"
+  >
+    <Error
+      Code="OTSV0001"
+      Text="double-generator-reference: both OpenTransport.Serialization.Generator and OpenTransport.Server.Generator are referenced in the same project; OpenTransport.Server.Generator already emits all codecs and the catalog in one pass, so remove OpenTransport.Serialization.Generator"
+    />
+  </Target>
   <!--
     The catalog options of the serialization generator (docs/design/catalog-writer.md).
 

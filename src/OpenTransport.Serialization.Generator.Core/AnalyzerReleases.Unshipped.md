@@ -37,3 +37,7 @@ OTS0033 | OpenTransport.Serialization | Error | catalog-generic
 OTS0034 | OpenTransport.Serialization | Error | catalog-union
 OTS0035 | OpenTransport.Serialization | Error | uninhabitable-type
 OTS0036 | OpenTransport.Serialization | Error | client-default
+OTS0037 | OpenTransport.Serialization | Error | catalog-service
+OTS0038 | OpenTransport.Serialization | Error | catalog-operation
+OTS0039 | OpenTransport.Serialization | Error | catalog-security
+OTS0040 | OpenTransport.Serialization | Error | catalog-record-hub

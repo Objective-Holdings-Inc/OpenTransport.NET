@@ -1,4 +1,7 @@
 <Project>
+  <PropertyGroup>
+    <_OpenTransportDocumentOutputImported>true</_OpenTransportDocumentOutputImported>
+  </PropertyGroup>
   <!--
     Shared confinement and the OpenAPI emit that follows the catalog extract.
 

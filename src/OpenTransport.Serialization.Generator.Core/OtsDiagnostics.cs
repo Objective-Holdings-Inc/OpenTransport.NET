@@ -237,6 +237,34 @@ public static class OtsDiagnostics
         "{0}: {1}"
     );
 
+    /// <summary>A service, hub, mount, pattern or generated name the catalog format refuses (OT-CAT-070, 071, 091, 095).</summary>
+    public static readonly DiagnosticDescriptor CatalogService = Create(
+        "OTS0037",
+        "A service or hub is refused by the catalog format",
+        "{0}: {1}"
+    );
+
+    /// <summary>An operation shape, method, transport, parameter, problem or type the catalog format refuses (OT-CAT-060 to 064).</summary>
+    public static readonly DiagnosticDescriptor CatalogOperation = Create(
+        "OTS0038",
+        "An operation is refused by the catalog format",
+        "{0}: {1}"
+    );
+
+    /// <summary>A security roles declaration the catalog format refuses (OT-CAT-120 to 122).</summary>
+    public static readonly DiagnosticDescriptor CatalogSecurity = Create(
+        "OTS0039",
+        "A security roles declaration is refused by the catalog format",
+        "{0}: {1}"
+    );
+
+    /// <summary>A record hub declaration the catalog format refuses (OT-CAT-080).</summary>
+    public static readonly DiagnosticDescriptor CatalogRecordHub = Create(
+        "OTS0040",
+        "A record hub is refused by the catalog format",
+        "{0}: {1}"
+    );
+
     /// <summary>Every descriptor, in id order.</summary>
     public static IReadOnlyList<DiagnosticDescriptor> All => _all;
 

@@ -404,6 +404,50 @@ Fix: Give the marked member a constant default of an eligible slot on a request-
 }
 ```
 
+## OTS0037
+
+`catalog-service`. A service, hub, mount, path pattern or generated client name the catalog format refuses (OT-CAT-061, OT-CAT-070, OT-CAT-071, OT-CAT-091, OT-CAT-095): `duplicate-service-id`, `duplicate-hub-id`, `duplicate-operation-name`, `duplicate-path`, `path-case-collision`, `duplicate-mount`, `mount-required`, `invalid-pattern`, `reserved-pattern`, `generated-name-collision`, `reserved-parameter-name`, or `schema` (a pattern over 8,192 code points, or a hub with no operations).
+
+Fix: Use unique valid ids, patterns and mounts, avoid `<hub>/client` and `-ws` collisions, and avoid reserved parameter and client names.
+
+## OTS0038
+
+`catalog-operation`. An operation shape, HTTP method, transport set, path parameter, problem status or frame type the catalog format refuses (OT-CAT-060 to OT-CAT-064): `invalid-method`, `request-not-allowed`, `request-required`, `invalid-transports`, `push-outside-hub`, `duplicate-path-parameter`, `path-parameter-mismatch`, `invalid-parameter-type`, `nullable-operation-type`, `abstract-type-used`, or `schema` (unsupported or duplicate problem status, including implied 405 and 500).
+
+Fix: Match the method and request to the shape and transports, declare only valid OT-CAT-063 problem statuses, use concrete non-nullable request/response types, and match path parameters in order.
+
+## OTS0039
+
+`catalog-security`. A `security.roles` declaration the catalog format refuses (OT-CAT-120 to OT-CAT-122): `schema` (`roles: null` on a service or hub, or duplicate role names), `anonymous-on-push`, or `anonymous-on-record`.
+
+Fix: Only set `Roles = null` on non-push, non-record-hub operations, and list unique valid role names.
+
+## OTS0040
+
+`catalog-record-hub`. A record-hub declaration the catalog format refuses (OT-CAT-080): `invalid-record-type` (record or patch type is not a concrete non-generic object, record root ancestor lacks `id: uuid`, or patch equals record), `record-operation-missing` (no duplex `Open` operation), or `invalid-record-operation` (`Open` does not take `id: uuid` or its request/response does not match the patch/record type or a union containing it).
+
+Fix: Declare distinct concrete record and patch types with a root `Guid Id` on the record, and provide a duplex `Open(Guid id, ...)` operation.
+
+## OTSV diagnostics (`OpenTransport.Server.Generator`)
+
+### OTSV0001
+
+`double-generator-reference`. Both `OpenTransport.Serialization.Generator` and `OpenTransport.Server.Generator` are referenced in the same project. `OpenTransport.Server.Generator` already emits all serialization codecs and the catalog in one pass.
+
+Fix: Remove the `OpenTransport.Serialization.Generator` reference from the project.
+
+### OTSV0002
+
+`invalid-server-attribute`. An OpenTransport server authoring attribute is misplaced or carries a non-constant or invalid argument: `[OpenTransportRecordHub]` on a class without `[OpenTransportHub]`, `[OpenTransportOperation]` or `[OpenTransportPush]` outside a service or hub class, both `[OpenTransportOperation]` and `[OpenTransportPush]` on one method, `[OpenTransportHub]` referencing a type without `[OpenTransportService]`, a non-class type (interface, struct, or record struct), a non-public type or method, missing constructor arguments, or a non-constant attribute argument.
+
+Fix: Place attributes on public classes and public methods with compile-time constant arguments. Record classes are classes and are accepted.
+
+### OTSV0003
+
+`invalid-operation-signature`. An operation or push method signature cannot be analyzed statically: static, abstract or generic method, unsupported return type (operations require `Task<T>`, `ValueTask<T>` or `IAsyncEnumerable<T>`; pushes require `ValueTask<ClientPushResult>`), unexpected parameter count, invalid enum constant, or missing push payload parameter.
+
+Fix: Declare an instance non-generic method matching the supported operation or push signature shape.
+
 ## OTG diagnostics (`opentransport-gen`)
 
 The C# contract-type generator (`src/OpenTransport.ClientGenerator`) reports **catalog faults** with the codes of

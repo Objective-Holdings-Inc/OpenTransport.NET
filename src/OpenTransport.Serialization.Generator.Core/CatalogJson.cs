@@ -44,7 +44,24 @@ internal static class CatalogJson
             json.Append("  ],\n");
         }
 
-        json.Append("  \"services\": []");
+        var services = document
+            .Services.OrderBy(s => s.Id, Comparer<string>.Create(MemberOrdering.CompareUtf8))
+            .ToList();
+        if (services.Count == 0)
+        {
+            json.Append("  \"services\": []");
+        }
+        else
+        {
+            json.Append("  \"services\": [\n");
+            for (var i = 0; i < services.Count; i++)
+            {
+                WriteService(json, services[i]);
+                json.Append(i < services.Count - 1 ? ",\n" : "\n");
+            }
+
+            json.Append("  ]");
+        }
         if (document.ClosedUses.Count > 0)
         {
             json.Append(",\n  \"closedUses\": [\n");
@@ -192,6 +209,227 @@ internal static class CatalogJson
         }
 
         json.Append("      ]");
+    }
+
+    private static void WriteService(StringBuilder json, CatalogService service)
+    {
+        json.Append("    {\n      \"id\": ").Append(Quote(service.Id));
+        if (service.Pattern is not null)
+        {
+            json.Append(",\n      \"pattern\": ").Append(Quote(service.Pattern));
+        }
+
+        if (service.Mount is not null)
+        {
+            json.Append(",\n      \"mount\": ").Append(Quote(service.Mount));
+        }
+
+        if (service.Security is not null)
+        {
+            json.Append(",\n      \"security\": ");
+            WriteSecurity(json, service.Security);
+        }
+
+        var hubs = service
+            .Hubs.OrderBy(h => h.Id, Comparer<string>.Create(MemberOrdering.CompareUtf8))
+            .ToList();
+        if (hubs.Count == 0)
+        {
+            json.Append(",\n      \"hubs\": []");
+        }
+        else
+        {
+            json.Append(",\n      \"hubs\": [\n");
+            for (var i = 0; i < hubs.Count; i++)
+            {
+                WriteHub(json, hubs[i]);
+                json.Append(i < hubs.Count - 1 ? ",\n" : "\n");
+            }
+
+            json.Append("      ]");
+        }
+
+        var operations = OrderOperations(service.Operations);
+        if (operations.Count == 0)
+        {
+            json.Append(",\n      \"operations\": []");
+        }
+        else
+        {
+            json.Append(",\n      \"operations\": [\n");
+            for (var i = 0; i < operations.Count; i++)
+            {
+                WriteOperation(json, operations[i], "        ");
+                json.Append(i < operations.Count - 1 ? ",\n" : "\n");
+            }
+
+            json.Append("      ]");
+        }
+
+        if (service.Description is not null)
+        {
+            json.Append(",\n      \"description\": ").Append(Quote(service.Description));
+        }
+
+        if (service.Obsolete is not null)
+        {
+            json.Append(",\n      \"obsolete\": ").Append(Quote(service.Obsolete));
+        }
+
+        json.Append("\n    }");
+    }
+
+    private static void WriteHub(StringBuilder json, CatalogHub hub)
+    {
+        json.Append("        {\n          \"id\": ").Append(Quote(hub.Id));
+        json.Append(",\n          \"pattern\": ").Append(Quote(hub.Pattern));
+        if (hub.Security is not null)
+        {
+            json.Append(",\n          \"security\": ");
+            WriteSecurity(json, hub.Security);
+        }
+
+        if (hub.Record is not null)
+        {
+            json.Append(",\n          \"record\": { \"type\": ")
+                .Append(Quote(hub.Record.RecordType.Text))
+                .Append(", \"patch\": ")
+                .Append(Quote(hub.Record.PatchType.Text))
+                .Append(" }");
+        }
+
+        var operations = OrderOperations(hub.Operations);
+        json.Append(",\n          \"operations\": [\n");
+        for (var i = 0; i < operations.Count; i++)
+        {
+            WriteOperation(json, operations[i], "            ");
+            json.Append(i < operations.Count - 1 ? ",\n" : "\n");
+        }
+
+        json.Append("          ]");
+        if (hub.Description is not null)
+        {
+            json.Append(",\n          \"description\": ").Append(Quote(hub.Description));
+        }
+
+        if (hub.Obsolete is not null)
+        {
+            json.Append(",\n          \"obsolete\": ").Append(Quote(hub.Obsolete));
+        }
+
+        json.Append("\n        }");
+    }
+
+    private static void WriteOperation(StringBuilder json, CatalogOperation op, string indent)
+    {
+        var inner = indent + "  ";
+        json.Append(indent).Append("{\n");
+        json.Append(inner).Append("\"name\": ").Append(Quote(op.Name)).Append(",\n");
+        json.Append(inner).Append("\"pattern\": ").Append(Quote(op.Pattern)).Append(",\n");
+        json.Append(inner).Append("\"shape\": ").Append(Quote(op.Shape));
+        if (op.Method is not null)
+        {
+            json.Append(",\n").Append(inner).Append("\"method\": ").Append(Quote(op.Method));
+        }
+
+        var transports = op
+            .Transports.OrderBy(t => t, Comparer<string>.Create(MemberOrdering.CompareUtf8))
+            .ToList();
+        json.Append(",\n")
+            .Append(inner)
+            .Append("\"transports\": [")
+            .Append(string.Join(", ", transports.Select(Quote)))
+            .Append(']');
+
+        if (op.Parameters.Count == 0)
+        {
+            json.Append(",\n").Append(inner).Append("\"parameters\": []");
+        }
+        else
+        {
+            json.Append(",\n").Append(inner).Append("\"parameters\": [\n");
+            for (var i = 0; i < op.Parameters.Count; i++)
+            {
+                var p = op.Parameters[i];
+                json.Append(inner)
+                    .Append("  { \"name\": ")
+                    .Append(Quote(p.Name))
+                    .Append(", \"type\": ")
+                    .Append(Quote(p.Type.Text));
+                if (p.Description is not null)
+                {
+                    json.Append(", \"description\": ").Append(Quote(p.Description));
+                }
+
+                json.Append(" }").Append(i < op.Parameters.Count - 1 ? ",\n" : "\n");
+            }
+
+            json.Append(inner).Append(']');
+        }
+
+        if (op.Request is not null)
+        {
+            json.Append(",\n").Append(inner).Append("\"request\": ").Append(Quote(op.Request.Text));
+        }
+
+        json.Append(",\n").Append(inner).Append("\"response\": ").Append(Quote(op.Response.Text));
+
+        var problems = op.Problems.OrderBy(p => p).ToList();
+        json.Append(",\n")
+            .Append(inner)
+            .Append("\"problems\": [")
+            .Append(
+                string.Join(", ", problems.Select(p => p.ToString(CultureInfo.InvariantCulture)))
+            )
+            .Append(']');
+
+        if (op.Security is not null)
+        {
+            json.Append(",\n").Append(inner).Append("\"security\": ");
+            WriteSecurity(json, op.Security);
+        }
+
+        if (op.Summary is not null)
+        {
+            json.Append(",\n").Append(inner).Append("\"summary\": ").Append(Quote(op.Summary));
+        }
+
+        if (op.Description is not null)
+        {
+            json.Append(",\n")
+                .Append(inner)
+                .Append("\"description\": ")
+                .Append(Quote(op.Description));
+        }
+
+        if (op.Obsolete is not null)
+        {
+            json.Append(",\n").Append(inner).Append("\"obsolete\": ").Append(Quote(op.Obsolete));
+        }
+
+        json.Append('\n').Append(indent).Append('}');
+    }
+
+    private static void WriteSecurity(StringBuilder json, CatalogSecurity security)
+    {
+        if (security.Roles is null)
+        {
+            json.Append("{ \"roles\": null }");
+            return;
+        }
+
+        var roles = security
+            .Roles.OrderBy(r => r, Comparer<string>.Create(MemberOrdering.CompareUtf8))
+            .ToList();
+        json.Append("{ \"roles\": [").Append(string.Join(", ", roles.Select(Quote))).Append("] }");
+    }
+
+    private static List<CatalogOperation> OrderOperations(
+        IReadOnlyList<CatalogOperation> operations
+    )
+    {
+        var utf8 = Comparer<string>.Create(MemberOrdering.CompareUtf8);
+        return [.. operations.OrderBy(o => o.ComposedPath, utf8).ThenBy(o => o.Name, utf8)];
     }
 
     /// <summary>A JSON string: <c>"</c>, <c>\</c> and the control characters escaped, every other character as it is.</summary>

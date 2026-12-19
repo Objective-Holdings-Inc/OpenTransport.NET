@@ -133,6 +133,7 @@ internal sealed partial class CatalogRules
         rules.CheckClientDefaults();
         rules.CheckExpressions();
         rules.CheckRegularGenerics();
+        rules.CheckServices();
         // a fault of the builder (a union the format cannot express) counts too: the closing of generics and the finite values
         // are only worth computing on a document that has none
         if (faults.Count > 0)
@@ -144,6 +145,11 @@ internal sealed partial class CatalogRules
         if (faults.Count == 0)
         {
             rules.CheckFiniteValues();
+        }
+
+        if (faults.Count == 0)
+        {
+            rules.CheckClientDefaultReachability();
         }
     }
 

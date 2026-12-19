@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <RootNamespace>OpenTransport.Server.Generator.Tests</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="TUnit" Version="1.90.0" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" />
+    <ProjectReference Include="../../src/OpenTransport.Serialization/OpenTransport.Serialization.csproj" />
+    <ProjectReference Include="../../src/OpenTransport.Session/OpenTransport.Session.csproj" />
+    <ProjectReference Include="../../src/OpenTransport.Server.Generator/OpenTransport.Server.Generator.csproj" />
+    <ProjectReference Include="../../src/OpenTransport.ClientGenerator/OpenTransport.ClientGenerator.csproj" />
+    <ProjectReference Include="../../src/OpenTransport.OpenApi/OpenTransport.OpenApi.csproj" />
+    <Compile Include="../OpenTransport.Serialization.Tests/Expect.cs" Link="Expect.cs" />
+    <None
+      Include="../../docs/diagnostics.md"
+      Link="diagnostics.md.txt"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+  </ItemGroup>
+</Project>

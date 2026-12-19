@@ -113,6 +113,39 @@ internal sealed partial class CatalogRules
     private static IEnumerable<NamedExpr> ClosedUsesIn(TypeExpr expression) =>
         expression.Nodes().OfType<NamedExpr>().Where(n => n.Arguments.Count > 0);
 
+    private static void AddOperationClosedUses(
+        CatalogOperation op,
+        Dictionary<string, (NamedExpr Use, ISymbol? At)> named
+    )
+    {
+        foreach (var param in op.Parameters)
+        {
+            AddExpressionClosedUses(param.Type, param.Symbol ?? op.Symbol, named);
+        }
+
+        if (op.Request is not null)
+        {
+            AddExpressionClosedUses(op.Request, op.Symbol, named);
+        }
+
+        AddExpressionClosedUses(op.Response, op.Symbol, named);
+    }
+
+    private static void AddExpressionClosedUses(
+        TypeExpr expression,
+        ISymbol? at,
+        Dictionary<string, (NamedExpr Use, ISymbol? At)> named
+    )
+    {
+        foreach (var use in ClosedUsesIn(expression))
+        {
+            if (!named.ContainsKey(use.Text))
+            {
+                named[use.Text] = (use, at);
+            }
+        }
+    }
+
     /// <summary>
     /// The minimal <c>closedUses</c> (OT-CAT-004): a candidate is dropped when the catalog names it or reaches it by closing a
     /// template, or when another candidate holds it or closes to it; of two candidates that reach each other the later one is
@@ -120,11 +153,11 @@ internal sealed partial class CatalogRules
     /// </summary>
     private void ReduceClosedUses(IReadOnlyList<NamedExpr> candidates)
     {
-        var named = new Dictionary<string, (NamedExpr Use, ISymbol At)>(StringComparer.Ordinal);
+        var named = new Dictionary<string, (NamedExpr Use, ISymbol? At)>(StringComparer.Ordinal);
         foreach (var type in _document.Types)
         {
             IReadOnlyList<string> parameters = type is CatalogObject o ? o.Parameters : [];
-            var held = OwnMembers(type).Select(m => (m.Type, At: (ISymbol)m.Symbol)).ToList();
+            var held = OwnMembers(type).Select(m => (m.Type, At: (ISymbol?)m.Symbol)).ToList();
             if (type is CatalogObject { Parent: { } parent })
             {
                 held.Add((parent, type.Symbol));
@@ -141,6 +174,28 @@ internal sealed partial class CatalogRules
                     {
                         named[use.Text] = (use, at);
                     }
+                }
+            }
+        }
+
+        foreach (var service in _document.Services)
+        {
+            foreach (var op in service.Operations)
+            {
+                AddOperationClosedUses(op, named);
+            }
+
+            foreach (var hub in service.Hubs)
+            {
+                if (hub.Record is { } record)
+                {
+                    AddExpressionClosedUses(record.RecordType, record.Symbol ?? hub.Symbol, named);
+                    AddExpressionClosedUses(record.PatchType, record.Symbol ?? hub.Symbol, named);
+                }
+
+                foreach (var op in hub.Operations)
+                {
+                    AddOperationClosedUses(op, named);
                 }
             }
         }

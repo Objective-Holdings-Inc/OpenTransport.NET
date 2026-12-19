@@ -41,7 +41,25 @@ public static class WireGenerator
     public static GenerationResult Generate(
         Compilation compilation,
         IEnumerable<ITypeSymbol> roots,
-        CatalogInfo? catalog = null
+        CatalogInfo? catalog
+    ) => Generate(compilation, roots, catalog, services: null);
+
+    /// <summary>
+    /// Walks <paramref name="roots"/> and every type referenced by <paramref name="services"/> once, emits the codec classes
+    /// of every reached contract type, enum and union, and with <paramref name="catalog"/> writes the full catalog
+    /// (<c>types</c>, <c>services</c> and minimal <c>closedUses</c>) as
+    /// <c>OpenTransport.Serialization.Generated.OpenTransportCatalog.Json</c>.
+    /// </summary>
+    /// <param name="compilation">The compilation the symbols belong to; it decides what generated code may access.</param>
+    /// <param name="roots">The types to generate for: contract types, collections of them, enums or scalars.</param>
+    /// <param name="catalog">The title and version of the API when a catalog is wanted; <see langword="null"/> writes no catalog.</param>
+    /// <param name="services">Optional service/hub/operation declarations to validate and include in the catalog.</param>
+    /// <returns>One <see cref="RootWalk"/> per distinct root in the order given, the sources (none when an error was reported), the diagnostics and the catalog.</returns>
+    public static GenerationResult Generate(
+        Compilation compilation,
+        IEnumerable<ITypeSymbol> roots,
+        CatalogInfo? catalog = null,
+        IReadOnlyList<CatalogServiceInput>? services = null
     )
     {
         if (compilation is null)
@@ -56,7 +74,7 @@ public static class WireGenerator
 
         try
         {
-            return GenerateCore(compilation, roots, catalog);
+            return GenerateCore(compilation, roots, catalog, services);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -73,7 +91,8 @@ public static class WireGenerator
     private static GenerationResult GenerateCore(
         Compilation compilation,
         IEnumerable<ITypeSymbol> roots,
-        CatalogInfo? catalogInfo
+        CatalogInfo? catalogInfo,
+        IReadOnlyList<CatalogServiceInput>? services
     )
     {
         var walker = new TypeWalker(compilation);
@@ -84,6 +103,17 @@ public static class WireGenerator
             if (seen.Add(root))
             {
                 walked.Add((root, walker.Walk(root)));
+            }
+        }
+
+        if (services is not null)
+        {
+            foreach (var type in CollectServiceTypes(services))
+            {
+                if (seen.Add(type))
+                {
+                    walked.Add((type, walker.Walk(type)));
+                }
             }
         }
 
@@ -110,7 +140,8 @@ public static class WireGenerator
                     walker,
                     info.Value.Title,
                     info.Value.Version,
-                    diagnostics
+                    diagnostics,
+                    services
                 );
                 var candidates = CatalogBuilder.Candidates(
                     walked.Where(w => w.Node is not null).Select(w => w.Root)
@@ -205,6 +236,53 @@ public static class WireGenerator
         }
 
         return new GenerationResult(walks, sources, diagnostics, catalog);
+    }
+
+    private static IEnumerable<ITypeSymbol> CollectServiceTypes(
+        IReadOnlyList<CatalogServiceInput> services
+    )
+    {
+        foreach (var service in services)
+        {
+            foreach (var op in service.Operations)
+            {
+                foreach (var param in op.Parameters)
+                {
+                    yield return param.Type;
+                }
+
+                if (op.Request is not null)
+                {
+                    yield return op.Request;
+                }
+
+                yield return op.Response;
+            }
+
+            foreach (var hub in service.Hubs)
+            {
+                if (hub.Record is { } record)
+                {
+                    yield return record.RecordType;
+                    yield return record.PatchType;
+                }
+
+                foreach (var op in hub.Operations)
+                {
+                    foreach (var param in op.Parameters)
+                    {
+                        yield return param.Type;
+                    }
+
+                    if (op.Request is not null)
+                    {
+                        yield return op.Request;
+                    }
+
+                    yield return op.Response;
+                }
+            }
+        }
     }
 
     private static Diagnostic InternalError(string message) =>

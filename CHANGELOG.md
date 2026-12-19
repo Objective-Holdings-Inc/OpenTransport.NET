@@ -4,6 +4,16 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Service and hub authoring attributes emit the catalog (`OpenTransport.Server.Generator`; #236)
+
+- **Authoring:** `[OpenTransportService]`, `[OpenTransportHub]`, `[OpenTransportRecordHub]`, `[OpenTransportOperation]`,
+  and `[OpenTransportPush]` on `OpenTransport.Session` declare services, hubs, operations and pushes in C#.
+- **Generator:** `OpenTransport.Server.Generator` discovers those attributes with `[DataContract]` types in one walk and
+  writes codecs plus `OpenTransportCatalog.Json` (`types`, `services`, minimal `closedUses`). Referencing both this
+  package and `OpenTransport.Serialization.Generator` in one project is `OTSV0001`.
+- **Catalog format:** Core catalog rules cover services, operations, unified `security.roles`, and record hubs
+  (`OTS0037`–`OTS0040`; OT-CAT-060 to 080, 120 to 122).
+
 ### OpenTransport.Quic pin moves to `0247355`
 
 - `build/quic-pin.txt`, the `OpenTransport.Quic` line of `build/release-pins.txt`, and the pin named in

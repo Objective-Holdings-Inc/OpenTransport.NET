@@ -13,6 +13,7 @@ OpenTransport.Quic OpenTransport.Quic src/OpenTransport.Quic/OpenTransport.Quic.
 OpenTransport.WebTransport OpenTransport.Quic src/OpenTransport.WebTransport/OpenTransport.WebTransport.csproj snupkg
 OpenTransport.Serialization OpenTransport.NET src/OpenTransport.Serialization/OpenTransport.Serialization.csproj snupkg
 OpenTransport.Serialization.Generator OpenTransport.NET src/OpenTransport.Serialization.Generator/OpenTransport.Serialization.Generator.csproj none
+OpenTransport.Server.Generator OpenTransport.NET src/OpenTransport.Server.Generator/OpenTransport.Server.Generator.csproj none
 OpenTransport.Session OpenTransport.NET src/OpenTransport.Session/OpenTransport.Session.csproj snupkg
 OpenTransport.Session.WebTransport OpenTransport.NET src/OpenTransport.Session.WebTransport/OpenTransport.Session.WebTransport.csproj snupkg
 OpenTransport.OpenApi OpenTransport.NET src/OpenTransport.OpenApi/OpenTransport.OpenApi.csproj snupkg

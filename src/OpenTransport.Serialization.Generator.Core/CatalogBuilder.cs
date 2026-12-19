@@ -18,7 +18,8 @@ internal static class CatalogBuilder
         TypeWalker walker,
         string title,
         string version,
-        List<Diagnostic> faults
+        List<Diagnostic> faults,
+        IReadOnlyList<CatalogServiceInput>? services = null
     )
     {
         var document = new CatalogDocument(title, version);
@@ -74,8 +75,96 @@ internal static class CatalogBuilder
             document.Types.Add(BuildEnum(enumeration));
         }
 
+        if (services is not null)
+        {
+            foreach (var service in services)
+            {
+                document.Services.Add(BuildService(service));
+            }
+        }
+
         return document;
     }
+
+    private static CatalogService BuildService(CatalogServiceInput input)
+    {
+        var hubs = input.Hubs.Select(h => BuildHub(input.Pattern, h)).ToList();
+        var operations = input
+            .Operations.Select(o => BuildOperation(input.Pattern, hubPattern: null, o))
+            .ToList();
+        return new CatalogService(
+            input.Id,
+            input.Pattern,
+            input.Mount,
+            BuildSecurity(input.Security),
+            hubs,
+            operations,
+            input.Description,
+            input.Obsolete,
+            input.Symbol
+        );
+    }
+
+    private static CatalogHub BuildHub(string? servicePattern, CatalogHubInput input)
+    {
+        var record = input.Record is null
+            ? null
+            : new CatalogRecordHub(
+                TypeExpressions.From(input.Record.RecordType),
+                TypeExpressions.From(input.Record.PatchType),
+                input.Record.Symbol
+            );
+        var operations = input
+            .Operations.Select(o => BuildOperation(servicePattern, input.Pattern, o))
+            .ToList();
+        return new CatalogHub(
+            input.Id,
+            input.Pattern,
+            BuildSecurity(input.Security),
+            record,
+            operations,
+            input.Description,
+            input.Obsolete,
+            input.Symbol
+        );
+    }
+
+    private static CatalogOperation BuildOperation(
+        string? servicePattern,
+        string? hubPattern,
+        CatalogOperationInput input
+    )
+    {
+        var composed = CatalogPath.Join(servicePattern, hubPattern, input.Pattern);
+        var parameters = input
+            .Parameters.Select(p => new CatalogPathParameter(
+                p.Name,
+                TypeExpressions.From(p.Type),
+                p.Description,
+                p.Symbol
+            ))
+            .ToList();
+        return new CatalogOperation(
+            input.Name,
+            input.Pattern,
+            composed,
+            input.Shape,
+            input.Method,
+            input.Transports,
+            parameters,
+            input.Request is null ? null : TypeExpressions.From(input.Request),
+            TypeExpressions.From(input.Response),
+            input.Problems,
+            BuildSecurity(input.Security),
+            input.Summary,
+            input.Description,
+            input.Obsolete,
+            input.Symbol
+        );
+    }
+
+    private static CatalogSecurity? BuildSecurity(CatalogSecurityInput? input) =>
+        input is null ? null : new CatalogSecurity(input.Roles);
 
     /// <summary>
     /// A type nested in a generic type has the type parameters of its container in its members and base types, and the catalog has

@@ -574,9 +574,12 @@ internal sealed class CloseAcknowledgementTests
     [Test]
     public async Task OtSes941_SendCloseSkipsWriteWhenSocketAlreadySentClose()
     {
-        await using var pair = await DuplexPair.StartAsync().ConfigureAwait(false);
+        await using var pair = await DuplexPair
+            .StartAsync(startServer: false)
+            .ConfigureAwait(false);
 
         // Transition the client socket to CloseSent outside SendCloseAsync (as ManagedWebSocket does on a 1002 protocol error).
+        // No server is started: a peer that answers the close would race the socket into Closed.
         await pair
             .Client.Socket.CloseOutputAsync(
                 System.Net.WebSockets.WebSocketCloseStatus.ProtocolError,

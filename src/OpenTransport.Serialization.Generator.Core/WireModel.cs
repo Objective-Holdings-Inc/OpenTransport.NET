@@ -377,7 +377,7 @@ public sealed class GeneratedSource
     public string Text { get; }
 }
 
-/// <summary>The outcome of one <see cref="WireGenerator.Generate"/> call.</summary>
+/// <summary>The outcome of one <see cref="WireGenerator.Generate(Compilation, IEnumerable{ITypeSymbol}, CatalogInfo?)"/> call.</summary>
 public sealed class GenerationResult
 {
     internal GenerationResult(
