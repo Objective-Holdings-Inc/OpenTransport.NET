@@ -215,18 +215,30 @@ internal sealed class ServerCatalogEmissionTests
 
             [OpenTransportHub(typeof(RecordsService), "notes", "notes")]
             [OpenTransportRecordHub(typeof(Note), typeof(NotePatch))]
-            public sealed class NotesHub
+            public sealed class NotesHub : IRecordHubHandler<NotePatch, Note>
             {
                 [OpenTransportOperation("Open", "open/{id}", Transports = OpenTransportTransports.Session, Problems = [401, 403, 404])]
                 public IAsyncEnumerable<Note> OpenAsync(Guid id, IAsyncEnumerable<NotePatch> patches, CancellationToken cancellationToken) => throw new NotImplementedException();
+
+                public ValueTask<RecordOpenResult<Note>> OpenAsync(Guid? id, SessionPrincipal principal, CancellationToken cancellationToken) => throw new NotImplementedException();
+
+                public ValueTask<RecordApplyResult<Note>> ApplyAsync(Guid id, NotePatch request, SessionPrincipal principal, CancellationToken cancellationToken) => throw new NotImplementedException();
+
+                public bool MayRead(Guid id, SessionPrincipal principal) => true;
             }
 
             [OpenTransportHub(typeof(RecordsService), "docs", "docs")]
             [OpenTransportRecordHub(typeof(DocRecord), typeof(DocPatch))]
-            public sealed class DocsHub
+            public sealed class DocsHub : IRecordHubHandler<DocPatch, DocRecord>
             {
                 [OpenTransportOperation("Open", "open/{id}", Transports = OpenTransportTransports.Session, Problems = [401, 403, 404])]
                 public IAsyncEnumerable<DocServerFrame> OpenAsync(Guid id, IAsyncEnumerable<DocClientFrame> frames, CancellationToken cancellationToken) => throw new NotImplementedException();
+
+                public ValueTask<RecordOpenResult<DocRecord>> OpenAsync(Guid? id, SessionPrincipal principal, CancellationToken cancellationToken) => throw new NotImplementedException();
+
+                public ValueTask<RecordApplyResult<DocRecord>> ApplyAsync(Guid id, DocPatch request, SessionPrincipal principal, CancellationToken cancellationToken) => throw new NotImplementedException();
+
+                public bool MayRead(Guid id, SessionPrincipal principal) => true;
             }
             """;
 

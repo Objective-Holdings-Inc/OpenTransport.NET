@@ -20,6 +20,15 @@ try
         null!,
         maxSessions: 1
     );
+    _ = app.MapOpenTransportWebSocket(
+        "desk",
+        [],
+        new OpenTransport.Session.SessionOptions(),
+        null!,
+        null!,
+        maxSessions: 1,
+        static () => throw new InvalidOperationException()
+    );
     return 1;
 }
 catch (ArgumentNullException)

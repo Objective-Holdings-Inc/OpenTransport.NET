@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -25,6 +26,7 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
     private readonly IOperationCatalog _catalog;
     private readonly IOperationHandler? _handler;
     private readonly IReadOnlyList<IRecordHub>? _recordHubs;
+    private readonly Func<SessionHandlerScope>? _scopeFactory;
     private readonly int _maxSessions;
     private readonly Channel<WebSocketServerSession> _accepted;
     private readonly List<WebSocketServerSession> _tracked = [];
@@ -42,6 +44,7 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         IOperationCatalog catalog,
         IOperationHandler? handler,
         IReadOnlyList<IRecordHub>? recordHubs,
+        Func<SessionHandlerScope>? scopeFactory,
         int maxSessions
     )
     {
@@ -52,6 +55,7 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         _catalog = catalog;
         _handler = handler;
         _recordHubs = recordHubs;
+        _scopeFactory = scopeFactory;
         _maxSessions = maxSessions;
         _accepted = Channel.CreateBounded<WebSocketServerSession>(
             new BoundedChannelOptions(16)
@@ -158,6 +162,29 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         IOperationHandler? handler,
         IReadOnlyList<IRecordHub>? recordHubs,
         int maxSessions
+    ) =>
+        Create(
+            mount,
+            allowedOrigins,
+            options,
+            validator,
+            catalog,
+            handler,
+            recordHubs,
+            scopeFactory: null,
+            maxSessions
+        );
+
+    internal static WebSocketSessionHost Create(
+        string mount,
+        IReadOnlyList<string> allowedOrigins,
+        SessionOptions options,
+        ICredentialValidator validator,
+        IOperationCatalog catalog,
+        IOperationHandler? handler,
+        IReadOnlyList<IRecordHub>? recordHubs,
+        Func<SessionHandlerScope>? scopeFactory,
+        int maxSessions
     )
     {
         ArgumentNullException.ThrowIfNull(mount);
@@ -181,6 +208,7 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
             catalog,
             handler,
             recordHubs,
+            scopeFactory,
             maxSessions
         );
     }
@@ -319,7 +347,12 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
     [SuppressMessage(
         "Reliability",
         "CA2000:Dispose objects before losing scope",
-        Justification = "WebSocketServerSession.DisposeAsync disposes the server and the duplex."
+        Justification = "WebSocketServerSession.DisposeAsync disposes the server and the duplex. A constructor failure disposes both before the exception leaves."
+    )]
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "A session that fails to start must release the duplex it already started. The exception still leaves this method."
     )]
     private WebSocketServerSession StartServer(
         WebSocketWire wire,
@@ -327,28 +360,38 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         string httpVersion
     )
     {
-        // The activity of the session runs until its transport closes (SessionTelemetry).
-        var activity = SessionTelemetry.Establish(SessionTransportKind.WebSocket, httpVersion);
+        var duplex = WebSocketDuplex.ForServer(
+            wire,
+            codec,
+            _options.TimeProvider,
+            _options.StreamResetDisposeTimeout,
+            SilenceClock,
+            _options.WebSocketPingInterval,
+            _options.SessionBufferBytes
+        );
+        SessionServer? server = null;
+        Activity? activity = null;
+        SessionHandlerScope? scope = null;
         try
         {
-            var duplex = WebSocketDuplex.ForServer(
-                wire,
-                codec,
-                _options.TimeProvider,
-                _options.StreamResetDisposeTimeout,
-                SilenceClock,
-                _options.WebSocketPingInterval,
-                _options.SessionBufferBytes
-            );
-            var server = new SessionServer(
+            // The activity of the session runs until its transport closes (SessionTelemetry).
+            activity = SessionTelemetry.Establish(SessionTransportKind.WebSocket, httpVersion);
+            if (_scopeFactory is not null)
+            {
+                scope = _scopeFactory();
+                ArgumentNullException.ThrowIfNull(scope);
+            }
+
+            server = new SessionServer(
                 duplex,
                 _options,
                 _validator,
                 _catalog,
-                _handler,
-                _recordHubs
+                scope?.Handler ?? _handler,
+                scope?.RecordHubs ?? _recordHubs
             );
             server.UseSessionBuffer(duplex.Budget);
+            scope?.Attach?.Invoke(server);
             server.Start();
             var wrapped = new WebSocketServerSession(
                 server,
@@ -357,8 +400,10 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
                 {
                     Interlocked.Decrement(ref _live);
                     Forget(ended);
-                }
+                },
+                scope
             );
+            server = null;
             Interlocked.Increment(ref _live);
             lock (_tracked)
             {
@@ -375,6 +420,17 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         catch
         {
             SessionTelemetry.End(activity);
+            if (server is not null)
+            {
+                server.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            }
+
+            if (scope is not null)
+            {
+                scope.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            }
+
+            duplex.DisposeAsync().AsTask().GetAwaiter().GetResult();
             throw;
         }
     }
@@ -435,6 +491,51 @@ public static class WebSocketSessionEndpointRouteBuilderExtensions
         endpoints.Map("/" + mount + "-ws", host.HandleAsync);
         return host;
     }
+
+    /// <summary>
+    /// Maps <c>/{mount}-ws</c> and builds one <see cref="SessionHandlerScope"/> per accepted session (OT-SES-600).
+    /// The pipeline must already call <c>UseWebSockets</c>. Credentials are not read from the URL, query or headers
+    /// (OT-SES-013).
+    /// </summary>
+    /// <param name="endpoints">The endpoint route builder.</param>
+    /// <param name="mount">The service mount, without a leading slash.</param>
+    /// <param name="allowedOrigins">Origins a browser may use. A request without Origin is not refused for it.</param>
+    /// <param name="options">The session options. Validated before the route is mapped.</param>
+    /// <param name="validator">The credential validator.</param>
+    /// <param name="catalog">The operations of this service.</param>
+    /// <param name="maxSessions">
+    /// The session cap: upgraded sessions alive at once, closed or not, until disposed. An upgrade over it is refused
+    /// with 503 before a session is built (OT-SES-005). At least 1.
+    /// </param>
+    /// <param name="scopeFactory">Creates the handler, record hubs and owner of one session. Disposed when the session ends.</param>
+    /// <returns>The host. Dispose it to drop sessions the caller has not disposed.</returns>
+    public static WebSocketSessionHost MapOpenTransportWebSocket(
+        this IEndpointRouteBuilder endpoints,
+        string mount,
+        IReadOnlyList<string> allowedOrigins,
+        SessionOptions options,
+        ICredentialValidator validator,
+        IOperationCatalog catalog,
+        int maxSessions,
+        Func<SessionHandlerScope> scopeFactory
+    )
+    {
+        ArgumentNullException.ThrowIfNull(endpoints);
+        ArgumentNullException.ThrowIfNull(scopeFactory);
+        var host = WebSocketSessionHost.Create(
+            mount,
+            allowedOrigins,
+            options,
+            validator,
+            catalog,
+            handler: null,
+            recordHubs: null,
+            scopeFactory,
+            maxSessions
+        );
+        endpoints.Map("/" + mount + "-ws", host.HandleAsync);
+        return host;
+    }
 }
 
 /// <summary>One accepted server session. Dispose closes the transport, then the <see cref="SessionServer"/>.</summary>
@@ -442,6 +543,7 @@ public sealed class WebSocketServerSession : IAsyncDisposable
 {
     private readonly WebSocketDuplex _transport;
     private readonly Action<WebSocketServerSession> _forget;
+    private readonly IAsyncDisposable? _scope;
     private readonly TaskCompletionSource _disposedWait = new(
         TaskCreationOptions.RunContinuationsAsynchronously
     );
@@ -456,12 +558,14 @@ public sealed class WebSocketServerSession : IAsyncDisposable
     internal WebSocketServerSession(
         SessionServer server,
         WebSocketDuplex transport,
-        Action<WebSocketServerSession> forget
+        Action<WebSocketServerSession> forget,
+        IAsyncDisposable? scope = null
     )
     {
         Server = server;
         _transport = transport;
         _forget = forget;
+        _scope = scope;
     }
 
     /// <summary>The session protocol.</summary>
@@ -497,7 +601,17 @@ public sealed class WebSocketServerSession : IAsyncDisposable
         }
         finally
         {
-            _disposedWait.TrySetResult();
+            try
+            {
+                if (_scope is not null)
+                {
+                    await _scope.DisposeAsync().ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                _disposedWait.TrySetResult();
+            }
         }
     }
 }

@@ -19,6 +19,16 @@ try
         null!,
         maxSessions: 1
     );
+    _ = WebTransportSessionHost.Start(
+        null!,
+        "desk",
+        [],
+        new SessionOptions(),
+        null!,
+        null!,
+        maxSessions: 1,
+        static () => throw new InvalidOperationException()
+    );
     return 1;
 }
 catch (ArgumentNullException)

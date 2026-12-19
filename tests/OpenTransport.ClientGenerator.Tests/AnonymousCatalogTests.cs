@@ -74,6 +74,36 @@ internal sealed class AnonymousCatalogTests
     }
 
     [Test]
+    public void OperationRolesUnderARoleBearingServiceAreThreeState()
+    {
+        var membersText = Workspace
+            .GenerateServices(Fixture(), NAMESPACE)
+            .Single(f => f.Name == "MembersCatalog.g.cs")
+            .Text;
+        Expect.That(
+            membersText.Contains(
+                "[Op_Health] = new(Op_Health, global::OpenTransport.Session.CallShape.Unary, [], null",
+                StringComparison.Ordinal
+            ),
+            "Health is anonymous (roles null) under a role-bearing service"
+        );
+        Expect.That(
+            membersText.Contains(
+                "[Op_Welcome_Whoami] = new(Op_Welcome_Whoami, global::OpenTransport.Session.CallShape.Unary, [], []",
+                StringComparison.Ordinal
+            ),
+            "Whoami inherits deny-all [] from the hub"
+        );
+        Expect.That(
+            membersText.Contains(
+                "[Op_Account_Profile] = new(Op_Account_Profile, global::OpenTransport.Session.CallShape.Unary, [], [\"User\"]",
+                StringComparison.Ordinal
+            ),
+            "Profile inherits the service's User role"
+        );
+    }
+
+    [Test]
     public void TheOutputCompiles()
     {
         var problems = S2Compiler.Problems(Workspace.GenerateServices(Fixture(), NAMESPACE));

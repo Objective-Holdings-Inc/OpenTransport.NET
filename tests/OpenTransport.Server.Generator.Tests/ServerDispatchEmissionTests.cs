@@ -1,0 +1,410 @@
+using System;
+using System.Linq;
+using OpenTransport.Serialization.Tests;
+using TUnit.Core;
+
+namespace OpenTransport.Server.Generator.Tests;
+
+internal sealed class ServerDispatchEmissionTests
+{
+    [Test]
+    public void DispatcherCatalogAndBindingsAreEmittedForSessionOps()
+    {
+        const string source = """
+            namespace Demo;
+
+            [DataContract]
+            public sealed record PingRequest
+            {
+                [DataMember, ClientDefault]
+                public required string Tag { get; init; } = "default";
+            }
+
+            [DataContract]
+            public sealed record Ack
+            {
+                [DataMember]
+                public required string Message { get; init; }
+            }
+
+            [OpenTransportService("demo", "api", "demo/.well-known/ot", Roles = ["User"])]
+            public sealed class DemoService
+            {
+                [OpenTransportOperation("Ping", "ping", Method = OpenTransportMethod.Post, Transports = OpenTransportTransports.All, Problems = [422, 400])]
+                public ValueTask<Ack> PingAsync(PingRequest request, CallContext callContext, CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Message = request.Tag });
+            }
+            """;
+
+        var run = ServerHarness.GenerateCatalog(source);
+        Expect.That(
+            run.GeneratorDiagnostics.Length == 0,
+            string.Join("\n", run.GeneratorDiagnostics)
+        );
+        Expect.That(run.CompileProblems.Count == 0, string.Join("\n", run.CompileProblems));
+        Expect.That(run.Files.ContainsKey("DemoCatalog.g.cs"), "catalog file");
+        Expect.That(run.Files.ContainsKey("DemoDispatcher.g.cs"), "dispatcher file");
+        Expect.That(run.Files.ContainsKey("DemoBindings.g.cs"), "bindings file");
+        var dispatcher = run.Files["DemoDispatcher.g.cs"];
+        Expect.That(
+            dispatcher.Contains(
+                "IRequestValidator<global::Demo.PingRequest>",
+                StringComparison.Ordinal
+            ),
+            "validator field"
+        );
+        Expect.That(
+            dispatcher.Contains(
+                "ValidateAsync(request, cancellationToken)",
+                StringComparison.Ordinal
+            ),
+            "validator call"
+        );
+        Expect.That(
+            dispatcher.Contains("callContext", StringComparison.Ordinal),
+            "CallContext is passed"
+        );
+        Expect.That(dispatcher.Contains("TryRetain", StringComparison.Ordinal), "request charge");
+        Expect.That(
+            dispatcher.Contains("ProblemException", StringComparison.Ordinal),
+            "problem filtering"
+        );
+        var catalog = run.Files["DemoCatalog.g.cs"];
+        Expect.That(catalog.Contains("Op_Ping", StringComparison.Ordinal), "ping constant");
+        var bindings = run.Files["DemoBindings.g.cs"];
+        Expect.That(bindings.Contains("CreateScope", StringComparison.Ordinal), "CreateScope");
+        Expect.That(
+            bindings.Contains(
+                "IRequestValidator<global::Demo.PingRequest>",
+                StringComparison.Ordinal
+            ),
+            "Bind takes the optional request validator"
+        );
+    }
+
+    [Test]
+    public void RecordAdapterIsEmittedOnlyWhenTheHubImplementsTheHandler()
+    {
+        const string withHandler = """
+            namespace Demo;
+
+            [DataContract]
+            public sealed record Note
+            {
+                [DataMember]
+                public required Guid Id { get; init; }
+
+                [DataMember]
+                public required string Title { get; init; }
+            }
+
+            [DataContract]
+            public sealed record NotePatch
+            {
+                [DataMember]
+                public required string Title { get; init; }
+            }
+
+            [OpenTransportService("notes", "v1", "notes/session", Roles = ["Editor"])]
+            public sealed class NotesService
+            {
+            }
+
+            [OpenTransportHub(typeof(NotesService), "board", "board")]
+            [OpenTransportRecordHub(typeof(Note), typeof(NotePatch))]
+            public sealed class BoardHub : IRecordHubHandler<NotePatch, Note>
+            {
+                [OpenTransportOperation("Open", "open/{id}", Transports = OpenTransportTransports.Session, Problems = [401, 403, 404])]
+                public IAsyncEnumerable<Note> OpenAsync(Guid id, IAsyncEnumerable<NotePatch> patches, CancellationToken cancellationToken) =>
+                    throw new NotImplementedException();
+
+                public ValueTask<RecordOpenResult<Note>> OpenAsync(Guid? id, SessionPrincipal principal, CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(RecordOpenResult<Note>.Opened(id ?? Guid.NewGuid(), new Note { Id = id ?? Guid.NewGuid(), Title = "n" }));
+
+                public ValueTask<RecordApplyResult<Note>> ApplyAsync(Guid id, NotePatch request, SessionPrincipal principal, CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(RecordApplyResult<Note>.Snapshot(new Note { Id = id, Title = request.Title }));
+
+                public bool MayRead(Guid id, SessionPrincipal principal) => true;
+            }
+            """;
+
+        var run = ServerHarness.GenerateCatalog(withHandler);
+        Expect.That(
+            run.GeneratorDiagnostics.Length == 0,
+            string.Join("\n", run.GeneratorDiagnostics)
+        );
+        Expect.That(run.CompileProblems.Count == 0, string.Join("\n", run.CompileProblems));
+        Expect.That(run.Files.ContainsKey("BoardRecordHub.g.cs"), "record adapter");
+        var adapter = run.Files["BoardRecordHub.g.cs"];
+        Expect.That(adapter.Contains("RecordApplyKind.Gone", StringComparison.Ordinal), "gone");
+        Expect.That(
+            adapter.Contains("IRecordHubHandler", StringComparison.Ordinal),
+            "typed handler"
+        );
+    }
+
+    [Test]
+    public void PartialPushGetsAGeneratedBody()
+    {
+        const string source = """
+            namespace Demo;
+
+            [DataContract]
+            public sealed record AlertNotice
+            {
+                [DataMember]
+                public required int Code { get; init; }
+            }
+
+            [DataContract]
+            public sealed record Ack
+            {
+                [DataMember]
+                public required string Message { get; init; }
+            }
+
+            [OpenTransportService("alerts", "v1", "alerts/session", Roles = ["User"])]
+            public sealed class AlertsService
+            {
+            }
+
+            [OpenTransportHub(typeof(AlertsService), "desk", "desk")]
+            public sealed partial class DeskHub
+            {
+                [OpenTransportOperation("Ping", "ping", Transports = OpenTransportTransports.Session)]
+                public Task<Ack> PingAsync(CancellationToken cancellationToken) =>
+                    Task.FromResult(new Ack { Message = "ok" });
+
+                [OpenTransportPush("Alert", "alert")]
+                public partial ValueTask<ClientPushResult> AlertAsync(AlertNotice payload, CancellationToken cancellationToken);
+            }
+            """;
+
+        var run = ServerHarness.GenerateCatalog(source);
+        Expect.That(
+            run.GeneratorDiagnostics.Length == 0,
+            string.Join("\n", run.GeneratorDiagnostics)
+        );
+        Expect.That(run.CompileProblems.Count == 0, string.Join("\n", run.CompileProblems));
+        Expect.That(
+            run.Files.Keys.Any(k => k.EndsWith("DeskHub.Push.g.cs", StringComparison.Ordinal)),
+            "push partial"
+        );
+        var push = run
+            .Files.Single(f => f.Key.EndsWith("DeskHub.Push.g.cs", StringComparison.Ordinal))
+            .Value;
+        Expect.That(push.Contains("BindOpenTransportSession", StringComparison.Ordinal), "bind");
+        Expect.That(
+            push.Contains("Push_Desk_AlertAsync", StringComparison.Ordinal),
+            "bindings helper"
+        );
+    }
+
+    [Test]
+    public void CrossAssemblyRequestTypesCompileInTheDispatcher()
+    {
+        const string externalContracts = """
+            namespace External.Contracts;
+
+            [DataContract]
+            public sealed record ExternalPing
+            {
+                [DataMember]
+                public required string Tag { get; init; }
+            }
+
+            [DataContract]
+            public sealed record ExternalAck
+            {
+                [DataMember]
+                public required string Message { get; init; }
+            }
+            """;
+
+        var externalRef = ServerHarness.CompileLibrary(
+            externalContracts,
+            "ExternalDispatchContracts"
+        );
+        const string serverSource = """
+            using External.Contracts;
+
+            namespace ServerApp;
+
+            [OpenTransportService("items", "api", "items/session", Roles = ["User"])]
+            public sealed class ItemsService
+            {
+                [OpenTransportOperation("Ping", "ping", Method = OpenTransportMethod.Post, Transports = OpenTransportTransports.All)]
+                public Task<ExternalAck> PingAsync(ExternalPing request, CancellationToken cancellationToken) =>
+                    Task.FromResult(new ExternalAck { Message = request.Tag });
+            }
+            """;
+
+        var run = ServerHarness.GenerateCatalog(serverSource, extraReferences: [externalRef]);
+        Expect.That(
+            run.GeneratorDiagnostics.Length == 0,
+            string.Join("\n", run.GeneratorDiagnostics)
+        );
+        Expect.That(run.CompileProblems.Count == 0, string.Join("\n", run.CompileProblems));
+        Expect.That(
+            run.Files["ItemsDispatcher.g.cs"]
+                .Contains("External.Contracts.ExternalPing", StringComparison.Ordinal),
+            "external request type"
+        );
+    }
+
+    [Test]
+    public void RecordHubWithoutHandlerReportsOtsv0002()
+    {
+        const string source = """
+            namespace Demo;
+
+            [DataContract]
+            public sealed record Note
+            {
+                [DataMember]
+                public required Guid Id { get; init; }
+
+                [DataMember]
+                public required string Title { get; init; }
+            }
+
+            [DataContract]
+            public sealed record NotePatch
+            {
+                [DataMember]
+                public required string Title { get; init; }
+            }
+
+            [OpenTransportService("notes", "v1", "notes/session", Roles = ["Editor"])]
+            public sealed class NotesService
+            {
+            }
+
+            [OpenTransportHub(typeof(NotesService), "board", "board")]
+            [OpenTransportRecordHub(typeof(Note), typeof(NotePatch))]
+            public sealed class BoardHub
+            {
+                [OpenTransportOperation("Open", "open/{id}", Transports = OpenTransportTransports.Session, Problems = [401, 403, 404])]
+                public IAsyncEnumerable<Note> OpenAsync(Guid id, IAsyncEnumerable<NotePatch> patches, CancellationToken cancellationToken) =>
+                    throw new NotImplementedException();
+            }
+            """;
+
+        var run = ServerHarness.GenerateCatalog(source);
+        Expect.That(
+            run.GeneratorDiagnostics.Any(d =>
+                d.Id == "OTSV0002"
+                && d.GetMessage(System.Globalization.CultureInfo.InvariantCulture)
+                    .Contains("IRecordHubHandler", StringComparison.Ordinal)
+            ),
+            string.Join("\n", run.GeneratorDiagnostics)
+        );
+        Expect.That(!run.Files.ContainsKey("BoardRecordHub.g.cs"), "adapter must not emit");
+    }
+
+    [Test]
+    public void ClientStreamAndDuplexValidateEachItem()
+    {
+        const string source = """
+            namespace Demo;
+
+            [DataContract]
+            public sealed record Chunk
+            {
+                [DataMember]
+                public required string Tag { get; init; }
+            }
+
+            [DataContract]
+            public sealed record Ack
+            {
+                [DataMember]
+                public required string Message { get; init; }
+            }
+
+            [OpenTransportService("demo", "api", "demo/.well-known/ot", Roles = ["User"])]
+            public sealed class DemoService
+            {
+            }
+
+            [OpenTransportHub(typeof(DemoService), "desk", "desk")]
+            public sealed class DeskHub
+            {
+                [OpenTransportOperation("Upload", "upload", Transports = OpenTransportTransports.Session, Problems = [422, 400])]
+                public Task<Ack> UploadAsync(IAsyncEnumerable<Chunk> chunks, CancellationToken cancellationToken) =>
+                    Task.FromResult(new Ack { Message = "ok" });
+
+                [OpenTransportOperation("Chat", "chat", Transports = OpenTransportTransports.Session, Problems = [422, 400])]
+                public IAsyncEnumerable<Chunk> ChatAsync(IAsyncEnumerable<Chunk> frames, CancellationToken cancellationToken) =>
+                    throw new NotImplementedException();
+            }
+            """;
+
+        var run = ServerHarness.GenerateCatalog(source);
+        Expect.That(
+            run.GeneratorDiagnostics.Length == 0,
+            string.Join("\n", run.GeneratorDiagnostics)
+        );
+        Expect.That(run.CompileProblems.Count == 0, string.Join("\n", run.CompileProblems));
+        var dispatcher = run.Files["DemoDispatcher.g.cs"];
+        Expect.That(
+            dispatcher.Contains("foreach (var item in messages)", StringComparison.Ordinal),
+            "client-stream validates drained items"
+        );
+        Expect.That(
+            dispatcher.Contains("ValidateAsync(item, cancellationToken)", StringComparison.Ordinal),
+            "client-stream item validator"
+        );
+        Expect.That(
+            dispatcher.Contains("ValidateAsync(item, ct)", StringComparison.Ordinal),
+            "duplex item validator"
+        );
+    }
+
+    [Test]
+    public void PushOnlyHubIsBoundSoBindOpenTransportSessionRuns()
+    {
+        const string source = """
+            namespace Demo;
+
+            [DataContract]
+            public sealed record AlertNotice
+            {
+                [DataMember]
+                public required int Code { get; init; }
+            }
+
+            [OpenTransportService("alerts", "v1", "alerts/session", Roles = ["User"])]
+            public sealed class AlertsService
+            {
+            }
+
+            [OpenTransportHub(typeof(AlertsService), "desk", "desk")]
+            public sealed partial class DeskHub
+            {
+                [OpenTransportPush("Alert", "alert")]
+                public partial ValueTask<ClientPushResult> AlertAsync(AlertNotice payload, CancellationToken cancellationToken);
+            }
+            """;
+
+        var run = ServerHarness.GenerateCatalog(source);
+        Expect.That(
+            run.GeneratorDiagnostics.Length == 0,
+            string.Join("\n", run.GeneratorDiagnostics)
+        );
+        Expect.That(run.CompileProblems.Count == 0, string.Join("\n", run.CompileProblems));
+        var bindings = run.Files["AlertsBindings.g.cs"];
+        Expect.That(
+            bindings.Contains("Bind(global::Demo.DeskHub deskHub)", StringComparison.Ordinal)
+                || bindings.Contains(
+                    "Bind(global::Demo.DeskHub deskHub,",
+                    StringComparison.Ordinal
+                ),
+            "Bind takes the push-only hub"
+        );
+        Expect.That(
+            bindings.Contains("deskHub.BindOpenTransportSession(server)", StringComparison.Ordinal),
+            "CreateScope attaches the push-only hub"
+        );
+    }
+}

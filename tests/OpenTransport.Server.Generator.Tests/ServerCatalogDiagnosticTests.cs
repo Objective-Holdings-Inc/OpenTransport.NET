@@ -83,10 +83,16 @@ internal sealed class ServerCatalogDiagnosticTests
 
                 [OpenTransportHub(typeof(Svc), "notes", "notes")]
                 [OpenTransportRecordHub(typeof(Note), typeof(NotePatch))]
-                public sealed class NotesHub
+                public sealed class NotesHub : IRecordHubHandler<NotePatch, Note>
                 {
                     [OpenTransportOperation("Open", "open/{id}", Transports = OpenTransportTransports.Session, Roles = null)]
                     public IAsyncEnumerable<Note> OpenAsync(Guid id, IAsyncEnumerable<NotePatch> patches) => throw new NotImplementedException();
+
+                    public ValueTask<RecordOpenResult<Note>> OpenAsync(Guid? id, SessionPrincipal principal, CancellationToken cancellationToken) => throw new NotImplementedException();
+
+                    public ValueTask<RecordApplyResult<Note>> ApplyAsync(Guid id, NotePatch request, SessionPrincipal principal, CancellationToken cancellationToken) => throw new NotImplementedException();
+
+                    public bool MayRead(Guid id, SessionPrincipal principal) => true;
                 }
                 """
         );
@@ -533,6 +539,23 @@ internal sealed class ServerCatalogDiagnosticTests
         );
         AssertHasDiagnostic(shortRecordHub, "OTSV0002", "requires record and patch type arguments");
 
+        var recordHubWithoutHandler = ServerHarness.GenerateCatalog(
+            BASE_TYPES
+                + """
+                [OpenTransportService("svc", mount: "svc/s")]
+                public sealed class Svc { }
+
+                [OpenTransportHub(typeof(Svc), "notes", "notes")]
+                [OpenTransportRecordHub(typeof(Note), typeof(NotePatch))]
+                public sealed class NotesHub
+                {
+                    [OpenTransportOperation("Open", "open/{id}", Transports = OpenTransportTransports.Session, Problems = [401, 403, 404])]
+                    public IAsyncEnumerable<Note> OpenAsync(Guid id, IAsyncEnumerable<NotePatch> patches, CancellationToken cancellationToken) => throw new NotImplementedException();
+                }
+                """
+        );
+        AssertHasDiagnostic(recordHubWithoutHandler, "OTSV0002", "requires IRecordHubHandler");
+
         var shortOp = ServerHarness.GenerateCatalog(
             BASE_TYPES
                 + """
@@ -574,10 +597,16 @@ internal sealed class ServerCatalogDiagnosticTests
 
                 [OpenTransportHub(typeof(Svc), "notes", "notes")]
                 [OpenTransportRecordHub(typeof(Note), typeof(NotePatch))]
-                public sealed class NotesHub
+                public sealed class NotesHub : IRecordHubHandler<NotePatch, Note>
                 {
                     [OpenTransportOperation("Ping", "ping", Transports = OpenTransportTransports.Session)]
                     public Task<Empty> PingAsync() => throw new NotImplementedException();
+
+                    public ValueTask<RecordOpenResult<Note>> OpenAsync(Guid? id, SessionPrincipal principal, CancellationToken cancellationToken) => throw new NotImplementedException();
+
+                    public ValueTask<RecordApplyResult<Note>> ApplyAsync(Guid id, NotePatch request, SessionPrincipal principal, CancellationToken cancellationToken) => throw new NotImplementedException();
+
+                    public bool MayRead(Guid id, SessionPrincipal principal) => true;
                 }
                 """
         );
@@ -591,10 +620,16 @@ internal sealed class ServerCatalogDiagnosticTests
 
                 [OpenTransportHub(typeof(Svc), "notes", "notes")]
                 [OpenTransportRecordHub(typeof(Note), typeof(Note))]
-                public sealed class NotesHub
+                public sealed class NotesHub : IRecordHubHandler<Note, Note>
                 {
                     [OpenTransportOperation("Open", "open/{id}", Transports = OpenTransportTransports.Session)]
                     public IAsyncEnumerable<Note> OpenAsync(Guid id, IAsyncEnumerable<Note> patches) => throw new NotImplementedException();
+
+                    public ValueTask<RecordOpenResult<Note>> OpenAsync(Guid? id, SessionPrincipal principal, CancellationToken cancellationToken) => throw new NotImplementedException();
+
+                    public ValueTask<RecordApplyResult<Note>> ApplyAsync(Guid id, Note request, SessionPrincipal principal, CancellationToken cancellationToken) => throw new NotImplementedException();
+
+                    public bool MayRead(Guid id, SessionPrincipal principal) => true;
                 }
                 """
         );

@@ -438,7 +438,7 @@ Fix: Remove the `OpenTransport.Serialization.Generator` reference from the proje
 
 ### OTSV0002
 
-`invalid-server-attribute`. An OpenTransport server authoring attribute is misplaced or carries a non-constant or invalid argument: `[OpenTransportRecordHub]` on a class without `[OpenTransportHub]`, `[OpenTransportOperation]` or `[OpenTransportPush]` outside a service or hub class, both `[OpenTransportOperation]` and `[OpenTransportPush]` on one method, `[OpenTransportHub]` referencing a type without `[OpenTransportService]`, a non-class type (interface, struct, or record struct), a non-public type or method, missing constructor arguments, or a non-constant attribute argument.
+`invalid-server-attribute`. An OpenTransport server authoring attribute is misplaced or carries a non-constant or invalid argument: `[OpenTransportRecordHub]` on a class without `[OpenTransportHub]`, `[OpenTransportRecordHub]` on a hub that does not implement `IRecordHubHandler<TRequest, TResponse>`, `[OpenTransportOperation]` or `[OpenTransportPush]` outside a service or hub class, both `[OpenTransportOperation]` and `[OpenTransportPush]` on one method, `[OpenTransportHub]` referencing a type without `[OpenTransportService]`, a non-class type (interface, struct, or record struct), a non-public type or method, missing constructor arguments, or a non-constant attribute argument.
 
 Fix: Place attributes on public classes and public methods with compile-time constant arguments. Record classes are classes and are accepted.
 

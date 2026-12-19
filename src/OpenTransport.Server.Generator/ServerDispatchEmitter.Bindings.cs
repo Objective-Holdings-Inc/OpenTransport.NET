@@ -1,0 +1,695 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Microsoft.CodeAnalysis;
+using OpenTransport.Serialization.Generator;
+
+namespace OpenTransport.Server.Generator;
+
+internal static partial class ServerDispatchEmitter
+{
+    private static string BindingsText(
+        CatalogServiceInput service,
+        INamedTypeSymbol serviceType,
+        string catalogName,
+        string dispatcherName,
+        string bindingsName,
+        string access,
+        IReadOnlyList<SessionOp> dispatchable,
+        IReadOnlyList<RecordAdapter> records,
+        IReadOnlyList<(CatalogHubInput Hub, INamedTypeSymbol Type)> pushPartials,
+        DiSymbols di
+    )
+    {
+        var code = new CodeWriter();
+        var bindParams = new List<string>();
+        var bindArgs = new List<string>();
+        var bindNullChecks = new List<string>();
+        if (dispatchable.Any(o => o.Hub is null))
+        {
+            var param = Ident(Camel(serviceType.Name));
+            bindParams.Add($"{TypeName(serviceType)} {param}");
+            bindArgs.Add(param);
+            bindNullChecks.Add(param);
+        }
+
+        foreach (var hub in service.Hubs.OrderBy(h => h.Id, StringComparer.Ordinal))
+        {
+            if (hub.Symbol is not INamedTypeSymbol hubType)
+            {
+                continue;
+            }
+
+            var hasDispatch = dispatchable.Any(o => o.Hub == hub);
+            var hasPushPartial = pushPartials.Any(p =>
+                SymbolEqualityComparer.Default.Equals(p.Type, hubType)
+            );
+            if (!hasDispatch && !hasPushPartial)
+            {
+                continue;
+            }
+
+            var param = Ident(Camel(hubType.Name));
+            if (bindParams.Any(p => p.EndsWith(" " + param, StringComparison.Ordinal)))
+            {
+                param += "Hub";
+            }
+
+            bindParams.Add($"{TypeName(hubType)} {param}");
+            bindNullChecks.Add(param);
+            if (hasDispatch)
+            {
+                bindArgs.Add(param);
+            }
+        }
+
+        var recordExprs = new List<string>();
+        foreach (var record in records.OrderBy(r => r.Hub.Id, StringComparer.Ordinal))
+        {
+            var hubParam = bindArgs.FirstOrDefault(a =>
+                record.Hub.Symbol is INamedTypeSymbol h
+                && bindParams.Any(p =>
+                    p.StartsWith(TypeName(h) + " ", StringComparison.Ordinal)
+                    && p.EndsWith(" " + a, StringComparison.Ordinal)
+                )
+            );
+            if (hubParam is null)
+            {
+                var param = Ident(Camel(record.HubType.Name) + "Record");
+                bindParams.Add($"{TypeName(record.HubType)} {param}");
+                bindNullChecks.Add(param);
+                hubParam = param;
+            }
+
+            recordExprs.Add($"new {record.AdapterName}({hubParam})");
+        }
+
+        var validatorParams = new List<string>();
+        var validatorArgs = new List<string>();
+        var seenValidators = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+        foreach (var op in dispatchable.OrderBy(o => o.Constant, StringComparer.Ordinal))
+        {
+            if (op.Operation.Request is null || !seenValidators.Add(op.Operation.Request))
+            {
+                continue;
+            }
+
+            var param = Ident(Camel(op.Operation.Request.Name) + "Validator");
+            validatorParams.Add(
+                $"{S}.IRequestValidator<{TypeName(op.Operation.Request)}>? {param} = null"
+            );
+            validatorArgs.Add(param);
+        }
+
+        code.Line(
+            "/// <summary>Typed registration of this service: catalog, dispatcher and record hubs, no reflection.</summary>"
+        );
+        code.Open($"{access} static class {bindingsName}");
+        code.Line(
+            "/// <summary>Builds the catalog, the dispatcher and the record hubs a <c>SessionServer</c> takes.</summary>"
+        );
+        var bindAllParams = bindParams.Concat(validatorParams).ToList();
+        var bindSignature =
+            bindAllParams.Count == 0
+                ? $"{access} static ({S}.IOperationCatalog Catalog, {S}.IOperationHandler Handler, {Coll}.IReadOnlyList<{S}.IRecordHub> Records) Bind()"
+                : $"{access} static ({S}.IOperationCatalog Catalog, {S}.IOperationHandler Handler, {Coll}.IReadOnlyList<{S}.IRecordHub> Records) Bind({string.Join(", ", bindAllParams)})";
+        code.Open(bindSignature);
+        foreach (var name in bindNullChecks)
+        {
+            code.Line($"{Sys}.ArgumentNullException.ThrowIfNull({name});");
+        }
+
+        var dispatcherArgs = bindArgs.Concat(validatorArgs).ToList();
+        var handler =
+            dispatcherArgs.Count == 0
+                ? $"new {dispatcherName}()"
+                : $"new {dispatcherName}({string.Join(", ", dispatcherArgs)})";
+        var recordList = recordExprs.Count == 0 ? "[]" : "[" + string.Join(", ", recordExprs) + "]";
+        code.Line($"return (new {catalogName}(), {handler}, {recordList});");
+        code.Close();
+
+        code.Line(
+            "/// <summary>Builds one <see cref=\""
+                + S
+                + ".SessionHandlerScope\"/> from authored instances (OT-SES-600).</summary>"
+        );
+        var scopeParams =
+            bindAllParams.Count == 0
+                ? $"{Sys}.IAsyncDisposable? owner = null"
+                : string.Join(", ", bindAllParams) + $", {Sys}.IAsyncDisposable? owner = null";
+        code.Open($"{access} static {S}.SessionHandlerScope CreateScope({scopeParams})");
+        foreach (var name in bindNullChecks)
+        {
+            code.Line($"{Sys}.ArgumentNullException.ThrowIfNull({name});");
+        }
+
+        var bindCallArgs = bindNullChecks.Concat(validatorArgs).ToList();
+        var bindCall =
+            bindCallArgs.Count == 0 ? "Bind()" : $"Bind({string.Join(", ", bindCallArgs)})";
+        code.Line("var bound = " + bindCall + ";");
+        var attachTargets = pushPartials
+            .Select(p =>
+            {
+                var prefix = TypeName(p.Type) + " ";
+                return bindNullChecks.FirstOrDefault(a =>
+                    bindParams.Any(bp =>
+                        bp.StartsWith(prefix, StringComparison.Ordinal)
+                        && bp.EndsWith(" " + a, StringComparison.Ordinal)
+                    )
+                );
+            })
+            .Where(a => a is not null)
+            .Select(a => a!)
+            .ToList();
+        if (attachTargets.Count == 0)
+        {
+            code.Line($"return new {S}.SessionHandlerScope(bound.Handler, bound.Records, owner);");
+        }
+        else
+        {
+            code.Line(
+                $"return new {S}.SessionHandlerScope(bound.Handler, bound.Records, owner, server =>"
+            );
+            code.Line("{");
+            code.Indented(() =>
+            {
+                foreach (var target in attachTargets)
+                {
+                    code.Line($"{target}.BindOpenTransportSession(server);");
+                }
+            });
+            code.Line("});");
+        }
+
+        code.Close();
+
+        foreach (var hub in service.Hubs.OrderBy(h => h.Id, StringComparer.Ordinal))
+        {
+            if (HubHasPush(hub))
+            {
+                code.Line(
+                    $"/// <summary>Waits until the client channel of <c>{hub.Id}</c> takes calls (OT-SES-610); false when the session or the hub ends first.</summary>"
+                );
+                code.Open(
+                    $"{access} static {Tasks}.ValueTask<bool> {ClientReadyMethodName(hub.Id)}({S}.SessionServer server, {Threading}.CancellationToken cancellationToken)"
+                );
+                code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(server);");
+                code.Line(
+                    $"return server.WhenClientChannelReadyAsync({catalogName}.{HubPathConst(hub.Id)}, cancellationToken);"
+                );
+                code.Close();
+            }
+
+            foreach (var op in hub.Operations.Where(o => o.Shape == "push" && OnSession(o)))
+            {
+                var constant = ConstName(hub.Id, op.Name);
+                var payloadType = TypeName(op.Response);
+                code.Line($"/// <summary>Queues the <c>{op.Name}</c> push (OT-SES-611).</summary>");
+                code.Open(
+                    $"{access} static {Tasks}.ValueTask<{S}.ClientPushResult> {PushMethodName(hub.Id, op.Name)}({S}.SessionServer server, {payloadType} value, {Threading}.CancellationToken cancellationToken)"
+                );
+                code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(server);");
+                code.Line($"{payloadType} captured = value;");
+                code.Line(
+                    $"return server.PushAsync({catalogName}.{constant}, (codec, output) => Write(codec, output, captured), cancellationToken);"
+                );
+                code.Close();
+            }
+        }
+
+        if (di.ServiceCollection is not null)
+        {
+            WriteAddHelper(code, service, serviceType, catalogName, access, dispatchable, records);
+        }
+
+        var emitDiScope = di.ServiceProvider is not null && di.ServiceCollection is not null;
+        if (emitDiScope)
+        {
+            WriteDiCreateScope(code, service, access, dispatchable, records);
+        }
+
+        if (di.EndpointRouteBuilder is not null && di.WebSocketHost is not null && emitDiScope)
+        {
+            WriteMapHelper(code, service, catalogName, access, di.HostLifetime is not null);
+        }
+
+        if (di.WebTransportHost is not null && di.ListenerOptions is not null && emitDiScope)
+        {
+            WriteStartHelper(code, service, catalogName, access, di.HostLifetime is not null);
+        }
+
+        var pushTypes = service
+            .Hubs.SelectMany(h => h.Operations.Where(o => o.Shape == "push" && OnSession(o)))
+            .Select(o => o.Response)
+            .ToList();
+        WireHelpers(code, DistinctTypes(pushTypes));
+        code.Close();
+        return code.ToString();
+    }
+
+    private static void WriteAddHelper(
+        CodeWriter code,
+        CatalogServiceInput service,
+        INamedTypeSymbol serviceType,
+        string catalogName,
+        string access,
+        IReadOnlyList<SessionOp> dispatchable,
+        IReadOnlyList<RecordAdapter> records
+    )
+    {
+        var serviceName = CatalogPath.Pascal(service.Id);
+        code.Line(
+            "/// <summary>Registers the catalog and authored handler types of this service.</summary>"
+        );
+        code.Open(
+            $"{access} static global::Microsoft.Extensions.DependencyInjection.IServiceCollection Add{serviceName}(this global::Microsoft.Extensions.DependencyInjection.IServiceCollection services)"
+        );
+        code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(services);");
+        code.Line(
+            $"global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddSingleton<{catalogName}>(services);"
+        );
+        if (dispatchable.Any(o => o.Hub is null))
+        {
+            code.Line(
+                $"global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddScoped<{TypeName(serviceType)}>(services);"
+            );
+        }
+
+        var registered = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        foreach (var op in dispatchable)
+        {
+            if (op.Hub?.Symbol is INamedTypeSymbol hubType && registered.Add(hubType))
+            {
+                code.Line(
+                    $"global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddScoped<{TypeName(hubType)}>(services);"
+                );
+            }
+        }
+
+        foreach (var record in records)
+        {
+            if (registered.Add(record.HubType))
+            {
+                code.Line(
+                    $"global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddScoped<{TypeName(record.HubType)}>(services);"
+                );
+            }
+        }
+
+        foreach (var hub in service.Hubs.OrderBy(h => h.Id, StringComparer.Ordinal))
+        {
+            if (
+                hub.Symbol is INamedTypeSymbol hubType
+                && HubHasPush(hub)
+                && IsPartialType(hubType)
+                && registered.Add(hubType)
+            )
+            {
+                code.Line(
+                    $"global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddScoped<{TypeName(hubType)}>(services);"
+                );
+            }
+        }
+
+        code.Line("return services;");
+        code.Close();
+    }
+
+    private static void WriteMapHelper(
+        CodeWriter code,
+        CatalogServiceInput service,
+        string catalogName,
+        string access,
+        bool hasLifetime
+    )
+    {
+        var serviceName = CatalogPath.Pascal(service.Id);
+        var mount = service.Mount ?? service.Id;
+        code.Line(
+            "/// <summary>Maps the WebSocket host and drains accepted sessions until the application stops.</summary>"
+        );
+        code.Open(
+            $"{access} static global::OpenTransport.Session.WebSocket.WebSocketSessionHost Map{serviceName}WebSocket(this global::Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints, {Coll}.IReadOnlyList<string> allowedOrigins, {S}.SessionOptions options, {S}.ICredentialValidator validator, int maxSessions)"
+        );
+        code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(endpoints);");
+        code.Line("var services = endpoints.ServiceProvider;");
+        code.Line(
+            $"var catalog = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{catalogName}>(services);"
+        );
+        code.Line(
+            $"var host = global::OpenTransport.Session.WebSocket.WebSocketSessionEndpointRouteBuilderExtensions.MapOpenTransportWebSocket(endpoints, {Quote(mount)}, allowedOrigins, options, validator, catalog, maxSessions, () => CreateScope(services));"
+        );
+        if (hasLifetime)
+        {
+            code.Line(
+                "var lifetime = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<global::Microsoft.Extensions.Hosting.IHostApplicationLifetime>(services);"
+            );
+            code.Open("if (lifetime is not null)");
+            code.Line("lifetime.ApplicationStopping.Register(() => host.TakingSessions = false);");
+            code.Close();
+        }
+
+        code.Line("_ = DrainWebSocketAsync(host);");
+        code.Line("return host;");
+        code.Close();
+        code.Open(
+            $"private static async {Tasks}.Task DrainWebSocketAsync(global::OpenTransport.Session.WebSocket.WebSocketSessionHost host)"
+        );
+        WriteDrainLoop(code, "host.AcceptAsync()", "AwaitWebSocketAsync");
+        code.Close();
+        code.Open(
+            $"private static async {Tasks}.Task AwaitWebSocketAsync(global::OpenTransport.Session.WebSocket.WebSocketServerSession session)"
+        );
+        code.Open("try");
+        code.Line("await session.Transport.WhenClosed.ConfigureAwait(false);");
+        code.Close();
+        code.Open("finally");
+        code.Line("await session.DisposeAsync().ConfigureAwait(false);");
+        code.Close();
+        code.Close();
+    }
+
+    private static void WriteStartHelper(
+        CodeWriter code,
+        CatalogServiceInput service,
+        string catalogName,
+        string access,
+        bool hasLifetime
+    )
+    {
+        var serviceName = CatalogPath.Pascal(service.Id);
+        var mount = service.Mount ?? service.Id;
+        code.Line(
+            "/// <summary>Starts the WebTransport host and drains accepted sessions until the application stops.</summary>"
+        );
+        code.Open(
+            $"{access} static {Tasks}.Task<global::OpenTransport.Session.WebTransport.WebTransportSessionHost> Start{serviceName}WebTransport(global::OpenTransport.WebTransport.WebTransportListenerOptions listenerOptions, {Coll}.IReadOnlyList<string> allowedOrigins, {S}.SessionOptions options, {S}.ICredentialValidator validator, int maxSessions, {Sys}.IServiceProvider services, {Threading}.CancellationToken cancellationToken = default)"
+        );
+        code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(services);");
+        code.Line(
+            $"var catalog = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{catalogName}>(services);"
+        );
+        code.Line(
+            $"return Start{serviceName}WebTransportCoreAsync(listenerOptions, allowedOrigins, options, validator, catalog, maxSessions, services, cancellationToken);"
+        );
+        code.Close();
+        code.Open(
+            $"private static async {Tasks}.Task<global::OpenTransport.Session.WebTransport.WebTransportSessionHost> Start{serviceName}WebTransportCoreAsync(global::OpenTransport.WebTransport.WebTransportListenerOptions listenerOptions, {Coll}.IReadOnlyList<string> allowedOrigins, {S}.SessionOptions options, {S}.ICredentialValidator validator, {catalogName} catalog, int maxSessions, {Sys}.IServiceProvider services, {Threading}.CancellationToken cancellationToken)"
+        );
+        code.Line(
+            "var host = await global::OpenTransport.Session.WebTransport.WebTransportSessionHost.ListenAsync(listenerOptions, "
+                + Quote(mount)
+                + ", allowedOrigins, options, validator, catalog, maxSessions, () => CreateScope(services), cancellationToken).ConfigureAwait(false);"
+        );
+        if (hasLifetime)
+        {
+            code.Line(
+                "var lifetime = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<global::Microsoft.Extensions.Hosting.IHostApplicationLifetime>(services);"
+            );
+            code.Open("if (lifetime is not null)");
+            code.Line("lifetime.ApplicationStopping.Register(() => host.TakingSessions = false);");
+            code.Close();
+        }
+
+        code.Line("_ = DrainWebTransportAsync(host);");
+        code.Line("return host;");
+        code.Close();
+        code.Open(
+            $"private static async {Tasks}.Task DrainWebTransportAsync(global::OpenTransport.Session.WebTransport.WebTransportSessionHost host)"
+        );
+        WriteDrainLoop(code, "host.AcceptAsync()", "AwaitWebTransportAsync");
+        code.Close();
+        code.Open(
+            $"private static async {Tasks}.Task AwaitWebTransportAsync(global::OpenTransport.Session.WebTransport.WebTransportServerSession session)"
+        );
+        code.Open("try");
+        code.Line("await session.Transport.WhenClosed.ConfigureAwait(false);");
+        code.Close();
+        code.Open("finally");
+        code.Line("await session.DisposeAsync().ConfigureAwait(false);");
+        code.Close();
+        code.Close();
+    }
+
+    private static void WriteDrainLoop(CodeWriter code, string accept, string awaiter)
+    {
+        code.Open("try");
+        code.Open($"await foreach (var session in {accept})");
+        code.Line($"_ = {awaiter}(session);");
+        code.Close();
+        code.Close();
+        code.Open($"catch ({Sys}.OperationCanceledException)");
+        code.Line("// The host stopped taking sessions.");
+        code.Close();
+    }
+
+    private static void WriteDiCreateScope(
+        CodeWriter code,
+        CatalogServiceInput service,
+        string access,
+        IReadOnlyList<SessionOp> dispatchable,
+        IReadOnlyList<RecordAdapter> records
+    )
+    {
+        code.Line(
+            "/// <summary>Creates one session scope from the application's service provider (OT-SES-600).</summary>"
+        );
+        code.Open(
+            $"{access} static {S}.SessionHandlerScope CreateScope({Sys}.IServiceProvider services)"
+        );
+        code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(services);");
+        code.Line(
+            "var scope = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.CreateAsyncScope(services);"
+        );
+        code.Open("try");
+        code.Line("var provider = scope.ServiceProvider;");
+        var args = new List<string>();
+        if (service.Symbol is INamedTypeSymbol serviceType && service.Operations.Any(OnSession))
+        {
+            code.Line(
+                $"var service = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{TypeName(serviceType)}>(provider);"
+            );
+            args.Add("service");
+        }
+
+        var seen = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        foreach (var hub in service.Hubs.OrderBy(h => h.Id, StringComparer.Ordinal))
+        {
+            if (hub.Symbol is not INamedTypeSymbol hubType || !seen.Add(hubType))
+            {
+                continue;
+            }
+
+            var hasDispatch = hub.Operations.Any(o =>
+                OnSession(o)
+                && o.Shape != "push"
+                && !(hub.Record is not null && o.Name == "Open" && o.Shape == "duplex")
+            );
+            var hasRecord = records.Any(r =>
+                SymbolEqualityComparer.Default.Equals(r.HubType, hubType)
+            );
+            var hasPush = HubHasPush(hub) && IsPartialType(hubType);
+            if (!hasDispatch && !hasRecord && !hasPush)
+            {
+                continue;
+            }
+
+            var local = Ident(Camel(hubType.Name));
+            code.Line(
+                $"var {local} = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{TypeName(hubType)}>(provider);"
+            );
+            args.Add(local);
+        }
+
+        var seenValidators = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+        foreach (var op in dispatchable.OrderBy(o => o.Constant, StringComparer.Ordinal))
+        {
+            if (op.Operation.Request is null || !seenValidators.Add(op.Operation.Request))
+            {
+                continue;
+            }
+
+            var local = Ident(Camel(op.Operation.Request.Name) + "Validator");
+            code.Line(
+                $"var {local} = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<{S}.IRequestValidator<{TypeName(op.Operation.Request)}>>(provider);"
+            );
+            args.Add(local);
+        }
+
+        var call =
+            args.Count == 0
+                ? "CreateScope(scope)"
+                : $"CreateScope({string.Join(", ", args)}, scope)";
+        code.Line("return " + call + ";");
+        code.Close();
+        code.Open("catch");
+        code.Line("scope.DisposeAsync().AsTask().GetAwaiter().GetResult();");
+        code.Line("throw;");
+        code.Close();
+        code.Close();
+    }
+
+    private static string PushPartialText(
+        string catalogName,
+        string bindingsName,
+        CatalogHubInput hub,
+        INamedTypeSymbol hubType,
+        IReadOnlyList<CatalogOperationInput> pushes
+    )
+    {
+        var code = new CodeWriter();
+        var typeAccess =
+            hubType.DeclaredAccessibility == Accessibility.Public ? "public" : "internal";
+        code.Open($"{typeAccess} sealed partial class {hubType.Name}");
+        code.Line($"private {S}.SessionServer? _openTransportSession;");
+        code.Line(
+            "/// <summary>Binds this hub instance to the session that owns it (OT-SES-600).</summary>"
+        );
+        code.Open($"internal void BindOpenTransportSession({S}.SessionServer server)");
+        code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(server);");
+        code.Line("_openTransportSession = server;");
+        code.Close();
+        foreach (var push in pushes)
+        {
+            if (push.Symbol is not IMethodSymbol method || !method.IsPartialDefinition)
+            {
+                continue;
+            }
+
+            var payload = TypeName(push.Response);
+            var ct =
+                method.Parameters.Length > 0
+                    ? method.Parameters[method.Parameters.Length - 1].Name
+                    : "cancellationToken";
+            var payloadName = method.Parameters.Length > 0 ? method.Parameters[0].Name : "payload";
+            code.Open(
+                $"{typeAccess} partial async {Tasks}.ValueTask<{S}.ClientPushResult> {method.Name}({payload} {payloadName}, {Threading}.CancellationToken {ct})"
+            );
+            code.Line("var session = _openTransportSession;");
+            code.Open("if (session is null)");
+            code.Line(
+                $"throw new {Sys}.InvalidOperationException(\"The hub is not bound to a session.\");"
+            );
+            code.Close();
+            code.Line(
+                $"return await {bindingsName}.{PushMethodName(hub.Id, push.Name)}(session, {payloadName}, {ct}).ConfigureAwait(false);"
+            );
+            code.Close();
+        }
+
+        code.Close();
+        return code.ToString();
+    }
+
+    private static string RecordHubText(
+        string catalogName,
+        string adapterName,
+        string access,
+        CatalogHubInput hub,
+        INamedTypeSymbol handlerInterface,
+        string openConstant
+    )
+    {
+        var requestType = TypeName(handlerInterface.TypeArguments[0]);
+        var responseType = TypeName(handlerInterface.TypeArguments[1]);
+        var handlerType = TypeName(handlerInterface);
+        var code = new CodeWriter();
+        code.Line(
+            "/// <summary>The typed record hub adapter. The session still owns framing; this type encodes and decodes the catalog types.</summary>"
+        );
+        code.Open($"{access} sealed class {adapterName} : {S}.IRecordHub");
+        code.Line($"private readonly {handlerType} _handler;");
+        code.Line(
+            "/// <summary>Adapts an authored record handler to the session record hub.</summary>"
+        );
+        code.Open($"public {adapterName}({handlerType} handler)");
+        code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(handler);");
+        code.Line("_handler = handler;");
+        code.Close();
+        code.Line("/// <summary>The composed path of the record Open operation.</summary>");
+        code.Line($"public string OperationKey => {catalogName}.{openConstant};");
+        code.Open(
+            $"public async {Tasks}.ValueTask<{S}.RecordOpenResult> OpenAsync({Sys}.Guid? id, {S}.SessionPrincipal principal, {S}.SessionCodecKind codec, {Threading}.CancellationToken cancellationToken)"
+        );
+        code.Line(
+            "var opened = await _handler.OpenAsync(id, principal, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Open($"if (opened.Kind == {S}.RecordOpenKind.NotFound)");
+        code.Line($"return {S}.RecordOpenResult.NotFound();");
+        code.Close();
+        code.Open($"if (opened.Kind == {S}.RecordOpenKind.Forbidden)");
+        code.Line($"return {S}.RecordOpenResult.Forbidden();");
+        code.Close();
+        code.Line("var payload = Encode(opened.Value!, codec);");
+        code.Line($"return {S}.RecordOpenResult.Opened(opened.Id, payload);");
+        code.Close();
+        code.Open(
+            $"public async {Tasks}.ValueTask<{S}.RecordApplyResult> ApplyAsync({Sys}.Guid id, {Sys}.ReadOnlyMemory<byte> message, {S}.SessionPrincipal principal, {S}.SessionCodecKind codec, {Threading}.CancellationToken cancellationToken)"
+        );
+        code.Line($"{requestType}? patch;");
+        code.Line("var patchReason = ReadPatch(codec, message.Span, out patch);");
+        code.Open($"if (patchReason != {Ser}.WireReason.None)");
+        code.Line(
+            $"return {S}.RecordApplyResult.Fault({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode(patchReason)));"
+        );
+        code.Close();
+        code.Open("if (patch is null)");
+        code.Line($"return {S}.RecordApplyResult.Fault({S}.ProblemCodes.InternalError);");
+        code.Close();
+        code.Line(
+            "var applied = await _handler.ApplyAsync(id, patch, principal, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Open($"if (applied.Kind == {S}.RecordApplyKind.Fault)");
+        code.Line($"return {S}.RecordApplyResult.Fault(applied.Problem!);");
+        code.Close();
+        code.Open($"if (applied.Kind == {S}.RecordApplyKind.Gone)");
+        code.Open("if (applied.Value is null)");
+        code.Line($"return {S}.RecordApplyResult.Gone({Sys}.ReadOnlyMemory<byte>.Empty);");
+        code.Close();
+        code.Line("return " + S + ".RecordApplyResult.Gone(Encode(applied.Value, codec));");
+        code.Close();
+        code.Line("var encoded = Encode(applied.Value!, codec);");
+        code.Open($"if (applied.Kind == {S}.RecordApplyKind.InBand)");
+        code.Line($"return {S}.RecordApplyResult.InBand(encoded);");
+        code.Close();
+        code.Line($"return {S}.RecordApplyResult.Snapshot(encoded);");
+        code.Close();
+        code.Open($"public bool MayRead({Sys}.Guid id, {S}.SessionPrincipal principal)");
+        code.Line("return _handler.MayRead(id, principal);");
+        code.Close();
+        code.Open(
+            $"private static {Sys}.ReadOnlyMemory<byte> Encode({responseType} record, {S}.SessionCodecKind codec)"
+        );
+        code.Line($"var buffer = new {Buffers}.ArrayBufferWriter<byte>();");
+        code.Open($"if (WriteRecord(codec, buffer, record) != {Ser}.WireReason.None)");
+        code.Line($"throw new {Sys}.InvalidOperationException(\"encode-failed\");");
+        code.Close();
+        code.Line("return buffer.WrittenMemory.ToArray();");
+        code.Close();
+        WriteNamedPair(
+            code,
+            "WriteRecord",
+            "ReadPatch",
+            hub.Record!.RecordType,
+            hub.Record.PatchType,
+            responseType,
+            requestType
+        );
+        code.Close();
+        return code.ToString();
+    }
+
+    private static void WriteNamedPair(
+        CodeWriter code,
+        string writeName,
+        string readName,
+        ITypeSymbol writeType,
+        ITypeSymbol readType,
+        string writeCSharp,
+        string readCSharp
+    )
+    {
+        WriteCodecWrite(code, writeName, writeType, writeCSharp);
+        WriteCodecRead(code, readName, readType, readCSharp + "?");
+    }
+}

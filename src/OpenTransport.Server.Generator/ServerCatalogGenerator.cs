@@ -28,6 +28,8 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
     private const string OPERATION_ATTR = "OpenTransport.Session.OpenTransportOperationAttribute";
     private const string PUSH_ATTR = "OpenTransport.Session.OpenTransportPushAttribute";
     private const string CLIENT_PUSH_RESULT = "OpenTransport.Session.ClientPushResult";
+    private const string CALL_CONTEXT = "OpenTransport.Session.CallContext";
+    private const string RECORD_HANDLER = "OpenTransport.Session.IRecordHubHandler`2";
     private const string CANCELLATION_TOKEN = "System.Threading.CancellationToken";
     private const string TASK_OF_T = "System.Threading.Tasks.Task`1";
     private const string VALUE_TASK_OF_T = "System.Threading.Tasks.ValueTask`1";
@@ -230,6 +232,14 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
         {
             output.AddSource(source.HintName, source.Text);
         }
+
+        if (
+            serviceInputs.Count > 0
+            && result.Diagnostics.All(d => d.Severity != DiagnosticSeverity.Error)
+        )
+        {
+            ServerDispatchEmitter.Generate(output, compilation, serviceInputs, catalog);
+        }
     }
 
     private static List<CatalogServiceInput> BuildServices(
@@ -246,7 +256,9 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
         var valueTaskOfT = compilation.GetTypeByMetadataName(VALUE_TASK_OF_T);
         var asyncEnumOfT = compilation.GetTypeByMetadataName(ASYNC_ENUMERABLE_OF_T);
         var cancellationTokenType = compilation.GetTypeByMetadataName(CANCELLATION_TOKEN);
+        var callContextType = compilation.GetTypeByMetadataName(CALL_CONTEXT);
         var clientPushResultType = compilation.GetTypeByMetadataName(CLIENT_PUSH_RESULT);
+        var recordHandlerType = compilation.GetTypeByMetadataName(RECORD_HANDLER);
 
         var serviceMap = new Dictionary<INamedTypeSymbol, ServiceBuilder>(
             SymbolEqualityComparer.Default
@@ -510,6 +522,17 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
             }
 
             hubBuilder.Record = new CatalogRecordHubInput(recType, patchType, recordHubType);
+            if (!ImplementsRecordHandler(recordHubType, recordHandlerType))
+            {
+                Add(
+                    diagnostics,
+                    OtsvDiagnostics.InvalidAttribute,
+                    recordHubType,
+                    "[OpenTransportRecordHub] on '"
+                        + recordHubType.Name
+                        + "' requires IRecordHubHandler<TRequest, TResponse>"
+                );
+            }
         }
 
         var pushSet = new HashSet<IMethodSymbol>(pushMethods, SymbolEqualityComparer.Default);
@@ -572,6 +595,7 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
                 valueTaskOfT,
                 asyncEnumOfT,
                 cancellationTokenType,
+                callContextType,
                 diagnostics
             );
             if (op is not null)
@@ -662,6 +686,7 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
         INamedTypeSymbol? valueTaskOfT,
         INamedTypeSymbol? asyncEnumOfT,
         INamedTypeSymbol? cancellationTokenType,
+        INamedTypeSymbol? callContextType,
         List<Diagnostic> diagnostics
     )
     {
@@ -771,7 +796,10 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
             return null;
         }
 
-        var parameters = StripTrailingCancellationToken(method.Parameters, cancellationTokenType);
+        var parameters = StripTrailingCallContext(
+            StripTrailingCancellationToken(method.Parameters, cancellationTokenType),
+            callContextType
+        );
         var composedPath = CatalogPath.Join(servicePattern, hubPattern, pattern);
         var pathNames = CatalogPath.ParameterNames(composedPath);
 
@@ -1003,6 +1031,35 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
         )
         {
             count--;
+        }
+
+        var result = new List<IParameterSymbol>(count);
+        for (var i = 0; i < count; i++)
+        {
+            result.Add(parameters[i]);
+        }
+
+        return result;
+    }
+
+    private static List<IParameterSymbol> StripTrailingCallContext(
+        List<IParameterSymbol> parameters,
+        INamedTypeSymbol? callContextType
+    )
+    {
+        var count = parameters.Count;
+        if (
+            count > 0
+            && callContextType is not null
+            && SymbolEqualityComparer.Default.Equals(parameters[count - 1].Type, callContextType)
+        )
+        {
+            count--;
+        }
+
+        if (count == parameters.Count)
+        {
+            return parameters;
         }
 
         var result = new List<IParameterSymbol>(count);
@@ -1430,6 +1487,27 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
             !type.IsAbstract
             || type.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == KNOWN_TYPE)
         );
+
+    private static bool ImplementsRecordHandler(
+        INamedTypeSymbol hubType,
+        INamedTypeSymbol? definition
+    )
+    {
+        if (definition is null)
+        {
+            return false;
+        }
+
+        foreach (var iface in hubType.AllInterfaces)
+        {
+            if (SymbolEqualityComparer.Default.Equals(iface.OriginalDefinition, definition))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private static void Add(
         List<Diagnostic> diagnostics,

@@ -89,7 +89,8 @@ internal sealed class Loopback : IAsyncDisposable
         int maxSessions = 64,
         bool allowAnonymous = false,
         int sessionBufferBytes = SessionLimits.SessionBufferedBytes,
-        TimeSpan? rejudgeDeadline = null
+        TimeSpan? rejudgeDeadline = null,
+        Func<SessionHandlerScope>? scopeFactory = null
     )
     {
         var time = new ManualTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
@@ -128,25 +129,37 @@ internal sealed class Loopback : IAsyncDisposable
         configure?.Invoke(builder);
         var app = builder.Build();
         app.UseWebSockets();
-        var host = (routeOn?.Invoke(app) ?? app).MapOpenTransportWebSocket(
-            "desk",
-            ["https://app.example"],
-            new SessionOptions
-            {
-                TimeProvider = time,
-                WebSocketPingInterval = ping,
-                OnCredentialRefreshed = onCredentialRefreshed,
-                AllowAnonymous = allowAnonymous,
-                SessionBufferBytes = sessionBufferBytes,
-                RejudgeDeadline =
-                    rejudgeDeadline ?? TimeSpan.FromSeconds(SessionLimits.RejudgeDeadlineSeconds),
-            },
-            new FixtureValidator(),
-            new DeskCatalog(),
-            maxSessions,
-            handler ?? new ItemHandler(),
-            recordHubs
-        );
+        var options = new SessionOptions
+        {
+            TimeProvider = time,
+            WebSocketPingInterval = ping,
+            OnCredentialRefreshed = onCredentialRefreshed,
+            AllowAnonymous = allowAnonymous,
+            SessionBufferBytes = sessionBufferBytes,
+            RejudgeDeadline =
+                rejudgeDeadline ?? TimeSpan.FromSeconds(SessionLimits.RejudgeDeadlineSeconds),
+        };
+        var endpoints = routeOn?.Invoke(app) ?? app;
+        var host = scopeFactory is null
+            ? endpoints.MapOpenTransportWebSocket(
+                "desk",
+                ["https://app.example"],
+                options,
+                new FixtureValidator(),
+                new DeskCatalog(),
+                maxSessions,
+                handler ?? new ItemHandler(),
+                recordHubs
+            )
+            : endpoints.MapOpenTransportWebSocket(
+                "desk",
+                ["https://app.example"],
+                options,
+                new FixtureValidator(),
+                new DeskCatalog(),
+                maxSessions,
+                scopeFactory
+            );
         host.TakingSessions = takingSessions;
         host.SilenceClock = silence;
         WebSocketSessionConnector.SilenceClock = silence;

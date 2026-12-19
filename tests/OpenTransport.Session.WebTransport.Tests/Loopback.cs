@@ -75,7 +75,8 @@ internal sealed class Loopback : IAsyncDisposable
         bool allowAnonymous = false,
         int maxSessions = 64,
         int sessionBufferBytes = SessionLimits.SessionBufferedBytes,
-        Action<WebTransportListenerOptions>? tuneListener = null
+        Action<WebTransportListenerOptions>? tuneListener = null,
+        Func<SessionHandlerScope>? scopeFactory = null
     )
     {
         var certificate = LoopbackCertificate.Create();
@@ -93,25 +94,39 @@ internal sealed class Loopback : IAsyncDisposable
                 ServerCertificate = certificate,
             };
             tuneListener?.Invoke(listenerOptions);
-            var host = await WebTransportSessionHost
-                .ListenAsync(
-                    listenerOptions,
-                    "desk",
-                    ["https://app.example"],
-                    new SessionOptions
-                    {
-                        TimeProvider = time,
-                        IdleTimeout = idle,
-                        KeepAliveInterval = keepAlive,
-                        AllowAnonymous = allowAnonymous,
-                        SessionBufferBytes = sessionBufferBytes,
-                    },
-                    new FixtureValidator(),
-                    new DeskCatalog(),
-                    maxSessions,
-                    handler ?? new ItemHandler(),
-                    recordHubs
-                )
+            var sessionOptions = new SessionOptions
+            {
+                TimeProvider = time,
+                IdleTimeout = idle,
+                KeepAliveInterval = keepAlive,
+                AllowAnonymous = allowAnonymous,
+                SessionBufferBytes = sessionBufferBytes,
+            };
+            var host = await (
+                scopeFactory is null
+                    ? WebTransportSessionHost.ListenAsync(
+                        listenerOptions,
+                        "desk",
+                        ["https://app.example"],
+                        sessionOptions,
+                        new FixtureValidator(),
+                        new DeskCatalog(),
+                        maxSessions,
+                        handler ?? new ItemHandler(),
+                        recordHubs
+                    )
+                    : WebTransportSessionHost.ListenAsync(
+                        listenerOptions,
+                        "desk",
+                        ["https://app.example"],
+                        sessionOptions,
+                        new FixtureValidator(),
+                        new DeskCatalog(),
+                        maxSessions,
+                        scopeFactory,
+                        CancellationToken.None
+                    )
+            )
                 .Bound()
                 .ConfigureAwait(false);
             host.TakingSessions = takingSessions;
