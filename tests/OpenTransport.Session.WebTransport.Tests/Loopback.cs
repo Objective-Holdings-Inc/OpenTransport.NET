@@ -63,6 +63,17 @@ internal sealed class Loopback : IAsyncDisposable
 
     internal int ActiveSessions => _host.ActiveSessions;
 
+    internal int CountBySubject(string subject, string issuer) =>
+        _host.CountBySubject(subject, issuer);
+
+    internal ValueTask DisposeHostAsync() => _host.DisposeAsync();
+
+    internal ValueTask<int> RevokeBySubjectAsync(
+        string subject,
+        string issuer,
+        CancellationToken cancellationToken = default
+    ) => _host.RevokeBySubjectAsync(subject, issuer, cancellationToken);
+
     /// <summary>Every session the host accepts. This is the host's one reader.</summary>
     internal IAsyncEnumerable<WebTransportServerSession> AcceptAll() => _host.AcceptAsync();
 
@@ -76,7 +87,9 @@ internal sealed class Loopback : IAsyncDisposable
         int maxSessions = 64,
         int sessionBufferBytes = SessionLimits.SessionBufferedBytes,
         Action<WebTransportListenerOptions>? tuneListener = null,
-        Func<SessionHandlerScope>? scopeFactory = null
+        Func<SessionHandlerScope>? scopeFactory = null,
+        ICredentialValidator? validator = null,
+        Task? holdAuthentication = null
     )
     {
         var certificate = LoopbackCertificate.Create();
@@ -101,6 +114,7 @@ internal sealed class Loopback : IAsyncDisposable
                 KeepAliveInterval = keepAlive,
                 AllowAnonymous = allowAnonymous,
                 SessionBufferBytes = sessionBufferBytes,
+                HoldAuthentication = holdAuthentication,
             };
             var host = await (
                 scopeFactory is null
@@ -109,7 +123,7 @@ internal sealed class Loopback : IAsyncDisposable
                         "desk",
                         ["https://app.example"],
                         sessionOptions,
-                        new FixtureValidator(),
+                        validator ?? new FixtureValidator(),
                         new DeskCatalog(),
                         maxSessions,
                         handler ?? new ItemHandler(),
@@ -120,7 +134,7 @@ internal sealed class Loopback : IAsyncDisposable
                         "desk",
                         ["https://app.example"],
                         sessionOptions,
-                        new FixtureValidator(),
+                        validator ?? new FixtureValidator(),
                         new DeskCatalog(),
                         maxSessions,
                         scopeFactory,

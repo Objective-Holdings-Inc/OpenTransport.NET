@@ -13,6 +13,7 @@ namespace OpenTransport.Session.WebTransport.Tests;
 internal sealed class FixtureValidator : ICredentialValidator
 {
     internal const string Issuer = "https://issuer.example";
+    internal const string OtherIssuer = "https://other.issuer.example";
     private readonly object _gate = new();
     private readonly Dictionary<string, CredentialValidation> _cached = new(StringComparer.Ordinal);
 
@@ -52,6 +53,13 @@ internal sealed class FixtureValidator : ICredentialValidator
                 now.AddSeconds(300)
             ),
             "member-demoted" => Member("s1", Issuer, [], now, now.AddSeconds(300)),
+            "member-other-issuer" => Member(
+                "s1",
+                OtherIssuer,
+                ["member"],
+                now,
+                now.AddSeconds(300)
+            ),
             _ => CredentialValidation.Refused,
         };
 

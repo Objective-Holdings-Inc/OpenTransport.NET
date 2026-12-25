@@ -31,6 +31,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private readonly CancellationTokenSource _runCts = new();
     private CancellationToken _sessionToken;
     private SessionPrincipal? _principal;
+    private HashSet<(string Subject, string Issuer)>? _revokedSubjects;
     private DateTimeOffset? _expiry;
     private ExpiryDeadline? _deadline;
     private DateTimeOffset? _lastAcceptedRefresh;
@@ -254,6 +255,12 @@ public sealed partial class SessionServer : IAsyncDisposable
     internal Action? BeforeIdleTerminalClaim;
 
     /// <summary>
+    /// Tests run after <see cref="DisposeAsync"/> marks <c>_disposed</c> under <c>_gate</c> and before it cancels
+    /// <c>_runCts</c>. Production leaves it null. The callback must not take the session lock.
+    /// </summary>
+    internal Action? BeforeDisposeCancel;
+
+    /// <summary>
     /// Tests observe that the held write has entered. Production leaves it null. Copied onto the next stream only.
     /// </summary>
     internal TaskCompletionSource? OperationWriteEntered;
@@ -311,6 +318,17 @@ public sealed partial class SessionServer : IAsyncDisposable
             await HandshakeAsync(linked.Token).ConfigureAwait(false);
             if (_transport.CloseCode is not null)
             {
+                return;
+            }
+
+            if (Volatile.Read(ref _disposed) != 0 || linked.IsCancellationRequested)
+            {
+                if (!_closing)
+                {
+                    await CloseAsync(SessionCloseCode.Done, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+
                 return;
             }
 
@@ -391,7 +409,18 @@ public sealed partial class SessionServer : IAsyncDisposable
     }
 
     /// <summary>Starts <see cref="RunAsync"/> on the thread pool.</summary>
-    public void Start() => _run = Task.Run(() => RunAsync(_runCts.Token));
+    public void Start()
+    {
+        lock (_gate)
+        {
+            if (_disposed != 0 || _closing || _run is not null)
+            {
+                return;
+            }
+
+            _run = Task.Run(() => RunAsync(_runCts.Token));
+        }
+    }
 
     /// <summary>Writes <c>DRAIN</c>, refuses new operation streams, then closes <c>going-away</c> (OT-SES-230).</summary>
     /// <param name="cancellationToken">Cancels the drain write. A close whose token is cancelled still ends the run; the transport is then left for the host to close.</param>
@@ -444,23 +473,88 @@ public sealed partial class SessionServer : IAsyncDisposable
     public ValueTask RevokeAsync(CancellationToken cancellationToken) =>
         CloseAsync(SessionCloseCode.AuthExpired, cancellationToken);
 
+    /// <summary>
+    /// Whether this session is ready, non-anonymous, not closing or closed, and matches
+    /// <paramref name="subject"/> and <paramref name="issuer"/> (ordinal, OT-SES-252 check 3).
+    /// </summary>
+    internal bool MatchesActiveSubject(string subject, string issuer)
+    {
+        lock (_gate)
+        {
+            return _disposed == 0
+                && !_closing
+                && !_anonymous
+                && _ready
+                && _transport.CloseCode is null
+                && _principal is not null
+                && _principal.MatchesSubject(subject, issuer);
+        }
+    }
+
+    /// <summary>
+    /// Atomically checks this session against a subject revocation. If the session is ready and matches,
+    /// marks it closing and returns <see langword="true"/> so the caller must close it <c>auth-expired</c>.
+    /// If the handshake has not finished yet, records the subject so committing readiness closes it
+    /// <c>auth-expired</c> instead of becoming ready (OT-SES-225). Already closing or closed sessions,
+    /// non-matching sessions, and anonymous sessions return <see langword="false"/>.
+    /// </summary>
+    internal bool TryMarkRevokedOrPending(string subject, string issuer)
+    {
+        lock (_gate)
+        {
+            if (_disposed != 0 || _closing || _transport.CloseCode is not null)
+            {
+                return false;
+            }
+
+            if (_ready)
+            {
+                if (
+                    !_anonymous
+                    && _principal is not null
+                    && _principal.MatchesSubject(subject, issuer)
+                )
+                {
+                    _closing = true;
+                    EndChannelWaitsLocked();
+                    return true;
+                }
+
+                return false;
+            }
+
+            _revokedSubjects ??= [];
+            _revokedSubjects.Add((subject, issuer));
+            return false;
+        }
+    }
+
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        Task? run;
+        lock (_gate)
         {
-            return;
+            if (_disposed != 0)
+            {
+                return;
+            }
+
+            _disposed = 1;
+            _revokedSubjects = null;
+            EndChannelWaitsLocked();
+            run = _run;
         }
 
-        EndChannelWaits();
+        BeforeDisposeCancel?.Invoke();
         await _runCts.CancelAsync().ConfigureAwait(false);
         try
         {
-            if (_run is not null)
+            if (run is not null)
             {
                 try
                 {
-                    await _run.ConfigureAwait(false);
+                    await run.ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -488,6 +582,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         lock (_gate)
         {
             _closing = true;
+            _revokedSubjects = null;
             _handshakeTimer?.Dispose();
             _expiryTimer?.Dispose();
         }
@@ -597,7 +692,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                 (codec, output) =>
                     ProtocolCodec.WriteHello(codec, output, new Hello(_catalog.Version))
             );
-            await WriteControlAsync(serverHello, cancellationToken).ConfigureAwait(false);
+            await WriteControlAsync(serverHello, handshakeCts.Token).ConfigureAwait(false);
 
             if (hello.Major != CatalogVersion.Major(_catalog.Version))
             {
@@ -748,18 +843,52 @@ public sealed partial class SessionServer : IAsyncDisposable
                 return;
             }
 
+            var alreadyClosing = false;
+            var revokedDuringHandshake = false;
             lock (_gate)
             {
-                _principal = principal;
-                _principalVersion++;
-                _expiry = expiry;
-                _anonymous = principal is null;
-                _ready = true;
+                if (_disposed != 0 || _closing)
+                {
+                    _revokedSubjects = null;
+                    alreadyClosing = true;
+                }
+                else if (
+                    principal is not null
+                    && _revokedSubjects is not null
+                    && _revokedSubjects.Contains((principal.Subject, principal.Issuer))
+                )
+                {
+                    _revokedSubjects = null;
+                    _closing = true;
+                    EndChannelWaitsLocked();
+                    revokedDuringHandshake = true;
+                }
+                else
+                {
+                    _revokedSubjects = null;
+                    _principal = principal;
+                    _principalVersion++;
+                    _expiry = expiry;
+                    _anonymous = principal is null;
+                    _ready = true;
 
-                // The expiry timer runs from here: the write of AUTHENTICATED below ends only when the peer lets
-                // it, and a session must not outlive its credential while the peer holds that write (OT-SES-225).
-                // Streams are not served yet: they wait for the write (OT-SES-223).
-                ScheduleExpiry(new ExpiryDeadline(startedAt, left + _options.ExpiryGrace));
+                    // The expiry timer runs from here: the write of AUTHENTICATED below ends only when the peer lets
+                    // it, and a session must not outlive its credential while the peer holds that write (OT-SES-225).
+                    // Streams are not served yet: they wait for the write (OT-SES-223).
+                    ScheduleExpiry(new ExpiryDeadline(startedAt, left + _options.ExpiryGrace));
+                }
+            }
+
+            if (alreadyClosing)
+            {
+                return;
+            }
+
+            if (revokedDuringHandshake)
+            {
+                await CloseAsync(SessionCloseCode.AuthExpired, CancellationToken.None)
+                    .ConfigureAwait(false);
+                return;
             }
 
             var microseconds = left.Ticks / TimeSpan.TicksPerMicrosecond;
@@ -2125,7 +2254,14 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             // A close that was started ends the run, also when the transport failed it: the session is marked closing and
             // must not go on serving streams that nobody ends (OT-SES-241).
-            await _runCts.CancelAsync().ConfigureAwait(false);
+            try
+            {
+                await _runCts.CancelAsync().ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException)
+            {
+                // Dispose already released the source.
+            }
         }
     }
 

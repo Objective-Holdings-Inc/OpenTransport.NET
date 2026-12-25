@@ -12,7 +12,9 @@ OpenTransport.Session.WebSocket.WebSocketSessionConnector
 OpenTransport.Session.WebSocket.WebSocketSessionEndpointRouteBuilderExtensions
 OpenTransport.Session.WebSocket.WebSocketSessionHost
 OpenTransport.Session.WebSocket.WebSocketSessionHost.AcceptAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<OpenTransport.Session.WebSocket.WebSocketServerSession!>!
+OpenTransport.Session.WebSocket.WebSocketSessionHost.CountBySubject(string! subject, string! issuer) -> int
 OpenTransport.Session.WebSocket.WebSocketSessionHost.DisposeAsync() -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.WebSocket.WebSocketSessionHost.RevokeBySubjectAsync(string! subject, string! issuer, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<int>
 OpenTransport.Session.WebSocket.WebSocketSessionHost.TakingSessions.get -> bool
 OpenTransport.Session.WebSocket.WebSocketSessionHost.TakingSessions.set -> void
 static OpenTransport.Session.WebSocket.OpenTransportDocumentEndpointRouteBuilderExtensions.MapOpenTransportDocument(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints, string! pattern, string! json) -> Microsoft.AspNetCore.Routing.IEndpointRouteBuilder!

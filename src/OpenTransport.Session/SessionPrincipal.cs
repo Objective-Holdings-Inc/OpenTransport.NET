@@ -54,9 +54,13 @@ public sealed class SessionPrincipal
     public bool SameSubject(SessionPrincipal other)
     {
         ArgumentNullException.ThrowIfNull(other);
-        return string.Equals(Subject, other.Subject, StringComparison.Ordinal)
-            && string.Equals(Issuer, other.Issuer, StringComparison.Ordinal);
+        return MatchesSubject(other.Subject, other.Issuer);
     }
+
+    /// <summary>Whether this principal matches <paramref name="subject"/> and <paramref name="issuer"/> (ordinal, OT-SES-252 check 3).</summary>
+    internal bool MatchesSubject(string subject, string issuer) =>
+        string.Equals(Subject, subject, StringComparison.Ordinal)
+        && string.Equals(Issuer, issuer, StringComparison.Ordinal);
 
     /// <summary>Whether this principal holds any of <paramref name="roles"/>; an empty list denies all callers (OT-SES-312).</summary>
     /// <param name="roles">The effective non-null roles of the operation.</param>

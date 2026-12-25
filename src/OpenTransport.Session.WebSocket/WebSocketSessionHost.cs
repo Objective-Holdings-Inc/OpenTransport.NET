@@ -131,6 +131,50 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Counts active sessions on this host whose principal matches <paramref name="subject"/> and
+    /// <paramref name="issuer"/> (ordinal, OT-SES-252). Host-local only. Anonymous sessions never match (OT-SES-226).
+    /// Sessions already closing or closed (for any reason) and sessions still handshaking are excluded.
+    /// </summary>
+    /// <param name="subject">The principal subject to match (ordinal).</param>
+    /// <param name="issuer">The principal issuer to match (ordinal).</param>
+    /// <returns>The number of matching active sessions on this host.</returns>
+    public int CountBySubject(string subject, string issuer) =>
+        SubjectRevocation.Count(_tracked, static s => s.Server, subject, issuer);
+
+    /// <summary>
+    /// Closes every active session on this host whose principal matches <paramref name="subject"/> and
+    /// <paramref name="issuer"/> as <c>auth-expired</c> (OT-SES-225, OT-SES-240). Host-local only; anonymous sessions
+    /// never match (OT-SES-226). Record the revocation in the credential validator store before calling this method
+    /// so new handshakes and refreshes are refused; pending handshakes that overlap this call are closed
+    /// <c>auth-expired</c> before becoming ready if their principal matches. All matching sessions are marked closing
+    /// before any close write begins, then closed concurrently; cancellation does not stop marking targets closing,
+    /// and a failing close does not skip other targets (failures are thrown after all targets are awaited).
+    /// Sessions already closing or closed (for any reason) are skipped, so repeated calls are idempotent.
+    /// </summary>
+    /// <param name="subject">The principal subject to match (ordinal).</param>
+    /// <param name="issuer">The principal issuer to match (ordinal).</param>
+    /// <param name="cancellationToken">Cancels the close writes; sessions already marked closing still end.</param>
+    /// <returns>The number of matching active sessions marked closing and asked to revoke.</returns>
+    /// <remarks>
+    /// If a single close fails with a non-cancellation exception, that exception is rethrown unchanged.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="subject"/> or <paramref name="issuer"/> is <see langword="null"/>.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is canceled and every failing close failed with cancellation.</exception>
+    /// <exception cref="AggregateException">More than one close failed, and not all failures were due to cancellation of <paramref name="cancellationToken"/>.</exception>
+    public ValueTask<int> RevokeBySubjectAsync(
+        string subject,
+        string issuer,
+        CancellationToken cancellationToken = default
+    ) =>
+        SubjectRevocation.RevokeAsync(
+            _tracked,
+            static s => s.Server,
+            subject,
+            issuer,
+            cancellationToken
+        );
+
     /// <summary>Stops accepting and disposes sessions the caller has not disposed.</summary>
     public async ValueTask DisposeAsync()
     {
@@ -144,7 +188,6 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         lock (_tracked)
         {
             tracked = [.. _tracked];
-            _tracked.Clear();
         }
 
         foreach (var session in tracked)
@@ -372,6 +415,7 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         SessionServer? server = null;
         Activity? activity = null;
         SessionHandlerScope? scope = null;
+        WebSocketServerSession? wrapped = null;
         try
         {
             // The activity of the session runs until its transport closes (SessionTelemetry).
@@ -392,8 +436,7 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
             );
             server.UseSessionBuffer(duplex.Budget);
             scope?.Attach?.Invoke(server);
-            server.Start();
-            var wrapped = new WebSocketServerSession(
+            wrapped = new WebSocketServerSession(
                 server,
                 duplex,
                 ended =>
@@ -404,6 +447,7 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
                 scope
             );
             server = null;
+            scope = null;
             Interlocked.Increment(ref _live);
             lock (_tracked)
             {
@@ -415,22 +459,31 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
                 Forget(wrapped);
                 SessionTelemetry.End(activity);
             });
+            wrapped.Server.Start();
             return wrapped;
         }
         catch
         {
             SessionTelemetry.End(activity);
-            if (server is not null)
+            if (wrapped is not null)
             {
-                server.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                wrapped.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            }
+            else
+            {
+                if (server is not null)
+                {
+                    server.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                }
+
+                if (scope is not null)
+                {
+                    scope.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                }
+
+                duplex.DisposeAsync().AsTask().GetAwaiter().GetResult();
             }
 
-            if (scope is not null)
-            {
-                scope.DisposeAsync().AsTask().GetAwaiter().GetResult();
-            }
-
-            duplex.DisposeAsync().AsTask().GetAwaiter().GetResult();
             throw;
         }
     }

@@ -102,6 +102,44 @@ internal sealed class SessionRaceTests
     }
 
     [Test]
+    public async Task OtSes225_RefreshDuringRevokeCloseIsRefused()
+    {
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        harness.Time.Advance(TimeSpan.FromSeconds(150));
+        var expiry = harness.Server.Expiry;
+        harness.HoldServerClose = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.ServerCloseEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var stored = new Box<bool> { Value = true };
+        var decided = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Server.AfterRefreshLocked = value =>
+        {
+            stored.Value = value;
+            decided.TrySetResult();
+        };
+        var revoking = harness.Server.RevokeAsync(CancellationToken.None).AsTask();
+        await harness
+            .ServerCloseEntered!.Task.WaitAsync(TimeSpan.FromSeconds(2))
+            .ConfigureAwait(false);
+        await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+        await decided.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        Expect.That(RefreshWasRefused(stored), "refresh stored after revoke was committed");
+        Expect.That(harness.Server.Expiry == expiry, "expiry changed during revoke");
+        harness.HoldServerClose.TrySetResult();
+        await revoking.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        await harness.WaitClosedAsync(SessionCloseCode.AuthExpired).ConfigureAwait(false);
+        var frame = await harness
+            .ReadControlAsync()
+            .WaitAsync(TimeSpan.FromSeconds(2))
+            .ConfigureAwait(false);
+        Expect.That(frame is not { Type: FrameType.Refreshed }, $"got {frame?.Type}");
+    }
+
+    [Test]
     public async Task OtSes253_DemoteBoundsAWriteThatIgnoresCancellation()
     {
         await using var harness = SessionHarness.StartReady();

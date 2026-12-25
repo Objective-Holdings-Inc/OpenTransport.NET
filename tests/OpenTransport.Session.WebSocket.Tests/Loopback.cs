@@ -63,6 +63,17 @@ internal sealed class Loopback : IAsyncDisposable
 
     internal int LiveSessions => _host.LiveSessions;
 
+    internal int CountBySubject(string subject, string issuer) =>
+        _host.CountBySubject(subject, issuer);
+
+    internal ValueTask DisposeHostAsync() => _host.DisposeAsync();
+
+    internal ValueTask<int> RevokeBySubjectAsync(
+        string subject,
+        string issuer,
+        CancellationToken cancellationToken = default
+    ) => _host.RevokeBySubjectAsync(subject, issuer, cancellationToken);
+
     /// <summary>Completes when the next request that held a place under the cap ends. Call it before the cause.</summary>
     internal Task NextRequestEnd()
     {
@@ -90,7 +101,9 @@ internal sealed class Loopback : IAsyncDisposable
         bool allowAnonymous = false,
         int sessionBufferBytes = SessionLimits.SessionBufferedBytes,
         TimeSpan? rejudgeDeadline = null,
-        Func<SessionHandlerScope>? scopeFactory = null
+        Func<SessionHandlerScope>? scopeFactory = null,
+        ICredentialValidator? validator = null,
+        Task? holdAuthentication = null
     )
     {
         var time = new ManualTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
@@ -138,6 +151,7 @@ internal sealed class Loopback : IAsyncDisposable
             SessionBufferBytes = sessionBufferBytes,
             RejudgeDeadline =
                 rejudgeDeadline ?? TimeSpan.FromSeconds(SessionLimits.RejudgeDeadlineSeconds),
+            HoldAuthentication = holdAuthentication,
         };
         var endpoints = routeOn?.Invoke(app) ?? app;
         var host = scopeFactory is null
@@ -145,7 +159,7 @@ internal sealed class Loopback : IAsyncDisposable
                 "desk",
                 ["https://app.example"],
                 options,
-                new FixtureValidator(),
+                validator ?? new FixtureValidator(),
                 new DeskCatalog(),
                 maxSessions,
                 handler ?? new ItemHandler(),
@@ -155,7 +169,7 @@ internal sealed class Loopback : IAsyncDisposable
                 "desk",
                 ["https://app.example"],
                 options,
-                new FixtureValidator(),
+                validator ?? new FixtureValidator(),
                 new DeskCatalog(),
                 maxSessions,
                 scopeFactory
