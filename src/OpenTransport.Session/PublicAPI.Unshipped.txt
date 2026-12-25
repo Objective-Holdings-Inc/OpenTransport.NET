@@ -116,6 +116,25 @@ OpenTransport.Session.OpenParameter
 OpenTransport.Session.OpenParameter.Name.get -> string!
 OpenTransport.Session.OpenParameter.OpenParameter(string! name, OpenTransport.Session.SlotValue! value) -> void
 OpenTransport.Session.OpenParameter.Value.get -> OpenTransport.Session.SlotValue!
+OpenTransport.Session.OpenTransportEndpointAttribute
+OpenTransport.Session.OpenTransportEndpointAttribute.Description.get -> string?
+OpenTransport.Session.OpenTransportEndpointAttribute.Description.set -> void
+OpenTransport.Session.OpenTransportEndpointAttribute.Method.get -> OpenTransport.Session.OpenTransportMethod
+OpenTransport.Session.OpenTransportEndpointAttribute.Method.set -> void
+OpenTransport.Session.OpenTransportEndpointAttribute.Name.get -> string!
+OpenTransport.Session.OpenTransportEndpointAttribute.Obsolete.get -> string?
+OpenTransport.Session.OpenTransportEndpointAttribute.Obsolete.set -> void
+OpenTransport.Session.OpenTransportEndpointAttribute.OpenTransportEndpointAttribute(System.Type! service, string! name, string! pattern) -> void
+OpenTransport.Session.OpenTransportEndpointAttribute.Pattern.get -> string!
+OpenTransport.Session.OpenTransportEndpointAttribute.Problems.get -> int[]!
+OpenTransport.Session.OpenTransportEndpointAttribute.Problems.set -> void
+OpenTransport.Session.OpenTransportEndpointAttribute.Roles.get -> string![]?
+OpenTransport.Session.OpenTransportEndpointAttribute.Roles.set -> void
+OpenTransport.Session.OpenTransportEndpointAttribute.Service.get -> System.Type!
+OpenTransport.Session.OpenTransportEndpointAttribute.Summary.get -> string?
+OpenTransport.Session.OpenTransportEndpointAttribute.Summary.set -> void
+OpenTransport.Session.OpenTransportEndpointAttribute.Transports.get -> OpenTransport.Session.OpenTransportTransports
+OpenTransport.Session.OpenTransportEndpointAttribute.Transports.set -> void
 OpenTransport.Session.OpenTransportHubAttribute
 OpenTransport.Session.OpenTransportHubAttribute.Description.get -> string?
 OpenTransport.Session.OpenTransportHubAttribute.Description.set -> void

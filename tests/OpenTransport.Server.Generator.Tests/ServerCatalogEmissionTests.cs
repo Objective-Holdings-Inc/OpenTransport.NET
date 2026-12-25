@@ -44,16 +44,24 @@ internal sealed class ServerCatalogEmissionTests
             }
 
             [OpenTransportService("demo", "api", "demo/.well-known/ot", Roles = ["User", "Admin"], Description = "Demo service.")]
-            public sealed class DemoService
+            public sealed class DemoService { }
+
+            [OpenTransportEndpoint(typeof(DemoService), "Health", "health", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest, Roles = null, Summary = "Health check.")]
+            public sealed class HealthEndpoint
             {
-                [OpenTransportOperation("Health", "health", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest, Roles = null, Summary = "Health check.")]
-                public Task<Ack> HealthAsync(CancellationToken cancellationToken) => throw new NotImplementedException();
+                public Task<Ack> HandleAsync(CancellationToken cancellationToken) => throw new NotImplementedException();
+            }
 
-                [OpenTransportOperation("Ping", "ping", Method = OpenTransportMethod.Post, Transports = OpenTransportTransports.All, Problems = [422, 400], Roles = ["Ops"])]
-                public ValueTask<Ack> PingAsync(PingRequest request, CancellationToken cancellationToken) => throw new NotImplementedException();
+            [OpenTransportEndpoint(typeof(DemoService), "Ping", "ping", Method = OpenTransportMethod.Post, Transports = OpenTransportTransports.All, Problems = [422, 400], Roles = ["Ops"])]
+            public sealed class PingEndpoint
+            {
+                public ValueTask<Ack> HandleAsync(PingRequest request, CancellationToken cancellationToken) => throw new NotImplementedException();
+            }
 
-                [OpenTransportOperation("Locked", "locked", Method = OpenTransportMethod.Delete, Transports = OpenTransportTransports.Rest, Roles = [])]
-                public Task<Ack> LockedAsync(CancellationToken cancellationToken) => throw new NotImplementedException();
+            [OpenTransportEndpoint(typeof(DemoService), "Locked", "locked", Method = OpenTransportMethod.Delete, Transports = OpenTransportTransports.Rest, Roles = [])]
+            public sealed class LockedEndpoint
+            {
+                public Task<Ack> HandleAsync(CancellationToken cancellationToken) => throw new NotImplementedException();
             }
 
             [OpenTransportHub(typeof(DemoService), "chat", "chat")]
@@ -310,11 +318,14 @@ internal sealed class ServerCatalogEmissionTests
             [OpenTransportService("items", "api")]
             public sealed class ItemsService
             {
-                [OpenTransportOperation("List", "items", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
-                public Task<Page<ExternalItem>> ListAsync(CancellationToken cancellationToken) => throw new NotImplementedException();
-
                 [WireRoots]
                 public static void ExtraRoots(Page<int> extraPage) { }
+            }
+
+            [OpenTransportEndpoint(typeof(ItemsService), "List", "items", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
+            public sealed class ListEndpoint
+            {
+                public Task<Page<ExternalItem>> HandleAsync(CancellationToken cancellationToken) => throw new NotImplementedException();
             }
             """;
 
@@ -354,13 +365,18 @@ internal sealed class ServerCatalogEmissionTests
             }
 
             [OpenTransportService("zeta", "z", "z/s", Roles = ["ZRole", "ARole"])]
-            public sealed class ZetaService
-            {
-                [OpenTransportOperation("Second", "b", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest, Problems = [404, 400])]
-                public Task<Alpha> SecondAsync(CancellationToken cancellationToken) => throw new NotImplementedException();
+            public sealed class ZetaService { }
 
-                [OpenTransportOperation("First", "a", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
-                public Task<Alpha> FirstAsync(CancellationToken cancellationToken) => throw new NotImplementedException();
+            [OpenTransportEndpoint(typeof(ZetaService), "Second", "b", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest, Problems = [404, 400])]
+            public sealed class SecondEndpoint
+            {
+                public Task<Alpha> HandleAsync(CancellationToken cancellationToken) => throw new NotImplementedException();
+            }
+
+            [OpenTransportEndpoint(typeof(ZetaService), "First", "a", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
+            public sealed class FirstEndpoint
+            {
+                public Task<Alpha> HandleAsync(CancellationToken cancellationToken) => throw new NotImplementedException();
             }
             """;
 
@@ -368,10 +384,12 @@ internal sealed class ServerCatalogEmissionTests
             namespace OrderTest;
 
             [OpenTransportService("alpha", "a", "a/s")]
-            public sealed class AlphaService
+            public sealed class AlphaService { }
+
+            [OpenTransportEndpoint(typeof(AlphaService), "Get", "item", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
+            public sealed class GetEndpoint
             {
-                [OpenTransportOperation("Get", "item", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
-                public Task<Alpha> GetAsync(CancellationToken cancellationToken) => throw new NotImplementedException();
+                public Task<Alpha> HandleAsync(CancellationToken cancellationToken) => throw new NotImplementedException();
             }
             """;
 

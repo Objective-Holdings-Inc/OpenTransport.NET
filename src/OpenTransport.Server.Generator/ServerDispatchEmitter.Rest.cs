@@ -14,7 +14,6 @@ internal static partial class ServerDispatchEmitter
 
     private static string RestText(
         CatalogServiceInput service,
-        INamedTypeSymbol serviceType,
         string serviceName,
         string access,
         IReadOnlyList<SessionOp> restOps,
@@ -35,7 +34,7 @@ internal static partial class ServerDispatchEmitter
         code.Open($"{access} static class {serviceName}Rest");
         if (includeAdd)
         {
-            WriteRestAddHelper(code, service, serviceType, serviceName, access, restOps);
+            WriteRestAddHelper(code, serviceName, access, restOps);
         }
 
         code.Line(
@@ -91,34 +90,29 @@ internal static partial class ServerDispatchEmitter
 
     private static void WriteRestAddHelper(
         CodeWriter code,
-        CatalogServiceInput service,
-        INamedTypeSymbol serviceType,
         string serviceName,
         string access,
         IReadOnlyList<SessionOp> restOps
     )
     {
         code.Line(
-            "/// <summary>Registers the authored handler types this REST host resolves.</summary>"
+            "/// <summary>Registers the single endpoint classes and hub types this REST host resolves.</summary>"
         );
         code.Open(
             $"{access} static {Di}.IServiceCollection Add{serviceName}(this {Di}.IServiceCollection services)"
         );
         code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(services);");
-        if (restOps.Any(o => o.Hub is null))
-        {
-            code.Line(
-                $"{Di}.ServiceCollectionServiceExtensions.AddScoped<{TypeName(serviceType)}>(services);"
-            );
-        }
-
         var registered = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
-        foreach (var op in restOps)
+        foreach (
+            var handlerType in restOps
+                .Select(HandlerTypeOf)
+                .OrderBy(TypeName, StringComparer.Ordinal)
+        )
         {
-            if (op.Hub?.Symbol is INamedTypeSymbol hubType && registered.Add(hubType))
+            if (registered.Add(handlerType))
             {
                 code.Line(
-                    $"{Di}.ServiceCollectionServiceExtensions.AddScoped<{TypeName(hubType)}>(services);"
+                    $"{Di}.ServiceCollectionServiceExtensions.AddScoped<{TypeName(handlerType)}>(services);"
                 );
             }
         }
@@ -199,14 +193,9 @@ internal static partial class ServerDispatchEmitter
     )
     {
         var method = (IMethodSymbol)op.Operation.Symbol!;
-        var stubType = op.Hub is null
-            ? TypeName((INamedTypeSymbol)op.Service.Symbol!)
-            : TypeName((INamedTypeSymbol)op.Hub.Symbol!);
+        var stubType = TypeName(HandlerTypeOf(op));
         code.Open(
             $"private static async {Tasks}.ValueTask Invoke_{op.Constant}({RestNs}.RestInvocation invocation, {Threading}.CancellationToken cancellationToken)"
-        );
-        code.Line(
-            $"var stub = {Di}.ServiceProviderServiceExtensions.GetRequiredService<{stubType}>(invocation.RequestServices);"
         );
         for (var i = 0; i < op.Operation.Parameters.Count; i++)
         {
@@ -221,13 +210,13 @@ internal static partial class ServerDispatchEmitter
         switch (op.Operation.Shape)
         {
             case "unary":
-                RestUnary(code, op, method, callContext, cancellationToken);
+                RestUnary(code, op, stubType, method, callContext, cancellationToken);
                 break;
             case "server-stream":
-                RestServerStream(code, op, method, callContext, cancellationToken);
+                RestServerStream(code, op, stubType, method, callContext, cancellationToken);
                 break;
             case "client-stream":
-                RestClientStream(code, op, method, callContext, cancellationToken);
+                RestClientStream(code, op, stubType, method, callContext, cancellationToken);
                 break;
         }
 
@@ -255,6 +244,7 @@ internal static partial class ServerDispatchEmitter
     private static void RestUnary(
         CodeWriter code,
         SessionOp op,
+        string stubType,
         IMethodSymbol method,
         INamedTypeSymbol? callContext,
         INamedTypeSymbol? cancellationToken
@@ -266,6 +256,9 @@ internal static partial class ServerDispatchEmitter
             RestValidate(code, "request", op.Operation.Request);
         }
 
+        code.Line(
+            $"var stub = {Di}.ServiceProviderServiceExtensions.GetRequiredService<{stubType}>(invocation.RequestServices);"
+        );
         code.Line($"var callContext = invocation.Context;");
         code.Line(
             $"var response = await stub.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}).ConfigureAwait(false);"
@@ -276,6 +269,7 @@ internal static partial class ServerDispatchEmitter
     private static void RestServerStream(
         CodeWriter code,
         SessionOp op,
+        string stubType,
         IMethodSymbol method,
         INamedTypeSymbol? callContext,
         INamedTypeSymbol? cancellationToken
@@ -287,6 +281,9 @@ internal static partial class ServerDispatchEmitter
             RestValidate(code, "request", op.Operation.Request);
         }
 
+        code.Line(
+            $"var stub = {Di}.ServiceProviderServiceExtensions.GetRequiredService<{stubType}>(invocation.RequestServices);"
+        );
         code.Line("var callContext = invocation.Context;");
         code.Line(
             $"var items = stub.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)});"
@@ -308,6 +305,7 @@ internal static partial class ServerDispatchEmitter
     private static void RestClientStream(
         CodeWriter code,
         SessionOp op,
+        string stubType,
         IMethodSymbol method,
         INamedTypeSymbol? callContext,
         INamedTypeSymbol? cancellationToken
@@ -327,6 +325,9 @@ internal static partial class ServerDispatchEmitter
         RestValidate(code, "item", op.Operation.Request!);
         code.Line("messages.Add(item);");
         code.Close();
+        code.Line(
+            $"var stub = {Di}.ServiceProviderServiceExtensions.GetRequiredService<{stubType}>(invocation.RequestServices);"
+        );
         code.Line("var callContext = invocation.Context;");
         code.Line(
             $"var response = await stub.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}).ConfigureAwait(false);"

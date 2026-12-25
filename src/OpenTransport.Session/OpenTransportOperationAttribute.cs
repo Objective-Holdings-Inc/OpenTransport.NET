@@ -4,7 +4,8 @@ using System.Diagnostics.CodeAnalysis;
 namespace OpenTransport.Session;
 
 /// <summary>
-/// Marks a method on a service or hub class as an OpenTransport operation (OT-CAT-060 to 064).
+/// Marks a method on a hub class as an OpenTransport operation (OT-CAT-060 to 064).
+/// Single service operations are declared as classes marked with <see cref="OpenTransportEndpointAttribute"/> and a <c>HandleAsync</c> method.
 /// </summary>
 [AttributeUsage(AttributeTargets.Method, Inherited = false, AllowMultiple = false)]
 public sealed class OpenTransportOperationAttribute : Attribute
@@ -40,7 +41,7 @@ public sealed class OpenTransportOperationAttribute : Attribute
 
     /// <summary>
     /// Optional security roles override (OT-CAT-120 to 122).
-    /// Omitting this property inherits the enclosing hub or service roles; setting it to an empty array is deny-all;
+    /// Omitting this property inherits the enclosing hub's roles; setting it to an empty array is deny-all;
     /// setting it to <see langword="null"/> marks the operation anonymous (refused on push and record-hub operations).
     /// </summary>
     [SuppressMessage(

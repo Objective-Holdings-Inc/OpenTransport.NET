@@ -28,10 +28,12 @@ internal sealed class ServerDispatchEmissionTests
             }
 
             [OpenTransportService("demo", "api", "demo/.well-known/ot", Roles = ["User"])]
-            public sealed class DemoService
+            public sealed class DemoService { }
+
+            [OpenTransportEndpoint(typeof(DemoService), "Ping", "ping", Method = OpenTransportMethod.Post, Transports = OpenTransportTransports.All, Problems = [422, 400])]
+            public sealed class PingEndpoint
             {
-                [OpenTransportOperation("Ping", "ping", Method = OpenTransportMethod.Post, Transports = OpenTransportTransports.All, Problems = [422, 400])]
-                public ValueTask<Ack> PingAsync(PingRequest request, CallContext callContext, CancellationToken cancellationToken) =>
+                public ValueTask<Ack> HandleAsync(PingRequest request, CallContext callContext, CancellationToken cancellationToken) =>
                     ValueTask.FromResult(new Ack { Message = request.Tag });
             }
             """;
@@ -51,7 +53,7 @@ internal sealed class ServerDispatchEmissionTests
                 "IRequestValidator<global::Demo.PingRequest>",
                 StringComparison.Ordinal
             ),
-            "validator field"
+            "validator resolved per call"
         );
         Expect.That(
             dispatcher.Contains(
@@ -59,6 +61,10 @@ internal sealed class ServerDispatchEmissionTests
                 StringComparison.Ordinal
             ),
             "validator call"
+        );
+        Expect.That(
+            dispatcher.Contains("CreateAsyncScope", StringComparison.Ordinal),
+            "fresh AsyncServiceScope per call"
         );
         Expect.That(
             dispatcher.Contains("callContext", StringComparison.Ordinal),
@@ -74,11 +80,8 @@ internal sealed class ServerDispatchEmissionTests
         var bindings = run.Files["DemoBindings.g.cs"];
         Expect.That(bindings.Contains("CreateScope", StringComparison.Ordinal), "CreateScope");
         Expect.That(
-            bindings.Contains(
-                "IRequestValidator<global::Demo.PingRequest>",
-                StringComparison.Ordinal
-            ),
-            "Bind takes the optional request validator"
+            bindings.Contains("IServiceScopeFactory", StringComparison.Ordinal),
+            "Bind takes IServiceScopeFactory for per-call single endpoints"
         );
     }
 
@@ -231,10 +234,12 @@ internal sealed class ServerDispatchEmissionTests
             namespace ServerApp;
 
             [OpenTransportService("items", "api", "items/session", Roles = ["User"])]
-            public sealed class ItemsService
+            public sealed class ItemsService { }
+
+            [OpenTransportEndpoint(typeof(ItemsService), "Ping", "ping", Method = OpenTransportMethod.Post, Transports = OpenTransportTransports.All)]
+            public sealed class PingEndpoint
             {
-                [OpenTransportOperation("Ping", "ping", Method = OpenTransportMethod.Post, Transports = OpenTransportTransports.All)]
-                public Task<ExternalAck> PingAsync(ExternalPing request, CancellationToken cancellationToken) =>
+                public Task<ExternalAck> HandleAsync(ExternalPing request, CancellationToken cancellationToken) =>
                     Task.FromResult(new ExternalAck { Message = request.Tag });
             }
             """;
@@ -422,10 +427,12 @@ internal sealed class ServerDispatchEmissionTests
             }
 
             [OpenTransportService("demo", "api", "demo/.well-known/ot", Roles = ["User"])]
-            public sealed class DemoService
+            public sealed class DemoService { }
+
+            [OpenTransportEndpoint(typeof(DemoService), "Ping", "ping", Method = OpenTransportMethod.Post, Transports = OpenTransportTransports.All, Problems = [400])]
+            public sealed class PingEndpoint
             {
-                [OpenTransportOperation("Ping", "ping", Method = OpenTransportMethod.Post, Transports = OpenTransportTransports.All, Problems = [400])]
-                public ValueTask<Ack> PingAsync(Ack request, CallContext callContext, CancellationToken cancellationToken) =>
+                public ValueTask<Ack> HandleAsync(Ack request, CallContext callContext, CancellationToken cancellationToken) =>
                     ValueTask.FromResult(request);
             }
             """;
@@ -441,7 +448,10 @@ internal sealed class ServerDispatchEmissionTests
         Expect.That(rest.Contains("MapDemoRest", StringComparison.Ordinal), "MapDemoRest");
         Expect.That(rest.Contains("Invoke_Op_Ping", StringComparison.Ordinal), "invoke");
         Expect.That(
-            rest.Contains("GetRequiredService<global::Demo.DemoService>", StringComparison.Ordinal),
+            rest.Contains(
+                "GetRequiredService<global::Demo.PingEndpoint>",
+                StringComparison.Ordinal
+            ),
             "per-request resolve"
         );
     }
@@ -460,10 +470,12 @@ internal sealed class ServerDispatchEmissionTests
             }
 
             [OpenTransportService("demo", "api", "demo/.well-known/ot", Roles = ["User"])]
-            public sealed class DemoService
+            public sealed class DemoService { }
+
+            [OpenTransportEndpoint(typeof(DemoService), "Ping", "ping", Method = OpenTransportMethod.Post, Transports = OpenTransportTransports.All, Problems = [400])]
+            public sealed class PingEndpoint
             {
-                [OpenTransportOperation("Ping", "ping", Method = OpenTransportMethod.Post, Transports = OpenTransportTransports.All, Problems = [400])]
-                public ValueTask<Ack> PingAsync(Ack request, CallContext callContext, CancellationToken cancellationToken) =>
+                public ValueTask<Ack> HandleAsync(Ack request, CallContext callContext, CancellationToken cancellationToken) =>
                     ValueTask.FromResult(request);
             }
             """;
@@ -487,10 +499,12 @@ internal sealed class ServerDispatchEmissionTests
             namespace Demo;
 
             [OpenTransportService("demo", "api", "demo/.well-known/ot", Roles = ["User"])]
-            public sealed class DemoService
+            public sealed class DemoService { }
+
+            [OpenTransportEndpoint(typeof(DemoService), "Ping", "ping", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
+            public sealed class PingEndpoint
             {
-                [OpenTransportOperation("Ping", "ping", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
-                public ValueTask<string> PingAsync(CancellationToken cancellationToken) =>
+                public ValueTask<string> HandleAsync(CancellationToken cancellationToken) =>
                     ValueTask.FromResult("pong");
             }
             """;

@@ -98,7 +98,6 @@ internal static partial class ServerDispatchEmitter
                         ns,
                         RestText(
                             service,
-                            serviceType,
                             serviceName,
                             access,
                             restOps,
@@ -131,7 +130,8 @@ internal static partial class ServerDispatchEmitter
                     access,
                     dispatchable,
                     callContext,
-                    cancellationToken
+                    cancellationToken,
+                    di
                 )
             )
         );
@@ -189,7 +189,6 @@ internal static partial class ServerDispatchEmitter
                 ns,
                 BindingsText(
                     service,
-                    serviceType,
                     catalogName,
                     dispatcherName,
                     bindingsName,
@@ -210,7 +209,6 @@ internal static partial class ServerDispatchEmitter
                     ns,
                     RestText(
                         service,
-                        serviceType,
                         serviceName,
                         access,
                         restOps,
@@ -506,6 +504,63 @@ internal static partial class ServerDispatchEmitter
         return char.ToLowerInvariant(name[0]) + name.Substring(1);
     }
 
+    private static List<(ITypeSymbol RequestType, string ParamName)> ValidatorEntries(
+        IEnumerable<SessionOp> ops,
+        string suffix
+    )
+    {
+        var requests = new List<ITypeSymbol>();
+        var seen = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+        foreach (var op in ops.OrderBy(o => o.Constant, StringComparer.Ordinal))
+        {
+            if (op.Operation.Request is not null && seen.Add(op.Operation.Request))
+            {
+                requests.Add(op.Operation.Request);
+            }
+        }
+
+        if (requests.Count == 0)
+        {
+            return [];
+        }
+
+        var groups = requests.GroupBy(t => Camel(t.Name) + suffix, StringComparer.Ordinal).ToList();
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        var names = new Dictionary<ITypeSymbol, string>(SymbolEqualityComparer.Default);
+        foreach (var group in groups)
+        {
+            if (group.Count() == 1)
+            {
+                var ident = Ident(group.Key);
+                names[group.First()] = ident;
+                used.Add(ident);
+            }
+        }
+
+        foreach (var group in groups)
+        {
+            if (group.Count() <= 1)
+            {
+                continue;
+            }
+
+            var index = 1;
+            foreach (var type in group.OrderBy(TypeName, StringComparer.Ordinal))
+            {
+                string candidate;
+                do
+                {
+                    candidate = Ident(group.Key + index.ToString(CultureInfo.InvariantCulture));
+                    index++;
+                } while (!used.Add(candidate));
+
+                names[type] = candidate;
+            }
+        }
+
+        return requests.Select(t => (t, names[t])).ToList();
+    }
+
     private static readonly HashSet<string> s_keywords = new(StringComparer.Ordinal)
     {
         "abstract",
@@ -589,6 +644,9 @@ internal static partial class ServerDispatchEmitter
 
     private static string TypeName(ITypeSymbol type) =>
         type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+
+    private static INamedTypeSymbol HandlerTypeOf(SessionOp op) =>
+        op.Hub?.Symbol as INamedTypeSymbol ?? ((IMethodSymbol)op.Operation.Symbol!).ContainingType;
 
     private static bool IsPartialType(INamedTypeSymbol type)
     {
@@ -677,6 +735,19 @@ internal static partial class ServerDispatchEmitter
 
         internal INamedTypeSymbol? ServiceProvider { get; } =
             compilation.GetTypeByMetadataName("System.IServiceProvider");
+
+        internal INamedTypeSymbol? ServiceScopeFactory { get; } =
+            compilation.GetTypeByMetadataName(
+                "Microsoft.Extensions.DependencyInjection.IServiceScopeFactory"
+            );
+
+        internal INamedTypeSymbol? ServiceProviderServiceExtensions { get; } =
+            compilation.GetTypeByMetadataName(
+                "Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions"
+            );
+
+        internal bool HasDiScopeFactory =>
+            ServiceScopeFactory is not null && ServiceProviderServiceExtensions is not null;
 
         internal INamedTypeSymbol? EndpointRouteBuilder { get; } =
             compilation.GetTypeByMetadataName("Microsoft.AspNetCore.Routing.IEndpointRouteBuilder");

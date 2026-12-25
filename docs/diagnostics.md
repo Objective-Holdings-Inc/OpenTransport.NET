@@ -438,15 +438,15 @@ Fix: Remove the `OpenTransport.Serialization.Generator` reference from the proje
 
 ### OTSV0002
 
-`invalid-server-attribute`. An OpenTransport server authoring attribute is misplaced or carries a non-constant or invalid argument: `[OpenTransportRecordHub]` on a class without `[OpenTransportHub]`, `[OpenTransportRecordHub]` on a hub that does not implement `IRecordHubHandler<TRequest, TResponse>`, `[OpenTransportOperation]` or `[OpenTransportPush]` outside a service or hub class, both `[OpenTransportOperation]` and `[OpenTransportPush]` on one method, `[OpenTransportHub]` referencing a type without `[OpenTransportService]`, a non-class type (interface, struct, or record struct), a non-public type or method, missing constructor arguments, or a non-constant attribute argument.
+`invalid-server-attribute`. An OpenTransport server authoring attribute is misplaced or carries a non-constant or invalid argument: `[OpenTransportEndpoint]` referencing a type without `[OpenTransportService]`, combined with `[OpenTransportService]`/`[OpenTransportHub]`/`[OpenTransportRecordHub]`, or placed on a static/abstract/generic class; `[OpenTransportRecordHub]` on a class without `[OpenTransportHub]`, `[OpenTransportRecordHub]` on a hub that does not implement `IRecordHubHandler<TRequest, TResponse>`, `[OpenTransportOperation]` on a service class (use `[OpenTransportEndpoint]` with a public `HandleAsync` method instead), `[OpenTransportOperation]` or `[OpenTransportPush]` on an `[OpenTransportEndpoint]` class or outside a hub class, both `[OpenTransportOperation]` and `[OpenTransportPush]` on one method, `[OpenTransportHub]` referencing a type without `[OpenTransportService]`, a non-class type (interface, struct, or record struct), a non-public type or method, missing constructor arguments, or a non-constant attribute argument.
 
-Fix: Place attributes on public classes and public methods with compile-time constant arguments. Record classes are classes and are accepted.
+Fix: Place attributes on public classes and public methods with compile-time constant arguments. Declare single service operations as public `[OpenTransportEndpoint]` classes with a single public `HandleAsync` method; keep `[OpenTransportOperation]` and `[OpenTransportPush]` on `[OpenTransportHub]` classes. Record classes are classes and are accepted.
 
 ### OTSV0003
 
-`invalid-operation-signature`. An operation or push method signature cannot be analyzed statically: static, abstract or generic method, unsupported return type (operations require `Task<T>`, `ValueTask<T>` or `IAsyncEnumerable<T>`; pushes require `ValueTask<ClientPushResult>`), unexpected parameter count, invalid enum constant, or missing push payload parameter.
+`invalid-operation-signature`. An operation or push method signature cannot be analyzed statically: missing or duplicate public `HandleAsync` method on an `[OpenTransportEndpoint]` class, static, abstract or generic method, unsupported return type (operations and `HandleAsync` require `Task<T>`, `ValueTask<T>` or `IAsyncEnumerable<T>`; pushes require `ValueTask<ClientPushResult>`), unexpected parameter count, invalid enum constant, or missing push payload parameter.
 
-Fix: Declare an instance non-generic method matching the supported operation or push signature shape.
+Fix: Declare a single public instance non-generic `HandleAsync` method on each `[OpenTransportEndpoint]` class, and instance non-generic methods on hubs matching the supported operation or push signature shape.
 
 ## OTG diagnostics (`opentransport-gen`)
 

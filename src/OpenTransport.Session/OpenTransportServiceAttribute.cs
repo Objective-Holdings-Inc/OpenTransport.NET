@@ -4,7 +4,7 @@ using System.Diagnostics.CodeAnalysis;
 namespace OpenTransport.Session;
 
 /// <summary>
-/// Marks a class as an OpenTransport service declaring literal operations and owning hubs (OT-CAT-070).
+/// Marks a class as an OpenTransport service owning single endpoints and hubs (OT-CAT-070).
 /// </summary>
 [AttributeUsage(AttributeTargets.Class, Inherited = false, AllowMultiple = false)]
 public sealed class OpenTransportServiceAttribute : Attribute

@@ -50,10 +50,12 @@ internal sealed class ServerCatalogDiagnosticTests
             BASE_TYPES
                 + """
                 [OpenTransportService("svc", Roles = null!)]
-                public sealed class Svc
+                public sealed class Svc { }
+
+                [OpenTransportEndpoint(typeof(Svc), "Get", "x", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
+                public sealed class GetEndpoint
                 {
-                    [OpenTransportOperation("Get", "x", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
-                    public Task<Empty> GetAsync() => throw new NotImplementedException();
+                    public Task<Empty> HandleAsync() => throw new NotImplementedException();
                 }
                 """
         );
@@ -107,10 +109,12 @@ internal sealed class ServerCatalogDiagnosticTests
             BASE_TYPES
                 + """
                 [OpenTransportService("svc")]
-                public sealed class Svc
+                public sealed class Svc { }
+
+                [OpenTransportEndpoint(typeof(Svc), "Get", "x", Transports = OpenTransportTransports.Rest)]
+                public sealed class GetEndpoint
                 {
-                    [OpenTransportOperation("Get", "x", Transports = OpenTransportTransports.Rest)]
-                    public Task<Empty> GetAsync() => throw new NotImplementedException();
+                    public Task<Empty> HandleAsync() => throw new NotImplementedException();
                 }
                 """
         );
@@ -138,10 +142,12 @@ internal sealed class ServerCatalogDiagnosticTests
             BASE_TYPES
                 + """
                 [OpenTransportService("svc")]
-                public sealed class Svc
+                public sealed class Svc { }
+
+                [OpenTransportEndpoint(typeof(Svc), "Get", "x", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
+                public sealed class GetEndpoint
                 {
-                    [OpenTransportOperation("Get", "x", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
-                    public Task<Empty> GetAsync(Req req) => throw new NotImplementedException();
+                    public Task<Empty> HandleAsync(Req req) => throw new NotImplementedException();
                 }
                 """
         );
@@ -152,10 +158,12 @@ internal sealed class ServerCatalogDiagnosticTests
             BASE_TYPES
                 + """
                 [OpenTransportService("svc")]
-                public sealed class Svc
+                public sealed class Svc { }
+
+                [OpenTransportEndpoint(typeof(Svc), "Create", "x", Method = OpenTransportMethod.Post, Transports = OpenTransportTransports.Rest)]
+                public sealed class CreateEndpoint
                 {
-                    [OpenTransportOperation("Create", "x", Method = OpenTransportMethod.Post, Transports = OpenTransportTransports.Rest)]
-                    public Task<Empty> CreateAsync() => throw new NotImplementedException();
+                    public Task<Empty> HandleAsync() => throw new NotImplementedException();
                 }
                 """
         );
@@ -169,10 +177,12 @@ internal sealed class ServerCatalogDiagnosticTests
             BASE_TYPES
                 + """
                 [OpenTransportService("svc")]
-                public sealed class Svc
+                public sealed class Svc { }
+
+                [OpenTransportEndpoint(typeof(Svc), "Get", "items/{value}", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
+                public sealed class GetEndpoint
                 {
-                    [OpenTransportOperation("Get", "items/{value}", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
-                    public Task<Empty> GetAsync(double value) => throw new NotImplementedException();
+                    public Task<Empty> HandleAsync(double value) => throw new NotImplementedException();
                 }
                 """
         );
@@ -182,10 +192,12 @@ internal sealed class ServerCatalogDiagnosticTests
             BASE_TYPES
                 + """
                 [OpenTransportService("svc")]
-                public sealed class Svc
+                public sealed class Svc { }
+
+                [OpenTransportEndpoint(typeof(Svc), "Get", "items/{itemId}", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
+                public sealed class GetEndpoint
                 {
-                    [OpenTransportOperation("Get", "items/{itemId}", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
-                    public Task<Empty> GetAsync(Guid otherName) => throw new NotImplementedException();
+                    public Task<Empty> HandleAsync(Guid otherName) => throw new NotImplementedException();
                 }
                 """
         );
@@ -195,10 +207,12 @@ internal sealed class ServerCatalogDiagnosticTests
             BASE_TYPES
                 + """
                 [OpenTransportService("svc")]
-                public sealed class Svc
+                public sealed class Svc { }
+
+                [OpenTransportEndpoint(typeof(Svc), "Get", "a/{id}/b/{id}", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
+                public sealed class GetEndpoint
                 {
-                    [OpenTransportOperation("Get", "a/{id}/b/{id}", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
-                    public Task<Empty> GetAsync(Guid id, Guid id2) => throw new NotImplementedException();
+                    public Task<Empty> HandleAsync(Guid id, Guid id2) => throw new NotImplementedException();
                 }
                 """
         );
@@ -230,10 +244,12 @@ internal sealed class ServerCatalogDiagnosticTests
             BASE_TYPES
                 + """
                 [OpenTransportService("svc", mount: "live")]
-                public sealed class Svc
+                public sealed class Svc { }
+
+                [OpenTransportEndpoint(typeof(Svc), "Collide", "live-ws", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
+                public sealed class CollideEndpoint
                 {
-                    [OpenTransportOperation("Collide", "live-ws", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
-                    public Task<Empty> CollideAsync() => throw new NotImplementedException();
+                    public Task<Empty> HandleAsync() => throw new NotImplementedException();
                 }
                 """
         );
@@ -244,13 +260,18 @@ internal sealed class ServerCatalogDiagnosticTests
             BASE_TYPES
                 + """
                 [OpenTransportService("svc")]
-                public sealed class Svc
-                {
-                    [OpenTransportOperation("One", "items/{id}", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
-                    public Task<Empty> OneAsync(Guid id) => throw new NotImplementedException();
+                public sealed class Svc { }
 
-                    [OpenTransportOperation("Two", "items/{itemId}", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
-                    public Task<Empty> TwoAsync(Guid itemId) => throw new NotImplementedException();
+                [OpenTransportEndpoint(typeof(Svc), "One", "items/{id}", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
+                public sealed class OneEndpoint
+                {
+                    public Task<Empty> HandleAsync(Guid id) => throw new NotImplementedException();
+                }
+
+                [OpenTransportEndpoint(typeof(Svc), "Two", "items/{itemId}", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
+                public sealed class TwoEndpoint
+                {
+                    public Task<Empty> HandleAsync(Guid itemId) => throw new NotImplementedException();
                 }
                 """
         );
@@ -279,10 +300,12 @@ internal sealed class ServerCatalogDiagnosticTests
                 BASE_TYPES
                     + $$"""
                     [OpenTransportService("svc")]
-                    public sealed class Svc
+                    public sealed class Svc { }
+
+                    [OpenTransportEndpoint(typeof(Svc), "Get", "x", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest, Problems = [{{status}}])]
+                    public sealed class GetEndpoint
                     {
-                        [OpenTransportOperation("Get", "x", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest, Problems = [{{status}}])]
-                        public Task<Empty> GetAsync() => throw new NotImplementedException();
+                        public Task<Empty> HandleAsync() => throw new NotImplementedException();
                     }
                     """
             );
@@ -305,10 +328,12 @@ internal sealed class ServerCatalogDiagnosticTests
             }
 
             [OpenTransportService("svc")]
-            public sealed class Svc
+            public sealed class Svc { }
+
+            [OpenTransportEndpoint(typeof(Svc), "Get", "x", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
+            public sealed class GetEndpoint
             {
-                [OpenTransportOperation("Get", "x", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
-                public Task<BadResponse> GetAsync() => throw new NotImplementedException();
+                public Task<BadResponse> HandleAsync() => throw new NotImplementedException();
             }
             """
         );
@@ -329,10 +354,12 @@ internal sealed class ServerCatalogDiagnosticTests
             }
 
             [OpenTransportService("svc")]
-            public sealed class Svc
+            public sealed class Svc { }
+
+            [OpenTransportEndpoint(typeof(Svc), "Get", "x", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
+            public sealed class GetEndpoint
             {
-                [OpenTransportOperation("Get", "x", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
-                public Task<Empty> GetAsync() => throw new NotImplementedException();
+                public Task<Empty> HandleAsync() => throw new NotImplementedException();
             }
             """
         );
@@ -346,10 +373,12 @@ internal sealed class ServerCatalogDiagnosticTests
             BASE_TYPES
                 + """
                 [OpenTransportService("svc")]
-                public sealed class Svc
+                public sealed class Svc { }
+
+                [OpenTransportEndpoint(typeof(Svc), "Bad", "x", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
+                public sealed class BadEndpoint
                 {
-                    [OpenTransportOperation("Bad", "x", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
-                    public void Bad() { }
+                    public void HandleAsync() { }
                 }
                 """
         );
@@ -400,10 +429,12 @@ internal sealed class ServerCatalogDiagnosticTests
             BASE_TYPES
                 + """
                 [OpenTransportService("svc")]
-                public sealed record SvcRecord
+                public sealed record SvcRecord { }
+
+                [OpenTransportEndpoint(typeof(SvcRecord), "Get", "x", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
+                public sealed record GetEndpoint
                 {
-                    [OpenTransportOperation("Get", "x", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
-                    public Task<Empty> GetAsync() => throw new NotImplementedException();
+                    public Task<Empty> HandleAsync() => throw new NotImplementedException();
                 }
                 """
         );
@@ -443,10 +474,12 @@ internal sealed class ServerCatalogDiagnosticTests
             BASE_TYPES
                 + """
                 [OpenTransportService("svc")]
-                internal sealed class HiddenSvc
+                internal sealed class HiddenSvc { }
+
+                [OpenTransportEndpoint(typeof(HiddenSvc), "Get", "x", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
+                public sealed class GetEndpoint
                 {
-                    [OpenTransportOperation("Get", "x", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
-                    public Task<Empty> GetAsync() => throw new NotImplementedException();
+                    public Task<Empty> HandleAsync() => throw new NotImplementedException();
                 }
                 """
         );
@@ -456,9 +489,12 @@ internal sealed class ServerCatalogDiagnosticTests
             BASE_TYPES
                 + """
                 [OpenTransportService("svc")]
-                public sealed class Svc
+                public sealed class Svc { }
+
+                [OpenTransportHub(typeof(Svc), "h", "h")]
+                public sealed class Hub
                 {
-                    [OpenTransportOperation("Get", "x", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
+                    [OpenTransportOperation("Get", "x", Transports = OpenTransportTransports.Session)]
                     internal Task<Empty> GetAsync() => throw new NotImplementedException();
                 }
                 """
@@ -489,11 +525,7 @@ internal sealed class ServerCatalogDiagnosticTests
             BASE_TYPES
                 + """
                 [OpenTransportService]
-                public sealed class Svc
-                {
-                    [OpenTransportOperation("Get", "x", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
-                    public Task<Empty> GetAsync() => throw new NotImplementedException();
-                }
+                public sealed class Svc { }
                 """
         );
         AssertHasDiagnostic(
@@ -560,7 +592,10 @@ internal sealed class ServerCatalogDiagnosticTests
             BASE_TYPES
                 + """
                 [OpenTransportService("svc")]
-                public sealed class Svc
+                public sealed class Svc { }
+
+                [OpenTransportHub(typeof(Svc), "h", "h")]
+                public sealed class Hub
                 {
                     [OpenTransportOperation("Get")]
                     public Task<Empty> GetAsync() => throw new NotImplementedException();

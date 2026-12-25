@@ -10,7 +10,6 @@ internal static partial class ServerDispatchEmitter
 {
     private static string BindingsText(
         CatalogServiceInput service,
-        INamedTypeSymbol serviceType,
         string catalogName,
         string dispatcherName,
         string bindingsName,
@@ -26,12 +25,30 @@ internal static partial class ServerDispatchEmitter
         var bindParams = new List<string>();
         var bindArgs = new List<string>();
         var bindNullChecks = new List<string>();
-        if (dispatchable.Any(o => o.Hub is null))
+        var singleOps = dispatchable
+            .Where(o => o.Hub is null)
+            .OrderBy(o => o.Constant, StringComparer.Ordinal)
+            .ToList();
+        var hasSingleOps = singleOps.Count > 0;
+        var useDiScopeFactory = hasSingleOps && di.HasDiScopeFactory;
+        if (useDiScopeFactory)
         {
-            var param = Ident(Camel(serviceType.Name));
-            bindParams.Add($"{TypeName(serviceType)} {param}");
-            bindArgs.Add(param);
-            bindNullChecks.Add(param);
+            bindParams.Add(
+                "global::Microsoft.Extensions.DependencyInjection.IServiceScopeFactory serviceScopeFactory"
+            );
+            bindArgs.Add("serviceScopeFactory");
+            bindNullChecks.Add("serviceScopeFactory");
+        }
+        else if (hasSingleOps)
+        {
+            foreach (var op in singleOps)
+            {
+                var endpointType = TypeName(HandlerTypeOf(op));
+                var param = Ident(Camel(op.Constant) + "Factory");
+                bindParams.Add($"{Sys}.Func<{endpointType}> {param}");
+                bindArgs.Add(param);
+                bindNullChecks.Add(param);
+            }
         }
 
         foreach (var hub in service.Hubs.OrderBy(h => h.Id, StringComparer.Ordinal))
@@ -67,7 +84,7 @@ internal static partial class ServerDispatchEmitter
         var recordExprs = new List<string>();
         foreach (var record in records.OrderBy(r => r.Hub.Id, StringComparer.Ordinal))
         {
-            var hubParam = bindArgs.FirstOrDefault(a =>
+            var hubParam = bindNullChecks.FirstOrDefault(a =>
                 record.Hub.Symbol is INamedTypeSymbol h
                 && bindParams.Any(p =>
                     p.StartsWith(TypeName(h) + " ", StringComparison.Ordinal)
@@ -87,19 +104,26 @@ internal static partial class ServerDispatchEmitter
 
         var validatorParams = new List<string>();
         var validatorArgs = new List<string>();
-        var seenValidators = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
-        foreach (var op in dispatchable.OrderBy(o => o.Constant, StringComparer.Ordinal))
+        foreach (
+            var (requestType, param) in ValidatorEntries(
+                dispatchable.Where(o => o.Hub is not null),
+                "Validator"
+            )
+        )
         {
-            if (op.Operation.Request is null || !seenValidators.Add(op.Operation.Request))
-            {
-                continue;
-            }
-
-            var param = Ident(Camel(op.Operation.Request.Name) + "Validator");
-            validatorParams.Add(
-                $"{S}.IRequestValidator<{TypeName(op.Operation.Request)}>? {param} = null"
-            );
+            validatorParams.Add($"{S}.IRequestValidator<{TypeName(requestType)}>? {param} = null");
             validatorArgs.Add(param);
+        }
+
+        if (hasSingleOps && !useDiScopeFactory)
+        {
+            foreach (var (requestType, param) in ValidatorEntries(singleOps, "ValidatorFactory"))
+            {
+                validatorParams.Add(
+                    $"{Sys}.Func<{S}.IRequestValidator<{TypeName(requestType)}>>? {param} = null"
+                );
+                validatorArgs.Add(param);
+            }
         }
 
         code.Line(
@@ -220,22 +244,13 @@ internal static partial class ServerDispatchEmitter
 
         if (di.ServiceCollection is not null)
         {
-            WriteAddHelper(
-                code,
-                service,
-                serviceType,
-                catalogName,
-                access,
-                dispatchable,
-                restOps,
-                records
-            );
+            WriteAddHelper(code, service, catalogName, access, dispatchable, restOps, records);
         }
 
         var emitDiScope = di.ServiceProvider is not null && di.ServiceCollection is not null;
         if (emitDiScope)
         {
-            WriteDiCreateScope(code, service, access, dispatchable, records);
+            WriteDiCreateScope(code, service, access, dispatchable, records, useDiScopeFactory);
         }
 
         if (di.EndpointRouteBuilder is not null && di.WebSocketHost is not null && emitDiScope)
@@ -260,7 +275,6 @@ internal static partial class ServerDispatchEmitter
     private static void WriteAddHelper(
         CodeWriter code,
         CatalogServiceInput service,
-        INamedTypeSymbol serviceType,
         string catalogName,
         string access,
         IReadOnlyList<SessionOp> dispatchable,
@@ -270,7 +284,7 @@ internal static partial class ServerDispatchEmitter
     {
         var serviceName = CatalogPath.Pascal(service.Id);
         code.Line(
-            "/// <summary>Registers the catalog and authored handler types of this service.</summary>"
+            "/// <summary>Registers the catalog, single endpoint classes, and hub types of this service.</summary>"
         );
         code.Open(
             $"{access} static global::Microsoft.Extensions.DependencyInjection.IServiceCollection Add{serviceName}(this global::Microsoft.Extensions.DependencyInjection.IServiceCollection services)"
@@ -279,20 +293,18 @@ internal static partial class ServerDispatchEmitter
         code.Line(
             $"global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddSingleton<{catalogName}>(services);"
         );
-        if (dispatchable.Any(o => o.Hub is null) || restOps.Any(o => o.Hub is null))
-        {
-            code.Line(
-                $"global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddScoped<{TypeName(serviceType)}>(services);"
-            );
-        }
-
         var registered = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
-        foreach (var op in dispatchable.Concat(restOps))
+        foreach (
+            var handlerType in dispatchable
+                .Concat(restOps)
+                .Select(HandlerTypeOf)
+                .OrderBy(TypeName, StringComparer.Ordinal)
+        )
         {
-            if (op.Hub?.Symbol is INamedTypeSymbol hubType && registered.Add(hubType))
+            if (registered.Add(handlerType))
             {
                 code.Line(
-                    $"global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddScoped<{TypeName(hubType)}>(services);"
+                    $"global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddScoped<{TypeName(handlerType)}>(services);"
                 );
             }
         }
@@ -459,30 +471,12 @@ internal static partial class ServerDispatchEmitter
         CatalogServiceInput service,
         string access,
         IReadOnlyList<SessionOp> dispatchable,
-        IReadOnlyList<RecordAdapter> records
+        IReadOnlyList<RecordAdapter> records,
+        bool useDiScopeFactory
     )
     {
-        code.Line(
-            "/// <summary>Creates one session scope from the application's service provider (OT-SES-600).</summary>"
-        );
-        code.Open(
-            $"{access} static {S}.SessionHandlerScope CreateScope({Sys}.IServiceProvider services)"
-        );
-        code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(services);");
-        code.Line(
-            "var scope = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.CreateAsyncScope(services);"
-        );
-        code.Open("try");
-        code.Line("var provider = scope.ServiceProvider;");
-        var args = new List<string>();
-        if (service.Symbol is INamedTypeSymbol serviceType && service.Operations.Any(OnSession))
-        {
-            code.Line(
-                $"var service = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{TypeName(serviceType)}>(provider);"
-            );
-            args.Add("service");
-        }
-
+        var hubsToResolve = new List<INamedTypeSymbol>();
+        var recordOnlyHubs = new List<INamedTypeSymbol>();
         var seen = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
         foreach (var hub in service.Hubs.OrderBy(h => h.Id, StringComparer.Ordinal))
         {
@@ -505,6 +499,51 @@ internal static partial class ServerDispatchEmitter
                 continue;
             }
 
+            if (hasDispatch || hasPush)
+            {
+                hubsToResolve.Add(hubType);
+            }
+            else
+            {
+                recordOnlyHubs.Add(hubType);
+            }
+        }
+
+        hubsToResolve.AddRange(recordOnlyHubs);
+
+        code.Line(
+            "/// <summary>Creates one session scope from the application's service provider (OT-SES-600). Single endpoints create a fresh scope per call.</summary>"
+        );
+        code.Open(
+            $"{access} static {S}.SessionHandlerScope CreateScope({Sys}.IServiceProvider services)"
+        );
+        code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(services);");
+        if (hubsToResolve.Count == 0 && useDiScopeFactory)
+        {
+            code.Line(
+                "var serviceScopeFactory = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<global::Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(services);"
+            );
+            code.Line("return CreateScope(serviceScopeFactory);");
+            code.Close();
+            return;
+        }
+
+        code.Line(
+            "var scope = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.CreateAsyncScope(services);"
+        );
+        code.Open("try");
+        code.Line("var provider = scope.ServiceProvider;");
+        var args = new List<string>();
+        if (useDiScopeFactory)
+        {
+            code.Line(
+                "var serviceScopeFactory = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<global::Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(services);"
+            );
+            args.Add("serviceScopeFactory");
+        }
+
+        foreach (var hubType in hubsToResolve)
+        {
             var local = Ident(Camel(hubType.Name));
             code.Line(
                 $"var {local} = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{TypeName(hubType)}>(provider);"
@@ -512,17 +551,15 @@ internal static partial class ServerDispatchEmitter
             args.Add(local);
         }
 
-        var seenValidators = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
-        foreach (var op in dispatchable.OrderBy(o => o.Constant, StringComparer.Ordinal))
+        foreach (
+            var (requestType, local) in ValidatorEntries(
+                dispatchable.Where(o => o.Hub is not null),
+                "Validator"
+            )
+        )
         {
-            if (op.Operation.Request is null || !seenValidators.Add(op.Operation.Request))
-            {
-                continue;
-            }
-
-            var local = Ident(Camel(op.Operation.Request.Name) + "Validator");
             code.Line(
-                $"var {local} = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<{S}.IRequestValidator<{TypeName(op.Operation.Request)}>>(provider);"
+                $"var {local} = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<{S}.IRequestValidator<{TypeName(requestType)}>>(provider);"
             );
             args.Add(local);
         }

@@ -12,9 +12,9 @@ namespace OpenTransport.Server.Generator;
 
 /// <summary>
 /// The incremental server catalog generator of <c>OpenTransport.NET</c>: discovers <c>[DataContract]</c>,
-/// <c>[WireRoots]</c>, <c>[OpenTransportService]</c>, <c>[OpenTransportHub]</c>, <c>[OpenTransportRecordHub]</c>,
-/// <c>[OpenTransportOperation]</c> and <c>[OpenTransportPush]</c> symbols, validates them, and emits both codecs and the
-/// full <c>OpenTransportCatalog.Json</c> (<c>types</c>, <c>services</c> and minimal <c>closedUses</c>) in one walk.
+/// <c>[WireRoots]</c>, <c>[OpenTransportService]</c>, <c>[OpenTransportEndpoint]</c>, <c>[OpenTransportHub]</c>,
+/// <c>[OpenTransportRecordHub]</c>, <c>[OpenTransportOperation]</c> and <c>[OpenTransportPush]</c> symbols, validates them,
+/// and emits both codecs and the full <c>OpenTransportCatalog.Json</c> (<c>types</c>, <c>services</c> and minimal <c>closedUses</c>) in one walk.
 /// </summary>
 [Generator(LanguageNames.CSharp)]
 public sealed class ServerCatalogGenerator : IIncrementalGenerator
@@ -23,6 +23,7 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
     private const string KNOWN_TYPE = "System.Runtime.Serialization.KnownTypeAttribute";
     private const string WIRE_ROOTS = "OpenTransport.Serialization.Generated.WireRootsAttribute";
     private const string SERVICE_ATTR = "OpenTransport.Session.OpenTransportServiceAttribute";
+    private const string ENDPOINT_ATTR = "OpenTransport.Session.OpenTransportEndpointAttribute";
     private const string HUB_ATTR = "OpenTransport.Session.OpenTransportHubAttribute";
     private const string RECORD_HUB_ATTR = "OpenTransport.Session.OpenTransportRecordHubAttribute";
     private const string OPERATION_ATTR = "OpenTransport.Session.OpenTransportOperationAttribute";
@@ -92,6 +93,14 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
             )
             .Collect();
 
+        var endpoints = context
+            .SyntaxProvider.ForAttributeWithMetadataName(
+                ENDPOINT_ATTR,
+                static (node, _) => node is TypeDeclarationSyntax,
+                static (ctx, _) => (INamedTypeSymbol)ctx.TargetSymbol
+            )
+            .Collect();
+
         var hubs = context
             .SyntaxProvider.ForAttributeWithMetadataName(
                 HUB_ATTR,
@@ -132,6 +141,7 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
             .CompilationProvider.Combine(contracts)
             .Combine(marked)
             .Combine(services)
+            .Combine(endpoints)
             .Combine(hubs)
             .Combine(recordHubs)
             .Combine(operations)
@@ -147,10 +157,11 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
                 var operationsVal = input.Left.Left.Right;
                 var recordHubsVal = input.Left.Left.Left.Right;
                 var hubsVal = input.Left.Left.Left.Left.Right;
-                var servicesVal = input.Left.Left.Left.Left.Left.Right;
-                var markedVal = input.Left.Left.Left.Left.Left.Left.Right;
-                var contractsVal = input.Left.Left.Left.Left.Left.Left.Left.Right;
-                var compilation = input.Left.Left.Left.Left.Left.Left.Left.Left;
+                var endpointsVal = input.Left.Left.Left.Left.Left.Right;
+                var servicesVal = input.Left.Left.Left.Left.Left.Left.Right;
+                var markedVal = input.Left.Left.Left.Left.Left.Left.Left.Right;
+                var contractsVal = input.Left.Left.Left.Left.Left.Left.Left.Left.Right;
+                var compilation = input.Left.Left.Left.Left.Left.Left.Left.Left.Left;
 
                 Generate(
                     output,
@@ -158,6 +169,7 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
                     contractsVal,
                     markedVal.SelectMany(a => a).ToImmutableArray(),
                     servicesVal,
+                    endpointsVal,
                     hubsVal,
                     recordHubsVal,
                     operationsVal,
@@ -187,6 +199,7 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
         ImmutableArray<INamedTypeSymbol> declared,
         ImmutableArray<ITypeSymbol> marked,
         ImmutableArray<INamedTypeSymbol> serviceSymbols,
+        ImmutableArray<INamedTypeSymbol> endpointSymbols,
         ImmutableArray<INamedTypeSymbol> hubSymbols,
         ImmutableArray<INamedTypeSymbol> recordHubSymbols,
         ImmutableArray<IMethodSymbol> operationSymbols,
@@ -198,6 +211,7 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
         var serviceInputs = BuildServices(
             compilation,
             DistinctSorted(serviceSymbols),
+            DistinctSorted(endpointSymbols),
             DistinctSorted(hubSymbols),
             DistinctSorted(recordHubSymbols),
             DistinctSorted(operationSymbols),
@@ -245,6 +259,7 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
     private static List<CatalogServiceInput> BuildServices(
         Compilation compilation,
         List<INamedTypeSymbol> serviceTypes,
+        List<INamedTypeSymbol> endpointTypes,
         List<INamedTypeSymbol> hubTypes,
         List<INamedTypeSymbol> recordHubTypes,
         List<IMethodSymbol> operationMethods,
@@ -264,6 +279,10 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
             SymbolEqualityComparer.Default
         );
         var hubMap = new Dictionary<INamedTypeSymbol, HubBuilder>(SymbolEqualityComparer.Default);
+        var endpointSet = new HashSet<INamedTypeSymbol>(
+            endpointTypes,
+            SymbolEqualityComparer.Default
+        );
 
         foreach (var serviceType in serviceTypes)
         {
@@ -535,6 +554,131 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
             }
         }
 
+        foreach (var endpointType in endpointTypes)
+        {
+            if (!TryAcceptAuthoringType(endpointType, "[OpenTransportEndpoint]", diagnostics))
+            {
+                continue;
+            }
+
+            if (endpointType.IsStatic || endpointType.IsAbstract || endpointType.IsGenericType)
+            {
+                Add(
+                    diagnostics,
+                    OtsvDiagnostics.InvalidAttribute,
+                    endpointType,
+                    "[OpenTransportEndpoint] on '"
+                        + endpointType.Name
+                        + "' must be a non-static, non-abstract, non-generic class"
+                );
+                continue;
+            }
+
+            if (
+                FindAttribute(endpointType, SERVICE_ATTR) is not null
+                || FindAttribute(endpointType, HUB_ATTR) is not null
+                || FindAttribute(endpointType, RECORD_HUB_ATTR) is not null
+            )
+            {
+                Add(
+                    diagnostics,
+                    OtsvDiagnostics.InvalidAttribute,
+                    endpointType,
+                    "[OpenTransportEndpoint] on '"
+                        + endpointType.Name
+                        + "' cannot be combined with [OpenTransportService], [OpenTransportHub] or [OpenTransportRecordHub]"
+                );
+                continue;
+            }
+
+            var attr = FindAttribute(endpointType, ENDPOINT_ATTR);
+            if (attr is null || attr.ConstructorArguments.Length < 3)
+            {
+                Add(
+                    diagnostics,
+                    OtsvDiagnostics.InvalidAttribute,
+                    endpointType,
+                    "[OpenTransportEndpoint] on '"
+                        + endpointType.Name
+                        + "' requires service type, name and pattern arguments"
+                );
+                continue;
+            }
+
+            var serviceArg = attr.ConstructorArguments[0];
+            if (
+                serviceArg.Kind != TypedConstantKind.Type
+                || serviceArg.Value is not INamedTypeSymbol ownerType
+                || ownerType.TypeKind == TypeKind.Error
+                || !serviceMap.TryGetValue(ownerType, out var ownerService)
+            )
+            {
+                Add(
+                    diagnostics,
+                    OtsvDiagnostics.InvalidAttribute,
+                    endpointType,
+                    "[OpenTransportEndpoint] on '"
+                        + endpointType.Name
+                        + "' must reference a service class marked with [OpenTransportService]"
+                );
+                continue;
+            }
+
+            if (
+                !TryReadOperationMetadata(
+                    attr,
+                    endpointType,
+                    "[OpenTransportEndpoint]",
+                    nameArgIndex: 1,
+                    patternArgIndex: 2,
+                    diagnostics,
+                    out var metadata
+                )
+            )
+            {
+                continue;
+            }
+
+            var handleMethods = endpointType
+                .GetMembers("HandleAsync")
+                .OfType<IMethodSymbol>()
+                .Where(m =>
+                    m.DeclaredAccessibility == Accessibility.Public && !m.IsImplicitlyDeclared
+                )
+                .ToList();
+            if (handleMethods.Count != 1)
+            {
+                Add(
+                    diagnostics,
+                    OtsvDiagnostics.InvalidSignature,
+                    endpointType,
+                    "[OpenTransportEndpoint] on '"
+                        + endpointType.Name
+                        + "' must declare "
+                        + (handleMethods.Count == 0 ? "a" : "exactly one")
+                        + " public HandleAsync method"
+                );
+                continue;
+            }
+
+            var op = BuildOperationFromMethod(
+                handleMethods[0],
+                metadata,
+                ownerService.Pattern,
+                hubPattern: null,
+                taskOfT,
+                valueTaskOfT,
+                asyncEnumOfT,
+                cancellationTokenType,
+                callContextType,
+                diagnostics
+            );
+            if (op is not null)
+            {
+                ownerService.Operations.Add(op);
+            }
+        }
+
         var pushSet = new HashSet<IMethodSymbol>(pushMethods, SymbolEqualityComparer.Default);
         foreach (var method in operationMethods)
         {
@@ -554,10 +698,7 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
             }
 
             var container = method.ContainingType;
-            var inHub = hubMap.TryGetValue(container, out var hubBuilder);
-            ServiceBuilder? serviceBuilder = null;
-            var inService = !inHub && serviceMap.TryGetValue(container, out serviceBuilder);
-            if (!inHub && !inService)
+            if (endpointSet.Contains(container))
             {
                 Add(
                     diagnostics,
@@ -567,8 +708,26 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
                         + container.Name
                         + "."
                         + method.Name
-                        + "' must be declared on a class marked with [OpenTransportService] or [OpenTransportHub]"
+                        + "' cannot be placed on an [OpenTransportEndpoint] class; declare a public HandleAsync method instead"
                 );
+                continue;
+            }
+
+            var inHub = hubMap.TryGetValue(container, out var hubBuilder);
+            if (!inHub)
+            {
+                var detail = serviceMap.ContainsKey(container)
+                    ? "[OpenTransportOperation] on '"
+                        + container.Name
+                        + "."
+                        + method.Name
+                        + "' is only valid on a class marked with [OpenTransportHub]; declare single service operations as classes marked with [OpenTransportEndpoint] with a public HandleAsync method"
+                    : "[OpenTransportOperation] on '"
+                        + container.Name
+                        + "."
+                        + method.Name
+                        + "' must be declared on a class marked with [OpenTransportHub]";
+                Add(diagnostics, OtsvDiagnostics.InvalidAttribute, method, detail);
                 continue;
             }
 
@@ -589,8 +748,8 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
 
             var op = BuildOperation(
                 method,
-                inHub ? hubBuilder!.Owner.Pattern : serviceBuilder!.Pattern,
-                inHub ? hubBuilder!.Pattern : null,
+                hubBuilder!.Owner.Pattern,
+                hubBuilder.Pattern,
                 taskOfT,
                 valueTaskOfT,
                 asyncEnumOfT,
@@ -600,14 +759,7 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
             );
             if (op is not null)
             {
-                if (inHub)
-                {
-                    hubBuilder!.Operations.Add(op);
-                }
-                else
-                {
-                    serviceBuilder!.Operations.Add(op);
-                }
+                hubBuilder.Operations.Add(op);
             }
         }
 
@@ -619,6 +771,21 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
             }
 
             var container = method.ContainingType;
+            if (endpointSet.Contains(container))
+            {
+                Add(
+                    diagnostics,
+                    OtsvDiagnostics.InvalidAttribute,
+                    method,
+                    "[OpenTransportPush] on '"
+                        + container.Name
+                        + "."
+                        + method.Name
+                        + "' cannot be placed on an [OpenTransportEndpoint] class; pushes are only valid on [OpenTransportHub] classes"
+                );
+                continue;
+            }
+
             var inHub = hubMap.TryGetValue(container, out var hubBuilder);
             ServiceBuilder? serviceBuilder = null;
             var inService = !inHub && serviceMap.TryGetValue(container, out serviceBuilder);
@@ -678,8 +845,142 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
         return [.. serviceMap.Values.Select(s => s.Build())];
     }
 
+    private static bool TryReadOperationMetadata(
+        AttributeData attr,
+        ISymbol at,
+        string attrLabel,
+        int nameArgIndex,
+        int patternArgIndex,
+        List<Diagnostic> diagnostics,
+        out OperationMetadata metadata
+    )
+    {
+        if (
+            !TryReadRequiredString(
+                attr.ConstructorArguments[nameArgIndex],
+                at,
+                attrLabel + " name",
+                diagnostics,
+                out var name
+            )
+            || !TryReadRequiredString(
+                attr.ConstructorArguments[patternArgIndex],
+                at,
+                attrLabel + " pattern",
+                diagnostics,
+                out var pattern
+            )
+            || !TryReadMethodNamedArgument(attr, at, attrLabel, diagnostics, out var httpMethod)
+            || !TryReadTransportsNamedArgument(attr, at, attrLabel, diagnostics, out var transports)
+            || !TryReadProblemsNamedArgument(attr, at, attrLabel, diagnostics, out var problems)
+            || !TryReadSecurityNamedArgument(
+                attr,
+                at,
+                attrLabel + " Roles",
+                diagnostics,
+                out var security
+            )
+            || !TryReadOptionalNamedString(
+                attr,
+                "Summary",
+                at,
+                attrLabel + " Summary",
+                diagnostics,
+                out var summary
+            )
+            || !TryReadOptionalNamedString(
+                attr,
+                "Description",
+                at,
+                attrLabel + " Description",
+                diagnostics,
+                out var description
+            )
+            || !TryReadOptionalNamedString(
+                attr,
+                "Obsolete",
+                at,
+                attrLabel + " Obsolete",
+                diagnostics,
+                out var obsolete
+            )
+        )
+        {
+            metadata = null!;
+            return false;
+        }
+
+        metadata = new OperationMetadata(
+            name,
+            pattern,
+            httpMethod,
+            transports,
+            problems,
+            security,
+            summary,
+            description,
+            obsolete
+        );
+        return true;
+    }
+
     private static CatalogOperationInput? BuildOperation(
         IMethodSymbol method,
+        string? servicePattern,
+        string? hubPattern,
+        INamedTypeSymbol? taskOfT,
+        INamedTypeSymbol? valueTaskOfT,
+        INamedTypeSymbol? asyncEnumOfT,
+        INamedTypeSymbol? cancellationTokenType,
+        INamedTypeSymbol? callContextType,
+        List<Diagnostic> diagnostics
+    )
+    {
+        var label = "'" + method.ContainingType.Name + "." + method.Name + "'";
+        var attr = FindAttribute(method, OPERATION_ATTR);
+        if (attr is null || attr.ConstructorArguments.Length < 2)
+        {
+            Add(
+                diagnostics,
+                OtsvDiagnostics.InvalidAttribute,
+                method,
+                "[OpenTransportOperation] on " + label + " requires name and pattern arguments"
+            );
+            return null;
+        }
+
+        if (
+            !TryReadOperationMetadata(
+                attr,
+                method,
+                "[OpenTransportOperation]",
+                nameArgIndex: 0,
+                patternArgIndex: 1,
+                diagnostics,
+                out var metadata
+            )
+        )
+        {
+            return null;
+        }
+
+        return BuildOperationFromMethod(
+            method,
+            metadata,
+            servicePattern,
+            hubPattern,
+            taskOfT,
+            valueTaskOfT,
+            asyncEnumOfT,
+            cancellationTokenType,
+            callContextType,
+            diagnostics
+        );
+    }
+
+    private static CatalogOperationInput? BuildOperationFromMethod(
+        IMethodSymbol method,
+        OperationMetadata metadata,
         string? servicePattern,
         string? hubPattern,
         INamedTypeSymbol? taskOfT,
@@ -699,72 +1000,6 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
                 method,
                 "operation " + label + " must be a non-static, non-abstract, non-generic method"
             );
-            return null;
-        }
-
-        var attr = FindAttribute(method, OPERATION_ATTR);
-        if (attr is null || attr.ConstructorArguments.Length < 2)
-        {
-            Add(
-                diagnostics,
-                OtsvDiagnostics.InvalidAttribute,
-                method,
-                "[OpenTransportOperation] on " + label + " requires name and pattern arguments"
-            );
-            return null;
-        }
-
-        if (
-            !TryReadRequiredString(
-                attr.ConstructorArguments[0],
-                method,
-                "[OpenTransportOperation] name",
-                diagnostics,
-                out var name
-            )
-            || !TryReadRequiredString(
-                attr.ConstructorArguments[1],
-                method,
-                "[OpenTransportOperation] pattern",
-                diagnostics,
-                out var pattern
-            )
-            || !TryReadMethodNamedArgument(attr, method, diagnostics, out var httpMethod)
-            || !TryReadTransportsNamedArgument(attr, method, diagnostics, out var transports)
-            || !TryReadProblemsNamedArgument(attr, method, diagnostics, out var problems)
-            || !TryReadSecurityNamedArgument(
-                attr,
-                method,
-                "[OpenTransportOperation] Roles",
-                diagnostics,
-                out var security
-            )
-            || !TryReadOptionalNamedString(
-                attr,
-                "Summary",
-                method,
-                "[OpenTransportOperation] Summary",
-                diagnostics,
-                out var summary
-            )
-            || !TryReadOptionalNamedString(
-                attr,
-                "Description",
-                method,
-                "[OpenTransportOperation] Description",
-                diagnostics,
-                out var description
-            )
-            || !TryReadOptionalNamedString(
-                attr,
-                "Obsolete",
-                method,
-                "[OpenTransportOperation] Obsolete",
-                diagnostics,
-                out var obsolete
-            )
-        )
-        {
             return null;
         }
 
@@ -800,7 +1035,7 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
             StripTrailingCancellationToken(method.Parameters, cancellationTokenType),
             callContextType
         );
-        var composedPath = CatalogPath.Join(servicePattern, hubPattern, pattern);
+        var composedPath = CatalogPath.Join(servicePattern, hubPattern, metadata.Pattern);
         var pathNames = CatalogPath.ParameterNames(composedPath);
 
         var pathCount = Math.Min(pathNames.Count, parameters.Count);
@@ -859,19 +1094,19 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
         };
 
         return new CatalogOperationInput(
-            name,
-            pattern,
+            metadata.Name,
+            metadata.Pattern,
             shape,
-            httpMethod,
-            transports,
+            metadata.HttpMethod,
+            metadata.Transports,
             pathParams,
             requestType,
             responseType,
-            problems,
-            security,
-            summary,
-            description,
-            obsolete,
+            metadata.Problems,
+            metadata.Security,
+            metadata.Summary,
+            metadata.Description,
+            metadata.Obsolete,
             method
         );
     }
@@ -1240,6 +1475,7 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
     private static bool TryReadMethodNamedArgument(
         AttributeData attr,
         ISymbol at,
+        string attrLabel,
         List<Diagnostic> diagnostics,
         out string? method
     )
@@ -1257,7 +1493,7 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
                     diagnostics,
                     OtsvDiagnostics.InvalidSignature,
                     at,
-                    "[OpenTransportOperation] Method must be a valid OpenTransportMethod constant"
+                    attrLabel + " Method must be a valid OpenTransportMethod constant"
                 );
                 method = null;
                 return false;
@@ -1285,7 +1521,8 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
                         diagnostics,
                         OtsvDiagnostics.InvalidSignature,
                         at,
-                        "[OpenTransportOperation] Method value "
+                        attrLabel
+                            + " Method value "
                             + raw.ToString(CultureInfo.InvariantCulture)
                             + " is not a valid OpenTransportMethod"
                     );
@@ -1301,6 +1538,7 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
     private static bool TryReadTransportsNamedArgument(
         AttributeData attr,
         ISymbol at,
+        string attrLabel,
         List<Diagnostic> diagnostics,
         out IReadOnlyList<string> transports
     )
@@ -1318,7 +1556,7 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
                     diagnostics,
                     OtsvDiagnostics.InvalidSignature,
                     at,
-                    "[OpenTransportOperation] Transports must be a valid OpenTransportTransports constant"
+                    attrLabel + " Transports must be a valid OpenTransportTransports constant"
                 );
                 transports = [];
                 return false;
@@ -1330,7 +1568,8 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
                     diagnostics,
                     OtsvDiagnostics.InvalidSignature,
                     at,
-                    "[OpenTransportOperation] Transports value "
+                    attrLabel
+                        + " Transports value "
                         + raw.ToString(CultureInfo.InvariantCulture)
                         + " contains unknown flags"
                 );
@@ -1361,6 +1600,7 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
     private static bool TryReadProblemsNamedArgument(
         AttributeData attr,
         ISymbol at,
+        string attrLabel,
         List<Diagnostic> diagnostics,
         out IReadOnlyList<int> problems
     )
@@ -1378,7 +1618,7 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
                     diagnostics,
                     OtsvDiagnostics.InvalidAttribute,
                     at,
-                    "[OpenTransportOperation] Problems must be a non-null compile-time constant int array"
+                    attrLabel + " Problems must be a non-null compile-time constant int array"
                 );
                 problems = [];
                 return false;
@@ -1393,7 +1633,7 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
                         diagnostics,
                         OtsvDiagnostics.InvalidAttribute,
                         at,
-                        "[OpenTransportOperation] Problems must contain only compile-time constant integers"
+                        attrLabel + " Problems must contain only compile-time constant integers"
                     );
                     problems = [];
                     return false;
@@ -1522,6 +1762,37 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
                 message
             )
         );
+
+    private sealed class OperationMetadata(
+        string name,
+        string pattern,
+        string? httpMethod,
+        IReadOnlyList<string> transports,
+        IReadOnlyList<int> problems,
+        CatalogSecurityInput? security,
+        string? summary,
+        string? description,
+        string? obsolete
+    )
+    {
+        internal string Name { get; } = name;
+
+        internal string Pattern { get; } = pattern;
+
+        internal string? HttpMethod { get; } = httpMethod;
+
+        internal IReadOnlyList<string> Transports { get; } = transports;
+
+        internal IReadOnlyList<int> Problems { get; } = problems;
+
+        internal CatalogSecurityInput? Security { get; } = security;
+
+        internal string? Summary { get; } = summary;
+
+        internal string? Description { get; } = description;
+
+        internal string? Obsolete { get; } = obsolete;
+    }
 
     private sealed class ServiceBuilder(
         string id,

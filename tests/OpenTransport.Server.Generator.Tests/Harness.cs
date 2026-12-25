@@ -104,26 +104,30 @@ internal static class ServerHarness
         string source,
         IReadOnlyDictionary<string, string>? properties = null,
         IEnumerable<MetadataReference>? extraReferences = null,
-        bool includeSessionRest = true
+        bool includeSessionRest = true,
+        bool includeDi = true
     ) =>
         GenerateRaw(
             [PRELUDE + source],
             properties ?? CatalogProperties(),
             extraReferences,
-            includeSessionRest
+            includeSessionRest,
+            includeDi
         );
 
     internal static ServerRun GenerateCatalogFiles(
         IReadOnlyList<string> sources,
         IReadOnlyDictionary<string, string>? properties = null,
         IEnumerable<MetadataReference>? extraReferences = null,
-        bool includeSessionRest = true
+        bool includeSessionRest = true,
+        bool includeDi = true
     ) =>
         GenerateRaw(
             [.. sources.Select(s => PRELUDE + s)],
             properties ?? CatalogProperties(),
             extraReferences,
-            includeSessionRest
+            includeSessionRest,
+            includeDi
         );
 
     internal static MetadataReference CompileLibrary(string source, string assemblyName)
@@ -180,7 +184,8 @@ internal static class ServerHarness
         IReadOnlyList<string> sources,
         IReadOnlyDictionary<string, string>? buildProperties,
         IEnumerable<MetadataReference>? extraReferences,
-        bool includeSessionRest = true
+        bool includeSessionRest = true,
+        bool includeDi = true
     )
     {
         var parse = new CSharpParseOptions(LanguageVersion.Preview);
@@ -194,6 +199,17 @@ internal static class ServerHarness
                 r.Display is null
                 || r.Display.IndexOf(
                     "OpenTransport.Session.Rest",
+                    StringComparison.OrdinalIgnoreCase
+                ) < 0
+            );
+        }
+
+        if (!includeDi)
+        {
+            references = references.Where(static r =>
+                r.Display is null
+                || r.Display.IndexOf(
+                    "Microsoft.Extensions.DependencyInjection",
                     StringComparison.OrdinalIgnoreCase
                 ) < 0
             );
