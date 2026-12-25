@@ -198,6 +198,25 @@ internal sealed class BudgetTests
             )
             .ConfigureAwait(false);
         await writes.Bound().ConfigureAwait(false);
+
+        // If writes drained into the loopback buffer before AcknowledgeCloseAsync's 2 s bound fired,
+        // DisposeAsync waits on that ack against the frozen ManualTimeProvider until the clock advances.
+        var dispose = connected.DisposeAsync().AsTask();
+        await WaitUntil(
+                () =>
+                {
+                    if (dispose.IsCompleted)
+                    {
+                        return true;
+                    }
+
+                    loop.Time.AdvanceIfTimerDueWithin(WebSocketDuplex.CloseSendTimeout);
+                    return dispose.IsCompleted;
+                },
+                "connected dispose"
+            )
+            .ConfigureAwait(false);
+        await dispose.Bound().ConfigureAwait(false);
     }
 
     [Test]

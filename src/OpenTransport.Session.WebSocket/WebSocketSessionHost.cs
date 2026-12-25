@@ -310,63 +310,73 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         WebSocketWire? wire = await WebSocketWire
             .AcceptAsync(context, protocol)
             .ConfigureAwait(false);
+        var acceptedWire = wire;
 
-        WebSocketServerSession wrapped;
         try
         {
-            wrapped = StartServer(
-                wire,
-                codec,
-                SessionTelemetry.HttpVersion(context.Request.Protocol)
-            );
-            wire = null;
-        }
-        catch (ArgumentException)
-        {
-            if (wire is not null)
-            {
-                await wire.DisposeAsync().ConfigureAwait(false);
-            }
-
-            throw;
-        }
-
-        // A session whose transport closes while it waits for room in the accept channel stops waiting.
-        var closed = wrapped.Transport.WhenClosed;
-        using (var stop = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted))
-        {
-            var write = _accepted.Writer.WriteAsync(wrapped, stop.Token).AsTask();
-            if (await Task.WhenAny(write, closed).ConfigureAwait(false) != write)
-            {
-                await stop.CancelAsync().ConfigureAwait(false);
-            }
-
+            WebSocketServerSession wrapped;
             try
             {
-                await write.ConfigureAwait(false);
+                wrapped = StartServer(
+                    wire,
+                    codec,
+                    SessionTelemetry.HttpVersion(context.Request.Protocol)
+                );
+                wire = null;
             }
-            catch (OperationCanceledException)
+            catch (ArgumentException)
             {
-                await wrapped.DisposeAsync().ConfigureAwait(false);
-                return;
-            }
-            catch (ChannelClosedException)
-            {
-                await wrapped.DisposeAsync().ConfigureAwait(false);
-                return;
-            }
-        }
+                if (wire is not null)
+                {
+                    await wire.DisposeAsync().ConfigureAwait(false);
+                }
 
-        // The HttpContext owns the WebSocket. Returning here disposes it; wait until the session is
-        // disposed so the close handshake can finish. A session that closes before the caller took it
-        // from AcceptAsync is the host's: it is disposed here and never yielded.
-        await Task.WhenAny(wrapped.WhenDisposed, closed).ConfigureAwait(false);
-        if (!wrapped.WhenDisposed.IsCompleted && wrapped.TryClaim())
+                throw;
+            }
+
+            // A session whose transport closes while it waits for room in the accept channel stops waiting.
+            var closed = wrapped.Transport.WhenClosed;
+            using (
+                var stop = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted)
+            )
+            {
+                var write = _accepted.Writer.WriteAsync(wrapped, stop.Token).AsTask();
+                if (await Task.WhenAny(write, closed).ConfigureAwait(false) != write)
+                {
+                    await stop.CancelAsync().ConfigureAwait(false);
+                }
+
+                try
+                {
+                    await write.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    await wrapped.DisposeAsync().ConfigureAwait(false);
+                    return;
+                }
+                catch (ChannelClosedException)
+                {
+                    await wrapped.DisposeAsync().ConfigureAwait(false);
+                    return;
+                }
+            }
+
+            // The HttpContext owns the WebSocket. Returning here disposes it; wait until the session is
+            // disposed so the close handshake can finish. A session that closes before the caller took it
+            // from AcceptAsync is the host's: it is disposed here and never yielded.
+            await Task.WhenAny(wrapped.WhenDisposed, closed).ConfigureAwait(false);
+            if (!wrapped.WhenDisposed.IsCompleted && wrapped.TryClaim())
+            {
+                await wrapped.DisposeAsync().ConfigureAwait(false);
+            }
+
+            await wrapped.WhenDisposed.ConfigureAwait(false);
+        }
+        finally
         {
-            await wrapped.DisposeAsync().ConfigureAwait(false);
+            acceptedWire.DetachAbort();
         }
-
-        await wrapped.WhenDisposed.ConfigureAwait(false);
     }
 
     /// <summary>Takes a place under the cap, or false when every place is held. No check-then-add race.</summary>
@@ -512,8 +522,10 @@ public static class WebSocketSessionEndpointRouteBuilderExtensions
     /// <param name="catalog">The operations of this service.</param>
     /// <param name="maxSessions">
     /// The session cap: upgraded sessions alive at once, closed or not, until disposed. An upgrade over it is refused
-    /// with 503 before a session is built (OT-SES-005). At least 1. Set Kestrel's
-    /// <c>MaxConcurrentUpgradedConnections</c> to at least this value: below it, Kestrel fails the upgrade with 500.
+    /// with 503 before a session is built (OT-SES-005). At least 1. For HTTP/1.1 upgrades, set Kestrel's
+    /// <c>MaxConcurrentUpgradedConnections</c> to at least this value: below it, Kestrel fails HTTP/1.1 upgrades with 500
+    /// (HTTP/2 RFC 8441 Extended CONNECT streams are not counted against <c>MaxConcurrentUpgradedConnections</c>, so
+    /// <paramref name="maxSessions"/> remains the binding cap for both HTTP/1.1 and HTTP/2).
     /// </param>
     /// <param name="handler">The application handler. Omit when the caller only handshakes.</param>
     /// <param name="recordHubs">Record operations this host drives. Omit when none are registered.</param>

@@ -149,6 +149,8 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
 
     internal NetWebSocket Socket => _socket;
 
+    internal WebSocketWire Wire => _wire;
+
     internal ISessionBuffer Budget => _limits.Budget;
 
     internal int BufferedBytes => _limits.Budget.Held;
@@ -264,6 +266,8 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         CompleteClosed();
     }
 
+    private TaskCompletionSource? _peerCloseAck;
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -273,11 +277,20 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
 
         bool hadClose;
         bool frameOnWire;
+        Task? peerCloseAck;
         lock (_gate)
         {
             hadClose = _closeCode is not null;
             _closeCode ??= SessionCloseCode.GoingAway;
             frameOnWire = _frameOnWire;
+            peerCloseAck = _peerCloseAck?.Task;
+        }
+
+        // If the peer closed and no frame is stuck on the wire, wait for AcknowledgeCloseAsync
+        // within its existing 2 s bound before aborting so the close ack reaches the peer.
+        if (!frameOnWire && peerCloseAck is not null)
+        {
+            await peerCloseAck.ConfigureAwait(false);
         }
 
         // The owner ends the session object: a frame still on the wire or an already-claimed close is not waited for,
@@ -314,6 +327,17 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         await Join(_receive).ConfigureAwait(false);
         // A write that ignored the abort may still have the bound armed; it must not fire on a disposed duplex.
         DisarmFrameBound();
+        Task? stuckFail;
+        lock (_stuckGate)
+        {
+            stuckFail = _stuckFail;
+        }
+
+        if (stuckFail is not null)
+        {
+            await Join(stuckFail).ConfigureAwait(false);
+        }
+
         _wire.ControlActivity -= ResetSilence;
         _wire.ApplicationMessage -= ResetSilence;
         await _silence.DisposeAsync().ConfigureAwait(false);
@@ -563,6 +587,8 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         previous?.Dispose();
     }
 
+    private Task? _stuckFail;
+
     private void OnStuckFrameBound(long frame)
     {
         lock (_stuckGate)
@@ -571,9 +597,9 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             {
                 return;
             }
-        }
 
-        _ = FailStuckWriteAsync();
+            _stuckFail = FailStuckWriteAsync();
+        }
     }
 
     private void DisarmFrameBound()
@@ -614,8 +640,8 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
     /// The bound passed with the frame still on the wire: the peer stopped taking frames. The session closes
     /// overloaded and the transport is aborted on purpose (OpenTransport-archive#74). The code is claimed first, so
     /// the receive loop that sees the abort reads the session as closed with it; the close frame never
-    /// reaches the peer, which sees the connection end. It runs on a task, like the silence close, so a
-    /// fault surfaces as an unobserved task exception and never on the timer thread.
+    /// reaches the peer, which sees the connection end. It runs on a task, like the silence close, so it never
+    /// blocks or faults on the timer thread, and <see cref="DisposeAsync"/> joins it before tearing down the wire.
     /// </summary>
     private Task FailStuckWriteAsync() =>
         Task.Run(() =>
@@ -917,8 +943,24 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
 
                 if (result.MessageType == WebSocketMessageType.Close)
                 {
-                    ObservePeerClose(MapSocketClose());
-                    await AcknowledgeCloseAsync().ConfigureAwait(false);
+                    var ack = new TaskCompletionSource(
+                        TaskCreationOptions.RunContinuationsAsynchronously
+                    );
+                    lock (_gate)
+                    {
+                        _peerCloseAck = ack;
+                    }
+
+                    try
+                    {
+                        ObservePeerClose(MapSocketClose());
+                        await AcknowledgeCloseAsync().ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        ack.TrySetResult();
+                    }
+
                     return;
                 }
 
@@ -1916,8 +1958,9 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
     {
         // The close ended every stream (OT-SES-241): the frame being written is finished and the close frame that answers
         // goes after it and after no other (OT-SES-942). If it has not gone 2 s after the close was received, counted on the
-        // session clock, the connection ends without it. A peer that stopped reading must not park the receive loop, and
-        // disposing the duplex cancels the wait via _run.Token immediately.
+        // session clock, the connection ends without it. A peer that stopped reading must not park the receive loop;
+        // disposing the duplex waits for the ack within that 2 s bound, unless a frame is on the wire, in which case it
+        // aborts at once and cancels the wait via _run.Token.
         using var timeout = new CancellationTokenSource(
             CloseSendTimeout,
             _limits.Deadlines ?? _limits.Clock

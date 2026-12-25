@@ -45,12 +45,15 @@ transport closes before the application took it (a client that never sends `HELL
 `handshake-timeout`, a dropped connection) stops waiting for room in the accept channel, is disposed by
 the host and is never yielded. So the sessions alive, closed or not, never outnumber the cap.
 
-Kestrel counts the same thing: one upgraded connection per request, until the request ends. Set
-`KestrelServerOptions.Limits.MaxConcurrentUpgradedConnections` (default: no limit) to at least
-`maxSessions`. If Kestrel's limit is lower, an upgrade the host has a place for throws inside the HTTP
-upgrade (`IHttpUpgradeFeature.UpgradeAsync`) after the place was taken: the client gets 500, not the 503
-of OT-SES-005, and the place is freed when that request ends
+For HTTP/1.1 upgrades, Kestrel counts the same thing: one upgraded connection per request, until the
+request ends. Set `KestrelServerOptions.Limits.MaxConcurrentUpgradedConnections` (default: no limit)
+to at least `maxSessions`. If Kestrel's limit is lower, an HTTP/1.1 upgrade the host has a place for
+throws inside `IHttpUpgradeFeature.UpgradeAsync` after the place was taken: the client gets 500, not
+the 503 of OT-SES-005, and the place is freed when that request ends
 (`SessionCapTests.OtSes005_AKestrelUpgradeLimitBelowTheCapFailsTheUpgradeAndFreesThePlace`).
+HTTP/2 RFC 8441 Extended CONNECT streams (`IHttpExtendedConnectFeature`) are not counted against
+`MaxConcurrentUpgradedConnections`, so the host's `maxSessions` cap remains the binding limit for both
+HTTP/1.1 and HTTP/2.
 
 ## Multiplex
 

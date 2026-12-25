@@ -64,6 +64,17 @@ internal sealed class WebSocketWire : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(protocol);
+        if (
+            context.Features.Get<IHttpExtendedConnectFeature>() is
+            { IsExtendedConnect: true } extendedConnect
+        )
+        {
+            context.Response.StatusCode = StatusCodes.Status200OK;
+            context.Response.Headers.SecWebSocketProtocol = protocol;
+            var extendedRaw = await extendedConnect.AcceptAsync().ConfigureAwait(false);
+            return Create(extendedRaw, isServer: true, protocol, owner: null, abort: context.Abort);
+        }
+
         var upgrade =
             context.Features.Get<IHttpUpgradeFeature>()
             ?? throw new InvalidOperationException("The server does not support an HTTP upgrade.");
@@ -136,6 +147,9 @@ internal sealed class WebSocketWire : IAsyncDisposable
 
     internal void Abort() => _stream.Abort();
 
+    /// <summary>Detaches the HTTP/2 request abort callback so a pooled <see cref="HttpContext"/> can never be aborted after the request ends.</summary>
+    internal void DetachAbort() => _stream.DetachAbort();
+
     internal ValueTask WriteEmptyCloseAsync(CancellationToken cancellationToken) =>
         _stream.WriteEmptyCloseAsync(cancellationToken);
 
@@ -171,10 +185,11 @@ internal sealed class WebSocketWire : IAsyncDisposable
         Stream raw,
         bool isServer,
         string? protocol,
-        TcpClient? owner
+        TcpClient? owner,
+        Action? abort = null
     )
     {
-        var stream = new ConnectionStream(raw, isServer, owner);
+        var stream = new ConnectionStream(raw, isServer, owner, abort);
         try
         {
             var socket = NetWebSocket.CreateFromStream(
@@ -389,6 +404,8 @@ internal sealed class WebSocketWire : IAsyncDisposable
         private readonly Stream _inner;
         private readonly bool _isServer;
         private readonly TcpClient? _owner;
+        private readonly object _abortGate = new();
+        private Action? _abort;
         private readonly SemaphoreSlim _send = new(1, 1);
         private readonly byte[] _header = new byte[14];
         private readonly byte[] _sendHeader = new byte[14];
@@ -403,16 +420,23 @@ internal sealed class WebSocketWire : IAsyncDisposable
         private bool _sendCloseStarted;
         private bool _sendCloseFinished;
         private bool _sendFrameIsClose;
+        private volatile bool _closeWritten;
         private volatile bool _aborted;
         private int _closePayloadLength = -1;
 
         private bool IsMidSendFrame => _sendHeaderHave > 0 || _sendPayloadLeft > 0;
 
-        internal ConnectionStream(Stream inner, bool isServer, TcpClient? owner)
+        internal ConnectionStream(
+            Stream inner,
+            bool isServer,
+            TcpClient? owner,
+            Action? abort = null
+        )
         {
             _inner = inner;
             _isServer = isServer;
             _owner = owner;
+            _abort = abort;
         }
 
         internal int? ClosePayloadLength =>
@@ -452,10 +476,35 @@ internal sealed class WebSocketWire : IAsyncDisposable
             }
         }
 
+        internal void DetachAbort()
+        {
+            lock (_abortGate)
+            {
+                _abort = null;
+            }
+        }
+
         internal void Abort()
         {
             _aborted = true;
             CancelInflight();
+            lock (_abortGate)
+            {
+                var abort = _abort;
+                _abort = null;
+                if (abort is not null && !_closeWritten)
+                {
+                    try
+                    {
+                        abort();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        // The request context was already released.
+                    }
+                }
+            }
+
             try
             {
                 _inner.Dispose();
@@ -501,6 +550,7 @@ internal sealed class WebSocketWire : IAsyncDisposable
                 _sendCloseStarted = true;
                 await WriteWholeAsync(frame, cancellationToken).ConfigureAwait(false);
                 _sendCloseFinished = true;
+                _closeWritten = true;
             }
             finally
             {
@@ -645,6 +695,7 @@ internal sealed class WebSocketWire : IAsyncDisposable
                     return;
                 }
 
+                var finishedCloseThisWrite = _sendCloseFinished;
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(
                     cancellationToken,
                     _inflight.Token
@@ -657,6 +708,11 @@ internal sealed class WebSocketWire : IAsyncDisposable
                 try
                 {
                     await _inner.WriteAsync(buffer[..allowed], linked.Token).ConfigureAwait(false);
+                    if (finishedCloseThisWrite)
+                    {
+                        await _inner.FlushAsync(linked.Token).ConfigureAwait(false);
+                        _closeWritten = true;
+                    }
                 }
                 catch
                 {

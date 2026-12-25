@@ -480,10 +480,11 @@ var sessions = app.MapGroup(string.Empty)
 `maxSessions` is the session cap
 ([OT-SES-005](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)): an
 upgrade over it is answered 503 and builds no session. It has no default; size it for the host. A session
-holds its place until it is disposed, closed or not, so dispose every session `AcceptAsync` yields. Set
-Kestrel's `Limits.MaxConcurrentUpgradedConnections` to at least the same value: with a lower Kestrel
-limit, an upgrade over Kestrel's limit gets 500 instead of 503 (see `docs/design/session-websocket.md`,
-"Session cap").
+holds its place until it is disposed, closed or not, so dispose every session `AcceptAsync` yields. For
+HTTP/1.1 upgrades, set Kestrel's `Limits.MaxConcurrentUpgradedConnections` to at least the same value:
+with a lower Kestrel limit, an HTTP/1.1 upgrade over Kestrel's limit gets 500 instead of 503 (HTTP/2
+RFC 8441 Extended CONNECT streams are not counted against `MaxConcurrentUpgradedConnections`; the host's
+`maxSessions` cap still holds for both; see `docs/design/session-websocket.md`, "Session cap").
 
 `MapGroup(string.Empty)` adds no path prefix, so the route stays `/notes-ws`. The snippet is the
 wiring of `AuthorizationPolicyTests` in `tests/OpenTransport.Session.WebSocket.Tests`: without the
@@ -532,7 +533,10 @@ page from using a user's network position; it is not a credential check. The RES
 
 The proxy must pass the upgrade through unchanged for the checks above to mean what they say:
 
-- Forward `Upgrade`, `Connection`, `Sec-WebSocket-Protocol` and `Origin` as the browser sent them.
+- For HTTP/1.1 upgrades, forward `Upgrade`, `Connection`, `Sec-WebSocket-Protocol` and `Origin` as the
+  client sent them. For HTTP/2 RFC 8441 Extended CONNECT, enable `SETTINGS_ENABLE_CONNECT_PROTOCOL` and
+  forward `:method = CONNECT`, `:protocol = websocket`, `Sec-WebSocket-Version`, `Sec-WebSocket-Protocol`
+  and `Origin` unchanged.
   The check reads the `Origin` header, not `Host` or `X-Forwarded-*`, so a proxy that rewrites the
   host or terminates TLS changes nothing. A proxy that drops `Origin` makes a browser request look
   like a client that is not a browser, and the check is skipped.
