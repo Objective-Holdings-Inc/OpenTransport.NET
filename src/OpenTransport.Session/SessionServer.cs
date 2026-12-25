@@ -1237,7 +1237,15 @@ public sealed partial class SessionServer : IAsyncDisposable
             }
 
             bool checkRead;
-            if (stream.Descriptor.Roles is { } required && !next.HoldsAny(required))
+            var runAuthorizer = !ReferenceEquals(
+                _options.Authorizer,
+                DefaultOpenTransportAuthorizer.Instance
+            );
+            if (runAuthorizer)
+            {
+                checkRead = stream.RecordHub is not null && stream.RecordId is Guid;
+            }
+            else if (stream.Descriptor.Roles is { } required && !next.HoldsAny(required))
             {
                 checkRead = false;
             }
@@ -1252,7 +1260,7 @@ public sealed partial class SessionServer : IAsyncDisposable
 
             try
             {
-                await RejudgeOneAsync(stream, next, checkRead, cancellationToken)
+                await RejudgeOneAsync(stream, next, checkRead, runAuthorizer, cancellationToken)
                     .ConfigureAwait(false);
             }
             catch (Exception) when (!cancellationToken.IsCancellationRequested)
@@ -1292,12 +1300,13 @@ public sealed partial class SessionServer : IAsyncDisposable
     [SuppressMessage(
         "Design",
         "CA1031:Do not catch general exception types",
-        Justification = "OT-SES-259: MayRead shares the one re-judge deadline. A throw or the deadline resets internal-error and the exception text is not a wire value."
+        Justification = "OT-SES-259: Authorizer.AuthorizeAsync and MayRead share the one re-judge deadline. A throw or the deadline resets internal-error and the exception text is not a wire value."
     )]
     private async Task RejudgeOneAsync(
         LiveStream stream,
         SessionPrincipal next,
         bool checkRead,
+        bool runAuthorizer,
         CancellationToken cancellationToken
     )
     {
@@ -1312,6 +1321,70 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             using var bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             using var timer = ArmRejudgeDeadline(bound);
+            if (runAuthorizer)
+            {
+                var judge = Task.Run(
+                    async () =>
+                        await _options
+                            .Authorizer.AuthorizeAsync(next, stream.Descriptor, bound.Token)
+                            .ConfigureAwait(false),
+                    CancellationToken.None
+                );
+                bool authorized;
+                try
+                {
+                    authorized = await judge.WaitAsync(bound.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    Observe(judge);
+                    return;
+                }
+                catch (OperationCanceledException)
+                {
+                    Observe(judge);
+                    if (IsEnding())
+                    {
+                        return;
+                    }
+
+                    stream.StopAndCancel();
+                    await AbandonAndStopWebSocketClientSendingAsync(stream, bound.Token)
+                        .ConfigureAwait(false);
+                    return;
+                }
+                catch (Exception)
+                {
+                    Observe(judge);
+                    if (IsEnding())
+                    {
+                        return;
+                    }
+
+                    stream.StopAndCancel();
+                    await AbandonAndStopWebSocketClientSendingAsync(stream, bound.Token)
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                if (IsEnding())
+                {
+                    return;
+                }
+
+                if (authorized)
+                {
+                    if (!checkRead)
+                    {
+                        return;
+                    }
+                }
+                else
+                {
+                    checkRead = false;
+                }
+            }
+
             if (checkRead && stream.RecordHub is { } hub && stream.RecordId is Guid recordId)
             {
                 var read = Task.Run(() => hub.MayRead(recordId, next));
@@ -1724,10 +1797,10 @@ public sealed partial class SessionServer : IAsyncDisposable
                 principalVersion = _principalVersion;
             }
 
-            if (descriptor.Roles is { } requiredRoles)
+            if (descriptor.Roles is not null)
             {
                 // OT-SES-316 before OT-SES-312: an operation with non-null roles (including empty deny-all []) requires
-                // an authenticated principal first (401), then at least one matching role (403).
+                // an authenticated principal first (401), then authorization (403).
                 if (principal is null || anonymous)
                 {
                     await WriteStreamProblemAsync(
@@ -1738,13 +1811,27 @@ public sealed partial class SessionServer : IAsyncDisposable
                         .ConfigureAwait(false);
                     return;
                 }
+            }
 
-                if (!principal.HoldsAny(requiredRoles))
-                {
-                    await WriteStreamProblemAsync(stream, ProblemCodes.Forbidden, cancellationToken)
-                        .ConfigureAwait(false);
-                    return;
-                }
+            var authOutcome = await AuthorizeAsync(principal, descriptor, cancellationToken)
+                .ConfigureAwait(false);
+            if (authOutcome == AuthorizationOutcome.Ending)
+            {
+                return;
+            }
+
+            if (authOutcome == AuthorizationOutcome.Deny)
+            {
+                await WriteStreamProblemAsync(stream, ProblemCodes.Forbidden, cancellationToken)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            if (authOutcome == AuthorizationOutcome.Fault)
+            {
+                await WriteStreamProblemAsync(stream, ProblemCodes.InternalError, cancellationToken)
+                    .ConfigureAwait(false);
+                return;
             }
 
             if (
@@ -1793,12 +1880,33 @@ public sealed partial class SessionServer : IAsyncDisposable
 
             live = CreateLive(descriptor, stream);
             BeforeLiveJoin?.Invoke();
-            if (!TryJoinLive(live, descriptor, principalVersion, principal, out principal, out _))
+            var (joinOutcome, joinedPrincipal, _) = await TryJoinLiveAsync(
+                    live,
+                    descriptor,
+                    principalVersion,
+                    principal,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            if (joinOutcome == AuthorizationOutcome.Ending)
             {
-                await WriteStreamProblemAsync(stream, ProblemCodes.Forbidden, cancellationToken)
+                return;
+            }
+
+            if (joinOutcome != AuthorizationOutcome.Allow)
+            {
+                await WriteStreamProblemAsync(
+                        stream,
+                        joinOutcome == AuthorizationOutcome.Deny
+                            ? ProblemCodes.Forbidden
+                            : ProblemCodes.InternalError,
+                        cancellationToken
+                    )
                     .ConfigureAwait(false);
                 return;
             }
+
+            principal = joinedPrincipal;
 
             if (_handler is null)
             {
@@ -2265,43 +2373,98 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
     }
 
+    private enum AuthorizationOutcome
+    {
+        Allow = 0,
+        Deny = 1,
+        Fault = 2,
+        Ending = 3,
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "A throwing authorizer fails closed as 500 internal-error (OT-SES-410); exception text is never a wire value."
+    )]
+    private async ValueTask<AuthorizationOutcome> AuthorizeAsync(
+        SessionPrincipal? principal,
+        OperationDescriptor descriptor,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            var allowed = await _options
+                .Authorizer.AuthorizeAsync(principal, descriptor, cancellationToken)
+                .ConfigureAwait(false);
+            if (IsEnding())
+            {
+                return AuthorizationOutcome.Ending;
+            }
+
+            return allowed ? AuthorizationOutcome.Allow : AuthorizationOutcome.Deny;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return IsEnding() ? AuthorizationOutcome.Ending : AuthorizationOutcome.Fault;
+        }
+    }
+
     /// <summary>
     /// Puts a stream into the re-judge's set (OT-SES-253). The open was judged with the principal of
     /// <paramref name="judgedVersion"/>; a refresh that stored since took its snapshot of the set without this stream,
-    /// so no re-judge will visit it. The stream is judged again here, under the lock that adds it, by the principal
-    /// that holds the session: false when that principal lost the role, and the stream does not join. A stream that
-    /// joins after such a refresh runs with the principal that holds the session, so <paramref name="principal"/> is
-    /// that one and not <paramref name="judged"/>, the principal its open was judged against (OT-SES-253).
-    /// <paramref name="joinedVersion"/> is the version of the principal the stream joined with: a refresh that stores
-    /// after it is one the re-judge has to cover for this stream, and one that stored before it is not.
+    /// so no re-judge will visit it. The stream is judged again here, outside the lock, against the principal that
+    /// holds the session until it matches the version added under the lock. A stream that joins after such a refresh
+    /// runs with that newer principal (OT-SES-253).
     /// </summary>
-    private bool TryJoinLive(
+    private async ValueTask<(
+        AuthorizationOutcome Outcome,
+        SessionPrincipal? Principal,
+        long JoinedVersion
+    )> TryJoinLiveAsync(
         LiveStream live,
         OperationDescriptor descriptor,
         long judgedVersion,
         SessionPrincipal? judged,
-        [NotNullIfNotNull(nameof(judged))] out SessionPrincipal? principal,
-        out long joinedVersion
+        CancellationToken cancellationToken
     )
     {
-        lock (_gate)
+        var checkedVersion = judgedVersion;
+        var candidate = judged;
+        while (true)
         {
-            var stored = StoredSinceLocked(descriptor, judgedVersion);
-            if (
-                stored is not null
-                && descriptor.Roles is { } required
-                && !stored.HoldsAny(required)
-            )
+            SessionPrincipal? stored;
+            long storedVersion;
+            lock (_gate)
             {
-                principal = judged;
-                joinedVersion = judgedVersion;
-                return false;
+                if (IsEnding())
+                {
+                    return (AuthorizationOutcome.Ending, null, checkedVersion);
+                }
+
+                stored = StoredSinceLocked(descriptor, checkedVersion);
+                if (stored is null)
+                {
+                    _live.Add(live);
+                    return (AuthorizationOutcome.Allow, candidate, checkedVersion);
+                }
+
+                storedVersion = _principalVersion;
             }
 
-            principal = stored ?? judged;
-            joinedVersion = stored is null ? judgedVersion : _principalVersion;
-            _live.Add(live);
-            return true;
+            var outcome = await AuthorizeAsync(stored, descriptor, cancellationToken)
+                .ConfigureAwait(false);
+            if (outcome != AuthorizationOutcome.Allow)
+            {
+                return (outcome, stored, storedVersion);
+            }
+
+            candidate = stored;
+            checkedVersion = storedVersion;
         }
     }
 
@@ -2315,11 +2478,6 @@ public sealed partial class SessionServer : IAsyncDisposable
         descriptor.IsLongLived && _principalVersion != judgedVersion && !_anonymous
             ? _principal
             : null;
-
-    private bool RoleLostSinceLocked(OperationDescriptor descriptor, long judgedVersion) =>
-        StoredSinceLocked(descriptor, judgedVersion) is { } stored
-        && descriptor.Roles is { } required
-        && !stored.HoldsAny(required);
 
     // The session is closing, its run has been cancelled or its transport is closed: the end of the session ends every
     // stream (OT-SES-241).

@@ -292,8 +292,34 @@ public static class RestEndpointRuntime
             slots[i] = slot;
         }
 
-        // 7. Roles (OT-SES-312).
-        if (roles is not null && (principal is null || !principal.HoldsAny(roles)))
+        // 7. Authorization (OT-SES-312; default is SessionPrincipal.HoldsAny).
+        // OT-SES-316 before OT-SES-312: step 4 already returned 401 when roles is non-null and no bearer was accepted.
+        // Fail closed: deny or throw never reaches the handler.
+        bool authorized;
+        try
+        {
+            authorized = await options
+                .Authorizer.AuthorizeAsync(principal, operation.Descriptor, cancellation)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            await WriteProblemAsync(
+                    context,
+                    ProblemCodes.InternalError,
+                    responseCodec,
+                    principal is not null,
+                    allow: null
+                )
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (!authorized)
         {
             await WriteProblemAsync(
                     context,

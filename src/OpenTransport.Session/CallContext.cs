@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace OpenTransport.Session;
 
@@ -35,6 +36,13 @@ public sealed class CallContext
     /// (OT-SES-226, OT-SES-316).
     /// </summary>
     public SessionPrincipal? Principal { get; }
+
+    /// <summary>
+    /// Additional claims reported by the credential validator beyond subject, issuer, roles and <c>iat</c>
+    /// (for example org ids or security groups). Empty on anonymous calls or when the validator supplied none.
+    /// </summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> Claims =>
+        Principal?.Claims ?? SessionPrincipal.EmptyClaims;
 
     /// <summary>The transport this call is running on.</summary>
     public CallTransportKind Transport { get; }

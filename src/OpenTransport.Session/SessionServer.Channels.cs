@@ -241,33 +241,68 @@ public sealed partial class SessionServer
 
         var box = new ClientChannelBox(hubKey);
         var occupied = false;
-        var roleLost = false;
+        var authOutcome = AuthorizationOutcome.Allow;
+        var checkedVersion = principalVersion;
         LiveStream? opened = null;
         BeforeLiveJoin?.Invoke();
-        lock (_gate)
+        while (true)
         {
-            if (RoleLostSinceLocked(descriptor, principalVersion))
+            SessionPrincipal? stored;
+            long storedVersion;
+            lock (_gate)
             {
-                roleLost = true;
+                if (IsEnding())
+                {
+                    authOutcome = AuthorizationOutcome.Ending;
+                    break;
+                }
+
+                stored = StoredSinceLocked(descriptor, checkedVersion);
+                if (stored is not null)
+                {
+                    storedVersion = _principalVersion;
+                }
+                else if (_channels.ContainsKey(hubKey))
+                {
+                    occupied = true;
+                    break;
+                }
+                else
+                {
+                    opened = CreateLive(descriptor, stream);
+                    opened.Channel = box;
+                    register(opened);
+                    _live.Add(opened);
+                    _channels.Add(hubKey, opened);
+                    break;
+                }
             }
-            else if (_channels.ContainsKey(hubKey))
+
+            authOutcome = await AuthorizeAsync(stored, descriptor, cancellationToken)
+                .ConfigureAwait(false);
+            if (authOutcome != AuthorizationOutcome.Allow)
             {
-                occupied = true;
+                break;
             }
-            else
-            {
-                opened = CreateLive(descriptor, stream);
-                opened.Channel = box;
-                register(opened);
-                _live.Add(opened);
-                _channels.Add(hubKey, opened);
-            }
+
+            checkedVersion = storedVersion;
+        }
+
+        if (authOutcome == AuthorizationOutcome.Ending)
+        {
+            return;
         }
 
         // OT-SES-253: a refresh stored after the open was judged and took its snapshot without this stream.
-        if (roleLost)
+        if (authOutcome != AuthorizationOutcome.Allow)
         {
-            await WriteStreamProblemAsync(stream, ProblemCodes.Forbidden, cancellationToken)
+            await WriteStreamProblemAsync(
+                    stream,
+                    authOutcome == AuthorizationOutcome.Deny
+                        ? ProblemCodes.Forbidden
+                        : ProblemCodes.InternalError,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
             return;
         }

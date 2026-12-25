@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using OpenTransport.Session;
@@ -33,6 +34,13 @@ internal sealed class RestValidator : ICredentialValidator
             token switch
             {
                 "member" => Member("s1", ["member"], now, now.AddSeconds(300)),
+                "delegated" => Member(
+                    "s1",
+                    ["member"],
+                    now,
+                    now.AddSeconds(300),
+                    new Dictionary<string, IReadOnlyList<string>> { ["groups"] = ["org:alpha"] }
+                ),
                 "admin" => Member("s2", ["admin"], now, now.AddSeconds(300)),
                 "outsider" => Member("s3", [], now, now.AddSeconds(300)),
                 _ => CredentialValidation.Refused,
@@ -44,7 +52,11 @@ internal sealed class RestValidator : ICredentialValidator
         string subject,
         string[] roles,
         DateTimeOffset issuedAt,
-        DateTimeOffset expiry
+        DateTimeOffset expiry,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? claims = null
     ) =>
-        CredentialValidation.Accept(new SessionPrincipal(subject, Issuer, roles, issuedAt), expiry);
+        CredentialValidation.Accept(
+            new SessionPrincipal(subject, Issuer, roles, issuedAt, claims),
+            expiry
+        );
 }

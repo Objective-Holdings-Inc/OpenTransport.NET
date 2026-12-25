@@ -45,7 +45,8 @@ internal sealed class RestHost : IAsyncDisposable
     internal static async Task<RestHost> StartAsync(
         Func<bool>? draining = null,
         Action<IServiceCollection>? configure = null,
-        bool fallback = true
+        bool fallback = true,
+        IOpenTransportAuthorizer? authorizer = null
     )
     {
         var builder = WebApplication.CreateBuilder();
@@ -58,7 +59,12 @@ internal sealed class RestHost : IAsyncDisposable
         builder.Services.AddScoped<PerRequestHub>();
         configure?.Invoke(builder.Services);
         var app = builder.Build();
-        var options = new RestHostOptions(["https://app.example"], validator, isDraining: draining);
+        var options = new RestHostOptions(
+            ["https://app.example"],
+            validator,
+            isDraining: draining,
+            authorizer: authorizer
+        );
         MapRest(app, options, tracking);
         MapNotAllowed(app);
         app.MapGet("/healthz", () => Results.Text("ok", "text/plain"));
@@ -100,6 +106,7 @@ internal sealed class RestHost : IAsyncDisposable
             {
                 _ = cancellation;
                 tracking.Gets++;
+                tracking.LastCallContext = invocation.Context;
                 var id = ((SlotValue.UuidValue)invocation.Parameters[0]).Value;
                 if (id == Wires.MissingId)
                 {
@@ -360,6 +367,7 @@ internal sealed class TrackingHub
     internal int LastScopeHits;
     internal string GetText = "first";
     internal bool WatchFailAfterFirst;
+    internal CallContext? LastCallContext;
 }
 
 [SuppressMessage(

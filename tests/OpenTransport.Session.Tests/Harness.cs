@@ -478,7 +478,9 @@ internal sealed class SessionHarness : IAsyncDisposable
         ISessionBuffer? buffer = null,
         TimeSpan? maximumCredentialLifetime = null,
         int sessionBufferBytes = SessionLimits.SessionBufferedBytes,
-        TimeSpan? terminalWriteDeadline = null
+        TimeSpan? terminalWriteDeadline = null,
+        IOpenTransportAuthorizer? authorizer = null,
+        TimeSpan? rejudgeDeadline = null
     )
     {
         var harness = Create(
@@ -494,7 +496,9 @@ internal sealed class SessionHarness : IAsyncDisposable
             allowAnonymous,
             maximumCredentialLifetime,
             sessionBufferBytes,
-            terminalWriteDeadline
+            terminalWriteDeadline,
+            authorizer,
+            rejudgeDeadline
         );
         if (buffer is not null)
         {
@@ -518,7 +522,9 @@ internal sealed class SessionHarness : IAsyncDisposable
         bool allowAnonymous = false,
         TimeSpan? maximumCredentialLifetime = null,
         int sessionBufferBytes = SessionLimits.SessionBufferedBytes,
-        TimeSpan? terminalWriteDeadline = null
+        TimeSpan? terminalWriteDeadline = null,
+        IOpenTransportAuthorizer? authorizer = null,
+        TimeSpan? rejudgeDeadline = null
     )
     {
         var time = new ManualTimeProvider(Start);
@@ -528,6 +534,9 @@ internal sealed class SessionHarness : IAsyncDisposable
         {
             TimeProvider = time,
             RefreshPolicy = policy ?? DefaultRefreshPolicy.Instance,
+            Authorizer = authorizer ?? DefaultOpenTransportAuthorizer.Instance,
+            RejudgeDeadline =
+                rejudgeDeadline ?? TimeSpan.FromSeconds(SessionLimits.RejudgeDeadlineSeconds),
             HoldAuthentication = holdAuthentication,
             OnCredentialRefreshed = onCredentialRefreshed,
             RefreshValidationDeadline =

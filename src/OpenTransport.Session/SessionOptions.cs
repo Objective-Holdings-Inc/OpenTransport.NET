@@ -111,6 +111,13 @@ public sealed class SessionOptions
     public IRefreshPolicy RefreshPolicy { get; init; } = DefaultRefreshPolicy.Instance;
 
     /// <summary>
+    /// Per-call authorizer invoked on every operation open and refresh re-judge. Default:
+    /// <see cref="DefaultOpenTransportAuthorizer.Instance"/> (<see cref="SessionPrincipal.HoldsAny"/>, OT-SES-312).
+    /// </summary>
+    public IOpenTransportAuthorizer Authorizer { get; init; } =
+        DefaultOpenTransportAuthorizer.Instance;
+
+    /// <summary>
     /// When <see langword="true"/>, a null <c>AUTHENTICATE</c> token opens an anonymous session (OT-SES-226): no
     /// principal, the validator is not called, <c>AUTHENTICATED</c> carries <see cref="MaximumCredentialLifetime"/>,
     /// every <c>OPEN</c> of an operation whose effective <c>security.roles</c> is not <see langword="null"/> is 401
@@ -150,6 +157,7 @@ public sealed class SessionOptions
     {
         ArgumentNullException.ThrowIfNull(TimeProvider);
         ArgumentNullException.ThrowIfNull(RefreshPolicy);
+        ArgumentNullException.ThrowIfNull(Authorizer);
         if (
             ExpiryGrace < TimeSpan.Zero
             || ExpiryGrace > TimeSpan.FromSeconds(SessionLimits.ExpiryGraceCeilingSeconds)

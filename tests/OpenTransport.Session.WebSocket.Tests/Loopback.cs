@@ -103,7 +103,8 @@ internal sealed class Loopback : IAsyncDisposable
         TimeSpan? rejudgeDeadline = null,
         Func<SessionHandlerScope>? scopeFactory = null,
         ICredentialValidator? validator = null,
-        Task? holdAuthentication = null
+        Task? holdAuthentication = null,
+        IOpenTransportAuthorizer? authorizer = null
     )
     {
         var time = new ManualTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
@@ -152,6 +153,7 @@ internal sealed class Loopback : IAsyncDisposable
             RejudgeDeadline =
                 rejudgeDeadline ?? TimeSpan.FromSeconds(SessionLimits.RejudgeDeadlineSeconds),
             HoldAuthentication = holdAuthentication,
+            Authorizer = authorizer ?? DefaultOpenTransportAuthorizer.Instance,
         };
         var endpoints = routeOn?.Invoke(app) ?? app;
         var host = scopeFactory is null

@@ -4,9 +4,10 @@ OpenTransport.Session.Rest.RestEndpointRouteBuilderExtensions
 OpenTransport.Session.Rest.RestEndpointRuntime
 OpenTransport.Session.Rest.RestHostOptions
 OpenTransport.Session.Rest.RestHostOptions.AllowedOrigins.get -> System.Collections.Generic.IReadOnlyList<string!>!
+OpenTransport.Session.Rest.RestHostOptions.Authorizer.get -> OpenTransport.Session.IOpenTransportAuthorizer!
 OpenTransport.Session.Rest.RestHostOptions.IsDraining.get -> System.Func<bool>?
 OpenTransport.Session.Rest.RestHostOptions.MessageLimit.get -> int
-OpenTransport.Session.Rest.RestHostOptions.RestHostOptions(System.Collections.Generic.IReadOnlyList<string!>! allowedOrigins, OpenTransport.Session.ICredentialValidator! validator, System.TimeProvider? timeProvider = null, System.Func<bool>? isDraining = null, int messageLimit = 4194304) -> void
+OpenTransport.Session.Rest.RestHostOptions.RestHostOptions(System.Collections.Generic.IReadOnlyList<string!>! allowedOrigins, OpenTransport.Session.ICredentialValidator! validator, System.TimeProvider? timeProvider = null, System.Func<bool>? isDraining = null, int messageLimit = 4194304, OpenTransport.Session.IOpenTransportAuthorizer? authorizer = null) -> void
 OpenTransport.Session.Rest.RestHostOptions.TimeProvider.get -> System.TimeProvider!
 OpenTransport.Session.Rest.RestHostOptions.Validator.get -> OpenTransport.Session.ICredentialValidator!
 OpenTransport.Session.Rest.RestInvocation

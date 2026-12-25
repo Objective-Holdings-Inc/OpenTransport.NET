@@ -89,7 +89,8 @@ internal sealed class Loopback : IAsyncDisposable
         Action<WebTransportListenerOptions>? tuneListener = null,
         Func<SessionHandlerScope>? scopeFactory = null,
         ICredentialValidator? validator = null,
-        Task? holdAuthentication = null
+        Task? holdAuthentication = null,
+        IOpenTransportAuthorizer? authorizer = null
     )
     {
         var certificate = LoopbackCertificate.Create();
@@ -115,6 +116,7 @@ internal sealed class Loopback : IAsyncDisposable
                 AllowAnonymous = allowAnonymous,
                 SessionBufferBytes = sessionBufferBytes,
                 HoldAuthentication = holdAuthentication,
+                Authorizer = authorizer ?? DefaultOpenTransportAuthorizer.Instance,
             };
             var host = await (
                 scopeFactory is null

@@ -124,20 +124,37 @@ public sealed partial class SessionServer
 
         register(live);
         BeforeLiveJoin?.Invoke();
-        if (
-            !TryJoinLive(
+        var (joinOutcome, joined, joinedVersion) = await TryJoinLiveAsync(
                 live,
                 descriptor,
                 principalVersion,
                 principal,
-                out var joined,
-                out var joinedVersion
+                cancellationToken
             )
-        )
+            .ConfigureAwait(false);
+        if (joinOutcome == AuthorizationOutcome.Ending)
         {
-            // OT-SES-253: a refresh stored since the open was judged took the role away, and its snapshot of the set
-            // did not hold this stream. The hub is not asked to create or open anything for that principal.
-            await WriteStreamProblemAsync(stream, ProblemCodes.Forbidden, cancellationToken)
+            return;
+        }
+
+        if (joinOutcome != AuthorizationOutcome.Allow)
+        {
+            // OT-SES-253: a refresh stored since the open was judged withdrew authorization, and its snapshot of the
+            // set did not hold this stream. The hub is not asked to create or open anything for that principal.
+            await WriteStreamProblemAsync(
+                    stream,
+                    joinOutcome == AuthorizationOutcome.Deny
+                        ? ProblemCodes.Forbidden
+                        : ProblemCodes.InternalError,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (joined is null)
+        {
+            await WriteStreamProblemAsync(stream, ProblemCodes.Unauthenticated, cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
@@ -250,10 +267,13 @@ public sealed partial class SessionServer
                 callStop.Token,
                 bound.Token
             );
-            var read = Task.Run(() =>
+            var read = Task.Run(async () =>
                 latest is { } now
-                && descriptor.Roles is { } required
-                && now.HoldsAny(required)
+                && descriptor.Roles is not null
+                && await _options
+                    .Authorizer.AuthorizeAsync(now, descriptor, readStop.Token)
+                    .ConfigureAwait(false)
+                && !IsEnding()
                 && hub.MayRead(opened.Id, now)
             );
             try
@@ -269,6 +289,11 @@ public sealed partial class SessionServer
             {
                 // The deadline passed first: the stream is reset and no PROBLEM follows (OT-SES-259, OT-SES-501).
                 Observe(read);
+                if (IsEnding())
+                {
+                    return;
+                }
+
                 await ResetOnceAsync(live, StreamResetCode.InternalError, cancellationToken)
                     .ConfigureAwait(false);
                 return;
@@ -276,6 +301,11 @@ public sealed partial class SessionServer
             catch (Exception)
             {
                 Observe(read);
+                if (IsEnding())
+                {
+                    return;
+                }
+
                 await WriteProblemOnceAsync(
                         stream,
                         live,
@@ -283,6 +313,11 @@ public sealed partial class SessionServer
                         cancellationToken
                     )
                     .ConfigureAwait(false);
+                return;
+            }
+
+            if (IsEnding())
+            {
                 return;
             }
 
@@ -304,6 +339,11 @@ public sealed partial class SessionServer
         bool overload;
         lock (_gate)
         {
+            if (IsEnding())
+            {
+                return;
+            }
+
             var box = live.Mailbox!;
             box.Opening = false;
             oversized = box.OversizedWhileOpening;

@@ -16,12 +16,16 @@ public sealed class RestHostOptions
     /// <param name="timeProvider">The clock the validator sees; <see cref="TimeProvider.System"/> when omitted.</param>
     /// <param name="isDraining">When this returns <see langword="true"/>, step 8 answers 503 <c>unavailable</c>.</param>
     /// <param name="messageLimit">The MESSAGE payload limit; at most <see cref="SessionLimits.MessagePayload"/>.</param>
+    /// <param name="authorizer">
+    /// The per-call authorizer; <see cref="DefaultOpenTransportAuthorizer.Instance"/> when omitted.
+    /// </param>
     public RestHostOptions(
         IReadOnlyList<string> allowedOrigins,
         ICredentialValidator validator,
         TimeProvider? timeProvider = null,
         Func<bool>? isDraining = null,
-        int messageLimit = SessionLimits.MessagePayload
+        int messageLimit = SessionLimits.MessagePayload,
+        IOpenTransportAuthorizer? authorizer = null
     )
     {
         ArgumentNullException.ThrowIfNull(allowedOrigins);
@@ -54,6 +58,7 @@ public sealed class RestHostOptions
         TimeProvider = timeProvider ?? TimeProvider.System;
         IsDraining = isDraining;
         MessageLimit = messageLimit;
+        Authorizer = authorizer ?? DefaultOpenTransportAuthorizer.Instance;
     }
 
     /// <summary>The origins a browser may use (OT-SES-012, OT-SES-832).</summary>
@@ -70,4 +75,7 @@ public sealed class RestHostOptions
 
     /// <summary>The MESSAGE payload limit.</summary>
     public int MessageLimit { get; }
+
+    /// <summary>The per-call authorizer (defaults to <see cref="DefaultOpenTransportAuthorizer.Instance"/>).</summary>
+    public IOpenTransportAuthorizer Authorizer { get; }
 }
