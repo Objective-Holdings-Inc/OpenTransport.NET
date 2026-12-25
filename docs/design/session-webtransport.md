@@ -84,6 +84,14 @@ A token the client did not offer is refused by the QUIC library as an HTTP/3 err
 `ConnectAsync` returns, so the binding cannot send `CLOSE` `protocol-violation` for that case.
 An answer that names no protocol still reaches the binding, which closes `protocol-violation`.
 
+If the peer aborts the initial HTTP/3 `CONNECT` stream with `H3_SETTINGS_ERROR` (`265` / `0x109`)
+before the WebTransport session is established, `WebTransportSessionConnector.ConnectAsync` closes
+the failed connection and retries up to 2 times (at most 3 connections total, with 25 ms and 75 ms
+backoff on `WebTransportClientOptions.TimeProvider`). Because each retry opens a fresh QUIC
+connection, `RemoteCertificateValidationCallback` may be invoked up to 3 times and the `CONNECT`
+request is resent with the caller's custom headers. Other errors, caller cancellations, and any
+failure after `CONNECT` succeeds are not retried.
+
 ## Flow control
 
 One session budget counts bytes buffered for receive and still queued to send. The cap is

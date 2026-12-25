@@ -4,6 +4,15 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Bounded pre-session retry on `H3_SETTINGS_ERROR` (`OpenTransport.Session.WebTransport`; #262)
+
+- `WebTransportSessionConnector.ConnectAsync` retries up to 2 times (at most 3 connections total, with 25 ms and 75 ms
+  backoff on `WebTransportClientOptions.TimeProvider`) when the peer aborts the initial HTTP/3 `CONNECT` stream with
+  `H3_SETTINGS_ERROR` (`265` / `0x109`, `QuicError.StreamAborted`) before the WebTransport session is established.
+- Each retry closes the failed connection before reconnecting, may invoke `RemoteCertificateValidationCallback` (up to
+  3 times total), and resends the `CONNECT` request with the caller's custom headers. Non-`H3_SETTINGS_ERROR` errors,
+  cancellations, and failures after session establishment are never retried.
+
 ### Native AOT smoke for Session.Rest (#245)
 
 - `tests/AotSmoke.SessionRest` publishes with `PublishAot` and roots `MapOpenTransportRest`,

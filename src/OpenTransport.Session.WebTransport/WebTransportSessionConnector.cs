@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using OpenTransport.Quic;
 using OpenTransport.Session;
 using OpenTransport.WebTransport;
 
@@ -11,11 +13,29 @@ namespace OpenTransport.Session.WebTransport;
 /// <summary>Connects a <see cref="SessionClient"/> over <see cref="WebTransportSession.ConnectAsync"/>.</summary>
 public static class WebTransportSessionConnector
 {
+    /// <summary>HTTP/3 <c>H3_SETTINGS_ERROR</c> (RFC 9114 §8.1).</summary>
+    internal const long Http3SettingsErrorCode = 0x109;
+
+    /// <summary>Maximum total pre-session connect attempts when the peer aborts with <see cref="Http3SettingsErrorCode"/>.</summary>
+    internal const int MaxSettingsErrorConnectAttempts = 3;
+
+    internal static readonly TimeSpan FirstSettingsErrorRetryDelay = TimeSpan.FromMilliseconds(25);
+    internal static readonly TimeSpan SecondSettingsErrorRetryDelay = TimeSpan.FromMilliseconds(75);
+
     /// <summary>
     /// Connects. The credential is not put on the URL or in a header; <paramref name="tokens"/> supplies it to
     /// <see cref="SessionClient"/> for the <c>AUTHENTICATE</c> frame. The transport clock is the clock on
     /// <paramref name="transportOptions"/>, not <see cref="SessionClientOptions.TimeProvider"/>.
     /// </summary>
+    /// <remarks>
+    /// If the peer aborts the initial HTTP/3 <c>CONNECT</c> stream with <c>H3_SETTINGS_ERROR</c> (<c>0x109</c>)
+    /// before the WebTransport session is established, <c>ConnectAsync</c> closes the failed connection and retries
+    /// up to 2 times (at most 3 connections total, with 25 ms and 75 ms backoff on
+    /// <see cref="WebTransportClientOptions.TimeProvider"/>). Each attempt opens a new QUIC connection, may invoke
+    /// <see cref="WebTransportClientOptions.RemoteCertificateValidationCallback"/> (up to 3 times total), and
+    /// resends the <c>CONNECT</c> request with the caller's custom headers. Non-<c>H3_SETTINGS_ERROR</c> failures,
+    /// cancellations, and failures after session establishment are never retried.
+    /// </remarks>
     /// <param name="uri">The absolute https URL of the mount. No query, fragment, or user info.</param>
     /// <param name="transportOptions">
     /// The WebTransport options. The certificate-hash, client-certificate, and header collections are copied without
@@ -51,8 +71,11 @@ public static class WebTransportSessionConnector
         sessionOptions.Validate();
         RefuseTarget(uri, transportOptions);
         var options = CopyOptions(transportOptions, offeredProtocols, sessionOptions);
-        var session = await WebTransportSession
-            .ConnectAsync(uri, options, cancellationToken)
+        var session = await ConnectSessionAsync(
+                ct => WebTransportSession.ConnectAsync(uri, options, ct),
+                options.TimeProvider,
+                cancellationToken
+            )
             .ConfigureAwait(false);
         var releaseSession = true;
         try
@@ -103,6 +126,67 @@ public static class WebTransportSessionConnector
             releaseSession = false;
             return CreateClient(connected, codec, control, clientOptions, tokenProvider);
         }
+    }
+
+    internal static async ValueTask<TSession> ConnectSessionAsync<TSession>(
+        Func<CancellationToken, ValueTask<TSession>> connectAttempt,
+        TimeProvider timeProvider,
+        CancellationToken cancellationToken
+    )
+        where TSession : IAsyncDisposable
+    {
+        ArgumentNullException.ThrowIfNull(connectAttempt);
+        ArgumentNullException.ThrowIfNull(timeProvider);
+
+        for (var attempt = 1; ; attempt++)
+        {
+            TSession session;
+            try
+            {
+                session = await connectAttempt(cancellationToken).ConfigureAwait(false);
+            }
+            catch (IOException ex)
+                when (attempt < MaxSettingsErrorConnectAttempts
+                    && !cancellationToken.IsCancellationRequested
+                    && IsHttp3SettingsError(ex)
+                )
+            {
+                var delay =
+                    attempt == 1 ? FirstSettingsErrorRetryDelay : SecondSettingsErrorRetryDelay;
+                await Task.Delay(delay, timeProvider, cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                continue;
+            }
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                await session.DisposeAsync().ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            return session;
+        }
+    }
+
+    internal static bool IsHttp3SettingsError(Exception exception)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (
+                current is QuicException
+                {
+                    QuicError: QuicError.StreamAborted,
+                    ApplicationErrorCode: Http3SettingsErrorCode,
+                }
+            )
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     [SuppressMessage(
