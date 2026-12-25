@@ -63,7 +63,11 @@ internal static partial class ServerDispatchEmitter
         code.Open(
             $"private static {Ser}.WireReason {name}({S}.SessionCodecKind codec, {Buffers}.IBufferWriter<byte> output, {csharp} value)"
         );
-        if (
+        if (IsByteArray(type))
+        {
+            PrimitiveBytesWrite(code);
+        }
+        else if (
             type.TypeKind
             is TypeKind.Class
                 or TypeKind.Struct
@@ -73,13 +77,35 @@ internal static partial class ServerDispatchEmitter
         {
             var named = type as INamedTypeSymbol;
             var scalar = named is null ? null : TypeWalker.ScalarKind(named);
-            if (scalar is { } kind && PrimitiveWrite(kind) is { } primitive)
+            if (type.SpecialType == SpecialType.System_String)
+            {
+                code.Open("if (value is null)");
+                code.Line($"return {Ser}.WireReason.NullNotAllowed;");
+                code.Close();
+                PrimitiveWriteBody(code, "WriteString", true);
+            }
+            else if (type.SpecialType == SpecialType.System_Decimal)
+            {
+                PrimitiveWriteBody(code, "WriteSystemDecimal", true);
+            }
+            else if (scalar == WireKind.Duration)
+            {
+                PrimitiveDurationWrite(code);
+            }
+            else if (scalar == WireKind.Uri)
+            {
+                code.Open("if (value is null)");
+                code.Line($"return {Ser}.WireReason.NullNotAllowed;");
+                code.Close();
+                PrimitiveWriteBody(code, "WriteUri", true);
+            }
+            else if (scalar == WireKind.Json)
+            {
+                PrimitiveJsonWrite(code);
+            }
+            else if (scalar is { } kind && PrimitiveWrite(kind) is { } primitive)
             {
                 PrimitiveWriteBody(code, primitive.Method, primitive.ReturnsReason);
-            }
-            else if (type.SpecialType == SpecialType.System_String)
-            {
-                PrimitiveWriteBody(code, "WriteString", true);
             }
             else
             {
@@ -113,10 +139,35 @@ internal static partial class ServerDispatchEmitter
         );
         var named = type as INamedTypeSymbol;
         var scalar = named is null ? null : TypeWalker.ScalarKind(named);
-        if (type.SpecialType == SpecialType.System_String)
+        if (IsByteArray(type))
+        {
+            code.Line($"value = {Sys}.Array.Empty<byte>();");
+            PrimitiveBytesRead(code);
+        }
+        else if (type.SpecialType == SpecialType.System_String)
         {
             code.Line("value = string.Empty;");
             PrimitiveStringRead(code);
+        }
+        else if (type.SpecialType == SpecialType.System_Decimal)
+        {
+            code.Line("value = default;");
+            PrimitiveReadBody(code, "ReadSystemDecimal");
+        }
+        else if (scalar == WireKind.Duration)
+        {
+            code.Line("value = default;");
+            PrimitiveDurationRead(code);
+        }
+        else if (scalar == WireKind.Uri)
+        {
+            code.Line("value = default!;");
+            PrimitiveUriRead(code);
+        }
+        else if (scalar == WireKind.Json)
+        {
+            code.Line($"value = {Ser}.JsonNode.Null;");
+            PrimitiveJsonRead(code);
         }
         else if (scalar is { } kind && PrimitiveRead(kind) is { } method)
         {
@@ -139,6 +190,9 @@ internal static partial class ServerDispatchEmitter
 
         code.Close();
     }
+
+    private static bool IsByteArray(ITypeSymbol type) =>
+        type is IArrayTypeSymbol { Rank: 1, ElementType.SpecialType: SpecialType.System_Byte };
 
     private static string CodecClassName(ITypeSymbol type)
     {
@@ -229,12 +283,17 @@ internal static partial class ServerDispatchEmitter
             WireKind.Unsigned32 => ("WriteUInt32", false),
             WireKind.Unsigned64 => ("WriteUInt64", false),
             WireKind.Unsigned128 => ("WriteUInt128", false),
-            WireKind.Text => ("WriteString", true),
+            WireKind.Binary16 => ("WriteBinary16", true),
+            WireKind.Binary32 => ("WriteBinary32", true),
+            WireKind.Binary64 => ("WriteBinary64", true),
+            WireKind.Binary128 => ("WriteBinary128", true),
+            WireKind.Decimal32 => ("WriteDecimal32", true),
+            WireKind.Decimal64 => ("WriteDecimal64", true),
+            WireKind.Decimal128 => ("WriteDecimal128", true),
             WireKind.Uuid => ("WriteUuid", false),
             WireKind.Date => ("WriteDate", false),
             WireKind.Time => ("WriteTime", true),
             WireKind.DateTime => ("WriteDateTime", true),
-            WireKind.Bytes => ("WriteBytes", false),
             _ => null,
         };
 
@@ -252,11 +311,17 @@ internal static partial class ServerDispatchEmitter
             WireKind.Unsigned32 => "ReadUInt32",
             WireKind.Unsigned64 => "ReadUInt64",
             WireKind.Unsigned128 => "ReadUInt128",
+            WireKind.Binary16 => "ReadBinary16",
+            WireKind.Binary32 => "ReadBinary32",
+            WireKind.Binary64 => "ReadBinary64",
+            WireKind.Binary128 => "ReadBinary128",
+            WireKind.Decimal32 => "ReadDecimal32",
+            WireKind.Decimal64 => "ReadDecimal64",
+            WireKind.Decimal128 => "ReadDecimal128",
             WireKind.Uuid => "ReadUuid",
             WireKind.Date => "ReadDate",
             WireKind.Time => "ReadTime",
             WireKind.DateTime => "ReadDateTime",
-            WireKind.Bytes => "ReadBytes",
             _ => null,
         };
 
@@ -293,19 +358,29 @@ internal static partial class ServerDispatchEmitter
     {
         code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
         code.Line($"var reader = new {Ser}.MessagePackReader(input);");
-        code.Line($"var reason = reader.{method}(out value);");
+        code.Line($"var reason = reader.{method}(out var decoded);");
         code.Open($"if (reason != {Ser}.WireReason.None)");
         code.Line("return reason;");
         code.Close();
-        code.Line("return reader.Finish();");
+        code.Line("reason = reader.Finish();");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Line("value = decoded;");
+        code.Line($"return {Ser}.WireReason.None;");
         code.Close();
         code.Open($"if (codec == {S}.SessionCodecKind.Json)");
         code.Line($"var reader = new {Ser}.JsonReader(input);");
-        code.Line($"var reason = reader.{method}(out value);");
+        code.Line($"var reason = reader.{method}(out var decoded);");
         code.Open($"if (reason != {Ser}.WireReason.None)");
         code.Line("return reason;");
         code.Close();
-        code.Line("return reader.Finish();");
+        code.Line("reason = reader.Finish();");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Line("value = decoded;");
+        code.Line($"return {Ser}.WireReason.None;");
         code.Close();
         code.Line($"return {Ser}.WireReason.WrongType;");
     }
@@ -318,11 +393,12 @@ internal static partial class ServerDispatchEmitter
         code.Open($"if (reason != {Ser}.WireReason.None)");
         code.Line("return reason;");
         code.Close();
-        code.Open("if (!wire.TryGetUtf8(out var utf8))");
-        code.Line($"return {Ser}.WireReason.WrongType;");
+        code.Line("reason = reader.Finish();");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
         code.Close();
-        code.Line($"value = {Sys}.Text.Encoding.UTF8.GetString(utf8);");
-        code.Line("return reader.Finish();");
+        code.Line("value = wire.ToString();");
+        code.Line($"return {Ser}.WireReason.None;");
         code.Close();
         code.Open($"if (codec == {S}.SessionCodecKind.Json)");
         code.Line($"var reader = new {Ser}.JsonReader(input);");
@@ -330,11 +406,206 @@ internal static partial class ServerDispatchEmitter
         code.Open($"if (reason != {Ser}.WireReason.None)");
         code.Line("return reason;");
         code.Close();
-        code.Open("if (!wire.TryGetUtf8(out var utf8))");
-        code.Line($"return {Ser}.WireReason.WrongType;");
+        code.Line("reason = reader.Finish();");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
         code.Close();
-        code.Line($"value = {Sys}.Text.Encoding.UTF8.GetString(utf8);");
-        code.Line("return reader.Finish();");
+        code.Line("value = wire.ToString();");
+        code.Line($"return {Ser}.WireReason.None;");
+        code.Close();
+        code.Line($"return {Ser}.WireReason.WrongType;");
+    }
+
+    private static void PrimitiveBytesWrite(CodeWriter code)
+    {
+        code.Open("if (value is null)");
+        code.Line($"return {Ser}.WireReason.NullNotAllowed;");
+        code.Close();
+        code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
+        code.Line($"new {Ser}.MessagePackWriter(output).WriteBytes(value);");
+        code.Line($"return {Ser}.WireReason.None;");
+        code.Close();
+        code.Open($"if (codec == {S}.SessionCodecKind.Json)");
+        code.Line($"new {Ser}.JsonWriter(output).WriteBytes(value);");
+        code.Line($"return {Ser}.WireReason.None;");
+        code.Close();
+        code.Line($"return {Ser}.WireReason.WrongType;");
+    }
+
+    private static void PrimitiveBytesRead(CodeWriter code)
+    {
+        code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
+        code.Line($"var reader = new {Ser}.MessagePackReader(input);");
+        code.Line("var reason = reader.ReadBytes(out var bytes);");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Line("reason = reader.Finish();");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Line("value = bytes.ToArray();");
+        code.Line($"return {Ser}.WireReason.None;");
+        code.Close();
+        code.Open($"if (codec == {S}.SessionCodecKind.Json)");
+        code.Line($"var reader = new {Ser}.JsonReader(input);");
+        code.Line("var reason = reader.ReadBytes(out byte[]? bytes);");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Line("reason = reader.Finish();");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Open("if (bytes is null)");
+        code.Line($"return {Ser}.WireReason.NullNotAllowed;");
+        code.Close();
+        code.Line("value = bytes;");
+        code.Line($"return {Ser}.WireReason.None;");
+        code.Close();
+        code.Line($"return {Ser}.WireReason.WrongType;");
+    }
+
+    private static void PrimitiveDurationWrite(CodeWriter code)
+    {
+        code.Line(
+            $"var durationReason = {Ser}.WireDuration.TryFromTimeSpan(value, out var microseconds);"
+        );
+        code.Open($"if (durationReason != {Ser}.WireReason.None)");
+        code.Line("return durationReason;");
+        code.Close();
+        code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
+        code.Line($"new {Ser}.MessagePackWriter(output).WriteInt64(microseconds);");
+        code.Line($"return {Ser}.WireReason.None;");
+        code.Close();
+        code.Open($"if (codec == {S}.SessionCodecKind.Json)");
+        code.Line($"new {Ser}.JsonWriter(output).WriteInt64(microseconds);");
+        code.Line($"return {Ser}.WireReason.None;");
+        code.Close();
+        code.Line($"return {Ser}.WireReason.WrongType;");
+    }
+
+    private static void PrimitiveDurationRead(CodeWriter code)
+    {
+        code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
+        code.Line($"var reader = new {Ser}.MessagePackReader(input);");
+        code.Line("var reason = reader.ReadInt64(out var microseconds);");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Line($"reason = {Ser}.WireDuration.TryToTimeSpan(microseconds, out var duration);");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Line("reason = reader.Finish();");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Line("value = duration;");
+        code.Line($"return {Ser}.WireReason.None;");
+        code.Close();
+        code.Open($"if (codec == {S}.SessionCodecKind.Json)");
+        code.Line($"var reader = new {Ser}.JsonReader(input);");
+        code.Line("var reason = reader.ReadInt64(out var microseconds);");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Line($"reason = {Ser}.WireDuration.TryToTimeSpan(microseconds, out var duration);");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Line("reason = reader.Finish();");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Line("value = duration;");
+        code.Line($"return {Ser}.WireReason.None;");
+        code.Close();
+        code.Line($"return {Ser}.WireReason.WrongType;");
+    }
+
+    private static void PrimitiveUriRead(CodeWriter code)
+    {
+        code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
+        code.Line($"var reader = new {Ser}.MessagePackReader(input);");
+        code.Line($"var reason = reader.ReadUri(out {Sys}.Uri? decoded);");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Line("reason = reader.Finish();");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Open("if (decoded is null)");
+        code.Line($"return {Ser}.WireReason.NullNotAllowed;");
+        code.Close();
+        code.Line("value = decoded;");
+        code.Line($"return {Ser}.WireReason.None;");
+        code.Close();
+        code.Open($"if (codec == {S}.SessionCodecKind.Json)");
+        code.Line($"var reader = new {Ser}.JsonReader(input);");
+        code.Line($"var reason = reader.ReadUri(out {Sys}.Uri? decoded);");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Line("reason = reader.Finish();");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Open("if (decoded is null)");
+        code.Line($"return {Ser}.WireReason.NullNotAllowed;");
+        code.Close();
+        code.Line("value = decoded;");
+        code.Line($"return {Ser}.WireReason.None;");
+        code.Close();
+        code.Line($"return {Ser}.WireReason.WrongType;");
+    }
+
+    private static void PrimitiveJsonWrite(CodeWriter code)
+    {
+        code.Line($"var node = value ?? {Ser}.JsonNode.Null;");
+        code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
+        code.Line($"return new {Ser}.MessagePackWriter(output).WriteJsonValue(node);");
+        code.Close();
+        code.Open($"if (codec == {S}.SessionCodecKind.Json)");
+        code.Line($"return new {Ser}.JsonWriter(output).WriteJsonValue(node);");
+        code.Close();
+        code.Line($"return {Ser}.WireReason.WrongType;");
+    }
+
+    private static void PrimitiveJsonRead(CodeWriter code)
+    {
+        code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
+        code.Line($"var reader = new {Ser}.MessagePackReader(input);");
+        code.Line("var reason = reader.ReadJsonValue(out var decoded);");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Line("reason = reader.Finish();");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Open("if (decoded is null)");
+        code.Line($"return {Ser}.WireReason.NullNotAllowed;");
+        code.Close();
+        code.Line("value = decoded;");
+        code.Line($"return {Ser}.WireReason.None;");
+        code.Close();
+        code.Open($"if (codec == {S}.SessionCodecKind.Json)");
+        code.Line($"var reader = new {Ser}.JsonReader(input);");
+        code.Line("var reason = reader.ReadJsonValue(out var decoded);");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Line("reason = reader.Finish();");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Open("if (decoded is null)");
+        code.Line($"return {Ser}.WireReason.NullNotAllowed;");
+        code.Close();
+        code.Line("value = decoded;");
+        code.Line($"return {Ser}.WireReason.None;");
         code.Close();
         code.Line($"return {Ser}.WireReason.WrongType;");
     }
