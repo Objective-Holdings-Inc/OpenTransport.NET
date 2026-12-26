@@ -125,17 +125,28 @@ internal sealed class CrossAssemblyCompositionTests
             }
 
             [OpenTransportHub(typeof(DemoService), "orders", "orders")]
-            public sealed class OrdersHub
+            public sealed partial class OrdersHub
             {
                 [OpenTransportOperation("Ping", "ping", Transports = OpenTransportTransports.Session)]
                 public ValueTask<Ack> PingAsync(CancellationToken cancellationToken) =>
                     ValueTask.FromResult(new Ack { Message = "orders-hub-pong" });
 
+                [OpenTransportOperation("TriggerPush", "trigger-push", Transports = OpenTransportTransports.Session)]
+                public async ValueTask<Ack> TriggerPushAsync(CancellationToken cancellationToken)
+                {
+                    var pushed = await NotifyChangedAsync(
+                            new OrderNotice { Text = "live-push" },
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                    return new Ack { Message = pushed.ToString() };
+                }
+
                 [OpenTransportPush("Changed", "changed")]
-                public ValueTask<ClientPushResult> NotifyChangedAsync(
+                public partial ValueTask<ClientPushResult> NotifyChangedAsync(
                     OrderNotice payload,
                     CancellationToken cancellationToken
-                ) => throw new NotImplementedException();
+                );
             }
 
             [OpenTransportHub(typeof(DemoService), "notes", "notes")]
@@ -183,6 +194,8 @@ internal sealed class CrossAssemblyCompositionTests
         const string hostSource = """
             using Shared.Contracts;
 
+            [assembly: OpenTransportImport(typeof(DemoService), "CrossAsmFeatureOrders")]
+
             namespace Host.App;
 
             [OpenTransportEndpoint(typeof(DemoService), "Health", "health", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.All, Roles = null)]
@@ -205,11 +218,35 @@ internal sealed class CrossAssemblyCompositionTests
             contractsSource,
             "CrossAsmSharedContracts"
         );
-        var featureLib = ServerHarness.CompileLibraryWithBytes(
+        var featureRun = ServerHarness.GenerateCatalog(
             featureSource,
-            "CrossAsmFeatureOrders",
-            [contractsLib.Reference]
+            properties: new Dictionary<string, string>
+            {
+                ["build_property.OpenTransportCatalog"] = "false",
+            },
+            extraReferences: [contractsLib.Reference],
+            assemblyName: "CrossAsmFeatureOrders"
         );
+        Expect.That(
+            featureRun.GeneratorDiagnostics.Length == 0,
+            string.Join("\n", featureRun.GeneratorDiagnostics)
+        );
+        Expect.That(
+            featureRun.CompileProblems.Count == 0,
+            string.Join("\n", featureRun.CompileProblems)
+        );
+        Expect.That(
+            featureRun.Files.ContainsKey("OrdersHub.Push.g.cs"),
+            "feature library must emit standalone OrdersHub.Push.g.cs"
+        );
+        Expect.That(
+            !featureRun.Files.ContainsKey("DemoCatalog.g.cs")
+                && !featureRun.Files.ContainsKey("DemoDispatcher.g.cs")
+                && !featureRun.Files.ContainsKey("DemoBindings.g.cs")
+                && !featureRun.Files.ContainsKey("DemoRest.g.cs"),
+            "feature library must not re-emit DemoService catalog or host bindings"
+        );
+        var featureLib = featureRun.EmitLibrary("CrossAsmFeatureOrders");
 
         var run = ServerHarness.GenerateCatalog(
             hostSource,
@@ -221,7 +258,7 @@ internal sealed class CrossAssemblyCompositionTests
         );
         Expect.That(run.CompileProblems.Count == 0, string.Join("\n", run.CompileProblems));
 
-        // Deterministic regardless of metadata reference order.
+        // Deterministic regardless of metadata reference order (all emitted .g.cs files AND catalog JSON).
         var reversedRun = ServerHarness.GenerateCatalog(
             hostSource,
             extraReferences: [featureLib.Reference, contractsLib.Reference]
@@ -229,6 +266,14 @@ internal sealed class CrossAssemblyCompositionTests
         Expect.That(
             reversedRun.GeneratorDiagnostics.Length == 0,
             string.Join("\n", reversedRun.GeneratorDiagnostics)
+        );
+        Expect.That(
+            run.Files.Count == reversedRun.Files.Count
+                && run.Files.All(kv =>
+                    reversedRun.Files.TryGetValue(kv.Key, out var other)
+                    && string.Equals(kv.Value, other, StringComparison.Ordinal)
+                ),
+            "every emitted .g.cs file must be byte-identical regardless of metadata reference order"
         );
         var catalogJson = run.ReadCatalogJson([contractsLib, featureLib]);
         var reversedCatalogJson = reversedRun.ReadCatalogJson([contractsLib, featureLib]);
@@ -424,13 +469,53 @@ internal sealed class CrossAssemblyCompositionTests
             $"session order {orderSession}"
         );
 
-        // Referenced hub over session
+        // Referenced hub over session + live cross-assembly push delivery via IOpenTransportSessionBoundHub.
         var ordersHubReply = await CallJsonAsync(client, "api/orders/ping", [], null)
             .WaitAsync(Wait)
             .ConfigureAwait(false);
         Expect.That(
             ordersHubReply.Contains("orders-hub-pong", StringComparison.Ordinal),
             $"orders hub {ordersHubReply}"
+        );
+
+        var pushChannel = await client
+            .OpenClientChannelAsync(
+                "api/orders/client",
+                new HashSet<string>(StringComparer.Ordinal) { "api/orders/changed" },
+                CancellationToken.None
+            )
+            .AsTask()
+            .WaitAsync(Wait)
+            .ConfigureAwait(false);
+        var channelReady = await server
+            .WhenClientChannelReadyAsync("api/orders", CancellationToken.None)
+            .AsTask()
+            .WaitAsync(Wait)
+            .ConfigureAwait(false);
+        Expect.That(channelReady, "orders client channel must become ready");
+
+        var triggerPushReply = await CallJsonAsync(client, "api/orders/trigger-push", [], null)
+            .WaitAsync(Wait)
+            .ConfigureAwait(false);
+        Expect.That(
+            triggerPushReply.Contains("Queued", StringComparison.Ordinal),
+            $"trigger push reply {triggerPushReply}"
+        );
+
+        var pushFrame = await pushChannel
+            .ReadAsync(CancellationToken.None)
+            .AsTask()
+            .WaitAsync(Wait)
+            .ConfigureAwait(false);
+        Expect.That(
+            pushFrame is { Type: FrameType.Push },
+            $"expected Push frame, got {pushFrame?.Type}"
+        );
+        var pushPayloadText = Encoding.UTF8.GetString(pushFrame!.Payload.Span);
+        Expect.That(
+            pushPayloadText.Contains("api/orders/changed", StringComparison.Ordinal)
+                && pushPayloadText.Contains("live-push", StringComparison.Ordinal),
+            $"unexpected cross-assembly push payload: {pushPayloadText}"
         );
 
         // Local hub over session
@@ -693,6 +778,8 @@ internal sealed class CrossAssemblyCompositionTests
         const string hostSource = """
             using Shared.Contracts;
 
+            [assembly: OpenTransportImport(typeof(DemoService), "CrossScopeFeature")]
+
             namespace Host.App;
 
             [OpenTransportEndpoint(typeof(DemoService), "Local", "local", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.All)]
@@ -941,7 +1028,13 @@ internal sealed class CrossAssemblyCompositionTests
         );
 
         var run = ServerHarness.GenerateCatalog(
-            "namespace Host.App;",
+            """
+            using Shared.Contracts;
+
+            [assembly: OpenTransportImport(typeof(DemoService), "HiddenTestFeature")]
+
+            namespace Host.App;
+            """,
             extraReferences: [contractsLib.Reference, featureLib.Reference]
         );
         Expect.That(
@@ -1022,11 +1115,19 @@ internal sealed class CrossAssemblyCompositionTests
         );
 
         var run = ServerHarness.GenerateCatalog(
-            "namespace Host.App;",
+            """
+            using Shared.Contracts;
+
+            [assembly: OpenTransportImport(typeof(DemoService), "IvtTestFeature")]
+
+            namespace Host.App;
+            """,
             extraReferences: [contractsLib.Reference, featureLib.Reference],
             assemblyName: "HostWithIvt"
         );
         AssertHasDiagnostic(run, "OTSV0002", "only valid on a public type");
+        AssertHasDiagnostic(run, "OTSV0002", "Feature.Ivt.InternalPingEndpoint");
+        AssertHasDiagnostic(run, "OTSV0002", "IvtTestFeature");
     }
 
     [Test]
@@ -1091,6 +1192,8 @@ internal sealed class CrossAssemblyCompositionTests
         const string hostRouteCollision = """
             using Shared.Contracts;
 
+            [assembly: OpenTransportImport(typeof(DemoService), "CollisionFeatureA")]
+
             namespace Host.App;
 
             [OpenTransportEndpoint(typeof(DemoService), "LocalPing", "ping", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.All)]
@@ -1105,10 +1208,13 @@ internal sealed class CrossAssemblyCompositionTests
             extraReferences: [contractsLib.Reference, featureALib.Reference]
         );
         AssertHasDiagnostic(routeRun, "OTS0037", "duplicate-path");
+        AssertNoDispatchFilesEmitted(routeRun);
 
         // 2. Local endpoint collides with referenced endpoint operation name.
         const string hostNameCollision = """
             using Shared.Contracts;
+
+            [assembly: OpenTransportImport(typeof(DemoService), "CollisionFeatureA")]
 
             namespace Host.App;
 
@@ -1124,13 +1230,1277 @@ internal sealed class CrossAssemblyCompositionTests
             extraReferences: [contractsLib.Reference, featureALib.Reference]
         );
         AssertHasDiagnostic(nameRun, "OTS0037", "duplicate-operation-name");
+        AssertNoDispatchFilesEmitted(nameRun);
 
         // 3. Two referenced feature assemblies collide on the same route (metadata-only diagnostics).
         var twoFeaturesRun = ServerHarness.GenerateCatalog(
-            "namespace Host.App;",
+            """
+            using Shared.Contracts;
+
+            [assembly: OpenTransportImport(typeof(DemoService), "CollisionFeatureA")]
+            [assembly: OpenTransportImport(typeof(DemoService), "CollisionFeatureB")]
+
+            namespace Host.App;
+            """,
             extraReferences: [contractsLib.Reference, featureALib.Reference, featureBLib.Reference]
         );
         AssertHasDiagnostic(twoFeaturesRun, "OTS0037", "duplicate-path");
+        AssertNoDispatchFilesEmitted(twoFeaturesRun);
+    }
+
+    [Test]
+    public void UnimportedAndTransitiveAssembliesAreNeverExposed()
+    {
+        const string contractsSource = """
+            namespace Shared.Contracts;
+
+            [DataContract]
+            public sealed record Ack
+            {
+                [DataMember]
+                public required string Message { get; init; }
+            }
+
+            [OpenTransportService("demo", "api", "demo/session", Roles = ["User"])]
+            public sealed class DemoService { }
+
+            [OpenTransportService("other", "other", "other/session", Roles = ["User"])]
+            public sealed class OtherService { }
+            """;
+
+        const string transitiveSource = """
+            using Shared.Contracts;
+
+            namespace Feature.Transitive;
+
+            [OpenTransportEndpoint(typeof(DemoService), "TransitiveDump", "transitive-dump", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.All, Roles = null)]
+            public sealed class TransitiveDumpEndpoint
+            {
+                public ValueTask<Ack> HandleAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Message = "leaked-transitive" });
+            }
+            """;
+
+        const string unimportedSource = """
+            using Shared.Contracts;
+
+            namespace Feature.Unimported;
+
+            [OpenTransportEndpoint(typeof(DemoService), "Dump", "dump", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.All, Roles = null)]
+            public sealed class DumpEndpoint
+            {
+                public ValueTask<Ack> HandleAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Message = "leaked-unimported" });
+            }
+            """;
+
+        const string importedSource = """
+            using Shared.Contracts;
+
+            namespace Feature.Imported;
+
+            [OpenTransportEndpoint(typeof(DemoService), "Allowed", "allowed", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.All)]
+            public sealed class AllowedEndpoint
+            {
+                public ValueTask<Ack> HandleAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Message = "allowed" });
+            }
+
+            [OpenTransportEndpoint(typeof(OtherService), "OtherOp", "other-op", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.All, Roles = null)]
+            public sealed class OtherServiceEndpoint
+            {
+                public ValueTask<Ack> HandleAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Message = "other" });
+            }
+            """;
+
+        var contractsLib = ServerHarness.CompileLibraryWithBytes(
+            contractsSource,
+            "BoundaryContracts"
+        );
+        var transitiveLib = ServerHarness.CompileLibraryWithBytes(
+            transitiveSource,
+            "BoundaryTransitive",
+            [contractsLib.Reference]
+        );
+        var unimportedLib = ServerHarness.CompileLibraryWithBytes(
+            unimportedSource,
+            "BoundaryUnimported",
+            [contractsLib.Reference]
+        );
+        var importedLib = ServerHarness.CompileLibraryWithBytes(
+            importedSource,
+            "BoundaryImported",
+            [contractsLib.Reference, transitiveLib.Reference]
+        );
+
+        var run = ServerHarness.GenerateCatalog(
+            """
+            using Shared.Contracts;
+
+            [assembly: OpenTransportImport(typeof(DemoService), "BoundaryImported")]
+
+            namespace Host.App;
+            """,
+            extraReferences:
+            [
+                contractsLib.Reference,
+                transitiveLib.Reference,
+                unimportedLib.Reference,
+                importedLib.Reference,
+            ]
+        );
+        Expect.That(
+            run.GeneratorDiagnostics.Length == 0,
+            string.Join("\n", run.GeneratorDiagnostics)
+        );
+        Expect.That(run.CompileProblems.Count == 0, string.Join("\n", run.CompileProblems));
+
+        var catalogJson = run.ReadCatalogJson(
+            [contractsLib, transitiveLib, unimportedLib, importedLib]
+        );
+        ServerHarness.ValidateCatalogAndOpenApi(catalogJson);
+        Expect.That(
+            catalogJson.Contains("Allowed", StringComparison.Ordinal),
+            "imported endpoint must be present"
+        );
+        Expect.That(
+            !catalogJson.Contains("Dump", StringComparison.Ordinal)
+                && !catalogJson.Contains("TransitiveDump", StringComparison.Ordinal)
+                && !catalogJson.Contains("OtherOp", StringComparison.Ordinal),
+            "unimported, transitive, and unrelated service endpoints must not appear in catalog"
+        );
+
+        foreach (
+            var fileName in new[]
+            {
+                "DemoCatalog.g.cs",
+                "DemoDispatcher.g.cs",
+                "DemoBindings.g.cs",
+                "DemoRest.g.cs",
+            }
+        )
+        {
+            var text = run.Files[fileName];
+            Expect.That(
+                !text.Contains("DumpEndpoint", StringComparison.Ordinal)
+                    && !text.Contains("TransitiveDumpEndpoint", StringComparison.Ordinal)
+                    && !text.Contains("OtherServiceEndpoint", StringComparison.Ordinal),
+                $"unimported/transitive/unrelated types must not appear in {fileName}"
+            );
+        }
+
+        Expect.That(
+            !run.Files.ContainsKey("OtherCatalog.g.cs")
+                && !run.Files.ContainsKey("OtherBindings.g.cs")
+                && !run.Files.ContainsKey("OtherDispatcher.g.cs")
+                && !run.Files.ContainsKey("OtherRest.g.cs"),
+            "unrelated service from imported assembly must not be emitted"
+        );
+    }
+
+    [Test]
+    public void InvalidServiceImportsFailWithOtsv0004AndEmitNoDispatchFiles()
+    {
+        const string contractsSource = """
+            namespace Shared.Contracts;
+
+            [DataContract]
+            public sealed record Ack
+            {
+                [DataMember]
+                public required string Message { get; init; }
+            }
+
+            [OpenTransportService("demo", "api", "demo/session", Roles = ["User"])]
+            public sealed class DemoService { }
+            """;
+
+        const string emptyFeatureSource = """
+            namespace Feature.Empty;
+
+            public sealed class NotAnEndpoint { }
+            """;
+
+        const string validFeatureSource = """
+            using Shared.Contracts;
+
+            namespace Feature.Valid;
+
+            [OpenTransportEndpoint(typeof(DemoService), "Ping", "ping", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.All)]
+            public sealed class PingEndpoint
+            {
+                public ValueTask<Ack> HandleAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Message = "ok" });
+            }
+            """;
+
+        var contractsLib = ServerHarness.CompileLibraryWithBytes(contractsSource, "ImportContracts");
+        var emptyLib = ServerHarness.CompileLibraryWithBytes(
+            emptyFeatureSource,
+            "ImportEmptyFeature",
+            [contractsLib.Reference]
+        );
+        var validLib = ServerHarness.CompileLibraryWithBytes(
+            validFeatureSource,
+            "ImportValidFeature",
+            [contractsLib.Reference]
+        );
+
+        // 1. Dead import contributing zero authoring types targeting DemoService.
+        var deadRun = ServerHarness.GenerateCatalog(
+            """
+            using Shared.Contracts;
+
+            [assembly: OpenTransportImport(typeof(DemoService), "ImportEmptyFeature")]
+
+            namespace Host.App;
+            """,
+            extraReferences: [contractsLib.Reference, emptyLib.Reference]
+        );
+        AssertHasDiagnostic(deadRun, "OTSV0004", "contributed no accessible");
+        AssertNoDispatchFilesEmitted(deadRun);
+
+        // 2. Missing assembly name.
+        var missingRun = ServerHarness.GenerateCatalog(
+            """
+            using Shared.Contracts;
+
+            [assembly: OpenTransportImport(typeof(DemoService), "NoSuchAssembly")]
+
+            namespace Host.App;
+            """,
+            extraReferences: [contractsLib.Reference, validLib.Reference]
+        );
+        AssertHasDiagnostic(missingRun, "OTSV0004", "was not found");
+        AssertNoDispatchFilesEmitted(missingRun);
+
+        // 3. Blank/whitespace assembly name.
+        var blankRun = ServerHarness.GenerateCatalog(
+            """
+            using Shared.Contracts;
+
+            [assembly: OpenTransportImport(typeof(DemoService), "   ")]
+
+            namespace Host.App;
+            """,
+            extraReferences: [contractsLib.Reference, validLib.Reference]
+        );
+        AssertHasDiagnostic(blankRun, "OTSV0004", "non-empty");
+        AssertNoDispatchFilesEmitted(blankRun);
+
+        // 4. Current assembly name (self-import).
+        var selfRun = ServerHarness.GenerateCatalog(
+            """
+            using Shared.Contracts;
+
+            [assembly: OpenTransportImport(typeof(DemoService), "HostSelfImport")]
+
+            namespace Host.App;
+            """,
+            extraReferences: [contractsLib.Reference, validLib.Reference],
+            assemblyName: "HostSelfImport"
+        );
+        AssertHasDiagnostic(selfRun, "OTSV0004", "current assembly");
+        AssertNoDispatchFilesEmitted(selfRun);
+
+        // 5. Duplicate (Service, AssemblyName) import.
+        var dupRun = ServerHarness.GenerateCatalog(
+            """
+            using Shared.Contracts;
+
+            [assembly: OpenTransportImport(typeof(DemoService), "ImportValidFeature")]
+            [assembly: OpenTransportImport(typeof(DemoService), "ImportValidFeature")]
+
+            namespace Host.App;
+            """,
+            extraReferences: [contractsLib.Reference, validLib.Reference]
+        );
+        AssertHasDiagnostic(dupRun, "OTSV0004", "duplicate import");
+        AssertNoDispatchFilesEmitted(dupRun);
+
+        // 6. Non-service type.
+        var nonServiceRun = ServerHarness.GenerateCatalog(
+            """
+            using Shared.Contracts;
+
+            [assembly: OpenTransportImport(typeof(Ack), "ImportValidFeature")]
+
+            namespace Host.App;
+            """,
+            extraReferences: [contractsLib.Reference, validLib.Reference]
+        );
+        AssertHasDiagnostic(nonServiceRun, "OTSV0004", "[OpenTransportService]");
+        AssertNoDispatchFilesEmitted(nonServiceRun);
+    }
+
+    [Test]
+    public void UnboundReferencedPushHubFailsWithOtsv0006AndEmitsNoDispatchFiles()
+    {
+        const string contractsSource = """
+            namespace Shared.Contracts;
+
+            [DataContract]
+            public sealed record Notice
+            {
+                [DataMember]
+                public required string Text { get; init; }
+            }
+
+            [OpenTransportService("demo", "api", "demo/session", Roles = ["User"])]
+            public sealed class DemoService { }
+            """;
+
+        const string unboundFeatureSource = """
+            using Shared.Contracts;
+
+            namespace Feature.Unbound;
+
+            [OpenTransportHub(typeof(DemoService), "events", "events")]
+            public sealed class UnboundEventsHub
+            {
+                [OpenTransportPush("Changed", "changed")]
+                public ValueTask<ClientPushResult> NotifyChangedAsync(
+                    Notice payload,
+                    CancellationToken cancellationToken
+                ) => throw new NotImplementedException();
+            }
+            """;
+
+        var contractsLib = ServerHarness.CompileLibraryWithBytes(
+            contractsSource,
+            "UnboundPushContracts"
+        );
+        var unboundLib = ServerHarness.CompileLibraryWithBytes(
+            unboundFeatureSource,
+            "UnboundPushFeature",
+            [contractsLib.Reference]
+        );
+
+        var run = ServerHarness.GenerateCatalog(
+            """
+            using Shared.Contracts;
+
+            [assembly: OpenTransportImport(typeof(DemoService), "UnboundPushFeature")]
+
+            namespace Host.App;
+            """,
+            extraReferences: [contractsLib.Reference, unboundLib.Reference]
+        );
+        AssertHasDiagnostic(run, "OTSV0006", "IOpenTransportSessionBoundHub");
+        AssertHasDiagnostic(run, "OTSV0006", "Feature.Unbound.UnboundEventsHub");
+        AssertHasDiagnostic(run, "OTSV0006", "UnboundPushFeature");
+        AssertNoDispatchFilesEmitted(run);
+    }
+
+    [Test]
+    public void AmbiguousSymbolNameAcrossAssembliesFailsWithOtsv0005()
+    {
+        const string contractsSource = """
+            namespace Shared.Contracts;
+
+            [DataContract]
+            public sealed record Ack
+            {
+                [DataMember]
+                public required string Message { get; init; }
+            }
+
+            [OpenTransportService("demo", "api", "demo/session", Roles = ["User"])]
+            public sealed class DemoService { }
+            """;
+
+        const string featureSource = """
+            using Shared.Contracts;
+
+            namespace App;
+
+            [OpenTransportEndpoint(typeof(DemoService), "RefPing", "ref-ping", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.All, Roles = null)]
+            public sealed class PingEndpoint
+            {
+                public ValueTask<Ack> HandleAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Message = "ref" });
+            }
+            """;
+
+        const string hostSource = """
+            using Shared.Contracts;
+
+            [assembly: OpenTransportImport(typeof(DemoService), "FeatureAmbiguous")]
+
+            namespace App;
+
+            [OpenTransportEndpoint(typeof(DemoService), "HostPing", "host-ping", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.All, Roles = ["Admin"])]
+            public sealed class PingEndpoint
+            {
+                public ValueTask<Ack> HandleAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Message = "host" });
+            }
+            """;
+
+        var contractsLib = ServerHarness.CompileLibraryWithBytes(
+            contractsSource,
+            "AmbiguousContracts"
+        );
+        var featureLib = ServerHarness.CompileLibraryWithBytes(
+            featureSource,
+            "FeatureAmbiguous",
+            [contractsLib.Reference]
+        );
+
+        var run = ServerHarness.GenerateCatalog(
+            hostSource,
+            extraReferences: [contractsLib.Reference, featureLib.Reference],
+            assemblyName: "HostAmbiguous"
+        );
+        AssertHasDiagnostic(run, "OTSV0005", "App.PingEndpoint");
+        AssertHasDiagnostic(run, "OTSV0005", "FeatureAmbiguous");
+        AssertHasDiagnostic(run, "OTSV0005", "HostAmbiguous");
+        AssertNoDispatchFilesEmitted(run);
+    }
+
+    [Test]
+    public async Task SameSimpleNameHubsAcrossNamespacesCompileAndExecuteCleanly()
+    {
+        const string contractsSource = """
+            namespace Shared.Contracts;
+
+            [DataContract]
+            public sealed record Ack
+            {
+                [DataMember]
+                public required string Message { get; init; }
+            }
+
+            [OpenTransportService("demo", "api", "demo/session", Roles = ["User"])]
+            public sealed class DemoService { }
+            """;
+
+        const string featureASource = """
+            using Shared.Contracts;
+
+            namespace FeatureA;
+
+            [OpenTransportHub(typeof(DemoService), "room-a", "room-a")]
+            public sealed class RoomHub
+            {
+                [OpenTransportOperation("Ping", "ping", Transports = OpenTransportTransports.Session)]
+                public ValueTask<Ack> PingAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Message = "from-a" });
+            }
+            """;
+
+        const string featureBSource = """
+            using Shared.Contracts;
+
+            namespace FeatureB;
+
+            [OpenTransportHub(typeof(DemoService), "room-b", "room-b")]
+            public sealed class RoomHub
+            {
+                [OpenTransportOperation("Ping", "ping", Transports = OpenTransportTransports.Session)]
+                public ValueTask<Ack> PingAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Message = "from-b" });
+            }
+            """;
+
+        var contractsLib = ServerHarness.CompileLibraryWithBytes(
+            contractsSource,
+            "SameHubContracts"
+        );
+        var featureALib = ServerHarness.CompileLibraryWithBytes(
+            featureASource,
+            "SameHubFeatureA",
+            [contractsLib.Reference]
+        );
+        var featureBLib = ServerHarness.CompileLibraryWithBytes(
+            featureBSource,
+            "SameHubFeatureB",
+            [contractsLib.Reference]
+        );
+
+        var run = ServerHarness.GenerateCatalog(
+            """
+            using Shared.Contracts;
+
+            [assembly: OpenTransportImport(typeof(DemoService), "SameHubFeatureA")]
+            [assembly: OpenTransportImport(typeof(DemoService), "SameHubFeatureB")]
+
+            namespace Host.App;
+            """,
+            extraReferences: [contractsLib.Reference, featureALib.Reference, featureBLib.Reference]
+        );
+        Expect.That(
+            run.GeneratorDiagnostics.Length == 0,
+            string.Join("\n", run.GeneratorDiagnostics)
+        );
+        Expect.That(run.CompileProblems.Count == 0, string.Join("\n", run.CompileProblems));
+
+        var hostAssembly = run.Load([contractsLib, featureALib, featureBLib]);
+        var services = new ServiceCollection();
+        InvokeAddDemo(hostAssembly, services);
+        var provider = services.BuildServiceProvider();
+        await using var providerLifetime = provider.ConfigureAwait(false);
+
+        var catalog = CreateCatalog(hostAssembly);
+        var scopeFactory = CreateScopeFactoryDelegate(hostAssembly);
+        var pair = new MemoryDuplexPair(SessionTransportKind.WebSocket, SessionCodecKind.Json);
+        var handlerScope = scopeFactory(provider);
+        await using var handlerLifetime = handlerScope.ConfigureAwait(false);
+
+        var server = new SessionServer(
+            pair.Server,
+            new OpenTransport.Session.SessionOptions(),
+            new AllowUserValidator(),
+            catalog,
+            handlerScope.Handler,
+            handlerScope.RecordHubs
+        );
+        await using var serverLifetime = server.ConfigureAwait(false);
+        server.Start();
+
+        var client = new SessionClient(
+            pair.Client,
+            new SessionClientOptions
+            {
+                CatalogVersion = catalog.Version,
+                EnableAutoRefresh = false,
+            },
+            static (_, _) => new ValueTask<string>("user-token")
+        );
+        await using var clientLifetime = client.ConfigureAwait(false);
+        await client
+            .HandshakeAsync(CancellationToken.None)
+            .AsTask()
+            .WaitAsync(Wait)
+            .ConfigureAwait(false);
+
+        var replyA = await CallJsonAsync(client, "api/room-a/ping", [], null)
+            .WaitAsync(Wait)
+            .ConfigureAwait(false);
+        var replyB = await CallJsonAsync(client, "api/room-b/ping", [], null)
+            .WaitAsync(Wait)
+            .ConfigureAwait(false);
+        Expect.That(replyA.Contains("from-a", StringComparison.Ordinal), $"replyA {replyA}");
+        Expect.That(replyB.Contains("from-b", StringComparison.Ordinal), $"replyB {replyB}");
+    }
+
+    [Test]
+    public async Task ReferencedRolesMatrixAndLive401403EnforcementOverRestAndSession()
+    {
+        const string contractsSource = """
+            namespace Shared.Contracts;
+
+            [DataContract]
+            public sealed record Ack
+            {
+                [DataMember]
+                public required string Message { get; init; }
+            }
+
+            public static class RoleNames
+            {
+                public const string Admin = "Admin";
+            }
+
+            public sealed class Operator { }
+
+            [OpenTransportService("demo", "api", "demo/session", Roles = ["User"])]
+            public sealed class DemoService { }
+            """;
+
+        const string featureSource = """
+            using Shared.Contracts;
+
+            namespace Feature.Auth;
+
+            [OpenTransportEndpoint(typeof(DemoService), "PublicInfo", "public", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.All, Roles = null)]
+            public sealed class PublicInfoEndpoint
+            {
+                public ValueTask<Ack> HandleAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Message = "anon-ok" });
+            }
+
+            [OpenTransportEndpoint(typeof(DemoService), "DenyAll", "deny", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.All, Roles = [])]
+            public sealed class DenyAllEndpoint
+            {
+                public ValueTask<Ack> HandleAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Message = "never" });
+            }
+
+            [OpenTransportEndpoint(typeof(DemoService), "AdminOnly", "admin", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.All, Roles = [RoleNames.Admin, nameof(Operator)])]
+            public sealed class AdminOnlyEndpoint
+            {
+                public ValueTask<Ack> HandleAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Message = "admin-ok" });
+            }
+
+            [OpenTransportHub(typeof(DemoService), "secure", "secure", Roles = ["Editor"])]
+            public sealed class SecureHub
+            {
+                [OpenTransportOperation("Inherited", "inherited", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.All)]
+                public ValueTask<Ack> InheritedAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Message = "editor-ok" });
+
+                [OpenTransportOperation("OverrideAdmin", "override", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.All, Roles = ["Admin"])]
+                public ValueTask<Ack> OverrideAdminAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Message = "override-ok" });
+            }
+            """;
+
+        var contractsLib = ServerHarness.CompileLibraryWithBytes(contractsSource, "RolesContracts");
+        var featureLib = ServerHarness.CompileLibraryWithBytes(
+            featureSource,
+            "RolesFeature",
+            [contractsLib.Reference]
+        );
+
+        var run = ServerHarness.GenerateCatalog(
+            """
+            using Shared.Contracts;
+
+            [assembly: OpenTransportImport(typeof(DemoService), "RolesFeature")]
+
+            namespace Host.App;
+            """,
+            extraReferences: [contractsLib.Reference, featureLib.Reference]
+        );
+        Expect.That(
+            run.GeneratorDiagnostics.Length == 0,
+            string.Join("\n", run.GeneratorDiagnostics)
+        );
+        Expect.That(run.CompileProblems.Count == 0, string.Join("\n", run.CompileProblems));
+
+        var hostAssembly = run.Load([contractsLib, featureLib]);
+
+        // 1. Live REST 401/403/200 checks.
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders();
+        InvokeAddDemo(hostAssembly, builder.Services);
+        var app = builder.Build();
+        await using var appLifetime = app.ConfigureAwait(false);
+        var restOptions = new RestHostOptions(["https://app.example"], new MultiRoleValidator());
+        InvokeMapDemoRest(hostAssembly, app, restOptions);
+        await app.StartAsync().ConfigureAwait(false);
+        try
+        {
+            using var httpClient = app.GetTestClient();
+
+            // Anonymous endpoint succeeds without token.
+            Expect.That(
+                await GetRestStatusAsync(httpClient, "/api/public", null).ConfigureAwait(false)
+                    == HttpStatusCode.OK,
+                "REST anonymous endpoint must return 200"
+            );
+
+            // Role-protected endpoint without token -> 401.
+            Expect.That(
+                await GetRestStatusAsync(httpClient, "/api/admin", null).ConfigureAwait(false)
+                    == HttpStatusCode.Unauthorized,
+                "REST admin endpoint without token must return 401"
+            );
+
+            // Role-protected endpoint with User token -> 403.
+            Expect.That(
+                await GetRestStatusAsync(httpClient, "/api/admin", "user-token")
+                    .ConfigureAwait(false) == HttpStatusCode.Forbidden,
+                "REST admin endpoint with User role must return 403"
+            );
+
+            // Deny-all endpoint with Admin token -> 403.
+            Expect.That(
+                await GetRestStatusAsync(httpClient, "/api/deny", "admin-token")
+                    .ConfigureAwait(false) == HttpStatusCode.Forbidden,
+                "REST deny-all endpoint with Admin role must return 403"
+            );
+
+            // Const/nameof role endpoint with Admin token -> 200.
+            Expect.That(
+                await GetRestStatusAsync(httpClient, "/api/admin", "admin-token")
+                    .ConfigureAwait(false) == HttpStatusCode.OK,
+                "REST admin endpoint with Admin role must return 200"
+            );
+
+            // Hub inherited role (Editor): User -> 403, Editor -> 200.
+            Expect.That(
+                await GetRestStatusAsync(httpClient, "/api/secure/inherited", "user-token")
+                    .ConfigureAwait(false) == HttpStatusCode.Forbidden,
+                "REST hub inherited role with User must return 403"
+            );
+            Expect.That(
+                await GetRestStatusAsync(httpClient, "/api/secure/inherited", "editor-token")
+                    .ConfigureAwait(false) == HttpStatusCode.OK,
+                "REST hub inherited role with Editor must return 200"
+            );
+
+            // Hub method override (Admin): Editor -> 403, Admin -> 200.
+            Expect.That(
+                await GetRestStatusAsync(httpClient, "/api/secure/override", "editor-token")
+                    .ConfigureAwait(false) == HttpStatusCode.Forbidden,
+                "REST hub override role with Editor must return 403"
+            );
+            Expect.That(
+                await GetRestStatusAsync(httpClient, "/api/secure/override", "admin-token")
+                    .ConfigureAwait(false) == HttpStatusCode.OK,
+                "REST hub override role with Admin must return 200"
+            );
+        }
+        finally
+        {
+            await app.StopAsync().ConfigureAwait(false);
+        }
+
+        // 2. Live Session 401/403/200 checks.
+        var services = new ServiceCollection();
+        InvokeAddDemo(hostAssembly, services);
+        var provider = services.BuildServiceProvider();
+        await using var providerLifetime = provider.ConfigureAwait(false);
+        var catalog = CreateCatalog(hostAssembly);
+        var scopeFactory = CreateScopeFactoryDelegate(hostAssembly);
+
+        // 2a. Anonymous session: public -> 200, admin -> 401, secure/inherited -> 401.
+        {
+            var pair = new MemoryDuplexPair(SessionTransportKind.WebSocket, SessionCodecKind.Json);
+            var scope = scopeFactory(provider);
+            await using var scopeLifetime = scope.ConfigureAwait(false);
+            var server = new SessionServer(
+                pair.Server,
+                new OpenTransport.Session.SessionOptions { AllowAnonymous = true },
+                new MultiRoleValidator(),
+                catalog,
+                scope.Handler,
+                scope.RecordHubs
+            );
+            await using var serverLifetime = server.ConfigureAwait(false);
+            server.Start();
+
+            var anonClient = new SessionClient(
+                pair.Client,
+                new SessionClientOptions
+                {
+                    CatalogVersion = catalog.Version,
+                    EnableAutoRefresh = false,
+                },
+                tokens: null
+            );
+            await using var clientLifetime = anonClient.ConfigureAwait(false);
+            await anonClient
+                .HandshakeAsync(CancellationToken.None)
+                .AsTask()
+                .WaitAsync(Wait)
+                .ConfigureAwait(false);
+
+            var pubReply = await CallJsonAsync(anonClient, "api/public", [], null)
+                .WaitAsync(Wait)
+                .ConfigureAwait(false);
+            Expect.That(pubReply.Contains("anon-ok", StringComparison.Ordinal), pubReply);
+            Expect.That(
+                await CallProblemStatusAsync(anonClient, "api/admin")
+                    .WaitAsync(Wait)
+                    .ConfigureAwait(false) == 401,
+                "session anonymous call to admin endpoint must return 401"
+            );
+            Expect.That(
+                await CallProblemStatusAsync(anonClient, "api/secure/inherited")
+                    .WaitAsync(Wait)
+                    .ConfigureAwait(false) == 401,
+                "session anonymous call to protected hub must return 401"
+            );
+        }
+
+        // 2b. Authenticated User session: admin -> 403, deny -> 403, secure/inherited -> 403.
+        {
+            var pair = new MemoryDuplexPair(SessionTransportKind.WebSocket, SessionCodecKind.Json);
+            var scope = scopeFactory(provider);
+            await using var scopeLifetime = scope.ConfigureAwait(false);
+            var server = new SessionServer(
+                pair.Server,
+                new OpenTransport.Session.SessionOptions(),
+                new MultiRoleValidator(),
+                catalog,
+                scope.Handler,
+                scope.RecordHubs
+            );
+            await using var serverLifetime = server.ConfigureAwait(false);
+            server.Start();
+
+            var userClient = new SessionClient(
+                pair.Client,
+                new SessionClientOptions
+                {
+                    CatalogVersion = catalog.Version,
+                    EnableAutoRefresh = false,
+                },
+                static (_, _) => new ValueTask<string>("user-token")
+            );
+            await using var clientLifetime = userClient.ConfigureAwait(false);
+            await userClient
+                .HandshakeAsync(CancellationToken.None)
+                .AsTask()
+                .WaitAsync(Wait)
+                .ConfigureAwait(false);
+
+            Expect.That(
+                await CallProblemStatusAsync(userClient, "api/admin")
+                    .WaitAsync(Wait)
+                    .ConfigureAwait(false) == 403,
+                "session User call to admin endpoint must return 403"
+            );
+            Expect.That(
+                await CallProblemStatusAsync(userClient, "api/deny")
+                    .WaitAsync(Wait)
+                    .ConfigureAwait(false) == 403,
+                "session User call to deny-all endpoint must return 403"
+            );
+            Expect.That(
+                await CallProblemStatusAsync(userClient, "api/secure/inherited")
+                    .WaitAsync(Wait)
+                    .ConfigureAwait(false) == 403,
+                "session User call to Editor hub must return 403"
+            );
+        }
+
+        // 3. Invalid metadata roles fail the build.
+        var dupRoleLib = ServerHarness.CompileLibraryWithBytes(
+            """
+            using Shared.Contracts;
+
+            namespace Feature.BadRoles;
+
+            [OpenTransportEndpoint(typeof(DemoService), "DupRole", "dup-role", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.All, Roles = ["Admin", "Admin"])]
+            public sealed class DupRoleEndpoint
+            {
+                public ValueTask<Ack> HandleAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Message = "bad" });
+            }
+            """,
+            "BadRolesDup",
+            [contractsLib.Reference]
+        );
+        var dupRoleRun = ServerHarness.GenerateCatalog(
+            """
+            using Shared.Contracts;
+
+            [assembly: OpenTransportImport(typeof(DemoService), "BadRolesDup")]
+
+            namespace Host.App;
+            """,
+            extraReferences: [contractsLib.Reference, dupRoleLib.Reference]
+        );
+        AssertHasDiagnostic(dupRoleRun, "OTS0039", "schema");
+        AssertNoDispatchFilesEmitted(dupRoleRun);
+
+        var nullRoleElemLib = ServerHarness.CompileLibraryWithBytes(
+            """
+            using Shared.Contracts;
+
+            namespace Feature.BadRoles;
+
+            [OpenTransportEndpoint(typeof(DemoService), "NullElem", "null-elem", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.All, Roles = [null!])]
+            public sealed class NullElemEndpoint
+            {
+                public ValueTask<Ack> HandleAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Message = "bad" });
+            }
+            """,
+            "BadRolesNullElem",
+            [contractsLib.Reference]
+        );
+        var nullRoleElemRun = ServerHarness.GenerateCatalog(
+            """
+            using Shared.Contracts;
+
+            [assembly: OpenTransportImport(typeof(DemoService), "BadRolesNullElem")]
+
+            namespace Host.App;
+            """,
+            extraReferences: [contractsLib.Reference, nullRoleElemLib.Reference]
+        );
+        AssertHasDiagnostic(nullRoleElemRun, "OTSV0002", "non-null compile-time constant strings");
+        AssertHasDiagnostic(nullRoleElemRun, "OTSV0002", "BadRolesNullElem");
+        AssertNoDispatchFilesEmitted(nullRoleElemRun);
+    }
+
+    [Test]
+    public void CatalogOffEnforcesCrossAssemblyRolesAndSecurity()
+    {
+        const string contractsSource = """
+            namespace Shared.Contracts;
+
+            [DataContract]
+            public sealed record Ack
+            {
+                [DataMember]
+                public required string Message { get; init; }
+            }
+
+            [OpenTransportService("demo", "api", "demo/session", Roles = ["User"])]
+            public sealed class DemoService { }
+            """;
+
+        const string validFeatureSource = """
+            using Shared.Contracts;
+
+            namespace Feature.CatalogOff;
+
+            [OpenTransportEndpoint(typeof(DemoService), "AdminPing", "admin-ping", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.All, Roles = ["Admin"])]
+            public sealed class AdminPingEndpoint
+            {
+                public ValueTask<Ack> HandleAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Message = "ok" });
+            }
+            """;
+
+        const string invalidHubRolesSource = """
+            using Shared.Contracts;
+
+            namespace Feature.CatalogOffBad;
+
+            [OpenTransportHub(typeof(DemoService), "bad", "bad", Roles = null)]
+            public sealed class BadHub
+            {
+                [OpenTransportOperation("Op", "op", Transports = OpenTransportTransports.Session)]
+                public ValueTask<Ack> OpAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Message = "bad" });
+            }
+            """;
+
+        var contractsLib = ServerHarness.CompileLibraryWithBytes(
+            contractsSource,
+            "CatalogOffContracts"
+        );
+        var validLib = ServerHarness.CompileLibraryWithBytes(
+            validFeatureSource,
+            "CatalogOffValid",
+            [contractsLib.Reference]
+        );
+        var invalidLib = ServerHarness.CompileLibraryWithBytes(
+            invalidHubRolesSource,
+            "CatalogOffInvalid",
+            [contractsLib.Reference]
+        );
+
+        var catalogOff = new Dictionary<string, string>
+        {
+            ["build_property.OpenTransportCatalog"] = "false",
+        };
+
+        var validRun = ServerHarness.GenerateCatalog(
+            """
+            using Shared.Contracts;
+
+            [assembly: OpenTransportImport(typeof(DemoService), "CatalogOffValid")]
+
+            namespace Host.App;
+            """,
+            properties: catalogOff,
+            extraReferences: [contractsLib.Reference, validLib.Reference]
+        );
+        Expect.That(
+            validRun.GeneratorDiagnostics.Length == 0,
+            string.Join("\n", validRun.GeneratorDiagnostics)
+        );
+        Expect.That(validRun.CompileProblems.Count == 0, string.Join("\n", validRun.CompileProblems));
+        Expect.That(
+            !validRun.Files.ContainsKey("OpenTransportCatalog.g.cs"),
+            "catalog JSON file must not be emitted when OpenTransportCatalog=false"
+        );
+        Expect.That(
+            validRun.Files["DemoCatalog.g.cs"].Contains("[\"Admin\"]", StringComparison.Ordinal),
+            "DemoCatalog.g.cs must enforce referenced Admin role even when catalog is off"
+        );
+
+        var invalidRun = ServerHarness.GenerateCatalog(
+            """
+            using Shared.Contracts;
+
+            [assembly: OpenTransportImport(typeof(DemoService), "CatalogOffInvalid")]
+
+            namespace Host.App;
+            """,
+            properties: catalogOff,
+            extraReferences: [contractsLib.Reference, invalidLib.Reference]
+        );
+        AssertHasDiagnostic(invalidRun, "OTS0039", "schema");
+        AssertNoDispatchFilesEmitted(invalidRun);
+    }
+
+    [Test]
+    public void NonPublicOperationAndPushOnPublicImportedHubFailWithOtsv0002()
+    {
+        const string contractsSource = """
+            namespace Shared.Contracts;
+
+            [DataContract]
+            public sealed record Ack
+            {
+                [DataMember]
+                public required string Message { get; init; }
+            }
+
+            [OpenTransportService("demo", "api", "demo/session", Roles = ["User"])]
+            public sealed class DemoService { }
+            """;
+
+        const string featureSource = """
+            using Shared.Contracts;
+
+            namespace Feature.NonPublic;
+
+            [OpenTransportHub(typeof(DemoService), "ops", "ops")]
+            public sealed class PublicHub
+            {
+                [OpenTransportOperation("SecretOp", "secret", Transports = OpenTransportTransports.Session)]
+                internal ValueTask<Ack> SecretOpAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Message = "hidden" });
+
+                [OpenTransportPush("SecretPush", "secret-push")]
+                internal ValueTask<ClientPushResult> SecretPushAsync(
+                    Ack payload,
+                    CancellationToken cancellationToken
+                ) => throw new NotImplementedException();
+            }
+            """;
+
+        var contractsLib = ServerHarness.CompileLibraryWithBytes(
+            contractsSource,
+            "NonPublicMethodContracts"
+        );
+        var featureLib = ServerHarness.CompileLibraryWithBytes(
+            featureSource,
+            "NonPublicMethodFeature",
+            [contractsLib.Reference]
+        );
+
+        var run = ServerHarness.GenerateCatalog(
+            """
+            using Shared.Contracts;
+
+            [assembly: OpenTransportImport(typeof(DemoService), "NonPublicMethodFeature")]
+
+            namespace Host.App;
+            """,
+            extraReferences: [contractsLib.Reference, featureLib.Reference]
+        );
+        AssertHasDiagnostic(run, "OTSV0002", "only valid on a public method");
+        AssertHasDiagnostic(run, "OTSV0002", "Feature.NonPublic.PublicHub.SecretOpAsync");
+        AssertHasDiagnostic(run, "OTSV0002", "Feature.NonPublic.PublicHub.SecretPushAsync");
+        AssertHasDiagnostic(run, "OTSV0002", "NonPublicMethodFeature");
+        AssertNoDispatchFilesEmitted(run);
+    }
+
+    [Test]
+    public void AllOts0037CollisionKindsAcrossAssembliesEmitNoDispatchFiles()
+    {
+        const string contractsSource = """
+            namespace Shared.Contracts;
+
+            [DataContract]
+            public sealed record Ack
+            {
+                [DataMember]
+                public required string Message { get; init; }
+            }
+
+            [OpenTransportService("demo", "api", "demo/session", Roles = ["User"])]
+            public sealed class DemoService { }
+
+            [OpenTransportService("demo", "api2", "demo2/session", Roles = ["User"])]
+            public sealed class DuplicateIdService { }
+
+            [OpenTransportService("other", "other", "demo/session", Roles = ["User"])]
+            public sealed class DuplicateMountService { }
+            """;
+
+        const string featureSource = """
+            using Shared.Contracts;
+
+            namespace Feature.Collide;
+
+            [OpenTransportEndpoint(typeof(DemoService), "Ping", "items", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.All)]
+            public sealed class PingEndpoint
+            {
+                public ValueTask<Ack> HandleAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Message = "ok" });
+            }
+
+            [OpenTransportHub(typeof(DemoService), "room", "room")]
+            public sealed class RoomHub
+            {
+                [OpenTransportOperation("Join", "join", Transports = OpenTransportTransports.Session)]
+                public ValueTask<Ack> JoinAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Message = "joined" });
+            }
+            """;
+
+        var contractsLib = ServerHarness.CompileLibraryWithBytes(
+            contractsSource,
+            "AllOts37Contracts"
+        );
+        var featureLib = ServerHarness.CompileLibraryWithBytes(
+            featureSource,
+            "AllOts37Feature",
+            [contractsLib.Reference]
+        );
+
+        // 1. Hub ID collision.
+        var hubIdRun = ServerHarness.GenerateCatalog(
+            """
+            using Shared.Contracts;
+
+            [assembly: OpenTransportImport(typeof(DemoService), "AllOts37Feature")]
+
+            namespace Host.App;
+
+            [OpenTransportHub(typeof(DemoService), "room", "other-room")]
+            public sealed class LocalRoomHub
+            {
+                [OpenTransportOperation("Leave", "leave", Transports = OpenTransportTransports.Session)]
+                public ValueTask<Ack> LeaveAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Message = "left" });
+            }
+            """,
+            extraReferences: [contractsLib.Reference, featureLib.Reference]
+        );
+        AssertHasDiagnostic(hubIdRun, "OTS0037", "duplicate-hub-id");
+        AssertNoDispatchFilesEmitted(hubIdRun);
+
+        // 2. Hub pattern collision.
+        var hubPatternRun = ServerHarness.GenerateCatalog(
+            """
+            using Shared.Contracts;
+
+            [assembly: OpenTransportImport(typeof(DemoService), "AllOts37Feature")]
+
+            namespace Host.App;
+
+            [OpenTransportHub(typeof(DemoService), "room2", "room")]
+            public sealed class LocalRoom2Hub
+            {
+                [OpenTransportOperation("Leave", "leave", Transports = OpenTransportTransports.Session)]
+                public ValueTask<Ack> LeaveAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Message = "left" });
+            }
+            """,
+            extraReferences: [contractsLib.Reference, featureLib.Reference]
+        );
+        AssertHasDiagnostic(hubPatternRun, "OTS0037", "duplicate-path");
+        AssertNoDispatchFilesEmitted(hubPatternRun);
+
+        // 3. Service ID collision.
+        var dupSvcFeature = ServerHarness.CompileLibraryWithBytes(
+            """
+            using Shared.Contracts;
+
+            namespace Feature.DupSvc;
+
+            [OpenTransportEndpoint(typeof(DuplicateIdService), "Ping2", "ping2", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.All)]
+            public sealed class Ping2Endpoint
+            {
+                public ValueTask<Ack> HandleAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Message = "ok" });
+            }
+            """,
+            "AllOts37DupSvc",
+            [contractsLib.Reference]
+        );
+        var svcIdRun = ServerHarness.GenerateCatalog(
+            """
+            using Shared.Contracts;
+
+            [assembly: OpenTransportImport(typeof(DemoService), "AllOts37Feature")]
+            [assembly: OpenTransportImport(typeof(DuplicateIdService), "AllOts37DupSvc")]
+
+            namespace Host.App;
+            """,
+            extraReferences:
+            [
+                contractsLib.Reference,
+                featureLib.Reference,
+                dupSvcFeature.Reference,
+            ]
+        );
+        AssertHasDiagnostic(svcIdRun, "OTS0037", "duplicate-service-id");
+        AssertNoDispatchFilesEmitted(svcIdRun);
+
+        // 4. Mount collision.
+        var dupMountFeature = ServerHarness.CompileLibraryWithBytes(
+            """
+            using Shared.Contracts;
+
+            namespace Feature.DupMount;
+
+            [OpenTransportEndpoint(typeof(DuplicateMountService), "Ping3", "ping3", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.All)]
+            public sealed class Ping3Endpoint
+            {
+                public ValueTask<Ack> HandleAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Message = "ok" });
+            }
+            """,
+            "AllOts37DupMount",
+            [contractsLib.Reference]
+        );
+        var mountRun = ServerHarness.GenerateCatalog(
+            """
+            using Shared.Contracts;
+
+            [assembly: OpenTransportImport(typeof(DemoService), "AllOts37Feature")]
+            [assembly: OpenTransportImport(typeof(DuplicateMountService), "AllOts37DupMount")]
+
+            namespace Host.App;
+            """,
+            extraReferences:
+            [
+                contractsLib.Reference,
+                featureLib.Reference,
+                dupMountFeature.Reference,
+            ]
+        );
+        AssertHasDiagnostic(mountRun, "OTS0037", "duplicate-mount");
+        AssertNoDispatchFilesEmitted(mountRun);
+
+        // 5. Case-folded path collision.
+        var caseFoldRun = ServerHarness.GenerateCatalog(
+            """
+            using Shared.Contracts;
+
+            [assembly: OpenTransportImport(typeof(DemoService), "AllOts37Feature")]
+
+            namespace Host.App;
+
+            [OpenTransportEndpoint(typeof(DemoService), "ItemsUpper", "Items", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.All)]
+            public sealed class ItemsUpperEndpoint
+            {
+                public ValueTask<Ack> HandleAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Message = "upper" });
+            }
+            """,
+            extraReferences: [contractsLib.Reference, featureLib.Reference]
+        );
+        AssertHasDiagnostic(caseFoldRun, "OTS0037", "path-case-collision");
+        AssertNoDispatchFilesEmitted(caseFoldRun);
+
+        // 6. Reserved /client collision against imported hub.
+        var reservedClientRun = ServerHarness.GenerateCatalog(
+            """
+            using Shared.Contracts;
+
+            [assembly: OpenTransportImport(typeof(DemoService), "AllOts37Feature")]
+
+            namespace Host.App;
+
+            [OpenTransportEndpoint(typeof(DemoService), "RoomClient", "room/client", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.All)]
+            public sealed class RoomClientEndpoint
+            {
+                public ValueTask<Ack> HandleAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Message = "client" });
+            }
+            """,
+            extraReferences: [contractsLib.Reference, featureLib.Reference]
+        );
+        AssertHasDiagnostic(reservedClientRun, "OTS0037", "reserved-pattern");
+        AssertNoDispatchFilesEmitted(reservedClientRun);
     }
 
     private static void InvokeAddDemo(Assembly assembly, IServiceCollection services)
@@ -1242,6 +2612,55 @@ internal sealed class CrossAssemblyCompositionTests
     private static int GetInt(Type state, string property) =>
         (int)state.GetProperty(property)!.GetValue(null)!;
 
+    private static void AssertNoDispatchFilesEmitted(ServerRun run)
+    {
+        var dispatchFiles = run
+            .Files.Keys.Where(k =>
+                k.EndsWith("Catalog.g.cs", StringComparison.Ordinal)
+                || k.EndsWith("Dispatcher.g.cs", StringComparison.Ordinal)
+                || k.EndsWith("Bindings.g.cs", StringComparison.Ordinal)
+                || k.EndsWith("Rest.g.cs", StringComparison.Ordinal)
+                || k.EndsWith("RecordHub.g.cs", StringComparison.Ordinal)
+            )
+            .ToList();
+        Expect.That(
+            dispatchFiles.Count == 0,
+            "Expected zero dispatch files on error, got: " + string.Join(", ", dispatchFiles)
+        );
+    }
+
+    private static async Task<HttpStatusCode> GetRestStatusAsync(
+        HttpClient httpClient,
+        string path,
+        string? bearerToken
+    )
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, path);
+        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        if (bearerToken is not null)
+        {
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
+        }
+
+        using var resp = await httpClient.SendAsync(req).WaitAsync(Wait).ConfigureAwait(false);
+        return resp.StatusCode;
+    }
+
+    private static async Task<int> CallProblemStatusAsync(SessionClient client, string path)
+    {
+        var stream = await client
+            .OpenCallAsync(new Open(path, []), CancellationToken.None)
+            .ConfigureAwait(false);
+        await WriteEndAsync(stream).ConfigureAwait(false);
+        var decoded = await ReadFrameAsync(stream, client.Transport).ConfigureAwait(false);
+        Expect.That(
+            decoded.Type == FrameType.Problem,
+            $"expected Problem frame for '{path}', got {decoded.Type}"
+        );
+        using var doc = JsonDocument.Parse(decoded.Payload);
+        return doc.RootElement.GetProperty("status").GetInt32();
+    }
+
     private static void AssertHasDiagnostic(ServerRun run, string id, string contains)
     {
         var match = run.GeneratorDiagnostics.FirstOrDefault(d =>
@@ -1275,6 +2694,33 @@ internal sealed class CrossAssemblyCompositionTests
                         now.AddMinutes(30)
                     )
                     : CredentialValidation.Refused
+            );
+    }
+
+    private sealed class MultiRoleValidator : ICredentialValidator
+    {
+        public ValueTask<CredentialValidation> ValidateAsync(
+            string token,
+            DateTimeOffset now,
+            CancellationToken cancellationToken
+        ) =>
+            new(
+                token switch
+                {
+                    "user-token" => CredentialValidation.Accept(
+                        new SessionPrincipal("alice", "https://issuer.example", ["User"], now),
+                        now.AddMinutes(30)
+                    ),
+                    "editor-token" => CredentialValidation.Accept(
+                        new SessionPrincipal("bob", "https://issuer.example", ["Editor"], now),
+                        now.AddMinutes(30)
+                    ),
+                    "admin-token" => CredentialValidation.Accept(
+                        new SessionPrincipal("carol", "https://issuer.example", ["Admin"], now),
+                        now.AddMinutes(30)
+                    ),
+                    _ => CredentialValidation.Refused,
+                }
             );
     }
 }

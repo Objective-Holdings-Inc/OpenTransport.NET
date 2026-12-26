@@ -23,6 +23,27 @@ internal static class OtsvDiagnostics
         "invalid-operation-signature: {0}"
     );
 
+    /// <summary>An assembly-level <c>[OpenTransportImport]</c> attribute is not valid.</summary>
+    internal static readonly DiagnosticDescriptor InvalidServiceImport = Create(
+        "OTSV0004",
+        "An OpenTransport service import is not valid",
+        "invalid-service-import: {0}"
+    );
+
+    /// <summary>A type emitted via <c>global::</c> is ambiguous across assemblies or only reachable through an extern alias.</summary>
+    internal static readonly DiagnosticDescriptor AmbiguousSymbolName = Create(
+        "OTSV0005",
+        "An OpenTransport symbol name is ambiguous or not globally addressable",
+        "ambiguous-symbol-name: {0}"
+    );
+
+    /// <summary>An imported hub declares <c>[OpenTransportPush]</c> operations but does not implement <c>IOpenTransportSessionBoundHub</c>.</summary>
+    internal static readonly DiagnosticDescriptor UnboundPushHub = Create(
+        "OTSV0006",
+        "An imported push-capable hub does not implement IOpenTransportSessionBoundHub",
+        "unbound-push-hub: {0}"
+    );
+
     internal static IReadOnlyList<DiagnosticDescriptor> All => _all;
 
     private static DiagnosticDescriptor Create(string id, string title, string messageFormat)

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
@@ -22,7 +23,9 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
     private const string DATA_CONTRACT = "System.Runtime.Serialization.DataContractAttribute";
     private const string KNOWN_TYPE = "System.Runtime.Serialization.KnownTypeAttribute";
     private const string WIRE_ROOTS = "OpenTransport.Serialization.Generated.WireRootsAttribute";
-    private const string SESSION_ASSEMBLY_NAME = "OpenTransport.Session";
+    private const string IMPORT_ATTR = "OpenTransport.Session.OpenTransportImportAttribute";
+    private const string SESSION_BOUND_HUB =
+        "OpenTransport.Session.IOpenTransportSessionBoundHub";
     private const string SERVICE_ATTR = "OpenTransport.Session.OpenTransportServiceAttribute";
     private const string ENDPOINT_ATTR = "OpenTransport.Session.OpenTransportEndpointAttribute";
     private const string HUB_ATTR = "OpenTransport.Session.OpenTransportHubAttribute";
@@ -175,7 +178,8 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
                     recordHubsVal,
                     operationsVal,
                     pushesVal,
-                    catalog
+                    catalog,
+                    output.CancellationToken
                 );
             }
         );
@@ -205,21 +209,41 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
         ImmutableArray<INamedTypeSymbol> recordHubSymbols,
         ImmutableArray<IMethodSymbol> operationSymbols,
         ImmutableArray<IMethodSymbol> pushSymbols,
-        CatalogInfo? catalog
+        CatalogInfo? catalog,
+        CancellationToken cancellationToken
     )
     {
         var diagnostics = new List<Diagnostic>();
-        var referenced = DiscoverReferencedAuthoringSymbols(compilation);
+        var imports = ReadImports(compilation, diagnostics, cancellationToken);
+        var referenced = DiscoverReferencedAuthoringSymbols(
+            compilation,
+            imports,
+            diagnostics,
+            cancellationToken
+        );
+        var importedServices = imports.Select(i => i.ServiceType).ToList();
         var serviceInputs = BuildServices(
             compilation,
-            DistinctSorted(serviceSymbols, referenced.Services),
+            DistinctSorted(serviceSymbols, importedServices),
             DistinctSorted(endpointSymbols, referenced.Endpoints),
             DistinctSorted(hubSymbols, referenced.Hubs),
             DistinctSorted(recordHubSymbols, referenced.RecordHubs),
             DistinctSorted(operationSymbols, referenced.Operations),
             DistinctSorted(pushSymbols, referenced.Pushes),
-            diagnostics
+            diagnostics,
+            out var standalonePushHubs
         );
+
+        if (diagnostics.Count == 0 && serviceInputs.Count > 0)
+        {
+            ValidateUniqueGlobalSymbols(
+                compilation,
+                serviceInputs,
+                diagnostics,
+                cancellationToken
+            );
+            ValidateImportedPushHubs(compilation, serviceInputs, diagnostics);
+        }
 
         if (diagnostics.Count > 0)
         {
@@ -231,7 +255,12 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
             return;
         }
 
-        var roots = declared.Where(IsRoot).Cast<ITypeSymbol>().Concat(marked).ToList();
+        var roots = declared
+            .Where(IsRoot)
+            .Cast<ITypeSymbol>()
+            .Concat(marked)
+            .Concat(standalonePushHubs.SelectMany(h => h.Pushes.Select(p => p.Response)))
+            .ToList();
         var result = WireGenerator.Generate(
             compilation,
             roots,
@@ -249,12 +278,17 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
             output.AddSource(source.HintName, source.Text);
         }
 
-        if (
-            serviceInputs.Count > 0
-            && result.Diagnostics.All(d => d.Severity != DiagnosticSeverity.Error)
-        )
+        if (result.Diagnostics.All(d => d.Severity != DiagnosticSeverity.Error))
         {
-            ServerDispatchEmitter.Generate(output, compilation, serviceInputs, catalog);
+            if (serviceInputs.Count > 0)
+            {
+                ServerDispatchEmitter.Generate(output, compilation, serviceInputs, catalog);
+            }
+
+            if (standalonePushHubs.Count > 0)
+            {
+                ServerDispatchEmitter.GenerateStandalonePushPartials(output, standalonePushHubs);
+            }
         }
     }
 
@@ -266,7 +300,8 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
         List<INamedTypeSymbol> recordHubTypes,
         List<IMethodSymbol> operationMethods,
         List<IMethodSymbol> pushMethods,
-        List<Diagnostic> diagnostics
+        List<Diagnostic> diagnostics,
+        out List<StandalonePushHub> standalonePushHubs
     )
     {
         var taskOfT = compilation.GetTypeByMetadataName(TASK_OF_T);
@@ -281,6 +316,9 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
             SymbolEqualityComparer.Default
         );
         var hubMap = new Dictionary<INamedTypeSymbol, HubBuilder>(SymbolEqualityComparer.Default);
+        var standaloneHubMap = new Dictionary<INamedTypeSymbol, StandaloneHubBuilder>(
+            SymbolEqualityComparer.Default
+        );
         var endpointSet = new HashSet<INamedTypeSymbol>(
             endpointTypes,
             SymbolEqualityComparer.Default
@@ -416,9 +454,57 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
                 serviceArg.Kind != TypedConstantKind.Type
                 || serviceArg.Value is not INamedTypeSymbol ownerType
                 || ownerType.TypeKind == TypeKind.Error
-                || !serviceMap.TryGetValue(ownerType, out var ownerService)
             )
             {
+                Add(
+                    diagnostics,
+                    OtsvDiagnostics.InvalidAttribute,
+                    hubType,
+                    "[OpenTransportHub] on '"
+                        + hubType.Name
+                        + "' must reference a service class marked with [OpenTransportService]"
+                );
+                continue;
+            }
+
+            if (!serviceMap.TryGetValue(ownerType, out var ownerService))
+            {
+                if (
+                    TryReadUncomposedReferencedServicePattern(
+                        compilation,
+                        ownerType,
+                        out var refServicePattern
+                    )
+                )
+                {
+                    if (
+                        TryReadRequiredString(
+                            attr.ConstructorArguments[1],
+                            hubType,
+                            "[OpenTransportHub] id",
+                            diagnostics,
+                            out var standaloneId
+                        )
+                        && TryReadRequiredString(
+                            attr.ConstructorArguments[2],
+                            hubType,
+                            "[OpenTransportHub] pattern",
+                            diagnostics,
+                            out var standalonePattern
+                        )
+                    )
+                    {
+                        standaloneHubMap[hubType] = new StandaloneHubBuilder(
+                            refServicePattern,
+                            standaloneId,
+                            standalonePattern,
+                            hubType
+                        );
+                    }
+
+                    continue;
+                }
+
                 Add(
                     diagnostics,
                     OtsvDiagnostics.InvalidAttribute,
@@ -495,6 +581,11 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
 
             if (!hubMap.TryGetValue(recordHubType, out var hubBuilder))
             {
+                if (standaloneHubMap.ContainsKey(recordHubType))
+                {
+                    continue;
+                }
+
                 Add(
                     diagnostics,
                     OtsvDiagnostics.InvalidAttribute,
@@ -612,9 +703,26 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
                 serviceArg.Kind != TypedConstantKind.Type
                 || serviceArg.Value is not INamedTypeSymbol ownerType
                 || ownerType.TypeKind == TypeKind.Error
-                || !serviceMap.TryGetValue(ownerType, out var ownerService)
             )
             {
+                Add(
+                    diagnostics,
+                    OtsvDiagnostics.InvalidAttribute,
+                    endpointType,
+                    "[OpenTransportEndpoint] on '"
+                        + endpointType.Name
+                        + "' must reference a service class marked with [OpenTransportService]"
+                );
+                continue;
+            }
+
+            if (!serviceMap.TryGetValue(ownerType, out var ownerService))
+            {
+                if (TryReadUncomposedReferencedServicePattern(compilation, ownerType, out _))
+                {
+                    continue;
+                }
+
                 Add(
                     diagnostics,
                     OtsvDiagnostics.InvalidAttribute,
@@ -718,6 +826,11 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
             var inHub = hubMap.TryGetValue(container, out var hubBuilder);
             if (!inHub)
             {
+                if (standaloneHubMap.ContainsKey(container))
+                {
+                    continue;
+                }
+
                 var detail = serviceMap.ContainsKey(container)
                     ? "[OpenTransportOperation] on '"
                         + container.Name
@@ -789,9 +902,13 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
             }
 
             var inHub = hubMap.TryGetValue(container, out var hubBuilder);
+            StandaloneHubBuilder? standaloneHub = null;
+            var inStandaloneHub =
+                !inHub && standaloneHubMap.TryGetValue(container, out standaloneHub);
             ServiceBuilder? serviceBuilder = null;
-            var inService = !inHub && serviceMap.TryGetValue(container, out serviceBuilder);
-            if (!inHub && !inService)
+            var inService =
+                !inHub && !inStandaloneHub && serviceMap.TryGetValue(container, out serviceBuilder);
+            if (!inHub && !inStandaloneHub && !inService)
             {
                 Add(
                     diagnostics,
@@ -823,8 +940,12 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
 
             var push = BuildPush(
                 method,
-                inHub ? hubBuilder!.Owner.Pattern : serviceBuilder!.Pattern,
-                inHub ? hubBuilder!.Pattern : null,
+                inHub ? hubBuilder!.Owner.Pattern
+                : inStandaloneHub ? standaloneHub!.ServicePattern
+                : serviceBuilder!.Pattern,
+                inHub ? hubBuilder!.Pattern
+                : inStandaloneHub ? standaloneHub!.Pattern
+                : null,
                 valueTaskOfT,
                 clientPushResultType,
                 cancellationTokenType,
@@ -836,11 +957,27 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
                 {
                     hubBuilder!.Operations.Add(push);
                 }
+                else if (inStandaloneHub)
+                {
+                    standaloneHub!.Pushes.Add(push);
+                }
                 else
                 {
                     // Let CatalogServiceRules report push-outside-hub (OTS0038).
                     serviceBuilder!.Operations.Add(push);
                 }
+            }
+        }
+
+        standalonePushHubs = [];
+        foreach (var candidate in standaloneHubMap.Values)
+        {
+            if (
+                candidate.Pushes.Count > 0
+                && ServerDispatchEmitter.IsPartialType(candidate.HubType, compilation)
+            )
+            {
+                standalonePushHubs.Add(candidate.Build());
             }
         }
 
@@ -1700,20 +1837,209 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
         return true;
     }
 
+    private static bool TryReadUncomposedReferencedServicePattern(
+        Compilation compilation,
+        INamedTypeSymbol serviceType,
+        out string? pattern
+    )
+    {
+        pattern = null;
+        if (
+            SymbolEqualityComparer.Default.Equals(
+                serviceType.ContainingAssembly,
+                compilation.Assembly
+            )
+        )
+        {
+            return false;
+        }
+
+        var attr = FindAttribute(serviceType, SERVICE_ATTR);
+        if (attr is null || attr.ConstructorArguments.Length < 1)
+        {
+            return false;
+        }
+
+        if (
+            attr.ConstructorArguments.Length > 1
+            && !attr.ConstructorArguments[1].IsNull
+            && attr.ConstructorArguments[1].Kind == TypedConstantKind.Primitive
+            && attr.ConstructorArguments[1].Value is string text
+        )
+        {
+            pattern = text;
+        }
+
+        return true;
+    }
+
+    private static List<ServiceImportEntry> ReadImports(
+        Compilation compilation,
+        List<Diagnostic> diagnostics,
+        CancellationToken cancellationToken
+    )
+    {
+        var imports = new List<ServiceImportEntry>();
+        var importAttr = compilation.GetTypeByMetadataName(IMPORT_ATTR);
+        if (importAttr is null)
+        {
+            return imports;
+        }
+
+        var referencedByName = new Dictionary<string, IAssemblySymbol>(StringComparer.Ordinal);
+        foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols)
+        {
+            if (SymbolEqualityComparer.Default.Equals(assembly, compilation.Assembly))
+            {
+                continue;
+            }
+
+            if (!referencedByName.ContainsKey(assembly.Identity.Name))
+            {
+                referencedByName[assembly.Identity.Name] = assembly;
+            }
+        }
+
+        var seen = new List<(INamedTypeSymbol Service, string AssemblyName)>();
+        foreach (var attr in compilation.Assembly.GetAttributes())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!SymbolEqualityComparer.Default.Equals(attr.AttributeClass, importAttr))
+            {
+                continue;
+            }
+
+            if (attr.ConstructorArguments.Length < 2)
+            {
+                AddAtAttribute(
+                    diagnostics,
+                    OtsvDiagnostics.InvalidServiceImport,
+                    attr,
+                    "[OpenTransportImport] requires a service type and assembly name argument",
+                    cancellationToken
+                );
+                continue;
+            }
+
+            var serviceArg = attr.ConstructorArguments[0];
+            if (
+                serviceArg.IsNull
+                || serviceArg.Kind != TypedConstantKind.Type
+                || serviceArg.Value is not INamedTypeSymbol serviceType
+                || serviceType.TypeKind == TypeKind.Error
+                || !compilation.IsSymbolAccessibleWithin(serviceType, compilation.Assembly)
+                || FindAttribute(serviceType, SERVICE_ATTR) is null
+            )
+            {
+                AddAtAttribute(
+                    diagnostics,
+                    OtsvDiagnostics.InvalidServiceImport,
+                    attr,
+                    "[OpenTransportImport] service argument must be an accessible class marked with [OpenTransportService]",
+                    cancellationToken
+                );
+                continue;
+            }
+
+            var asmArg = attr.ConstructorArguments[1];
+            if (
+                asmArg.IsNull
+                || asmArg.Kind != TypedConstantKind.Primitive
+                || asmArg.Value is not string assemblyName
+                || string.IsNullOrWhiteSpace(assemblyName)
+            )
+            {
+                AddAtAttribute(
+                    diagnostics,
+                    OtsvDiagnostics.InvalidServiceImport,
+                    attr,
+                    "[OpenTransportImport] assembly name must be a non-empty compile-time constant string",
+                    cancellationToken
+                );
+                continue;
+            }
+
+            if (
+                string.Equals(
+                    assemblyName,
+                    compilation.Assembly.Identity.Name,
+                    StringComparison.Ordinal
+                )
+            )
+            {
+                AddAtAttribute(
+                    diagnostics,
+                    OtsvDiagnostics.InvalidServiceImport,
+                    attr,
+                    "[OpenTransportImport] cannot import from the current assembly '"
+                        + assemblyName
+                        + "'",
+                    cancellationToken
+                );
+                continue;
+            }
+
+            if (!referencedByName.TryGetValue(assemblyName, out var targetAssembly))
+            {
+                AddAtAttribute(
+                    diagnostics,
+                    OtsvDiagnostics.InvalidServiceImport,
+                    attr,
+                    "[OpenTransportImport] referenced assembly '"
+                        + assemblyName
+                        + "' was not found in this compilation",
+                    cancellationToken
+                );
+                continue;
+            }
+
+            var duplicate = seen.Any(entry =>
+                SymbolEqualityComparer.Default.Equals(entry.Service, serviceType)
+                && string.Equals(entry.AssemblyName, assemblyName, StringComparison.Ordinal)
+            );
+            if (duplicate)
+            {
+                AddAtAttribute(
+                    diagnostics,
+                    OtsvDiagnostics.InvalidServiceImport,
+                    attr,
+                    "[OpenTransportImport] duplicate import of service '"
+                        + serviceType.Name
+                        + "' from assembly '"
+                        + assemblyName
+                        + "'",
+                    cancellationToken
+                );
+                continue;
+            }
+
+            seen.Add((serviceType, assemblyName));
+            imports.Add(new ServiceImportEntry(serviceType, assemblyName, targetAssembly, attr));
+        }
+
+        return imports;
+    }
+
     private static ReferencedAuthoringSymbols DiscoverReferencedAuthoringSymbols(
-        Compilation compilation
+        Compilation compilation,
+        IReadOnlyList<ServiceImportEntry> imports,
+        List<Diagnostic> diagnostics,
+        CancellationToken cancellationToken
     )
     {
         var result = new ReferencedAuthoringSymbols();
-        var serviceAttr = compilation.GetTypeByMetadataName(SERVICE_ATTR);
+        if (imports.Count == 0)
+        {
+            return result;
+        }
+
         var endpointAttr = compilation.GetTypeByMetadataName(ENDPOINT_ATTR);
         var hubAttr = compilation.GetTypeByMetadataName(HUB_ATTR);
         var recordHubAttr = compilation.GetTypeByMetadataName(RECORD_HUB_ATTR);
         var operationAttr = compilation.GetTypeByMetadataName(OPERATION_ATTR);
         var pushAttr = compilation.GetTypeByMetadataName(PUSH_ATTR);
         if (
-            serviceAttr is null
-            && endpointAttr is null
+            endpointAttr is null
             && hubAttr is null
             && recordHubAttr is null
             && operationAttr is null
@@ -1723,23 +2049,23 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
             return result;
         }
 
-        var seenAssemblies = new HashSet<IAssemblySymbol>(SymbolEqualityComparer.Default);
-        var candidateAssemblies = new List<IAssemblySymbol>();
-        foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols)
+        var importsByAssembly = new Dictionary<IAssemblySymbol, List<ServiceImportEntry>>(
+            SymbolEqualityComparer.Default
+        );
+        var targetAssemblies = new List<IAssemblySymbol>();
+        foreach (var import in imports)
         {
-            if (
-                SymbolEqualityComparer.Default.Equals(assembly, compilation.Assembly)
-                || !ReferencesSessionAssembly(assembly)
-                || !seenAssemblies.Add(assembly)
-            )
+            if (!importsByAssembly.TryGetValue(import.TargetAssembly, out var list))
             {
-                continue;
+                list = [];
+                importsByAssembly[import.TargetAssembly] = list;
+                targetAssemblies.Add(import.TargetAssembly);
             }
 
-            candidateAssemblies.Add(assembly);
+            list.Add(import);
         }
 
-        candidateAssemblies.Sort(
+        targetAssemblies.Sort(
             static (a, b) =>
             {
                 var nameCmp = StringComparer.Ordinal.Compare(a.Identity.Name, b.Identity.Name);
@@ -1752,57 +2078,68 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
             }
         );
 
-        foreach (var assembly in candidateAssemblies)
+        foreach (var assembly in targetAssemblies)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            var asmImports = importsByAssembly[assembly];
+            var importedServices = new HashSet<INamedTypeSymbol>(
+                asmImports.Select(i => i.ServiceType),
+                SymbolEqualityComparer.Default
+            );
+            var contributedServices = new HashSet<INamedTypeSymbol>(
+                SymbolEqualityComparer.Default
+            );
             VisitNamespace(
                 compilation,
                 assembly.GlobalNamespace,
-                serviceAttr,
+                importedServices,
+                contributedServices,
                 endpointAttr,
                 hubAttr,
                 recordHubAttr,
                 operationAttr,
                 pushAttr,
-                result
+                result,
+                cancellationToken
             );
+
+            foreach (var import in asmImports)
+            {
+                if (!contributedServices.Contains(import.ServiceType))
+                {
+                    AddAtAttribute(
+                        diagnostics,
+                        OtsvDiagnostics.InvalidServiceImport,
+                        import.Attribute,
+                        "[OpenTransportImport] for service '"
+                            + import.ServiceType.Name
+                            + "' from assembly '"
+                            + import.AssemblyName
+                            + "' contributed no accessible endpoints, hubs or record hubs targeting that service",
+                        cancellationToken
+                    );
+                }
+            }
         }
 
         return result;
     }
 
-    private static bool ReferencesSessionAssembly(IAssemblySymbol assembly)
-    {
-        if (string.Equals(assembly.Identity.Name, SESSION_ASSEMBLY_NAME, StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        foreach (var module in assembly.Modules)
-        {
-            foreach (var referenced in module.ReferencedAssemblies)
-            {
-                if (string.Equals(referenced.Name, SESSION_ASSEMBLY_NAME, StringComparison.Ordinal))
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
-
     private static void VisitNamespace(
         Compilation compilation,
         INamespaceSymbol ns,
-        INamedTypeSymbol? serviceAttr,
+        HashSet<INamedTypeSymbol> importedServices,
+        HashSet<INamedTypeSymbol> contributedServices,
         INamedTypeSymbol? endpointAttr,
         INamedTypeSymbol? hubAttr,
         INamedTypeSymbol? recordHubAttr,
         INamedTypeSymbol? operationAttr,
         INamedTypeSymbol? pushAttr,
-        ReferencedAuthoringSymbols result
+        ReferencedAuthoringSymbols result,
+        CancellationToken cancellationToken
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var types = ns.GetTypeMembers();
         if (!types.IsDefaultOrEmpty)
         {
@@ -1818,13 +2155,15 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
                 VisitType(
                     compilation,
                     type,
-                    serviceAttr,
+                    importedServices,
+                    contributedServices,
                     endpointAttr,
                     hubAttr,
                     recordHubAttr,
                     operationAttr,
                     pushAttr,
-                    result
+                    result,
+                    cancellationToken
                 );
             }
         }
@@ -1843,13 +2182,15 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
             VisitNamespace(
                 compilation,
                 child,
-                serviceAttr,
+                importedServices,
+                contributedServices,
                 endpointAttr,
                 hubAttr,
                 recordHubAttr,
                 operationAttr,
                 pushAttr,
-                result
+                result,
+                cancellationToken
             );
         }
     }
@@ -1857,41 +2198,49 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
     private static void VisitType(
         Compilation compilation,
         INamedTypeSymbol type,
-        INamedTypeSymbol? serviceAttr,
+        HashSet<INamedTypeSymbol> importedServices,
+        HashSet<INamedTypeSymbol> contributedServices,
         INamedTypeSymbol? endpointAttr,
         INamedTypeSymbol? hubAttr,
         INamedTypeSymbol? recordHubAttr,
         INamedTypeSymbol? operationAttr,
         INamedTypeSymbol? pushAttr,
-        ReferencedAuthoringSymbols result
+        ReferencedAuthoringSymbols result,
+        CancellationToken cancellationToken
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (!compilation.IsSymbolAccessibleWithin(type, compilation.Assembly))
         {
             return;
         }
 
-        if (HasAttribute(type, serviceAttr))
-        {
-            result.Services.Add(type);
-        }
-
-        if (HasAttribute(type, endpointAttr))
+        var includedForService = false;
+        if (
+            TryGetTargetService(type, endpointAttr, out var endpointService)
+            && importedServices.Contains(endpointService)
+        )
         {
             result.Endpoints.Add(type);
+            contributedServices.Add(endpointService);
+            includedForService = true;
         }
 
-        if (HasAttribute(type, hubAttr))
+        if (
+            TryGetTargetService(type, hubAttr, out var hubService)
+            && importedServices.Contains(hubService)
+        )
         {
             result.Hubs.Add(type);
+            contributedServices.Add(hubService);
+            includedForService = true;
+            if (HasAttribute(type, recordHubAttr))
+            {
+                result.RecordHubs.Add(type);
+            }
         }
 
-        if (HasAttribute(type, recordHubAttr))
-        {
-            result.RecordHubs.Add(type);
-        }
-
-        if (operationAttr is not null || pushAttr is not null)
+        if (includedForService && (operationAttr is not null || pushAttr is not null))
         {
             foreach (var member in type.GetMembers())
             {
@@ -1899,7 +2248,6 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
                     member is not IMethodSymbol method
                     || method.IsImplicitlyDeclared
                     || method.MethodKind != MethodKind.Ordinary
-                    || !compilation.IsSymbolAccessibleWithin(method, compilation.Assembly)
                 )
                 {
                     continue;
@@ -1932,16 +2280,411 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
                 VisitType(
                     compilation,
                     child,
-                    serviceAttr,
+                    importedServices,
+                    contributedServices,
                     endpointAttr,
                     hubAttr,
                     recordHubAttr,
                     operationAttr,
                     pushAttr,
-                    result
+                    result,
+                    cancellationToken
                 );
             }
         }
+    }
+
+    private static bool TryGetTargetService(
+        INamedTypeSymbol type,
+        INamedTypeSymbol? attributeType,
+        out INamedTypeSymbol targetService
+    )
+    {
+        if (attributeType is not null)
+        {
+            foreach (var attr in type.GetAttributes())
+            {
+                if (
+                    SymbolEqualityComparer.Default.Equals(attr.AttributeClass, attributeType)
+                    && attr.ConstructorArguments.Length > 0
+                    && attr.ConstructorArguments[0].Kind == TypedConstantKind.Type
+                    && attr.ConstructorArguments[0].Value is INamedTypeSymbol service
+                    && service.TypeKind != TypeKind.Error
+                )
+                {
+                    targetService = service;
+                    return true;
+                }
+            }
+        }
+
+        targetService = null!;
+        return false;
+    }
+
+    private static void ValidateUniqueGlobalSymbols(
+        Compilation compilation,
+        IReadOnlyList<CatalogServiceInput> services,
+        List<Diagnostic> diagnostics,
+        CancellationToken cancellationToken
+    )
+    {
+        var namedDefinitions = CollectReferencedDefinitions(
+            compilation,
+            services,
+            cancellationToken
+        );
+
+        namedDefinitions.Sort(
+            static (a, b) =>
+            {
+                var cmp = StringComparer.Ordinal.Compare(
+                    GetReflectionMetadataName(a),
+                    GetReflectionMetadataName(b)
+                );
+                return cmp != 0
+                    ? cmp
+                    : StringComparer.Ordinal.Compare(
+                        a.ContainingAssembly?.Identity.Name,
+                        b.ContainingAssembly?.Identity.Name
+                    );
+            }
+        );
+
+        var reportedMetadataNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var type in namedDefinitions)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var metadataName = GetReflectionMetadataName(type);
+            var fqn = type.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
+            if (!IsGloballyAliased(compilation, type.ContainingAssembly, out var aliases))
+            {
+                Add(
+                    diagnostics,
+                    OtsvDiagnostics.AmbiguousSymbolName,
+                    type,
+                    "type '"
+                        + fqn
+                        + "' in assembly '"
+                        + type.ContainingAssembly.Identity.Name
+                        + "' is referenced only through extern alias(es) '"
+                        + string.Join(", ", aliases)
+                        + "' and cannot be resolved via global::"
+                );
+                continue;
+            }
+
+            var matches = compilation.GetTypesByMetadataName(metadataName);
+            var globalMatches = new List<INamedTypeSymbol>();
+            var seenMatches = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+            foreach (var match in matches)
+            {
+                if (
+                    seenMatches.Add(match)
+                    && compilation.IsSymbolAccessibleWithin(match, compilation.Assembly)
+                    && IsGloballyAliased(compilation, match.ContainingAssembly, out _)
+                )
+                {
+                    globalMatches.Add(match);
+                }
+            }
+
+            if (globalMatches.Count > 1)
+            {
+                if (reportedMetadataNames.Add(metadataName))
+                {
+                    var assemblies = globalMatches
+                        .Select(m => m.ContainingAssembly?.Identity.Name ?? "<unknown>")
+                        .Distinct(StringComparer.Ordinal)
+                        .OrderBy(n => n, StringComparer.Ordinal)
+                        .Select(n => "'" + n + "'");
+                    Add(
+                        diagnostics,
+                        OtsvDiagnostics.AmbiguousSymbolName,
+                        type,
+                        "type '"
+                            + fqn
+                            + "' is ambiguous across assemblies "
+                            + string.Join(", ", assemblies)
+                            + " and cannot be uniquely resolved via global::"
+                    );
+                }
+            }
+            else if (
+                globalMatches.Count == 0
+                || !SymbolEqualityComparer.Default.Equals(globalMatches[0], type)
+            )
+            {
+                if (reportedMetadataNames.Add(metadataName))
+                {
+                    Add(
+                        diagnostics,
+                        OtsvDiagnostics.AmbiguousSymbolName,
+                        type,
+                        "type '" + fqn + "' cannot be uniquely resolved via global::"
+                    );
+                }
+            }
+        }
+    }
+
+    private static List<INamedTypeSymbol> CollectReferencedDefinitions(
+        Compilation compilation,
+        IReadOnlyList<CatalogServiceInput> services,
+        CancellationToken cancellationToken
+    )
+    {
+        var dataContractAttr = compilation.GetTypeByMetadataName(DATA_CONTRACT);
+        var knownTypeAttr = compilation.GetTypeByMetadataName(KNOWN_TYPE);
+        var worklist = new Stack<ITypeSymbol>();
+        var visited = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+        var namedDefinitions = new List<INamedTypeSymbol>();
+        var seenDefinitions = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        var walkedContractDefinitions = new HashSet<INamedTypeSymbol>(
+            SymbolEqualityComparer.Default
+        );
+
+        foreach (var service in services)
+        {
+            PushIfNotNull(worklist, service.Symbol as ITypeSymbol);
+            foreach (var op in service.Operations)
+            {
+                if (op.Symbol is IMethodSymbol method)
+                {
+                    worklist.Push(method.ContainingType);
+                }
+
+                foreach (var p in op.Parameters)
+                {
+                    worklist.Push(p.Type);
+                }
+
+                PushIfNotNull(worklist, op.Request);
+                PushIfNotNull(worklist, op.Response);
+            }
+
+            foreach (var hub in service.Hubs)
+            {
+                PushIfNotNull(worklist, hub.Symbol as ITypeSymbol);
+                if (hub.Record is { } record)
+                {
+                    worklist.Push(record.RecordType);
+                    worklist.Push(record.PatchType);
+                }
+
+                foreach (var op in hub.Operations)
+                {
+                    foreach (var p in op.Parameters)
+                    {
+                        worklist.Push(p.Type);
+                    }
+
+                    PushIfNotNull(worklist, op.Request);
+                    PushIfNotNull(worklist, op.Response);
+                }
+            }
+        }
+
+        while (worklist.Count > 0)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var type = worklist.Pop();
+            if (!visited.Add(type))
+            {
+                continue;
+            }
+
+            if (type is IArrayTypeSymbol array)
+            {
+                worklist.Push(array.ElementType);
+                continue;
+            }
+
+            if (type is not INamedTypeSymbol named || named.TypeKind == TypeKind.Error)
+            {
+                continue;
+            }
+
+            var definition = named.OriginalDefinition;
+            if (definition.SpecialType == SpecialType.None && seenDefinitions.Add(definition))
+            {
+                namedDefinitions.Add(definition);
+            }
+
+            if (named.ContainingType is not null)
+            {
+                worklist.Push(named.ContainingType);
+            }
+
+            foreach (var arg in named.TypeArguments)
+            {
+                worklist.Push(arg);
+            }
+
+            if (
+                HasAttribute(definition, dataContractAttr)
+                && walkedContractDefinitions.Add(definition)
+            )
+            {
+                if (
+                    definition.BaseType is { SpecialType: SpecialType.None } baseType
+                    && baseType.TypeKind != TypeKind.Error
+                )
+                {
+                    worklist.Push(baseType);
+                }
+
+                foreach (var member in definition.GetMembers())
+                {
+                    if (
+                        member is IPropertySymbol prop
+                        && !prop.IsStatic
+                        && !prop.IsImplicitlyDeclared
+                    )
+                    {
+                        worklist.Push(prop.Type);
+                    }
+                }
+
+                if (knownTypeAttr is not null)
+                {
+                    foreach (var attr in definition.GetAttributes())
+                    {
+                        if (
+                            SymbolEqualityComparer.Default.Equals(
+                                attr.AttributeClass,
+                                knownTypeAttr
+                            )
+                            && attr.ConstructorArguments.Length > 0
+                            && attr.ConstructorArguments[0].Kind == TypedConstantKind.Type
+                            && attr.ConstructorArguments[0].Value is ITypeSymbol knownCase
+                        )
+                        {
+                            worklist.Push(knownCase);
+                        }
+                    }
+                }
+            }
+        }
+
+        return namedDefinitions;
+    }
+
+    private static void PushIfNotNull(Stack<ITypeSymbol> worklist, ITypeSymbol? type)
+    {
+        if (type is not null)
+        {
+            worklist.Push(type);
+        }
+    }
+
+    private static void ValidateImportedPushHubs(
+        Compilation compilation,
+        IReadOnlyList<CatalogServiceInput> services,
+        List<Diagnostic> diagnostics
+    )
+    {
+        var boundHubInterface = compilation.GetTypeByMetadataName(SESSION_BOUND_HUB);
+        foreach (var service in services)
+        {
+            foreach (var hub in service.Hubs)
+            {
+                if (hub.Symbol is not INamedTypeSymbol hubType)
+                {
+                    continue;
+                }
+
+                if (
+                    SymbolEqualityComparer.Default.Equals(
+                        hubType.ContainingAssembly,
+                        compilation.Assembly
+                    )
+                )
+                {
+                    continue;
+                }
+
+                var hasPush = hub.Operations.Any(o =>
+                    o.Shape == "push" && o.Transports.Contains("websocket", StringComparer.Ordinal)
+                );
+                if (!hasPush)
+                {
+                    continue;
+                }
+
+                var implementsBoundHub =
+                    boundHubInterface is not null
+                    && hubType.AllInterfaces.Any(i =>
+                        SymbolEqualityComparer.Default.Equals(i, boundHubInterface)
+                    );
+                if (!implementsBoundHub)
+                {
+                    Add(
+                        diagnostics,
+                        OtsvDiagnostics.UnboundPushHub,
+                        hubType,
+                        "imported hub '"
+                            + hubType.Name
+                            + "' declares [OpenTransportPush] operations but does not implement OpenTransport.Session.IOpenTransportSessionBoundHub; reference OpenTransport.Server.Generator in its defining assembly and mark the hub partial"
+                    );
+                }
+            }
+        }
+    }
+
+    private static bool IsGloballyAliased(
+        Compilation compilation,
+        IAssemblySymbol? assembly,
+        out ImmutableArray<string> aliases
+    )
+    {
+        aliases = ImmutableArray<string>.Empty;
+        if (
+            assembly is null
+            || SymbolEqualityComparer.Default.Equals(assembly, compilation.Assembly)
+        )
+        {
+            return true;
+        }
+
+        var reference = compilation.GetMetadataReference(assembly);
+        if (reference is null)
+        {
+            return true;
+        }
+
+        aliases = reference.Properties.Aliases;
+        if (aliases.IsDefaultOrEmpty)
+        {
+            return true;
+        }
+
+        foreach (var alias in aliases)
+        {
+            if (string.Equals(alias, "global", StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string GetReflectionMetadataName(INamedTypeSymbol type)
+    {
+        var chain = new Stack<string>();
+        for (var current = type; current is not null; current = current.ContainingType)
+        {
+            chain.Push(current.MetadataName);
+        }
+
+        var nestedName = string.Join("+", chain);
+        if (type.ContainingNamespace is { IsGlobalNamespace: false } ns)
+        {
+            return ns.ToDisplayString() + "." + nestedName;
+        }
+
+        return nestedName;
     }
 
     private static int CompareTypesByMetadataName(INamedTypeSymbol a, INamedTypeSymbol b) =>
@@ -2016,10 +2759,24 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
         return list;
     }
 
+    private sealed class ServiceImportEntry(
+        INamedTypeSymbol serviceType,
+        string assemblyName,
+        IAssemblySymbol targetAssembly,
+        AttributeData attribute
+    )
+    {
+        internal INamedTypeSymbol ServiceType { get; } = serviceType;
+
+        internal string AssemblyName { get; } = assemblyName;
+
+        internal IAssemblySymbol TargetAssembly { get; } = targetAssembly;
+
+        internal AttributeData Attribute { get; } = attribute;
+    }
+
     private sealed class ReferencedAuthoringSymbols
     {
-        internal List<INamedTypeSymbol> Services { get; } = [];
-
         internal List<INamedTypeSymbol> Endpoints { get; } = [];
 
         internal List<INamedTypeSymbol> Hubs { get; } = [];
@@ -2029,6 +2786,44 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
         internal List<IMethodSymbol> Operations { get; } = [];
 
         internal List<IMethodSymbol> Pushes { get; } = [];
+    }
+
+    internal sealed class StandalonePushHub(
+        string? servicePattern,
+        string id,
+        string pattern,
+        INamedTypeSymbol hubType,
+        IReadOnlyList<CatalogOperationInput> pushes
+    )
+    {
+        internal string? ServicePattern { get; } = servicePattern;
+
+        internal string Id { get; } = id;
+
+        internal string Pattern { get; } = pattern;
+
+        internal INamedTypeSymbol HubType { get; } = hubType;
+
+        internal IReadOnlyList<CatalogOperationInput> Pushes { get; } = pushes;
+    }
+
+    private sealed class StandaloneHubBuilder(
+        string? servicePattern,
+        string id,
+        string pattern,
+        INamedTypeSymbol hubType
+    )
+    {
+        internal string? ServicePattern { get; } = servicePattern;
+
+        internal string Pattern { get; } = pattern;
+
+        internal INamedTypeSymbol HubType { get; } = hubType;
+
+        internal List<CatalogOperationInput> Pushes { get; } = [];
+
+        internal StandalonePushHub Build() =>
+            new(ServicePattern, id, Pattern, HubType, [.. Pushes]);
     }
 
     private static bool IsRoot(INamedTypeSymbol type) =>
@@ -2064,14 +2859,36 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
         DiagnosticDescriptor descriptor,
         ISymbol at,
         string message
-    ) =>
-        diagnostics.Add(
-            Diagnostic.Create(
-                descriptor,
-                at.Locations.FirstOrDefault(l => l.IsInSource) ?? Location.None,
-                message
-            )
-        );
+    )
+    {
+        var location = at.Locations.FirstOrDefault(l => l.IsInSource) ?? Location.None;
+        var formatted = location == Location.None ? FormatExternalSymbolMessage(at, message) : message;
+        diagnostics.Add(Diagnostic.Create(descriptor, location, formatted));
+    }
+
+    private static void AddAtAttribute(
+        List<Diagnostic> diagnostics,
+        DiagnosticDescriptor descriptor,
+        AttributeData attribute,
+        string message,
+        CancellationToken cancellationToken
+    )
+    {
+        var location =
+            attribute.ApplicationSyntaxReference?.GetSyntax(cancellationToken).GetLocation()
+            ?? Location.None;
+        diagnostics.Add(Diagnostic.Create(descriptor, location, message));
+    }
+
+    private static string FormatExternalSymbolMessage(ISymbol symbol, string message)
+    {
+        var fqn = symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
+        var assemblyName = symbol.ContainingAssembly?.Identity.Name;
+        var suffix = string.IsNullOrEmpty(assemblyName)
+            ? " (symbol '" + fqn + "')"
+            : " (symbol '" + fqn + "' in assembly '" + assemblyName + "')";
+        return message + suffix;
+    }
 
     private sealed class OperationMetadata(
         string name,

@@ -17,7 +17,8 @@ internal static partial class ServerDispatchEmitter
         IReadOnlyList<SessionOp> dispatchable,
         IReadOnlyList<SessionOp> restOps,
         IReadOnlyList<RecordAdapter> records,
-        IReadOnlyList<(CatalogHubInput Hub, INamedTypeSymbol Type)> pushPartials,
+        IReadOnlyList<(CatalogHubInput Hub, INamedTypeSymbol Type)> boundPushHubs,
+        IReadOnlyDictionary<INamedTypeSymbol, string> hubNames,
         DiSymbols di
     )
     {
@@ -51,6 +52,9 @@ internal static partial class ServerDispatchEmitter
             }
         }
 
+        var hubParamByType = new Dictionary<INamedTypeSymbol, string>(
+            SymbolEqualityComparer.Default
+        );
         foreach (var hub in service.Hubs.OrderBy(h => h.Id, StringComparer.Ordinal))
         {
             if (hub.Symbol is not INamedTypeSymbol hubType)
@@ -59,20 +63,16 @@ internal static partial class ServerDispatchEmitter
             }
 
             var hasDispatch = dispatchable.Any(o => o.Hub == hub);
-            var hasPushPartial = pushPartials.Any(p =>
+            var hasBoundPush = boundPushHubs.Any(p =>
                 SymbolEqualityComparer.Default.Equals(p.Type, hubType)
             );
-            if (!hasDispatch && !hasPushPartial)
+            if (!hasDispatch && !hasBoundPush)
             {
                 continue;
             }
 
-            var param = Ident(Camel(hubType.Name));
-            if (bindParams.Any(p => p.EndsWith(" " + param, StringComparison.Ordinal)))
-            {
-                param += "Hub";
-            }
-
+            var param = hubNames[hubType];
+            hubParamByType[hubType] = param;
             bindParams.Add($"{TypeName(hubType)} {param}");
             bindNullChecks.Add(param);
             if (hasDispatch)
@@ -84,19 +84,12 @@ internal static partial class ServerDispatchEmitter
         var recordExprs = new List<string>();
         foreach (var record in records.OrderBy(r => r.Hub.Id, StringComparer.Ordinal))
         {
-            var hubParam = bindNullChecks.FirstOrDefault(a =>
-                record.Hub.Symbol is INamedTypeSymbol h
-                && bindParams.Any(p =>
-                    p.StartsWith(TypeName(h) + " ", StringComparison.Ordinal)
-                    && p.EndsWith(" " + a, StringComparison.Ordinal)
-                )
-            );
-            if (hubParam is null)
+            if (!hubParamByType.TryGetValue(record.HubType, out var hubParam))
             {
-                var param = Ident(Camel(record.HubType.Name) + "Record");
-                bindParams.Add($"{TypeName(record.HubType)} {param}");
-                bindNullChecks.Add(param);
-                hubParam = param;
+                hubParam = hubNames[record.HubType];
+                hubParamByType[record.HubType] = hubParam;
+                bindParams.Add($"{TypeName(record.HubType)} {hubParam}");
+                bindNullChecks.Add(hubParam);
             }
 
             recordExprs.Add($"new {record.AdapterName}({hubParam})");
@@ -172,17 +165,8 @@ internal static partial class ServerDispatchEmitter
         var bindCall =
             bindCallArgs.Count == 0 ? "Bind()" : $"Bind({string.Join(", ", bindCallArgs)})";
         code.Line("var bound = " + bindCall + ";");
-        var attachTargets = pushPartials
-            .Select(p =>
-            {
-                var prefix = TypeName(p.Type) + " ";
-                return bindNullChecks.FirstOrDefault(a =>
-                    bindParams.Any(bp =>
-                        bp.StartsWith(prefix, StringComparison.Ordinal)
-                        && bp.EndsWith(" " + a, StringComparison.Ordinal)
-                    )
-                );
-            })
+        var attachTargets = boundPushHubs
+            .Select(p => hubParamByType.TryGetValue(p.Type, out var param) ? param : null)
             .Where(a => a is not null)
             .Select(a => a!)
             .ToList();
@@ -200,7 +184,9 @@ internal static partial class ServerDispatchEmitter
             {
                 foreach (var target in attachTargets)
                 {
-                    code.Line($"{target}.BindOpenTransportSession(server);");
+                    code.Line(
+                        $"(({S}.IOpenTransportSessionBoundHub){target}).BindOpenTransportSession(server);"
+                    );
                 }
             });
             code.Line("});");
@@ -252,7 +238,7 @@ internal static partial class ServerDispatchEmitter
                 dispatchable,
                 restOps,
                 records,
-                pushPartials
+                boundPushHubs
             );
         }
 
@@ -265,7 +251,8 @@ internal static partial class ServerDispatchEmitter
                 access,
                 dispatchable,
                 records,
-                pushPartials,
+                boundPushHubs,
+                hubNames,
                 useDiScopeFactory
             );
         }
@@ -494,7 +481,8 @@ internal static partial class ServerDispatchEmitter
         string access,
         IReadOnlyList<SessionOp> dispatchable,
         IReadOnlyList<RecordAdapter> records,
-        IReadOnlyList<(CatalogHubInput Hub, INamedTypeSymbol Type)> pushPartials,
+        IReadOnlyList<(CatalogHubInput Hub, INamedTypeSymbol Type)> boundPushHubs,
+        IReadOnlyDictionary<INamedTypeSymbol, string> hubNames,
         bool useDiScopeFactory
     )
     {
@@ -516,7 +504,7 @@ internal static partial class ServerDispatchEmitter
             var hasRecord = records.Any(r =>
                 SymbolEqualityComparer.Default.Equals(r.HubType, hubType)
             );
-            var hasPush = pushPartials.Any(p =>
+            var hasPush = boundPushHubs.Any(p =>
                 SymbolEqualityComparer.Default.Equals(p.Type, hubType)
             );
             if (!hasDispatch && !hasRecord && !hasPush)
@@ -569,7 +557,7 @@ internal static partial class ServerDispatchEmitter
 
         foreach (var hubType in hubsToResolve)
         {
-            var local = Ident(Camel(hubType.Name));
+            var local = hubNames[hubType];
             code.Line(
                 $"var {local} = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{TypeName(hubType)}>(provider);"
             );
@@ -603,7 +591,6 @@ internal static partial class ServerDispatchEmitter
     }
 
     private static string PushPartialText(
-        string catalogName,
         string bindingsName,
         CatalogHubInput hub,
         INamedTypeSymbol hubType,
@@ -613,7 +600,9 @@ internal static partial class ServerDispatchEmitter
         var code = new CodeWriter();
         var typeAccess =
             hubType.DeclaredAccessibility == Accessibility.Public ? "public" : "internal";
-        code.Open($"{typeAccess} sealed partial class {hubType.Name}");
+        code.Open(
+            $"{typeAccess} sealed partial class {hubType.Name} : {S}.IOpenTransportSessionBoundHub"
+        );
         code.Line($"private {S}.SessionServer? _openTransportSession;");
         code.Line(
             "/// <summary>Binds this hub instance to the session that owns it (OT-SES-600).</summary>"
@@ -621,6 +610,11 @@ internal static partial class ServerDispatchEmitter
         code.Open($"internal void BindOpenTransportSession({S}.SessionServer server)");
         code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(server);");
         code.Line("_openTransportSession = server;");
+        code.Close();
+        code.Open(
+            $"void {S}.IOpenTransportSessionBoundHub.BindOpenTransportSession({S}.SessionServer server)"
+        );
+        code.Line("BindOpenTransportSession(server);");
         code.Close();
         foreach (var push in pushes)
         {
@@ -648,6 +642,69 @@ internal static partial class ServerDispatchEmitter
                 $"return await {bindingsName}.{PushMethodName(hub.Id, push.Name)}(session, {payloadName}, {ct}).ConfigureAwait(false);"
             );
             code.Close();
+        }
+
+        code.Close();
+        return code.ToString();
+    }
+
+    private static string StandalonePushPartialText(ServerCatalogGenerator.StandalonePushHub hub)
+    {
+        var hubType = hub.HubType;
+        var code = new CodeWriter();
+        var typeAccess =
+            hubType.DeclaredAccessibility == Accessibility.Public ? "public" : "internal";
+        code.Open(
+            $"{typeAccess} sealed partial class {hubType.Name} : {S}.IOpenTransportSessionBoundHub"
+        );
+        code.Line($"private {S}.SessionServer? _openTransportSession;");
+        code.Line(
+            "/// <summary>Binds this hub instance to the session that owns it (OT-SES-600).</summary>"
+        );
+        code.Open($"internal void BindOpenTransportSession({S}.SessionServer server)");
+        code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(server);");
+        code.Line("_openTransportSession = server;");
+        code.Close();
+        code.Open(
+            $"void {S}.IOpenTransportSessionBoundHub.BindOpenTransportSession({S}.SessionServer server)"
+        );
+        code.Line("BindOpenTransportSession(server);");
+        code.Close();
+        var payloadTypes = new List<ITypeSymbol>();
+        foreach (var push in hub.Pushes)
+        {
+            if (push.Symbol is not IMethodSymbol method || !method.IsPartialDefinition)
+            {
+                continue;
+            }
+
+            payloadTypes.Add(push.Response);
+            var composedPath = CatalogPath.Join(hub.ServicePattern, hub.Pattern, push.Pattern);
+            var payload = TypeName(push.Response);
+            var ct =
+                method.Parameters.Length > 0
+                    ? method.Parameters[method.Parameters.Length - 1].Name
+                    : "cancellationToken";
+            var payloadName = method.Parameters.Length > 0 ? method.Parameters[0].Name : "payload";
+            code.Open(
+                $"{typeAccess} partial async {Tasks}.ValueTask<{S}.ClientPushResult> {method.Name}({payload} {payloadName}, {Threading}.CancellationToken {ct})"
+            );
+            code.Line("var session = _openTransportSession;");
+            code.Open("if (session is null)");
+            code.Line(
+                $"throw new {Sys}.InvalidOperationException(\"The hub is not bound to a session.\");"
+            );
+            code.Close();
+            code.Line($"{payload} captured = {payloadName};");
+            code.Line(
+                $"return await session.PushAsync({Quote(composedPath)}, (codec, output) => Write(codec, output, captured), {ct}).ConfigureAwait(false);"
+            );
+            code.Close();
+        }
+
+        foreach (var type in DistinctTypes(payloadTypes))
+        {
+            WriteCodecWrite(code, "Write", type, TypeName(type));
         }
 
         code.Close();

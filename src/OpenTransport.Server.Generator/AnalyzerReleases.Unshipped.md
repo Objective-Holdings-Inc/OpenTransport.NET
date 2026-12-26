@@ -43,3 +43,6 @@ OTS0039 | OpenTransport.Serialization | Error | catalog-security
 OTS0040 | OpenTransport.Serialization | Error | catalog-record-hub
 OTSV0002 | OpenTransport.Server | Error | invalid-server-attribute
 OTSV0003 | OpenTransport.Server | Error | invalid-operation-signature
+OTSV0004 | OpenTransport.Server | Error | invalid-service-import
+OTSV0005 | OpenTransport.Server | Error | ambiguous-symbol-name
+OTSV0006 | OpenTransport.Server | Error | unbound-push-hub

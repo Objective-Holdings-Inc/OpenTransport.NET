@@ -104,6 +104,8 @@ OpenTransport.Session.IOpenTransportAuthorizer
 OpenTransport.Session.IOpenTransportAuthorizer.AuthorizeAsync(OpenTransport.Session.SessionPrincipal? principal, OpenTransport.Session.OperationDescriptor! operation, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
 OpenTransport.Session.IOpenTransportRateLimiter
 OpenTransport.Session.IOpenTransportRateLimiter.AllowAsync(OpenTransport.Session.CallRateLimitContext! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
+OpenTransport.Session.IOpenTransportSessionBoundHub
+OpenTransport.Session.IOpenTransportSessionBoundHub.BindOpenTransportSession(OpenTransport.Session.SessionServer! server) -> void
 OpenTransport.Session.IOperationCatalog
 OpenTransport.Session.IOperationCatalog.TryGet(string! key, out OpenTransport.Session.OperationDescriptor? operation) -> bool
 OpenTransport.Session.IOperationCatalog.Version.get -> string!
@@ -164,6 +166,10 @@ OpenTransport.Session.OpenTransportHubAttribute.Pattern.get -> string!
 OpenTransport.Session.OpenTransportHubAttribute.Roles.get -> string![]?
 OpenTransport.Session.OpenTransportHubAttribute.Roles.set -> void
 OpenTransport.Session.OpenTransportHubAttribute.Service.get -> System.Type!
+OpenTransport.Session.OpenTransportImportAttribute
+OpenTransport.Session.OpenTransportImportAttribute.AssemblyName.get -> string!
+OpenTransport.Session.OpenTransportImportAttribute.OpenTransportImportAttribute(System.Type! service, string! assemblyName) -> void
+OpenTransport.Session.OpenTransportImportAttribute.Service.get -> System.Type!
 OpenTransport.Session.OpenTransportMethod
 OpenTransport.Session.OpenTransportMethod.Delete = 4 -> OpenTransport.Session.OpenTransportMethod
 OpenTransport.Session.OpenTransportMethod.Get = 1 -> OpenTransport.Session.OpenTransportMethod

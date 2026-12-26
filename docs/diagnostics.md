@@ -450,6 +450,26 @@ Fix: Place attributes on public classes and public methods with compile-time con
 
 Fix: Declare a single public instance non-generic `HandleAsync` method on each `[OpenTransportEndpoint]` class, and instance non-generic methods on hubs matching the supported operation or push signature shape.
 
+### OTSV0004
+
+`invalid-service-import`. An assembly-level `[assembly: OpenTransportImport(typeof(TService), "AssemblyName")]` attribute is invalid: `TService` is null, unresolved, inaccessible, or not marked with `[OpenTransportService]`; `AssemblyName` is blank, names the current assembly, or does not match any referenced assembly; the `(TService, AssemblyName)` pair is declared more than once; or the imported assembly contributes no accessible `[OpenTransportEndpoint]`, `[OpenTransportHub]`, or `[OpenTransportRecordHub]` types targeting `TService`.
+
+Cross-assembly composition is strictly opt-in: `OpenTransport.Server.Generator` only composes services declared in the current assembly or explicitly targeted by `[assembly: OpenTransportImport(...)]`, and only inspects referenced assemblies explicitly imported for that service. Unimported and transitive references are never walked, and inaccessible `internal` types are ignored while `internal` types exposed via `InternalsVisibleTo` or non-public `[OpenTransportOperation]`/`[OpenTransportPush]` methods on `public` imported hubs are diagnosed with `OTSV0002` (including the symbol's fully qualified name and assembly identity).
+
+Fix: Reference an accessible `[OpenTransportService]` type and the simple name of a referenced assembly that defines at least one public endpoint, hub, or record hub for that service, and remove duplicate imports.
+
+### OTSV0005
+
+`ambiguous-symbol-name`. A service, endpoint, hub, record hub, or contract type referenced by a composed service cannot be uniquely resolved through `global::`: either multiple accessible types share the same metadata name across assemblies, or the type's assembly is referenced only through an extern alias without the `global` alias.
+
+Fix: Rename one of the colliding types or namespaces so every composed symbol has a unique `global::` name, and ensure composed assemblies are referenced with the `global` alias.
+
+### OTSV0006
+
+`unbound-push-hub`. An imported `[OpenTransportHub]` declares `[OpenTransportPush]` operations but does not implement `OpenTransport.Session.IOpenTransportSessionBoundHub`, so the host composition cannot bind the hub to a `SessionServer` at runtime.
+
+Fix: Reference `OpenTransport.Server.Generator` in the feature assembly that defines the hub and mark the hub class and its `[OpenTransportPush]` methods `partial`. The generator emits a standalone `{Hub}.Push.g.cs` partial implementing `IOpenTransportSessionBoundHub` without re-emitting the service's catalog or host bindings.
+
 ## OTG diagnostics (`opentransport-gen`)
 
 The C# contract-type generator (`src/OpenTransport.ClientGenerator`) reports **catalog faults** with the codes of

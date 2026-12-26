@@ -4,6 +4,21 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Cross-assembly endpoint and hub composition (`OpenTransport.Session`, `OpenTransport.Server.Generator`; #263)
+
+- **Explicit opt-in imports (`OpenTransportImportAttribute`):** Hosts compose endpoints, hubs, and record hubs from
+  referenced feature assemblies via `[assembly: OpenTransportImport(typeof(TService), "AssemblyName")]`. Services are
+  only emitted when declared locally or explicitly imported, and unimported or transitive assemblies are never walked
+  (`OTSV0004` on invalid, duplicate, missing, self, or empty imports).
+- **Cross-assembly push hub binding (`IOpenTransportSessionBoundHub`):** Generated `*.Push.g.cs` partials implement
+  `IOpenTransportSessionBoundHub`. Feature assemblies targeting a referenced service emit standalone push partials
+  without re-emitting the service's catalog or host bindings; hosts bind imported push hubs via
+  `IOpenTransportSessionBoundHub` and fail closed with `OTSV0006` if an imported push hub does not implement it.
+- **Ambiguity and visibility safety:** `OTSV0005` refuses composed types that are ambiguous across assemblies or only
+  reachable through an extern alias. Non-public `[OpenTransportOperation]`/`[OpenTransportPush]` methods on `public`
+  imported hubs and `InternalsVisibleTo` internal authoring types fail with `OTSV0002` naming the symbol and assembly.
+  Hub fields, parameters, and locals are uniquely disambiguated across namespaces.
+
 ### Bounded pre-session retry on `H3_SETTINGS_ERROR` (`OpenTransport.Session.WebTransport`; #262)
 
 - `WebTransportSessionConnector.ConnectAsync` retries up to 2 times (at most 3 connections total, with 25 ms and 75 ms

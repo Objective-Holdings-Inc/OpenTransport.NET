@@ -52,6 +52,24 @@ internal sealed class ServerRun(
 
     internal Assembly Load() => Load([]);
 
+    internal CompiledLibrary EmitLibrary(string assemblyName)
+    {
+        using var stream = new MemoryStream();
+        var emit = Output.Emit(stream);
+        if (!emit.Success)
+        {
+            throw new InvalidOperationException(
+                string.Join(
+                    "\n",
+                    emit.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error)
+                )
+            );
+        }
+
+        var bytes = stream.ToArray();
+        return new CompiledLibrary(assemblyName, bytes, MetadataReference.CreateFromImage(bytes));
+    }
+
     internal Assembly Load(IReadOnlyList<CompiledLibrary> dependencies)
     {
         using var stream = new MemoryStream();

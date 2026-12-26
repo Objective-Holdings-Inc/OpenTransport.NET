@@ -20,6 +20,7 @@ internal static partial class ServerDispatchEmitter
         string dispatcherName,
         string access,
         IReadOnlyList<SessionOp> dispatchable,
+        IReadOnlyDictionary<INamedTypeSymbol, string> hubNames,
         INamedTypeSymbol? callContext,
         INamedTypeSymbol? cancellationToken,
         DiSymbols di
@@ -63,7 +64,7 @@ internal static partial class ServerDispatchEmitter
                 continue;
             }
 
-            fields.Add(HandlerField.Of(hubType, Ident(Camel(hubType.Name))));
+            fields.Add(HandlerField.Of(hubType, hubNames[hubType]));
         }
 
         var validators = new List<HandlerField>();
