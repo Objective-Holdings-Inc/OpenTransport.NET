@@ -162,7 +162,7 @@ internal static partial class ServerDispatchEmitter
         var pushPartials = new List<(CatalogHubInput Hub, INamedTypeSymbol Type)>();
         foreach (var hub in service.Hubs.OrderBy(h => h.Id, StringComparer.Ordinal))
         {
-            if (hub.Symbol is not INamedTypeSymbol hubType || !IsPartialType(hubType))
+            if (hub.Symbol is not INamedTypeSymbol hubType || !IsPartialType(hubType, compilation))
             {
                 continue;
             }
@@ -648,8 +648,13 @@ internal static partial class ServerDispatchEmitter
     private static INamedTypeSymbol HandlerTypeOf(SessionOp op) =>
         op.Hub?.Symbol as INamedTypeSymbol ?? ((IMethodSymbol)op.Operation.Symbol!).ContainingType;
 
-    private static bool IsPartialType(INamedTypeSymbol type)
+    private static bool IsPartialType(INamedTypeSymbol type, Compilation compilation)
     {
+        if (!SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, compilation.Assembly))
+        {
+            return false;
+        }
+
         foreach (var reference in type.DeclaringSyntaxReferences)
         {
             if (
