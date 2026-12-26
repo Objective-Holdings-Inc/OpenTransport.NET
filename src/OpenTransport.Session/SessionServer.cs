@@ -43,6 +43,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private int _openOperations;
     private int _releasing;
     private ISessionBuffer _buffer;
+    private IOpenTransportRateLimiter? _rateLimiter;
     private int _disposed;
     private long _expiryGeneration;
 
@@ -79,6 +80,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _transport = transport;
         _options = options;
         _buffer = new LocalSessionBuffer(options.SessionBufferBytes);
+        _rateLimiter = options.RateLimiter;
         _validator = validator;
         _catalog = catalog;
         _handler = handler;
@@ -119,6 +121,26 @@ public sealed partial class SessionServer : IAsyncDisposable
             }
 
             _buffer = buffer;
+        }
+    }
+
+    /// <summary>
+    /// Attaches a per-call rate limiter resolved by the hosting binding (for example from DI) when
+    /// <see cref="SessionOptions.RateLimiter"/> was left unset. Call before <see cref="Start"/>.
+    /// </summary>
+    internal void UseRateLimiter(IOpenTransportRateLimiter rateLimiter)
+    {
+        ArgumentNullException.ThrowIfNull(rateLimiter);
+        lock (_gate)
+        {
+            if (_run is not null)
+            {
+                throw new InvalidOperationException(
+                    "The rate limiter is attached before the server starts."
+                );
+            }
+
+            _rateLimiter = rateLimiter;
         }
     }
 
@@ -1834,6 +1856,102 @@ public sealed partial class SessionServer : IAsyncDisposable
                 return;
             }
 
+            // Per-call rate limit runs after authentication and role authorization, before handler / hub execution.
+            if (_rateLimiter is { } rateLimiter)
+            {
+                if (IsEnding() || stream.PeerReset is not null)
+                {
+                    return;
+                }
+
+                using var limiterCts = CancellationTokenSource.CreateLinkedTokenSource(
+                    cancellationToken
+                );
+                Action<StreamResetCode>? onReset = null;
+                if (stream is IResetObservable resetObservable)
+                {
+                    onReset = _ =>
+                    {
+                        try
+                        {
+                            limiterCts.Cancel();
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                            // Limiter already returned.
+                        }
+                    };
+                    resetObservable.ResetObserved += onReset;
+                    if (stream.PeerReset is not null)
+                    {
+                        await limiterCts.CancelAsync().ConfigureAwait(false);
+                    }
+                }
+
+                bool allowed;
+                try
+                {
+                    allowed = await rateLimiter
+                        .AllowAsync(
+                            new CallRateLimitContext(
+                                descriptor,
+                                principal,
+                                _transport.RemoteAddress,
+                                CallContext.FromSession(_transport.Transport),
+                                _transport.Codec
+                            ),
+                            limiterCts.Token
+                        )
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                    when (limiterCts.IsCancellationRequested
+                        || IsEnding()
+                        || stream.PeerReset is not null
+                    )
+                {
+                    return;
+                }
+                catch (Exception)
+                {
+                    if (IsEnding() || stream.PeerReset is not null)
+                    {
+                        return;
+                    }
+
+                    await WriteStreamProblemAsync(
+                            stream,
+                            ProblemCodes.InternalError,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                    return;
+                }
+                finally
+                {
+                    if (onReset is not null && stream is IResetObservable observable)
+                    {
+                        observable.ResetObserved -= onReset;
+                    }
+                }
+
+                if (IsEnding() || stream.PeerReset is not null)
+                {
+                    return;
+                }
+
+                if (!allowed)
+                {
+                    await WriteStreamProblemAsync(
+                            stream,
+                            ProblemCodes.TooManyCalls,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                    return;
+                }
+            }
+
             if (
                 descriptor.IsRecordHub && _recordHubs.TryGetValue(descriptor.Key, out var recordHub)
             )
@@ -1926,7 +2044,8 @@ public sealed partial class SessionServer : IAsyncDisposable
                 _transport.Codec,
                 _transport.Transport,
                 bytes => Retain(live, bytes),
-                bytes => ReleaseKept(live, bytes)
+                bytes => ReleaseKept(live, bytes),
+                _transport.RemoteAddress
             );
             try
             {

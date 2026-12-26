@@ -118,6 +118,42 @@ public sealed class SessionOptions
         DefaultOpenTransportAuthorizer.Instance;
 
     /// <summary>
+    /// Optional per-call rate limiter invoked on every operation stream after authentication and authorization,
+    /// before handler execution. When <see langword="null"/> (the default), WebSocket hosts and generated
+    /// <c>Start*WebTransport</c> hosts fall back to an <see cref="IOpenTransportRateLimiter"/> registered in DI;
+    /// direct non-DI <c>WebTransportSessionHost.ListenAsync</c>/<c>Start</c> and <see cref="SessionServer"/> perform
+    /// no per-call rate limiting (refresh-only default).
+    /// </summary>
+    public IOpenTransportRateLimiter? RateLimiter { get; init; }
+
+    /// <summary>Returns a copy of these options with <see cref="RateLimiter"/> set to <paramref name="rateLimiter"/>.</summary>
+    /// <param name="rateLimiter">The per-call rate limiter to attach, or <see langword="null"/> for none.</param>
+    /// <returns>A new <see cref="SessionOptions"/> carrying all other option values unchanged.</returns>
+    public SessionOptions WithRateLimiter(IOpenTransportRateLimiter? rateLimiter) =>
+        new()
+        {
+            TimeProvider = TimeProvider,
+            MaximumCredentialLifetime = MaximumCredentialLifetime,
+            ExpiryGrace = ExpiryGrace,
+            HandshakeTimeout = HandshakeTimeout,
+            IdleTimeout = IdleTimeout,
+            KeepAliveInterval = KeepAliveInterval,
+            WebSocketPingInterval = WebSocketPingInterval,
+            StreamResetDisposeTimeout = StreamResetDisposeTimeout,
+            DrainDeadline = DrainDeadline,
+            RejudgeDeadline = RejudgeDeadline,
+            RefreshValidationDeadline = RefreshValidationDeadline,
+            TerminalWriteDeadline = TerminalWriteDeadline,
+            SessionBufferBytes = SessionBufferBytes,
+            RefreshPolicy = RefreshPolicy,
+            Authorizer = Authorizer,
+            RateLimiter = rateLimiter,
+            AllowAnonymous = AllowAnonymous,
+            OnCredentialRefreshed = OnCredentialRefreshed,
+            HoldAuthentication = HoldAuthentication,
+        };
+
+    /// <summary>
     /// When <see langword="true"/>, a null <c>AUTHENTICATE</c> token opens an anonymous session (OT-SES-226): no
     /// principal, the validator is not called, <c>AUTHENTICATED</c> carries <see cref="MaximumCredentialLifetime"/>,
     /// every <c>OPEN</c> of an operation whose effective <c>security.roles</c> is not <see langword="null"/> is 401

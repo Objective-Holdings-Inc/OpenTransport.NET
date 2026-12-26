@@ -8,11 +8,21 @@ OpenTransport.Session.Authenticated.Authenticated(long expiresInMicroseconds) ->
 OpenTransport.Session.Authenticated.ExpiresInMicroseconds.get -> long
 OpenTransport.Session.CallContext
 OpenTransport.Session.CallContext.CallContext(string! operationKey, OpenTransport.Session.SessionPrincipal? principal, OpenTransport.Session.CallTransportKind transport, OpenTransport.Session.SessionCodecKind codec) -> void
+OpenTransport.Session.CallContext.CallContext(string! operationKey, OpenTransport.Session.SessionPrincipal? principal, OpenTransport.Session.CallTransportKind transport, OpenTransport.Session.SessionCodecKind codec, System.Net.IPAddress? remoteAddress) -> void
 OpenTransport.Session.CallContext.Claims.get -> System.Collections.Generic.IReadOnlyDictionary<string!, System.Collections.Generic.IReadOnlyList<string!>!>!
 OpenTransport.Session.CallContext.Codec.get -> OpenTransport.Session.SessionCodecKind
 OpenTransport.Session.CallContext.OperationKey.get -> string!
 OpenTransport.Session.CallContext.Principal.get -> OpenTransport.Session.SessionPrincipal?
+OpenTransport.Session.CallContext.RemoteAddress.get -> System.Net.IPAddress?
 OpenTransport.Session.CallContext.Transport.get -> OpenTransport.Session.CallTransportKind
+OpenTransport.Session.CallRateLimitContext
+OpenTransport.Session.CallRateLimitContext.CallRateLimitContext(OpenTransport.Session.OperationDescriptor! operation, OpenTransport.Session.SessionPrincipal? principal, System.Net.IPAddress? remoteAddress, OpenTransport.Session.CallTransportKind transport, OpenTransport.Session.SessionCodecKind codec) -> void
+OpenTransport.Session.CallRateLimitContext.Codec.get -> OpenTransport.Session.SessionCodecKind
+OpenTransport.Session.CallRateLimitContext.Operation.get -> OpenTransport.Session.OperationDescriptor!
+OpenTransport.Session.CallRateLimitContext.OperationKey.get -> string!
+OpenTransport.Session.CallRateLimitContext.Principal.get -> OpenTransport.Session.SessionPrincipal?
+OpenTransport.Session.CallRateLimitContext.RemoteAddress.get -> System.Net.IPAddress?
+OpenTransport.Session.CallRateLimitContext.Transport.get -> OpenTransport.Session.CallTransportKind
 OpenTransport.Session.CallShape
 OpenTransport.Session.CallShape.ClientChannel = 5 -> OpenTransport.Session.CallShape
 OpenTransport.Session.CallShape.ClientStream = 2 -> OpenTransport.Session.CallShape
@@ -79,6 +89,7 @@ OpenTransport.Session.IDuplexSession.Control.get -> OpenTransport.Session.IDuple
 OpenTransport.Session.IDuplexSession.DatagramReceived -> System.Action<System.ReadOnlyMemory<byte>>?
 OpenTransport.Session.IDuplexSession.ObservePeerClose(OpenTransport.Session.SessionCloseCode code) -> void
 OpenTransport.Session.IDuplexSession.OpenStreamAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.IDuplexStream!>
+OpenTransport.Session.IDuplexSession.RemoteAddress.get -> System.Net.IPAddress?
 OpenTransport.Session.IDuplexSession.SendDatagramAsync(System.ReadOnlyMemory<byte> payload, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.IDuplexSession.Transport.get -> OpenTransport.Session.SessionTransportKind
 OpenTransport.Session.IDuplexSession.WhenClosed.get -> System.Threading.Tasks.Task!
@@ -91,6 +102,8 @@ OpenTransport.Session.IDuplexStream.StopSendingAsync(OpenTransport.Session.Strea
 OpenTransport.Session.IDuplexStream.WriteAsync(System.ReadOnlyMemory<byte> frame, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.IOpenTransportAuthorizer
 OpenTransport.Session.IOpenTransportAuthorizer.AuthorizeAsync(OpenTransport.Session.SessionPrincipal? principal, OpenTransport.Session.OperationDescriptor! operation, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
+OpenTransport.Session.IOpenTransportRateLimiter
+OpenTransport.Session.IOpenTransportRateLimiter.AllowAsync(OpenTransport.Session.CallRateLimitContext! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
 OpenTransport.Session.IOperationCatalog
 OpenTransport.Session.IOperationCatalog.TryGet(string! key, out OpenTransport.Session.OperationDescriptor? operation) -> bool
 OpenTransport.Session.IOperationCatalog.Version.get -> string!
@@ -210,6 +223,7 @@ OpenTransport.Session.OperationCall.Codec.get -> OpenTransport.Session.SessionCo
 OpenTransport.Session.OperationCall.Open.get -> OpenTransport.Session.Open!
 OpenTransport.Session.OperationCall.Operation.get -> OpenTransport.Session.OperationDescriptor!
 OpenTransport.Session.OperationCall.Principal.get -> OpenTransport.Session.SessionPrincipal?
+OpenTransport.Session.OperationCall.RemoteAddress.get -> System.Net.IPAddress?
 OpenTransport.Session.OperationCall.Stream.get -> OpenTransport.Session.IDuplexStream!
 OpenTransport.Session.OperationCall.Transport.get -> OpenTransport.Session.SessionTransportKind
 OpenTransport.Session.OperationCall.ReleaseRetained(int bytes) -> void
@@ -393,6 +407,8 @@ OpenTransport.Session.SessionOptions.MaximumCredentialLifetime.get -> System.Tim
 OpenTransport.Session.SessionOptions.MaximumCredentialLifetime.init -> void
 OpenTransport.Session.SessionOptions.OnCredentialRefreshed.get -> System.Action<OpenTransport.Session.SessionPrincipal!>?
 OpenTransport.Session.SessionOptions.OnCredentialRefreshed.init -> void
+OpenTransport.Session.SessionOptions.RateLimiter.get -> OpenTransport.Session.IOpenTransportRateLimiter?
+OpenTransport.Session.SessionOptions.RateLimiter.init -> void
 OpenTransport.Session.SessionOptions.RefreshPolicy.get -> OpenTransport.Session.IRefreshPolicy!
 OpenTransport.Session.SessionOptions.RefreshPolicy.init -> void
 OpenTransport.Session.SessionOptions.RefreshValidationDeadline.get -> System.TimeSpan
@@ -411,6 +427,7 @@ OpenTransport.Session.SessionOptions.TimeProvider.init -> void
 OpenTransport.Session.SessionOptions.Validate() -> void
 OpenTransport.Session.SessionOptions.WebSocketPingInterval.get -> System.TimeSpan
 OpenTransport.Session.SessionOptions.WebSocketPingInterval.init -> void
+OpenTransport.Session.SessionOptions.WithRateLimiter(OpenTransport.Session.IOpenTransportRateLimiter? rateLimiter) -> OpenTransport.Session.SessionOptions!
 OpenTransport.Session.SessionPrincipal
 OpenTransport.Session.SessionPrincipal.Claims.get -> System.Collections.Generic.IReadOnlyDictionary<string!, System.Collections.Generic.IReadOnlyList<string!>!>!
 OpenTransport.Session.SessionPrincipal.HoldsAny(System.Collections.Generic.IReadOnlyList<string!>! roles) -> bool

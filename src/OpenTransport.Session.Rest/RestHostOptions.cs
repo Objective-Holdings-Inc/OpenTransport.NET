@@ -78,4 +78,13 @@ public sealed class RestHostOptions
 
     /// <summary>The per-call authorizer (defaults to <see cref="DefaultOpenTransportAuthorizer.Instance"/>).</summary>
     public IOpenTransportAuthorizer Authorizer { get; }
+
+    /// <summary>
+    /// Optional per-call rate limiter invoked after authentication and authorization, before body reading and
+    /// handler execution. When set explicitly, this limiter takes precedence over any DI registration. When
+    /// <see langword="null"/>, <see cref="RestEndpointRuntime"/> falls back to an
+    /// <see cref="IOpenTransportRateLimiter"/> registered in <c>HttpContext.RequestServices</c>, or performs no
+    /// per-call rate limiting when none is registered.
+    /// </summary>
+    public IOpenTransportRateLimiter? RateLimiter { get; init; }
 }

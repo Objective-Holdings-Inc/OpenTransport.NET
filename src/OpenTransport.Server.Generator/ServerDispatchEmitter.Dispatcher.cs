@@ -1012,7 +1012,7 @@ internal static partial class ServerDispatchEmitter
     private static void WriteCallContext(CodeWriter code)
     {
         code.Line(
-            $"var callContext = new {S}.CallContext(operation.Operation.Key, operation.Principal, {S}.CallContext.FromSession(operation.Transport), operation.Codec);"
+            $"var callContext = new {S}.CallContext(operation.Operation.Key, operation.Principal, {S}.CallContext.FromSession(operation.Transport), operation.Codec, operation.RemoteAddress);"
         );
     }
 

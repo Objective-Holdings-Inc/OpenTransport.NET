@@ -586,4 +586,118 @@ internal sealed class ServerDispatchEmissionTests
             "no REST invoke"
         );
     }
+
+    [Test]
+    public void GeneratedDispatcher_PassesOperationRemoteAddressToCallContext()
+    {
+        const string source = """
+            namespace Sample;
+
+            [DataContract]
+            public sealed record PingRequest { [DataMember] public required string Text { get; init; } }
+
+            [DataContract]
+            public sealed record Ack { [DataMember] public required int Code { get; init; } }
+
+            [OpenTransportService("demo", "api", "demo/.well-known/ot", Roles = ["User"])]
+            public sealed class DemoService { }
+
+            [OpenTransportEndpoint(typeof(DemoService), "Ping", "ping", Method = OpenTransportMethod.Post, Transports = OpenTransportTransports.All)]
+            public sealed class PingEndpoint
+            {
+                public ValueTask<Ack> HandleAsync(PingRequest request, CallContext callContext, CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Code = callContext.RemoteAddress is null ? 0 : 1 });
+            }
+            """;
+
+        var run = ServerHarness.GenerateCatalog(source);
+        Expect.That(
+            run.GeneratorDiagnostics.Length == 0,
+            string.Join("\n", run.GeneratorDiagnostics)
+        );
+        Expect.That(run.CompileProblems.Count == 0, string.Join("\n", run.CompileProblems));
+        var dispatcher = run.Files["DemoDispatcher.g.cs"];
+        Expect.That(
+            dispatcher.Contains("operation.RemoteAddress", StringComparison.Ordinal),
+            "generated dispatcher must pass operation.RemoteAddress into CallContext"
+        );
+    }
+
+    [Test]
+    public void GeneratedStartWebTransport_FallsBackToDiRateLimiterWhenOptionsRateLimiterIsNull()
+    {
+        const string source = """
+            namespace OpenTransport.WebTransport
+            {
+                public sealed class WebTransportListenerOptions { }
+            }
+
+            namespace OpenTransport.Session.WebTransport
+            {
+                public sealed class WebTransportServerSession : System.IAsyncDisposable
+                {
+                    public OpenTransport.Session.IDuplexSession Transport => null!;
+                    public System.Threading.Tasks.ValueTask DisposeAsync() => default;
+                }
+
+                public sealed class WebTransportSessionHost
+                {
+                    public bool TakingSessions { get; set; }
+
+                    public static System.Threading.Tasks.Task<WebTransportSessionHost> ListenAsync(
+                        OpenTransport.WebTransport.WebTransportListenerOptions listenerOptions,
+                        string mount,
+                        System.Collections.Generic.IReadOnlyList<string> allowedOrigins,
+                        OpenTransport.Session.SessionOptions options,
+                        OpenTransport.Session.ICredentialValidator validator,
+                        OpenTransport.Session.IOperationCatalog catalog,
+                        int maxSessions,
+                        System.Func<OpenTransport.Session.SessionHandlerScope> scopeFactory,
+                        System.Threading.CancellationToken cancellationToken
+                    ) => System.Threading.Tasks.Task.FromResult(new WebTransportSessionHost());
+
+                    public System.Collections.Generic.IAsyncEnumerable<WebTransportServerSession> AcceptAsync() => null!;
+                }
+            }
+
+            namespace Sample
+            {
+                [DataContract]
+                public sealed record PingRequest { [DataMember] public required string Text { get; init; } }
+
+                [DataContract]
+                public sealed record Ack { [DataMember] public required int Code { get; init; } }
+
+                [OpenTransportService("demo", "api", "demo/.well-known/ot", Roles = ["User"])]
+                public sealed class DemoService { }
+
+                [OpenTransportEndpoint(typeof(DemoService), "Ping", "ping", Method = OpenTransportMethod.Post, Transports = OpenTransportTransports.All)]
+                public sealed class PingEndpoint
+                {
+                    public ValueTask<Ack> HandleAsync(PingRequest request, CancellationToken cancellationToken) =>
+                        ValueTask.FromResult(new Ack { Code = 1 });
+                }
+            }
+            """;
+
+        var run = ServerHarness.GenerateCatalog(source);
+        Expect.That(
+            run.GeneratorDiagnostics.Length == 0,
+            string.Join("\n", run.GeneratorDiagnostics)
+        );
+        Expect.That(run.CompileProblems.Count == 0, string.Join("\n", run.CompileProblems));
+        var bindings = run.Files["DemoBindings.g.cs"];
+        Expect.That(
+            bindings.Contains("if (options.RateLimiter is null)", StringComparison.Ordinal),
+            "generated StartWebTransport must check options.RateLimiter is null before DI fallback"
+        );
+        Expect.That(
+            bindings.Contains("IOpenTransportRateLimiter", StringComparison.Ordinal),
+            "generated StartWebTransport must resolve IOpenTransportRateLimiter from DI"
+        );
+        Expect.That(
+            bindings.Contains("options.WithRateLimiter(", StringComparison.Ordinal),
+            "generated StartWebTransport must attach DI limiter via SessionOptions.WithRateLimiter"
+        );
+    }
 }

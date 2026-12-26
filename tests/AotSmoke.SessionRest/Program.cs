@@ -65,7 +65,10 @@ catch (ArgumentNullException)
     // RestHostOptions is in the binary.
 }
 
-var options = new RestHostOptions(["https://app.example"], new SmokeValidator());
+var options = new RestHostOptions(["https://app.example"], new SmokeValidator())
+{
+    RateLimiter = new SmokeRateLimiter(),
+};
 var operation = new RestOperation(
     "GET",
     "v1/items/{id}",
@@ -102,5 +105,18 @@ file sealed class SmokeValidator : ICredentialValidator
         _ = now;
         _ = cancellationToken;
         return new ValueTask<CredentialValidation>(CredentialValidation.Refused);
+    }
+}
+
+file sealed class SmokeRateLimiter : IOpenTransportRateLimiter
+{
+    public ValueTask<bool> AllowAsync(
+        CallRateLimitContext context,
+        CancellationToken cancellationToken
+    )
+    {
+        _ = context;
+        _ = cancellationToken;
+        return new ValueTask<bool>(true);
     }
 }

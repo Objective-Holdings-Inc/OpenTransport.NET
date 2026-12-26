@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Net;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Channels;
@@ -307,6 +308,10 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
     )]
     private async Task ServeAsync(HttpContext context, string protocol, SessionCodecKind codec)
     {
+        var diRateLimiter = _options.RateLimiter is null
+            ? context.RequestServices?.GetService(typeof(IOpenTransportRateLimiter))
+                as IOpenTransportRateLimiter
+            : null;
         WebSocketWire? wire = await WebSocketWire
             .AcceptAsync(context, protocol)
             .ConfigureAwait(false);
@@ -320,7 +325,9 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
                 wrapped = StartServer(
                     wire,
                     codec,
-                    SessionTelemetry.HttpVersion(context.Request.Protocol)
+                    SessionTelemetry.HttpVersion(context.Request.Protocol),
+                    context.Connection.RemoteIpAddress,
+                    diRateLimiter
                 );
                 wire = null;
             }
@@ -410,7 +417,9 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
     private WebSocketServerSession StartServer(
         WebSocketWire wire,
         SessionCodecKind codec,
-        string httpVersion
+        string httpVersion,
+        IPAddress? remoteAddress,
+        IOpenTransportRateLimiter? diRateLimiter
     )
     {
         var duplex = WebSocketDuplex.ForServer(
@@ -420,7 +429,8 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
             _options.StreamResetDisposeTimeout,
             SilenceClock,
             _options.WebSocketPingInterval,
-            _options.SessionBufferBytes
+            _options.SessionBufferBytes,
+            remoteAddress
         );
         SessionServer? server = null;
         Activity? activity = null;
@@ -445,6 +455,11 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
                 scope?.RecordHubs ?? _recordHubs
             );
             server.UseSessionBuffer(duplex.Budget);
+            if (diRateLimiter is not null)
+            {
+                server.UseRateLimiter(diRateLimiter);
+            }
+
             scope?.Attach?.Invoke(server);
             wrapped = new WebSocketServerSession(
                 server,

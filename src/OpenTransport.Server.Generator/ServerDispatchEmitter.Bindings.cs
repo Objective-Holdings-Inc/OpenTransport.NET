@@ -408,7 +408,16 @@ internal static partial class ServerDispatchEmitter
         code.Open(
             $"{access} static {Tasks}.Task<global::OpenTransport.Session.WebTransport.WebTransportSessionHost> Start{serviceName}WebTransport(global::OpenTransport.WebTransport.WebTransportListenerOptions listenerOptions, {Coll}.IReadOnlyList<string> allowedOrigins, {S}.SessionOptions options, {S}.ICredentialValidator validator, int maxSessions, {Sys}.IServiceProvider services, {Threading}.CancellationToken cancellationToken = default)"
         );
+        code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(options);");
         code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(services);");
+        code.Open("if (options.RateLimiter is null)");
+        code.Line(
+            $"var rateLimiter = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<{S}.IOpenTransportRateLimiter>(services);"
+        );
+        code.Open("if (rateLimiter is not null)");
+        code.Line("options = options.WithRateLimiter(rateLimiter);");
+        code.Close();
+        code.Close();
         code.Line(
             $"var catalog = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{catalogName}>(services);"
         );

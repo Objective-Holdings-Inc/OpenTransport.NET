@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Net;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Channels;
@@ -51,6 +52,7 @@ internal sealed class WebTransportDuplex : IDuplexSession, ILostConnection, IAsy
         _server = server;
         Codec = codec;
         Transport = SessionTransportKind.WebTransport;
+        RemoteAddress = CallContext.NormalizeRemoteAddress(session.RemoteEndPoint?.Address);
         _limits = new BindingLimits(
             clock,
             resetDisposeTimeout,
@@ -181,6 +183,8 @@ internal sealed class WebTransportDuplex : IDuplexSession, ILostConnection, IAsy
     public SessionTransportKind Transport { get; }
 
     public SessionCodecKind Codec { get; }
+
+    public IPAddress? RemoteAddress { get; }
 
     public IDuplexStream Control => _server ? _serverControl : _clientControl!;
 

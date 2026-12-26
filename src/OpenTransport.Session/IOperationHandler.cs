@@ -1,4 +1,5 @@
 using System;
+using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -33,7 +34,8 @@ public sealed class OperationCall
         SessionCodecKind codec,
         SessionTransportKind transport,
         Func<int, bool> retain,
-        Action<int> release
+        Action<int> release,
+        IPAddress? remoteAddress = null
     )
     {
         _retain = retain ?? throw new ArgumentNullException(nameof(retain));
@@ -44,6 +46,7 @@ public sealed class OperationCall
         Stream = stream;
         Codec = codec;
         Transport = transport;
+        RemoteAddress = CallContext.NormalizeRemoteAddress(remoteAddress);
     }
 
     private readonly Func<int, bool> _retain;
@@ -107,6 +110,11 @@ public sealed class OperationCall
 
     /// <summary>The session transport.</summary>
     public SessionTransportKind Transport { get; }
+
+    /// <summary>
+    /// The caller's remote IP address, or <see langword="null"/> when unavailable (for example an in-memory transport).
+    /// </summary>
+    public IPAddress? RemoteAddress { get; }
 
     /// <summary>Writes one <c>MESSAGE</c> whose payload is already encoded.</summary>
     /// <param name="payload">The encoded value.</param>

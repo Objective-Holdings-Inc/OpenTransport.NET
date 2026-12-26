@@ -3,6 +3,7 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
+using System.Net;
 using System.Net.WebSockets;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -63,7 +64,8 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         bool armFrameDeadlines,
         int sessionBufferBytes,
         TimeProvider silenceClock,
-        TimeSpan? pingInterval
+        TimeSpan? pingInterval,
+        IPAddress? remoteAddress = null
     )
     {
         _wire = wire;
@@ -71,6 +73,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         _server = server;
         Codec = codec;
         Transport = SessionTransportKind.WebSocket;
+        RemoteAddress = CallContext.NormalizeRemoteAddress(remoteAddress);
         _limits = new BindingLimits(
             clock,
             resetDisposeTimeout,
@@ -115,7 +118,8 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         TimeSpan resetDisposeTimeout,
         TimeProvider silenceClock,
         TimeSpan? pingInterval,
-        int sessionBufferBytes
+        int sessionBufferBytes,
+        IPAddress? remoteAddress = null
     ) =>
         new(
             wire,
@@ -126,7 +130,8 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             armFrameDeadlines: true,
             sessionBufferBytes,
             silenceClock,
-            pingInterval
+            pingInterval,
+            remoteAddress
         );
 
     internal static WebSocketDuplex ForClient(
@@ -178,6 +183,8 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
     public SessionTransportKind Transport { get; }
 
     public SessionCodecKind Codec { get; }
+
+    public IPAddress? RemoteAddress { get; }
 
     public IDuplexStream Control => _control;
 

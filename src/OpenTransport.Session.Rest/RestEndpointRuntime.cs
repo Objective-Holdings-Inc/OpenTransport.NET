@@ -346,6 +346,60 @@ public static class RestEndpointRuntime
             return;
         }
 
+        // Per-call rate limit runs after authentication and role authorization, before body reading and handler execution.
+        var rateLimiter = ResolveRateLimiter(options, context.RequestServices);
+        if (rateLimiter is not null)
+        {
+            bool allowed;
+            try
+            {
+                allowed = await rateLimiter
+                    .AllowAsync(
+                        new CallRateLimitContext(
+                            operation.Descriptor,
+                            principal,
+                            context.Connection.RemoteIpAddress,
+                            CallTransportKind.Rest,
+                            responseCodec
+                        ),
+                        cancellation
+                    )
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                await WriteProblemAsync(
+                        context,
+                        ProblemCodes.InternalError,
+                        responseCodec,
+                        principal is not null,
+                        allow: null
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            if (!allowed)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                await WriteProblemAsync(
+                        context,
+                        ProblemCodes.TooManyCalls,
+                        responseCodec,
+                        principal is not null,
+                        allow: null
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            cancellation.ThrowIfCancellationRequested();
+        }
+
         ReadOnlyMemory<byte> requestBody = ReadOnlyMemory<byte>.Empty;
         IReadOnlyList<ReadOnlyMemory<byte>> requestFrames = [];
         if (NeedsRequestBody(operation))
@@ -394,7 +448,8 @@ public static class RestEndpointRuntime
             operation.Descriptor.Key,
             principal,
             CallTransportKind.Rest,
-            responseCodec
+            responseCodec,
+            context.Connection.RemoteIpAddress
         );
         var invocation = new RestInvocation(
             slots,
@@ -643,6 +698,13 @@ public static class RestEndpointRuntime
             .Response.Body.WriteAsync(output.WrittenMemory, cancellation)
             .ConfigureAwait(false);
     }
+
+    private static IOpenTransportRateLimiter? ResolveRateLimiter(
+        RestHostOptions options,
+        IServiceProvider? services
+    ) =>
+        options.RateLimiter
+        ?? services?.GetService(typeof(IOpenTransportRateLimiter)) as IOpenTransportRateLimiter;
 
     private static Problem FilterHandlerProblem(OperationDescriptor descriptor, Problem problem)
     {

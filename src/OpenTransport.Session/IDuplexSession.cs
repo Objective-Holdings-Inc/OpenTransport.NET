@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -18,6 +19,11 @@ public interface IDuplexSession
 
     /// <summary>The session codec named by the chosen protocol token.</summary>
     SessionCodecKind Codec { get; }
+
+    /// <summary>
+    /// The remote IP address of the peer, or <see langword="null"/> when unavailable (for example an in-memory transport).
+    /// </summary>
+    IPAddress? RemoteAddress => null;
 
     /// <summary>
     /// The control stream. A memory pair's control stream is already open. A binding may hold the first read until
