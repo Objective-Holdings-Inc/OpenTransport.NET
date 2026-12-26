@@ -4,6 +4,16 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Opt-in `AllowedOriginPolicy` across REST, WebSocket, and WebTransport (`OpenTransport.Session`, `OpenTransport.Session.Rest`, `OpenTransport.Session.WebSocket`, `OpenTransport.Session.WebTransport`; #272)
+
+- Add `AllowedOriginPolicy` (`FromPatterns`, `FromPredicate`, `AllowAnyHttpOriginForDevelopment`) with strict
+  canonical RFC 6454 `http`/`https` validation and fail-closed predicate exception handling, wired into
+  `SessionConnect.Accept` (explicit 3- and 4-arg overloads), `SessionOptions.OriginPolicy`,
+  `RestHostOptions.OriginPolicy` (exact `Origin` echo, never `*`, with `Vary: Origin` on allowed, refused, and
+  no-`Origin` responses), `WebSocketSessionHost`, and `WebTransportSessionHost`.
+- **Behaviour change:** `WebSocketSessionHost` now treats an empty `Origin:` header as `""` and refuses it (`403`)
+  even on the `allowedOrigins` path (tightening OT-SES-012 compliance).
+
 ### Bounded pre-session retry on `H3_SETTINGS_ERROR` (`OpenTransport.Session.WebTransport`; #262)
 
 - `WebTransportSessionConnector.ConnectAsync` retries up to 2 times (at most 3 connections total, with 25 ms and 75 ms

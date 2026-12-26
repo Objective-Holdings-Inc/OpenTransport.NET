@@ -238,6 +238,14 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(catalog);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxSessions, 1);
         options.Validate();
+        if (options.OriginPolicy is not null && allowedOrigins.Count > 0)
+        {
+            throw new ArgumentException(
+                "Specify either allowedOrigins or options.OriginPolicy, not both.",
+                nameof(allowedOrigins)
+            );
+        }
+
         var origins = new string[allowedOrigins.Count];
         for (var i = 0; i < allowedOrigins.Count; i++)
         {
@@ -266,15 +274,22 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
             return;
         }
 
-        var origin = context.Request.Headers.Origin.ToString();
+        var origin =
+            context.Request.Headers.Origin.Count == 0 ? null
+            : context.Request.Headers.Origin.Count == 1
+                ? context.Request.Headers.Origin[0] ?? string.Empty
+            : "\0";
         var connect = new SessionConnectRequest(
             SessionTransportKind.WebSocket,
             context.Request.Path + context.Request.QueryString,
             [.. context.WebSockets.WebSocketRequestedProtocols],
-            origin.Length == 0 ? null : origin,
+            origin,
             context.Request.Headers.Authorization.Count > 0
         );
-        var response = SessionConnect.Accept(connect, _mount, _allowedOrigins, TakingSessions);
+        var response =
+            _options.OriginPolicy is not null
+                ? SessionConnect.Accept(connect, _mount, _options.OriginPolicy, TakingSessions)
+                : SessionConnect.Accept(connect, _mount, _allowedOrigins, TakingSessions);
         if (!response.Accepted || response.Protocol is null || response.Codec is not { } codec)
         {
             context.Response.StatusCode = response.Status;

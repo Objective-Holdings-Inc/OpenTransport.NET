@@ -163,8 +163,9 @@ public static class RestEndpointRuntime
             : null;
         if (origin is not null)
         {
-            if (origin == "\0" || !OriginAllowed(options.AllowedOrigins, origin))
+            if (origin == "\0" || !options.IsOriginAllowed(origin))
             {
+                context.Response.Headers.Append("Vary", "Origin");
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
                 await WriteProblemAsync(
                         context,
@@ -179,6 +180,10 @@ public static class RestEndpointRuntime
             }
 
             AttachCors(context, origin);
+        }
+        else
+        {
+            context.Response.Headers.Append("Vary", "Origin");
         }
 
         // 4. Credentials (OT-SES-830).
@@ -1427,25 +1432,13 @@ public static class RestEndpointRuntime
         return true;
     }
 
-    private static bool OriginAllowed(IReadOnlyList<string> allowed, string origin)
-    {
-        foreach (var candidate in allowed)
-        {
-            if (string.Equals(candidate, origin, StringComparison.Ordinal))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     private static void WritePreflight(HttpContext context, RestHostOptions options, string method)
     {
         var origin =
             context.Request.Headers.Origin.Count == 1 ? context.Request.Headers.Origin[0] : null;
-        if (origin is null || !OriginAllowed(options.AllowedOrigins, origin))
+        if (origin is null || !options.IsOriginAllowed(origin))
         {
+            context.Response.Headers.Append("Vary", "Origin");
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
             return;
         }

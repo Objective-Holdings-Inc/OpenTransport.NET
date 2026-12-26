@@ -135,7 +135,47 @@ public static class SessionConnect
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(mount);
         ArgumentNullException.ThrowIfNull(allowedOrigins);
+        return AcceptCore(request, mount, allowedOrigins, originPolicy: null, takingSessions);
+    }
 
+    /// <summary>Judges a CONNECT or upgrade against one service mount using an opt-in <see cref="AllowedOriginPolicy"/>, taking sessions.</summary>
+    /// <param name="request">The request.</param>
+    /// <param name="mount">The service <c>mount</c>, without a leading slash.</param>
+    /// <param name="originPolicy">The browser origin policy; a request without <c>Origin</c> is not refused for it.</param>
+    /// <returns>The response. A refusal has no body.</returns>
+    public static SessionConnectResponse Accept(
+        SessionConnectRequest request,
+        string mount,
+        AllowedOriginPolicy originPolicy
+    ) => Accept(request, mount, originPolicy, takingSessions: true);
+
+    /// <summary>Judges a CONNECT or upgrade against one service mount using an opt-in <see cref="AllowedOriginPolicy"/>.</summary>
+    /// <param name="request">The request.</param>
+    /// <param name="mount">The service <c>mount</c>, without a leading slash.</param>
+    /// <param name="originPolicy">The browser origin policy; a request without <c>Origin</c> is not refused for it.</param>
+    /// <param name="takingSessions">Whether the server takes another session (false: 503).</param>
+    /// <returns>The response. A refusal has no body.</returns>
+    public static SessionConnectResponse Accept(
+        SessionConnectRequest request,
+        string mount,
+        AllowedOriginPolicy originPolicy,
+        bool takingSessions
+    )
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(mount);
+        ArgumentNullException.ThrowIfNull(originPolicy);
+        return AcceptCore(request, mount, allowedOrigins: null, originPolicy, takingSessions);
+    }
+
+    private static SessionConnectResponse AcceptCore(
+        SessionConnectRequest request,
+        string mount,
+        IReadOnlyList<string>? allowedOrigins,
+        AllowedOriginPolicy? originPolicy,
+        bool takingSessions
+    )
+    {
         if (request.HasQuery || request.HasFragment || request.HasAuthorizationHeader)
         {
             return new SessionConnectResponse(400, null);
@@ -165,13 +205,21 @@ public static class SessionConnect
 
         if (request.Origin is not null)
         {
-            var allowed = false;
-            foreach (var origin in allowedOrigins)
+            bool allowed;
+            if (originPolicy is not null)
             {
-                if (string.Equals(origin, request.Origin, StringComparison.Ordinal))
+                allowed = originPolicy.IsAllowed(request.Origin);
+            }
+            else
+            {
+                allowed = false;
+                foreach (var origin in allowedOrigins!)
                 {
-                    allowed = true;
-                    break;
+                    if (string.Equals(origin, request.Origin, StringComparison.Ordinal))
+                    {
+                        allowed = true;
+                        break;
+                    }
                 }
             }
 

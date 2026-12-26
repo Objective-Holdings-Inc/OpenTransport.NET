@@ -145,6 +145,7 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(validator);
         ArgumentNullException.ThrowIfNull(catalog);
         options.Validate();
+        ValidateOriginConfiguration(allowedOrigins, options);
         listenerOptions.IdleTimeout = options.IdleTimeout;
         listenerOptions.KeepAliveInterval = options.KeepAliveInterval;
         var listener = await WebTransportListener
@@ -205,6 +206,7 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(validator);
         ArgumentNullException.ThrowIfNull(catalog);
         options.Validate();
+        ValidateOriginConfiguration(allowedOrigins, options);
         var origins = new string[allowedOrigins.Count];
         for (var i = 0; i < allowedOrigins.Count; i++)
         {
@@ -270,6 +272,7 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(validator);
         ArgumentNullException.ThrowIfNull(catalog);
         options.Validate();
+        ValidateOriginConfiguration(allowedOrigins, options);
         listenerOptions.IdleTimeout = options.IdleTimeout;
         listenerOptions.KeepAliveInterval = options.KeepAliveInterval;
         var listener = await WebTransportListener
@@ -331,6 +334,7 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(validator);
         ArgumentNullException.ThrowIfNull(catalog);
         options.Validate();
+        ValidateOriginConfiguration(allowedOrigins, options);
         var origins = new string[allowedOrigins.Count];
         for (var i = 0; i < allowedOrigins.Count; i++)
         {
@@ -349,6 +353,20 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
             scopeFactory,
             maxSessions
         );
+    }
+
+    private static void ValidateOriginConfiguration(
+        IReadOnlyList<string> allowedOrigins,
+        SessionOptions options
+    )
+    {
+        if (options.OriginPolicy is not null && allowedOrigins.Count > 0)
+        {
+            throw new ArgumentException(
+                "Specify either allowedOrigins or options.OriginPolicy, not both.",
+                nameof(allowedOrigins)
+            );
+        }
     }
 
     /// <summary>Sessions the CONNECT checks accepted. The caller disposes each one.</summary>
@@ -489,7 +507,10 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
             request.Origin,
             HasAuthorization(request.Headers)
         );
-        var response = SessionConnect.Accept(connect, _mount, _allowedOrigins, TakingSessions);
+        var response =
+            _options.OriginPolicy is not null
+                ? SessionConnect.Accept(connect, _mount, _options.OriginPolicy, TakingSessions)
+                : SessionConnect.Accept(connect, _mount, _allowedOrigins, TakingSessions);
         if (!response.Accepted || response.Protocol is null || response.Codec is not { } codec)
         {
             try

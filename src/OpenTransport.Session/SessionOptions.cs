@@ -126,6 +126,12 @@ public sealed class SessionOptions
     /// </summary>
     public IOpenTransportRateLimiter? RateLimiter { get; init; }
 
+    /// <summary>
+    /// Optional browser origin policy (OT-SES-012). When set, the host's <c>allowedOrigins</c> list must be empty
+    /// and this policy governs <c>Origin</c> checks for WebSocket and WebTransport sessions.
+    /// </summary>
+    public AllowedOriginPolicy? OriginPolicy { get; init; }
+
     /// <summary>Returns a copy of these options with <see cref="RateLimiter"/> set to <paramref name="rateLimiter"/>.</summary>
     /// <param name="rateLimiter">The per-call rate limiter to attach, or <see langword="null"/> for none.</param>
     /// <returns>A new <see cref="SessionOptions"/> carrying all other option values unchanged.</returns>
@@ -148,6 +154,7 @@ public sealed class SessionOptions
             RefreshPolicy = RefreshPolicy,
             Authorizer = Authorizer,
             RateLimiter = rateLimiter,
+            OriginPolicy = OriginPolicy,
             AllowAnonymous = AllowAnonymous,
             OnCredentialRefreshed = OnCredentialRefreshed,
             HoldAuthentication = HoldAuthentication,

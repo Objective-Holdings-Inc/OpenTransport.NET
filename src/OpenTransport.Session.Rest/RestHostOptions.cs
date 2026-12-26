@@ -13,6 +13,8 @@ public sealed class RestHostOptions
     /// <summary>Default total byte limit for a framed REST client-stream request body: 64 MiB.</summary>
     public const long DefaultClientStreamLimit = 64L * 1024 * 1024;
 
+    private AllowedOriginPolicy? _originPolicy;
+
     /// <summary>Builds the options of one REST host.</summary>
     /// <param name="allowedOrigins">The origins of OT-SES-012; a request without <c>Origin</c> is not refused for it.</param>
     /// <param name="validator">The same validator <see cref="SessionServer"/> uses.</param>
@@ -94,6 +96,27 @@ public sealed class RestHostOptions
     public long ClientStreamLimit { get; }
 
     /// <summary>
+    /// Optional browser origin policy (OT-SES-012, OT-SES-832). When set, <see cref="AllowedOrigins"/> must be
+    /// empty and this policy governs <c>Origin</c> checks for REST requests and CORS preflights.
+    /// </summary>
+    public AllowedOriginPolicy? OriginPolicy
+    {
+        get => _originPolicy;
+        init
+        {
+            if (value is not null && AllowedOrigins.Count > 0)
+            {
+                throw new ArgumentException(
+                    "Specify either allowedOrigins or OriginPolicy, not both.",
+                    nameof(value)
+                );
+            }
+
+            _originPolicy = value;
+        }
+    }
+
+    /// <summary>
     /// Optional per-call rate limiter invoked after authentication and authorization, before body reading and
     /// handler execution. When set explicitly, this limiter takes precedence over any DI registration. When
     /// <see langword="null"/>, <see cref="RestEndpointRuntime"/> falls back to an
@@ -101,4 +124,22 @@ public sealed class RestHostOptions
     /// per-call rate limiting when none is registered.
     /// </summary>
     public IOpenTransportRateLimiter? RateLimiter { get; init; }
+
+    internal bool IsOriginAllowed(string origin)
+    {
+        if (_originPolicy is not null)
+        {
+            return _originPolicy.IsAllowed(origin);
+        }
+
+        foreach (var candidate in AllowedOrigins)
+        {
+            if (string.Equals(candidate, origin, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 }

@@ -1,5 +1,7 @@
 #nullable enable
 OpenTransport.Session.AccessTokenProvider
+OpenTransport.Session.AllowedOriginPolicy
+OpenTransport.Session.AllowedOriginPolicy.IsAllowed(string! origin) -> bool
 OpenTransport.Session.Authenticate
 OpenTransport.Session.Authenticate.Authenticate(string? token) -> void
 OpenTransport.Session.Authenticate.Token.get -> string?
@@ -407,6 +409,8 @@ OpenTransport.Session.SessionOptions.MaximumCredentialLifetime.get -> System.Tim
 OpenTransport.Session.SessionOptions.MaximumCredentialLifetime.init -> void
 OpenTransport.Session.SessionOptions.OnCredentialRefreshed.get -> System.Action<OpenTransport.Session.SessionPrincipal!>?
 OpenTransport.Session.SessionOptions.OnCredentialRefreshed.init -> void
+OpenTransport.Session.SessionOptions.OriginPolicy.get -> OpenTransport.Session.AllowedOriginPolicy?
+OpenTransport.Session.SessionOptions.OriginPolicy.init -> void
 OpenTransport.Session.SessionOptions.RateLimiter.get -> OpenTransport.Session.IOpenTransportRateLimiter?
 OpenTransport.Session.SessionOptions.RateLimiter.init -> void
 OpenTransport.Session.SessionOptions.RefreshPolicy.get -> OpenTransport.Session.IRefreshPolicy!
@@ -578,6 +582,9 @@ const OpenTransport.Session.SessionLimits.WebSocketPingIntervalSeconds = 15 -> i
 const OpenTransport.Session.SessionLimits.WebSocketSilenceSeconds = 30 -> int
 const OpenTransport.Session.SessionOptions.DefaultStreamResetDisposeSeconds = 5 -> int
 const OpenTransport.Session.SessionVarint.MaxValue = 4611686018427387903 -> ulong
+static OpenTransport.Session.AllowedOriginPolicy.AllowAnyHttpOriginForDevelopment() -> OpenTransport.Session.AllowedOriginPolicy!
+static OpenTransport.Session.AllowedOriginPolicy.FromPatterns(System.Collections.Generic.IReadOnlyList<string!>! patterns) -> OpenTransport.Session.AllowedOriginPolicy!
+static OpenTransport.Session.AllowedOriginPolicy.FromPredicate(System.Func<string!, bool>! predicate) -> OpenTransport.Session.AllowedOriginPolicy!
 static OpenTransport.Session.CallContext.FromSession(OpenTransport.Session.SessionTransportKind transport) -> OpenTransport.Session.CallTransportKind
 static OpenTransport.Session.CatalogVersion.IsWellFormed(string! version) -> bool
 static OpenTransport.Session.CatalogVersion.Major(string! version) -> int
@@ -652,6 +659,8 @@ static OpenTransport.Session.RefreshSchedule.Backoff(int refusalCount) -> System
 static OpenTransport.Session.RefreshSchedule.Delay(System.TimeSpan lifetime, System.TimeSpan refreshBeforeExpiration) -> System.TimeSpan
 static OpenTransport.Session.SessionCloseCodeExtensions.IsDefined(this OpenTransport.Session.SessionCloseCode code) -> bool
 static OpenTransport.Session.SessionCloseCodeExtensions.ToReason(this OpenTransport.Session.SessionCloseCode code) -> string!
+static OpenTransport.Session.SessionConnect.Accept(OpenTransport.Session.SessionConnectRequest! request, string! mount, OpenTransport.Session.AllowedOriginPolicy! originPolicy) -> OpenTransport.Session.SessionConnectResponse!
+static OpenTransport.Session.SessionConnect.Accept(OpenTransport.Session.SessionConnectRequest! request, string! mount, OpenTransport.Session.AllowedOriginPolicy! originPolicy, bool takingSessions) -> OpenTransport.Session.SessionConnectResponse!
 static OpenTransport.Session.SessionConnect.Accept(OpenTransport.Session.SessionConnectRequest! request, string! mount, System.Collections.Generic.IReadOnlyList<string!>! allowedOrigins, bool takingSessions = true) -> OpenTransport.Session.SessionConnectResponse!
 static OpenTransport.Session.SessionConnect.TryAcceptAnswer(System.Collections.Generic.IReadOnlyList<string!>! offered, string? answered, out OpenTransport.Session.SessionCodecKind codec) -> bool
 static OpenTransport.Session.SessionFrame.Drain.get -> OpenTransport.Session.SessionFrame!
