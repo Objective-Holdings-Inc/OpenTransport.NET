@@ -207,7 +207,7 @@ public static class RestEndpointRuntime
                     .Validator.ValidateAsync(token!, options.TimeProvider.GetUtcNow(), cancellation)
                     .ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
             {
                 throw;
             }
@@ -493,14 +493,16 @@ public static class RestEndpointRuntime
         {
             if (invocation.Completion == RestCompletion.None)
             {
-                invocation.CompleteProblem(FilterHandlerProblem(operation.Descriptor, ex.Problem));
+                invocation.CompleteProblem(
+                    ProblemCodes.FilterHandlerProblem(operation.Descriptor, ex.Problem)
+                );
             }
         }
         catch
         {
             if (invocation.Completion == RestCompletion.None)
             {
-                invocation.CompleteProblem(ProblemCodes.InternalError);
+                invocation.CompleteProtocolProblem(ProblemCodes.InternalError);
             }
         }
 
@@ -570,7 +572,19 @@ public static class RestEndpointRuntime
             case RestCompletion.Problem:
                 await WriteProblemAsync(
                         context,
-                        FilterHandlerProblem(descriptor, invocation.Problem!),
+                        ProblemCodes.FilterHandlerProblem(descriptor, invocation.Problem),
+                        codec,
+                        authenticated,
+                        allow: null
+                    )
+                    .ConfigureAwait(false);
+                return;
+            case RestCompletion.ProtocolProblem:
+                await WriteProblemAsync(
+                        context,
+                        ProblemCodes.IsProtocolTableProblem(invocation.Problem)
+                            ? invocation.Problem!
+                            : ProblemCodes.InternalError,
                         codec,
                         authenticated,
                         allow: null
@@ -605,6 +619,7 @@ public static class RestEndpointRuntime
 
                 await WriteServerStreamAsync(
                         context,
+                        descriptor,
                         invocation.ServerStream!,
                         codec,
                         authenticated,
@@ -632,21 +647,23 @@ public static class RestEndpointRuntime
     )]
     private static async Task WriteServerStreamAsync(
         HttpContext context,
+        OperationDescriptor descriptor,
         IAsyncEnumerable<ReadOnlyMemory<byte>> items,
         SessionCodecKind codec,
         bool authenticated,
         CancellationToken cancellation
     )
     {
-        var enumerator = items.GetAsyncEnumerator(cancellation);
+        IAsyncEnumerator<ReadOnlyMemory<byte>>? enumerator = null;
         try
         {
             bool hasFirst;
             try
             {
+                enumerator = items.GetAsyncEnumerator(cancellation);
                 hasFirst = await enumerator.MoveNextAsync().ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
             {
                 throw;
             }
@@ -654,7 +671,7 @@ public static class RestEndpointRuntime
             {
                 await WriteProblemAsync(
                         context,
-                        ex.Problem.OrInternalError(),
+                        ProblemCodes.FilterHandlerProblem(descriptor, ex.Problem),
                         codec,
                         authenticated,
                         allow: null
@@ -718,7 +735,7 @@ public static class RestEndpointRuntime
                     .Response.Body.WriteAsync(output.WrittenMemory, cancellation)
                     .ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
             {
                 throw;
             }
@@ -727,7 +744,7 @@ public static class RestEndpointRuntime
                 await WriteProblemFrameAsync(
                         context,
                         codec,
-                        ex.Problem.OrInternalError(),
+                        ProblemCodes.FilterHandlerProblem(descriptor, ex.Problem),
                         cancellation
                     )
                     .ConfigureAwait(false);
@@ -745,7 +762,10 @@ public static class RestEndpointRuntime
         }
         finally
         {
-            await enumerator.DisposeAsync().ConfigureAwait(false);
+            if (enumerator is not null)
+            {
+                await enumerator.DisposeAsync().ConfigureAwait(false);
+            }
         }
     }
 
@@ -771,7 +791,7 @@ public static class RestEndpointRuntime
         CancellationToken cancellation
     )
     {
-        var payload = EncodeProblemOrInternal(codec, problem);
+        var payload = ProblemCodes.EncodeOrInternal(codec, problem).Payload;
         var output = new ArrayBufferWriter<byte>();
         FrameCodec.Write(output, new SessionFrame(FrameType.Problem, payload));
         await context
@@ -785,40 +805,6 @@ public static class RestEndpointRuntime
     ) =>
         options.RateLimiter
         ?? services?.GetService(typeof(IOpenTransportRateLimiter)) as IOpenTransportRateLimiter;
-
-    private static Problem FilterHandlerProblem(OperationDescriptor descriptor, Problem problem)
-    {
-        problem = problem.OrInternalError();
-        if (!problem.HasAllowedStatus)
-        {
-            return ProblemCodes.InternalError;
-        }
-
-        // Protocol table problems the runtime and generator emit (OT-SES-400) are not catalog-gated;
-        // handler problems with a peer type must list their status on the operation (OT-SES-411).
-        if (IsProtocolTableProblem(problem))
-        {
-            return problem;
-        }
-
-        foreach (var allowed in descriptor.Problems)
-        {
-            if (allowed == problem.Status)
-            {
-                return problem;
-            }
-        }
-
-        return ProblemCodes.InternalError;
-    }
-
-    private static bool IsProtocolTableProblem(Problem problem) =>
-        problem.Type.StartsWith(ProblemCodes.TypePrefix, StringComparison.Ordinal)
-        && string.Equals(
-            problem.Title,
-            problem.Type[ProblemCodes.TypePrefix.Length..],
-            StringComparison.Ordinal
-        );
 
     private static bool TryNegotiate(
         HttpContext context,
@@ -1487,11 +1473,10 @@ public static class RestEndpointRuntime
         bool statusAlreadySet = false
     )
     {
-        problem = problem.OrInternalError();
-        var payload = EncodeProblemOrInternal(codec, problem);
+        var encoded = ProblemCodes.EncodeOrInternal(codec, problem);
         if (!statusAlreadySet)
         {
-            context.Response.StatusCode = problem.Status;
+            context.Response.StatusCode = encoded.Problem.Status;
         }
 
         context.Response.ContentType =
@@ -1506,21 +1491,7 @@ public static class RestEndpointRuntime
             context.Response.Headers.CacheControl = "no-store";
         }
 
-        await context.Response.Body.WriteAsync(payload).ConfigureAwait(false);
-    }
-
-    private static byte[] EncodeProblemOrInternal(SessionCodecKind codec, Problem problem)
-    {
-        problem = problem.OrInternalError();
-        var writer = new ArrayBufferWriter<byte>();
-        var reason = ProtocolCodec.WriteProblem(codec, writer, problem);
-        if (reason != WireReason.None || writer.WrittenCount > SessionLimits.ProblemPayload)
-        {
-            writer.Clear();
-            _ = ProtocolCodec.WriteProblem(codec, writer, ProblemCodes.InternalError);
-        }
-
-        return writer.WrittenMemory.ToArray();
+        await context.Response.Body.WriteAsync(encoded.Payload).ConfigureAwait(false);
     }
 
     private static string UnaryMedia(SessionCodecKind codec) =>

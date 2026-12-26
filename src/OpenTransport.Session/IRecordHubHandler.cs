@@ -97,6 +97,10 @@ public sealed class RecordApplyResult<TResponse>
     /// <summary>Ends the stream with <paramref name="problem"/> (OT-SES-703).</summary>
     /// <param name="problem">The problem. Status 400, 403, 409 or 422.</param>
     /// <returns>The result.</returns>
+    /// <remarks>
+    /// The status must also be listed in the operation's <c>problems</c>; otherwise the client receives 500
+    /// <c>internal-error</c> (OT-SES-410).
+    /// </remarks>
     public static RecordApplyResult<TResponse> Fault(Problem problem)
     {
         ArgumentNullException.ThrowIfNull(problem);

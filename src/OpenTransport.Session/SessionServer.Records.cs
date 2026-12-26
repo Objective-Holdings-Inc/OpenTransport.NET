@@ -761,7 +761,9 @@ public sealed partial class SessionServer
                         live,
                         [],
                         ends: true,
-                        problem: applied.Problem?.OrInternalError() ?? ProblemCodes.InternalError
+                        problem: applied.Problem is null ? ProblemCodes.InternalError
+                            : applied.IsProtocolFault ? applied.Problem
+                            : ProblemCodes.FilterHandlerProblem(live.Descriptor, applied.Problem)
                     );
                     return;
                 default:
@@ -824,9 +826,10 @@ public sealed partial class SessionServer
                 if (note.Problem is not null)
                 {
                     var bytes = FrameBytes.Encode(
-                        FrameType.Problem,
-                        _transport.Codec,
-                        (codec, output) => ProtocolCodec.WriteProblem(codec, output, note.Problem)
+                        new SessionFrame(
+                            FrameType.Problem,
+                            ProblemCodes.EncodeOrInternal(_transport.Codec, note.Problem).Payload
+                        )
                     );
                     await live.Gated.WriteTerminalAsync(bytes, token).ConfigureAwait(false);
                     await live

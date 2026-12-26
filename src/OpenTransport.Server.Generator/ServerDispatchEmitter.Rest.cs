@@ -216,7 +216,7 @@ internal static partial class ServerDispatchEmitter
         var pattern = $"{S}.SlotValue.{info.Kind}Value {name}Value";
         code.Open($"if ({name}Slot is not {pattern})");
         code.Line(
-            $"invocation.CompleteProblem({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode({name}Slot is {S}.SlotValue.NullValue ? {Ser}.WireReason.NullNotAllowed : {Ser}.WireReason.WrongType)));"
+            $"invocation.CompleteProtocolProblem({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode({name}Slot is {S}.SlotValue.NullValue ? {Ser}.WireReason.NullNotAllowed : {Ser}.WireReason.WrongType)));"
         );
         code.Line("return;");
         code.Close();
@@ -321,7 +321,7 @@ internal static partial class ServerDispatchEmitter
         code.Line(
             $"var otProblem = {S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode(itemReason));"
         );
-        code.Line("invocation.CompleteProblem(otProblem);");
+        code.Line("invocation.CompleteProtocolProblem(otProblem);");
         code.Line($"throw new {S}.ProblemException(otProblem);");
         code.Close();
         code.Open("if (validator is not null)");
@@ -338,7 +338,7 @@ internal static partial class ServerDispatchEmitter
         code.Close();
         code.Open("catch");
         code.Line("incomingFault = true;");
-        code.Line($"invocation.CompleteProblem({S}.ProblemCodes.InternalError);");
+        code.Line($"invocation.CompleteProtocolProblem({S}.ProblemCodes.InternalError);");
         code.Line($"throw new {S}.ProblemException({S}.ProblemCodes.InternalError);");
         code.Close();
         code.Open("if (validationErrors is { Count: > 0 })");
@@ -346,7 +346,7 @@ internal static partial class ServerDispatchEmitter
         code.Line(
             $"var otProblem = {S}.ProblemCodes.Create(422, \"validation\", errors: validationErrors);"
         );
-        code.Line("invocation.CompleteProblem(otProblem);");
+        code.Line("invocation.CompleteProtocolProblem(otProblem);");
         code.Line($"throw new {S}.ProblemException(otProblem);");
         code.Close();
         code.Close();
@@ -384,7 +384,7 @@ internal static partial class ServerDispatchEmitter
         );
         code.Open($"if (requestReason != {Ser}.WireReason.None)");
         code.Line(
-            $"invocation.CompleteProblem({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode(requestReason)));"
+            $"invocation.CompleteProtocolProblem({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode(requestReason)));"
         );
         code.Line("return;");
         code.Close();
@@ -401,7 +401,7 @@ internal static partial class ServerDispatchEmitter
         );
         code.Open("if (validationErrors is { Count: > 0 })");
         code.Line(
-            $"invocation.CompleteProblem({S}.ProblemCodes.Create(422, \"validation\", errors: validationErrors));"
+            $"invocation.CompleteProtocolProblem({S}.ProblemCodes.Create(422, \"validation\", errors: validationErrors));"
         );
         code.Line("return;");
         code.Close();
@@ -412,7 +412,7 @@ internal static partial class ServerDispatchEmitter
     {
         code.Line($"var payload = new {Buffers}.ArrayBufferWriter<byte>();");
         code.Open($"if (Write(invocation.Codec, payload, {name}) != {Ser}.WireReason.None)");
-        code.Line($"invocation.CompleteProblem({S}.ProblemCodes.InternalError);");
+        code.Line($"invocation.CompleteProtocolProblem({S}.ProblemCodes.InternalError);");
         code.Line("return;");
         code.Close();
         code.Line("invocation.CompleteUnary(payload.WrittenMemory);");

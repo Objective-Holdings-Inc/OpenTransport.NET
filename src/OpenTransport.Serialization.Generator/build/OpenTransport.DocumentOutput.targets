@@ -42,8 +42,10 @@
       <_OpenTransportProjectRoot>$([System.String]::Copy('$(_OpenTransportProjectRoot)').TrimEnd($([System.IO.Path]::DirectorySeparatorChar), $([System.IO.Path]::AltDirectorySeparatorChar)))</_OpenTransportProjectRoot>
       <_OpenTransportCatalogResolved>$([System.IO.Path]::GetFullPath($([System.IO.Path]::Combine('$(_OpenTransportProjectRoot)', '$(OpenTransportCatalogOutput)'))))</_OpenTransportCatalogResolved>
       <_OpenTransportCatalogRelative>$([MSBuild]::MakeRelative('$(_OpenTransportProjectRoot)', '$(_OpenTransportCatalogResolved)'))</_OpenTransportCatalogRelative>
-      <_OpenTransportPathIgnoreCase Condition="$([MSBuild]::IsOSPlatform('Windows'))">true</_OpenTransportPathIgnoreCase>
-      <_OpenTransportPathIgnoreCase Condition="!$([MSBuild]::IsOSPlatform('Windows'))">false</_OpenTransportPathIgnoreCase>
+      <_OpenTransportPathIgnoreCase Condition="$([MSBuild]::IsOSPlatform('Windows'))"
+        >true</_OpenTransportPathIgnoreCase>
+      <_OpenTransportPathIgnoreCase Condition="!$([MSBuild]::IsOSPlatform('Windows'))"
+        >false</_OpenTransportPathIgnoreCase>
       <_OpenTransportCatalogPrefix>$(_OpenTransportProjectRoot)$([System.IO.Path]::DirectorySeparatorChar)</_OpenTransportCatalogPrefix>
       <_OpenTransportCatalogAltPrefix
         Condition="'$([System.IO.Path]::DirectorySeparatorChar)' != '$([System.IO.Path]::AltDirectorySeparatorChar)'"
@@ -76,8 +78,10 @@
       <_OpenTransportProjectRoot>$([System.String]::Copy('$(_OpenTransportProjectRoot)').TrimEnd($([System.IO.Path]::DirectorySeparatorChar), $([System.IO.Path]::AltDirectorySeparatorChar)))</_OpenTransportProjectRoot>
       <_OpenTransportOpenApiResolved>$([System.IO.Path]::GetFullPath($([System.IO.Path]::Combine('$(_OpenTransportProjectRoot)', '$(OpenTransportOpenApiOutput)'))))</_OpenTransportOpenApiResolved>
       <_OpenTransportOpenApiRelative>$([MSBuild]::MakeRelative('$(_OpenTransportProjectRoot)', '$(_OpenTransportOpenApiResolved)'))</_OpenTransportOpenApiRelative>
-      <_OpenTransportPathIgnoreCase Condition="$([MSBuild]::IsOSPlatform('Windows'))">true</_OpenTransportPathIgnoreCase>
-      <_OpenTransportPathIgnoreCase Condition="!$([MSBuild]::IsOSPlatform('Windows'))">false</_OpenTransportPathIgnoreCase>
+      <_OpenTransportPathIgnoreCase Condition="$([MSBuild]::IsOSPlatform('Windows'))"
+        >true</_OpenTransportPathIgnoreCase>
+      <_OpenTransportPathIgnoreCase Condition="!$([MSBuild]::IsOSPlatform('Windows'))"
+        >false</_OpenTransportPathIgnoreCase>
       <_OpenTransportOpenApiPrefix>$(_OpenTransportProjectRoot)$([System.IO.Path]::DirectorySeparatorChar)</_OpenTransportOpenApiPrefix>
       <_OpenTransportOpenApiAltPrefix
         Condition="'$([System.IO.Path]::DirectorySeparatorChar)' != '$([System.IO.Path]::AltDirectorySeparatorChar)'"
@@ -203,8 +207,10 @@
       <_OpenTransportProjectRoot>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)'))</_OpenTransportProjectRoot>
       <_OpenTransportIntermediateRoot>$([System.IO.Path]::GetFullPath($([System.IO.Path]::Combine('$(_OpenTransportProjectRoot)', '$(IntermediateOutputPath)'))))</_OpenTransportIntermediateRoot>
       <_OpenTransportIntermediateRoot>$([System.String]::Copy('$(_OpenTransportIntermediateRoot)').TrimEnd($([System.IO.Path]::DirectorySeparatorChar), $([System.IO.Path]::AltDirectorySeparatorChar)))$([System.IO.Path]::DirectorySeparatorChar)</_OpenTransportIntermediateRoot>
-      <_OpenTransportPathIgnoreCase Condition="$([MSBuild]::IsOSPlatform('Windows'))">true</_OpenTransportPathIgnoreCase>
-      <_OpenTransportPathIgnoreCase Condition="!$([MSBuild]::IsOSPlatform('Windows'))">false</_OpenTransportPathIgnoreCase>
+      <_OpenTransportPathIgnoreCase Condition="$([MSBuild]::IsOSPlatform('Windows'))"
+        >true</_OpenTransportPathIgnoreCase>
+      <_OpenTransportPathIgnoreCase Condition="!$([MSBuild]::IsOSPlatform('Windows'))"
+        >false</_OpenTransportPathIgnoreCase>
       <_OpenTransportCatalogCopy Condition="'$(OpenTransportCatalogWrites)' == 'true'"
         >$([System.IO.Path]::GetFullPath($([System.IO.Path]::Combine('$(_OpenTransportProjectRoot)', '$(OpenTransportCatalogOutput)'))))</_OpenTransportCatalogCopy>
       <_OpenTransportOpenApiCopy Condition="'$(OpenTransportOpenApiWrites)' == 'true'"

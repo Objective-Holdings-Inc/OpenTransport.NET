@@ -686,9 +686,7 @@ internal static partial class ServerDispatchEmitter
         code.Line($"{requestType}? patch;");
         code.Line("var patchReason = ReadPatch(codec, message.Span, out patch);");
         code.Open($"if (patchReason != {Ser}.WireReason.None)");
-        code.Line(
-            $"return {S}.RecordApplyResult.Fault({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode(patchReason)));"
-        );
+        code.Line($"return {S}.RecordApplyResult.InvalidPatch(patchReason);");
         code.Close();
         code.Open("if (patch is null)");
         code.Line($"return {S}.RecordApplyResult.Fault({S}.ProblemCodes.InternalError);");

@@ -951,16 +951,8 @@ internal static partial class ServiceEmitter
         code.Open("if (operation.ServerEnded)");
         code.Line("return;");
         code.Close();
-        code.Open($"foreach (var allowed in operation.Operation.Problems)");
-        code.Open("if (allowed == problem.Status)");
         code.Line(
-            "await operation.WriteProblemAsync(problem, cancellationToken).ConfigureAwait(false);"
-        );
-        code.Line("return;");
-        code.Close();
-        code.Close();
-        code.Line(
-            $"await operation.WriteProblemAsync({S}.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);"
+            $"await operation.WriteProblemAsync({S}.ProblemCodes.FilterHandlerProblem(operation.Operation, problem), cancellationToken).ConfigureAwait(false);"
         );
         code.Close();
         code.Open(
@@ -1320,9 +1312,7 @@ internal static partial class ServiceEmitter
         code.Line($"{patchType}? patch;");
         code.Line("var patchReason = ReadPatch(codec, message.Span, out patch);");
         code.Open($"if (patchReason != {Ser}.WireReason.None)");
-        code.Line(
-            $"return {S}.RecordApplyResult.Fault({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode(patchReason)));"
-        );
+        code.Line($"return {S}.RecordApplyResult.InvalidPatch(patchReason);");
         code.Close();
         // The codec read the patch and gave none: its contract is broken, which is the server's fault (OT-SES-410).
         code.Open("if (patch is null)");

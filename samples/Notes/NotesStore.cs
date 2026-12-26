@@ -80,7 +80,7 @@ internal sealed class NotesStore : NotesRecordHub
             if (!_notes.ContainsKey(id))
             {
                 return new ValueTask<RecordApplyResult>(
-                    RecordApplyResult.Fault(ProblemCodes.InvalidData)
+                    RecordApplyResult.Gone(ReadOnlyMemory<byte>.Empty)
                 );
             }
 

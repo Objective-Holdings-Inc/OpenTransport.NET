@@ -16,6 +16,7 @@ OpenTransport.Session.Rest.RestHostOptions.Validator.get -> OpenTransport.Sessio
 OpenTransport.Session.Rest.RestInvocation
 OpenTransport.Session.Rest.RestInvocation.Codec.get -> OpenTransport.Session.SessionCodecKind
 OpenTransport.Session.Rest.RestInvocation.CompleteProblem(OpenTransport.Session.Problem! problem) -> void
+OpenTransport.Session.Rest.RestInvocation.CompleteProtocolProblem(OpenTransport.Session.Problem! problem) -> void
 OpenTransport.Session.Rest.RestInvocation.CompleteServerStream(System.Collections.Generic.IAsyncEnumerable<System.ReadOnlyMemory<byte>>! items) -> void
 OpenTransport.Session.Rest.RestInvocation.CompleteUnary(System.ReadOnlyMemory<byte> payload) -> void
 OpenTransport.Session.Rest.RestInvocation.Context.get -> OpenTransport.Session.CallContext!

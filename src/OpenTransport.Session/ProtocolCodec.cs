@@ -440,8 +440,8 @@ public static partial class ProtocolCodec
     /// <summary>Writes a <see cref="Problem"/>.</summary>
     /// <remarks>
     /// The writer is a codec and judges nothing: a server writes the problem of a handler through
-    /// <see cref="OperationCall.WriteProblemAsync"/>, which answers one whose type OT-SES-412 reserves with 500
-    /// <c>internal-error</c>; a server never sends the two local types.
+    /// <see cref="OperationCall.WriteProblemAsync"/>, which answers one whose type OT-SES-412 reserves or whose status
+    /// is outside OT-SES-401 with 500 <c>internal-error</c>; a server never sends the two local types.
     /// </remarks>
     public static WireReason WriteProblem(
         SessionCodecKind codec,

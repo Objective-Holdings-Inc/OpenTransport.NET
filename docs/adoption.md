@@ -279,7 +279,10 @@ A value that is not an absolute URI with an authority (`mailto:a@b`, `urn:isbn:1
 - `InBand`: a refusal the response union declares (`boardRejected`). The stream stays open and the next
   patch applies.
 - `Fault`: a `PROBLEM` ends the stream, and the server stops reading. Use 409 for a conflict with the
-  record's state and 422 `validation` with a member path per error. The session and the other streams stay
+  record's state and 422 `validation` with a member path per error. List the status in the operation's
+  `problems`, or the client receives `500 internal-error`
+  ([OT-SES-410](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
+  The session and the other streams stay
   up; the client opens the record again and the first message resynchronises it.
 - `Gone`: the deletion case, then `END`. Return it too when the record no longer exists at apply time.
 

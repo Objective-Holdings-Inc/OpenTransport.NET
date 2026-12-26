@@ -182,7 +182,7 @@ internal sealed class RestHost : IAsyncDisposable
                         .ConfigureAwait(false);
                     if (validationErrors is { Count: > 0 })
                     {
-                        invocation.CompleteProblem(
+                        invocation.CompleteProtocolProblem(
                             ProblemCodes.Create(422, "validation", errors: validationErrors)
                         );
                         return;

@@ -20,7 +20,7 @@ public abstract class NotesRecordHub : global::OpenTransport.Session.IRecordHub
         var patchReason = ReadPatch(codec, message.Span, out patch);
         if (patchReason != global::OpenTransport.Serialization.WireReason.None)
         {
-            return global::OpenTransport.Session.RecordApplyResult.Fault(global::OpenTransport.Session.ProblemCodes.Create(400, "invalid-data", global::OpenTransport.Serialization.WireReasonExtensions.ToCode(patchReason)));
+            return global::OpenTransport.Session.RecordApplyResult.InvalidPatch(patchReason);
         }
         if (patch is null)
         {

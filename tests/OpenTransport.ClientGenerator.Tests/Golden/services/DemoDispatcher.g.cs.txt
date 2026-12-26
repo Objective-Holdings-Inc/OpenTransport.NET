@@ -694,15 +694,7 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
         {
             return;
         }
-        foreach (var allowed in operation.Operation.Problems)
-        {
-            if (allowed == problem.Status)
-            {
-                await operation.WriteProblemAsync(problem, cancellationToken).ConfigureAwait(false);
-                return;
-            }
-        }
-        await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);
+        await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.FilterHandlerProblem(operation.Operation, problem), cancellationToken).ConfigureAwait(false);
     }
     private static async global::System.Threading.Tasks.ValueTask WriteUnhandledAsync(global::OpenTransport.Session.OperationCall operation, global::System.Threading.CancellationToken cancellationToken)
     {

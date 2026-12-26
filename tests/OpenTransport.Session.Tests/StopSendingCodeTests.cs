@@ -53,9 +53,44 @@ internal sealed class StopSendingCodeTests
         Expect.That(call.ServerEnded, "the call is ended");
     }
 
-    private sealed class RecordingTerminalStream : IDuplexStream, ITerminalStream
+    [Test]
+    [Arguments(CallShape.ClientStream)]
+    [Arguments(CallShape.Duplex)]
+    public async Task OtSes332_AHandlersPayloadTooLargeStopsTheSendingWithCancel(CallShape shape)
+    {
+        var stream = new RecordingTerminalStream();
+        var call = Call(
+            stream,
+            new OperationDescriptor("v1/items/upload", shape, [], [], problems: [413])
+        );
+        var filtered = ProblemCodes.FilterHandlerProblem(
+            call.Operation,
+            ProblemCodes.PayloadTooLarge
+        );
+        Expect.That(filtered.Status == 413, $"status {filtered.Status}");
+
+        await call.WriteProblemAsync(filtered, CancellationToken.None).ConfigureAwait(false);
+
+        Expect.That(stream.StopSending == StreamResetCode.Cancel, $"{shape}: {stream.StopSending}");
+    }
+
+    internal static OperationCall Call(IDuplexStream stream, OperationDescriptor operation) =>
+        new(
+            operation,
+            new Open(operation.Key, []),
+            principal: null,
+            stream,
+            SessionCodecKind.Json,
+            SessionTransportKind.WebTransport,
+            _ => true,
+            _ => { }
+        );
+
+    internal sealed class RecordingTerminalStream : IDuplexStream, ITerminalStream
     {
         internal StreamResetCode? StopSending { get; private set; }
+
+        internal ReadOnlyMemory<byte> ProblemFrame { get; private set; }
 
         public StreamResetCode? PeerReset => null;
 
@@ -89,6 +124,7 @@ internal sealed class StopSendingCodeTests
             CancellationToken cancellationToken
         )
         {
+            ProblemFrame = frame;
             StopSending = stopSending;
             return ValueTask.CompletedTask;
         }

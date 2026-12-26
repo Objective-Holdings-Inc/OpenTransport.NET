@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using OpenTransport.Serialization;
 
 namespace OpenTransport.Session;
 
@@ -74,11 +75,17 @@ public enum RecordApplyKind
 /// <summary>The outcome of applying one client message to a record.</summary>
 public sealed class RecordApplyResult
 {
-    private RecordApplyResult(RecordApplyKind kind, ReadOnlyMemory<byte> payload, Problem? problem)
+    private RecordApplyResult(
+        RecordApplyKind kind,
+        ReadOnlyMemory<byte> payload,
+        Problem? problem,
+        bool isProtocolFault = false
+    )
     {
         Kind = kind;
         Payload = payload;
         Problem = problem;
+        IsProtocolFault = isProtocolFault;
     }
 
     /// <summary>The outcome.</summary>
@@ -89,6 +96,8 @@ public sealed class RecordApplyResult
 
     /// <summary>The problem when <see cref="Kind"/> is <see cref="RecordApplyKind.Fault"/>.</summary>
     public Problem? Problem { get; }
+
+    internal bool IsProtocolFault { get; }
 
     /// <summary>The whole record after the change. The bytes are copied.</summary>
     /// <param name="payload">The encoded record.</param>
@@ -105,6 +114,10 @@ public sealed class RecordApplyResult
     /// <summary>Ends the stream with <paramref name="problem"/> (OT-SES-703).</summary>
     /// <param name="problem">The problem. Status 400, 403, 409 or 422.</param>
     /// <returns>The result.</returns>
+    /// <remarks>
+    /// The status must also be listed in the operation's <c>problems</c>; otherwise the client receives 500
+    /// <c>internal-error</c> (OT-SES-410).
+    /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">The status of <paramref name="problem"/> is not 400, 403, 409 or 422.</exception>
     public static RecordApplyResult Fault(Problem problem)
     {
@@ -119,6 +132,34 @@ public sealed class RecordApplyResult
         }
 
         return new RecordApplyResult(RecordApplyKind.Fault, default, problem);
+    }
+
+    /// <summary>
+    /// Ends the stream with a protocol <c>400 invalid-data</c> problem carrying the wire codec reason code
+    /// (OT-SES-341). Used by generated record-hub wrappers when a client patch fails wire decoding; unlike
+    /// application <see cref="Fault"/> results, a wire-decode refusal is a protocol problem and is not filtered
+    /// against <see cref="OperationDescriptor.Problems"/>.
+    /// </summary>
+    /// <param name="reason">The wire refusal reason reported by the codec. Must not be <see cref="WireReason.None"/>.</param>
+    /// <returns>The result.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="reason"/> is <see cref="WireReason.None"/>.</exception>
+    public static RecordApplyResult InvalidPatch(WireReason reason)
+    {
+        if (reason == WireReason.None)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(reason),
+                reason,
+                "A wire decode fault requires a non-None WireReason."
+            );
+        }
+
+        return new(
+            RecordApplyKind.Fault,
+            ReadOnlyMemory<byte>.Empty,
+            ProblemCodes.Create(400, "invalid-data", reason.ToCode()),
+            isProtocolFault: true
+        );
     }
 
     /// <summary>The deletion case, then the session writes <c>END</c>. The bytes are copied.</summary>

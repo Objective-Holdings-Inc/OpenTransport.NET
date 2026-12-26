@@ -4,6 +4,29 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Unify handler `ProblemException` filtering (`OpenTransport.Session`, `OpenTransport.Session.Rest`; #260)
+
+- `ProblemCodes.FilterHandlerProblem` filters every handler problem the same way on Session (unary, server-stream,
+  client-stream, duplex, record-hub `RecordApplyKind.Fault`) and REST (unary, server-stream before and after the first
+  item, client-stream). A type reserved by OT-SES-412 always collapses to `500 internal-error`, and so does a status
+  outside OT-SES-401 or not listed in the operation's `problems`, whatever its type. An application problem with a
+  declared status passes through (OT-SES-410).
+- Behavior change: a REST handler can no longer raise an unlisted protocol-table problem (such as `RecordNotFound`);
+  it is answered `500 internal-error`.
+- Behavior change: a handler that raises `ProblemCodes.PayloadTooLarge` now stops the client's sending with `cancel`;
+  `too-large` is left to the dispatcher's own over-limit refusal.
+- New `RestInvocation.CompleteProtocolProblem` answers generated decode, validation and encode faults without the
+  declared-status filter. `ProblemCodes.IsProtocolTableProblem` gates it (not `FilterHandlerProblem`): only an exact
+  row of the section 6.2 table passes. New `RecordApplyResult.InvalidPatch` does the same for a record patch that
+  fails wire decoding.
+- A problem that cannot be encoded, or whose payload is over 64 KiB, is sent as `500 internal-error`, with that HTTP
+  status on REST. `OperationCall.WriteProblemAsync` also sends a status outside OT-SES-401 as `500 internal-error`.
+  Hand-written `IOperationHandler` implementations must still filter application problems through
+  `ProblemCodes.FilterHandlerProblem` for the declared statuses.
+- On REST, an `OperationCanceledException` from a server stream or the credential validator while the request is not
+  aborted is answered `500 internal-error`.
+- The Notes sample answers a patch for a note that no longer exists with `Gone`.
+
 ### Bounded pre-session retry on `H3_SETTINGS_ERROR` (`OpenTransport.Session.WebTransport`; #262)
 
 - `WebTransportSessionConnector.ConnectAsync` retries up to 2 times (at most 3 connections total, with 25 ms and 75 ms

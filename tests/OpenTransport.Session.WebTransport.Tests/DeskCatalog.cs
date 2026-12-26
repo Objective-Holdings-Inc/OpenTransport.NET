@@ -14,7 +14,8 @@ internal sealed class DeskCatalog : IOperationCatalog
             "v1/items/get/{id}",
             CallShape.Unary,
             [new ParameterSlot("id", SlotKind.Uuid)],
-            ["member"]
+            ["member"],
+            problems: [404, 503]
         ),
         ["v1/items/audit"] = new("v1/items/audit", CallShape.Unary, [], ["admin"]),
         ["v1/boards/open/{id}"] = new(
@@ -23,10 +24,17 @@ internal sealed class DeskCatalog : IOperationCatalog
             [new ParameterSlot("id", SlotKind.NullableUuid)],
             ["member"],
             "v1/boards",
-            recordHub: true
+            recordHub: true,
+            problems: [403, 404, 409, 422]
         ),
         ["v1/items/watch"] = new("v1/items/watch", CallShape.ServerStream, [], ["member"]),
-        ["v1/items/upload"] = new("v1/items/upload", CallShape.ClientStream, [], ["member"]),
+        ["v1/items/upload"] = new(
+            "v1/items/upload",
+            CallShape.ClientStream,
+            [],
+            ["member"],
+            problems: [400, 413]
+        ),
         ["v1/public/announce"] = new("v1/public/announce", CallShape.Push, [], [], "v1/public"),
         ["v1/public/client"] = new(
             "v1/public/client",
@@ -37,7 +45,7 @@ internal sealed class DeskCatalog : IOperationCatalog
         ),
         ["v1/public/feed"] = new("v1/public/feed", CallShape.ServerStream, [], null),
         ["v1/public/locked"] = new("v1/public/locked", CallShape.Unary, [], []),
-        ["v1/public/submit"] = new("v1/public/submit", CallShape.Unary, [], null),
+        ["v1/public/submit"] = new("v1/public/submit", CallShape.Unary, [], null, problems: [413]),
         ["v1/public/welcome"] = new("v1/public/welcome", CallShape.Unary, [], null),
         ["v1/items/sync"] = new("v1/items/sync", CallShape.Duplex, [], ["member"]),
         ["v1/items/client"] = new(

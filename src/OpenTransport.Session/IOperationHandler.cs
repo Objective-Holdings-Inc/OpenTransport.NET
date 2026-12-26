@@ -142,16 +142,24 @@ public sealed class OperationCall
     /// <summary>Writes a terminal <c>PROBLEM</c> and finishes this direction.</summary>
     /// <param name="problem">The problem.</param>
     /// <param name="cancellationToken">Cancels the write.</param>
+    /// <remarks>
+    /// A problem whose type OT-SES-412 reserves, whose status is outside OT-SES-401, which the codec cannot encode or
+    /// whose payload is longer than <see cref="SessionLimits.ProblemPayload"/> is sent as 500 <c>internal-error</c>
+    /// (OT-SES-410). The declared statuses of the operation are not checked here. Generated dispatchers additionally
+    /// filter handler problems through <see cref="ProblemCodes.FilterHandlerProblem"/>; hand-written
+    /// <see cref="IOperationHandler"/> implementations raising application problems must filter through
+    /// <see cref="ProblemCodes.FilterHandlerProblem"/> before calling this method.
+    /// </remarks>
     public ValueTask WriteProblemAsync(Problem problem, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(problem);
-        // OT-SES-412: a server never sends a local problem; a handler's one is answered with 500 internal-error (OT-SES-410).
-        problem = problem.OrInternalError();
-        var bytes = FrameBytes.Encode(
-            FrameType.Problem,
+        // OT-SES-401, OT-SES-412: neither another status nor a local problem leaves a server (OT-SES-410).
+        var encoded = ProblemCodes.EncodeOrInternal(
             Codec,
-            (codec, output) => ProtocolCodec.WriteProblem(codec, output, problem)
+            problem.HasAllowedStatus ? problem : ProblemCodes.InternalError
         );
+        problem = encoded.Problem;
+        var bytes = FrameBytes.Encode(new SessionFrame(FrameType.Problem, encoded.Payload));
         ServerEnded = true;
         // The PROBLEM stops the client's sending: with cancel (OT-SES-332), and with too-large when it is the refusal of a
         // message over the operation's limit that the generated dispatchers write (section 12). A 413 an application

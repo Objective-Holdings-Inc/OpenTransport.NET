@@ -15,7 +15,8 @@ internal sealed class DeskCatalog : IOperationCatalog
                 "v1/items/get/{id}",
                 CallShape.Unary,
                 [new ParameterSlot("id", SlotKind.Uuid)],
-                ["member"]
+                ["member"],
+                problems: [404, 503]
             ),
             ["v1/items/at/{index}/{day}"] = Op(
                 "v1/items/at/{index}/{day}",
@@ -24,10 +25,17 @@ internal sealed class DeskCatalog : IOperationCatalog
                     new ParameterSlot("index", SlotKind.Int32),
                     new ParameterSlot("day", SlotKind.Date),
                 ],
-                ["member"]
+                ["member"],
+                problems: [404]
             ),
             ["v1/items/audit"] = Op("v1/items/audit", CallShape.Unary, [], ["admin"]),
-            ["v1/items"] = Op("v1/items", CallShape.Unary, [], ["member"]),
+            ["v1/items"] = Op(
+                "v1/items",
+                CallShape.Unary,
+                [],
+                ["member"],
+                problems: [400, 409, 422]
+            ),
             ["v1/items/client"] = Op(
                 "v1/items/client",
                 CallShape.ClientChannel,
@@ -39,22 +47,31 @@ internal sealed class DeskCatalog : IOperationCatalog
                 "v1/items/watch/{id}",
                 CallShape.ServerStream,
                 [new ParameterSlot("id", SlotKind.Uuid)],
-                ["member"]
+                ["member"],
+                problems: [404]
             ),
             ["v1/items/chat/{id}"] = Op(
                 "v1/items/chat/{id}",
                 CallShape.Duplex,
                 [new ParameterSlot("id", SlotKind.Uuid)],
-                ["member"]
+                ["member"],
+                problems: [404]
             ),
             ["v1/items/notify"] = Op("v1/items/notify", CallShape.Push, [], ["member"], "v1/items"),
             ["v1/items/remove/{id}"] = Op(
                 "v1/items/remove/{id}",
                 CallShape.Unary,
                 [new ParameterSlot("id", SlotKind.Uuid)],
-                ["member"]
+                ["member"],
+                problems: [404]
             ),
-            ["v1/items/upload"] = Op("v1/items/upload", CallShape.ClientStream, [], ["member"]),
+            ["v1/items/upload"] = Op(
+                "v1/items/upload",
+                CallShape.ClientStream,
+                [],
+                ["member"],
+                problems: [400, 413]
+            ),
             ["v1/alerts/client"] = Op(
                 "v1/alerts/client",
                 CallShape.ClientChannel,
@@ -71,7 +88,8 @@ internal sealed class DeskCatalog : IOperationCatalog
                 [new ParameterSlot("id", SlotKind.NullableUuid)],
                 ["member"],
                 "v1/boards",
-                recordHub: true
+                recordHub: true,
+                problems: [403, 404, 409, 422]
             ),
             ["v1/local/collect"] = Op("v1/local/collect", CallShape.ClientStream, [], ["member"]),
             ["v1/local/follow"] = Op("v1/local/follow", CallShape.ServerStream, [], ["member"]),
@@ -87,7 +105,13 @@ internal sealed class DeskCatalog : IOperationCatalog
             ),
             ["v1/public/feed"] = Op("v1/public/feed", CallShape.ServerStream, [], null),
             ["v1/public/locked"] = Op("v1/public/locked", CallShape.Unary, [], []),
-            ["v1/public/submit"] = Op("v1/public/submit", CallShape.Unary, [], null),
+            ["v1/public/submit"] = Op(
+                "v1/public/submit",
+                CallShape.Unary,
+                [],
+                null,
+                problems: [413]
+            ),
             ["v1/public/welcome"] = Op("v1/public/welcome", CallShape.Unary, [], null),
             ["v1/public/lobby/watch"] = Op(
                 "v1/public/lobby/watch",
@@ -116,6 +140,7 @@ internal sealed class DeskCatalog : IOperationCatalog
         ParameterSlot[] parameters,
         string[]? roles,
         string? hubKey = null,
-        bool recordHub = false
-    ) => new(key, shape, parameters, roles, hubKey, recordHub);
+        bool recordHub = false,
+        int[]? problems = null
+    ) => new(key, shape, parameters, roles, hubKey, recordHub, problems);
 }
