@@ -1,0 +1,25 @@
+#nullable enable
+OpenTransport.Redis.RedisSessionBackplane
+OpenTransport.Redis.RedisSessionBackplane.DisposeAsync() -> System.Threading.Tasks.ValueTask
+OpenTransport.Redis.RedisSessionBackplane.PublishAsync(string! group, System.ReadOnlyMemory<byte> payload, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+OpenTransport.Redis.RedisSessionBackplane.PublishRevokeSubjectAsync(string! subject, string! issuer, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+OpenTransport.Redis.RedisSessionBackplane.Reconnected -> System.Action?
+OpenTransport.Redis.RedisSessionBackplane.RedisSessionBackplane(StackExchange.Redis.IConnectionMultiplexer! multiplexer, OpenTransport.Redis.RedisSessionBackplaneOptions? options = null) -> void
+OpenTransport.Redis.RedisSessionBackplane.SubscribeAsync(string! group, System.Func<System.ReadOnlyMemory<byte>, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask>! onMessage, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.IAsyncDisposable!>
+OpenTransport.Redis.RedisSessionBackplane.SubscribeRevocationsAsync(System.Func<string!, string!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask>! onRevoke, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.IAsyncDisposable!>
+OpenTransport.Redis.RedisSessionBackplaneOptions
+OpenTransport.Redis.RedisSessionBackplaneOptions.ChannelPrefix.get -> string!
+OpenTransport.Redis.RedisSessionBackplaneOptions.ChannelPrefix.init -> void
+OpenTransport.Redis.RedisSessionBackplaneOptions.DisposeMultiplexer.get -> bool
+OpenTransport.Redis.RedisSessionBackplaneOptions.DisposeMultiplexer.init -> void
+OpenTransport.Redis.RedisSessionBackplaneOptions.RedisSessionBackplaneOptions() -> void
+OpenTransport.Redis.RedisSessionBackplaneOptions.SubscriberQueueCapacity.get -> int
+OpenTransport.Redis.RedisSessionBackplaneOptions.SubscriberQueueCapacity.init -> void
+OpenTransport.Redis.RedisSessionBackplaneServiceCollectionExtensions
+const OpenTransport.Redis.RedisSessionBackplaneOptions.DefaultChannelPrefix = "opentransport" -> string!
+const OpenTransport.Redis.RedisSessionBackplaneOptions.DefaultSubscriberQueueCapacity = 256 -> int
+const OpenTransport.Redis.RedisSessionBackplaneOptions.MaximumChannelPrefixLength = 128 -> int
+static OpenTransport.Redis.RedisSessionBackplaneServiceCollectionExtensions.AddOpenTransportRedisBackplane(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static OpenTransport.Redis.RedisSessionBackplaneServiceCollectionExtensions.AddOpenTransportRedisBackplane(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, OpenTransport.Redis.RedisSessionBackplaneOptions! options) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static OpenTransport.Redis.RedisSessionBackplaneServiceCollectionExtensions.AddOpenTransportRedisBackplane(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, StackExchange.Redis.IConnectionMultiplexer! multiplexer) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static OpenTransport.Redis.RedisSessionBackplaneServiceCollectionExtensions.AddOpenTransportRedisBackplane(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, StackExchange.Redis.IConnectionMultiplexer! multiplexer, OpenTransport.Redis.RedisSessionBackplaneOptions! options) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!

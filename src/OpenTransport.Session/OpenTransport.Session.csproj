@@ -24,6 +24,8 @@
     <InternalsVisibleTo Include="OpenTransport.Session.WebSocket.Tests" />
     <InternalsVisibleTo Include="OpenTransport.Session.Rest" />
     <InternalsVisibleTo Include="OpenTransport.Session.Rest.Tests" />
+    <InternalsVisibleTo Include="OpenTransport.Redis" />
+    <InternalsVisibleTo Include="OpenTransport.Redis.Tests" />
     <InternalsVisibleTo Include="OpenTransport.ClientGenerator.Tests" />
     <None Include="..\..\README.md" Pack="true" PackagePath="\" />
   </ItemGroup>

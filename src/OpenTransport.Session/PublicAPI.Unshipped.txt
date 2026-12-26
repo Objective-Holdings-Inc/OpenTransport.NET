@@ -122,6 +122,20 @@ OpenTransport.Session.IRequestValidator<TRequest>
 OpenTransport.Session.IRequestValidator<TRequest>.ValidateAsync(TRequest request, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<OpenTransport.Session.ProblemError!>?>
 OpenTransport.Session.IRefreshPolicy
 OpenTransport.Session.IRefreshPolicy.Accept(OpenTransport.Session.SessionPrincipal! previous, OpenTransport.Session.SessionPrincipal! incoming) -> bool
+OpenTransport.Session.ISessionBackplane
+OpenTransport.Session.ISessionBackplane.PublishAsync(string! group, System.ReadOnlyMemory<byte> payload, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.ISessionBackplane.PublishRevokeSubjectAsync(string! subject, string! issuer, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.ISessionBackplane.Reconnected -> System.Action?
+OpenTransport.Session.ISessionBackplane.SubscribeAsync(string! group, System.Func<System.ReadOnlyMemory<byte>, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask>! onMessage, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.IAsyncDisposable!>
+OpenTransport.Session.ISessionBackplane.SubscribeRevocationsAsync(System.Func<string!, string!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask>! onRevoke, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.IAsyncDisposable!>
+OpenTransport.Session.InMemorySessionBackplane
+OpenTransport.Session.InMemorySessionBackplane.DisposeAsync() -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.InMemorySessionBackplane.InMemorySessionBackplane(int subscriberQueueCapacity = 256) -> void
+OpenTransport.Session.InMemorySessionBackplane.PublishAsync(string! group, System.ReadOnlyMemory<byte> payload, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.InMemorySessionBackplane.PublishRevokeSubjectAsync(string! subject, string! issuer, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.InMemorySessionBackplane.Reconnected -> System.Action?
+OpenTransport.Session.InMemorySessionBackplane.SubscribeAsync(string! group, System.Func<System.ReadOnlyMemory<byte>, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask>! onMessage, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.IAsyncDisposable!>
+OpenTransport.Session.InMemorySessionBackplane.SubscribeRevocationsAsync(System.Func<string!, string!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask>! onRevoke, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.IAsyncDisposable!>
 OpenTransport.Session.MemoryDuplexPair
 OpenTransport.Session.MemoryDuplexPair.Client.get -> OpenTransport.Session.IDuplexSession!
 OpenTransport.Session.MemoryDuplexPair.MemoryDuplexPair(OpenTransport.Session.SessionTransportKind transport = OpenTransport.Session.SessionTransportKind.WebTransport, OpenTransport.Session.SessionCodecKind codec = OpenTransport.Session.SessionCodecKind.MessagePack) -> void
@@ -537,6 +551,7 @@ OpenTransport.Session.StreamResetCode.Timeout = 4 -> OpenTransport.Session.Strea
 OpenTransport.Session.StreamResetCode.TooLarge = 3 -> OpenTransport.Session.StreamResetCode
 OpenTransport.Session.StreamResetCodeExtensions
 OpenTransport.Session.WebsocketMessage
+const OpenTransport.Session.InMemorySessionBackplane.DefaultSubscriberQueueCapacity = 256 -> int
 const OpenTransport.Session.ProblemCodes.TypePrefix = "https://opentransport.dev/problems/" -> string!
 const OpenTransport.Session.ProtocolTokens.Json = "opentransport.1.json" -> string!
 const OpenTransport.Session.ProtocolTokens.MessagePack = "opentransport.1.msgpack" -> string!
