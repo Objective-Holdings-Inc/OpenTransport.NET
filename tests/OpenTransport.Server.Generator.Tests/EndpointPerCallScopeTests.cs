@@ -2021,6 +2021,7 @@ internal sealed class EndpointPerCallScopeTests
                     await foreach (var _ in chunks.WithCancellation(cancellationToken).ConfigureAwait(false))
                     {
                         count++;
+                        StreamTracker.OnStreamEntered();
                     }
 
                     return new Ack { Message = $"{count}:{_dep.Id}:{((ChunkValidator)_validator).Id}" };
@@ -2082,7 +2083,10 @@ internal sealed class EndpointPerCallScopeTests
             "server-stream, client-stream, and duplex must each open a fresh per-call AsyncServiceScope"
         );
         Expect.That(
-            dispatcher.Contains("otValidator.ValidateAsync(item, ct)", StringComparison.Ordinal),
+            dispatcher.Contains(
+                "otValidator.ValidateAsync(item, cancellationToken)",
+                StringComparison.Ordinal
+            ),
             "duplex must validate incoming items with per-call otValidator"
         );
 
@@ -2169,22 +2173,32 @@ internal sealed class EndpointPerCallScopeTests
         await WriteMessageAsync(csAbort, """{"tag":"part1"}""")
             .WaitAsync(Wait)
             .ConfigureAwait(false);
+        await ((Task)tracker.GetMethod("WaitForStreamEntered")!.Invoke(null, null)!)
+            .WaitAsync(Wait)
+            .ConfigureAwait(false);
         await csAbort
             .ResetAsync(StreamResetCode.Cancel, CancellationToken.None)
             .AsTask()
             .WaitAsync(Wait)
             .ConfigureAwait(false);
+        await WaitForDisposalAsync(tracker, 1, 1, 1).WaitAsync(Wait).ConfigureAwait(false);
         var csOk = await CallJsonAsync(client, "api/upload", """{"tag":"part1"}""")
             .WaitAsync(Wait)
             .ConfigureAwait(false);
-        await WaitForDisposalAsync(tracker, 1, 1, 1).WaitAsync(Wait).ConfigureAwait(false);
+        await WaitForDisposalAsync(tracker, 2, 2, 2).WaitAsync(Wait).ConfigureAwait(false);
         Expect.That(
-            GetInt(tracker, "EndpointCreated") == 1,
-            "aborted client-stream did not construct endpoint"
+            GetInt(tracker, "EndpointCreated") == 2,
+            "incremental client-stream constructed endpoint for both calls"
         );
-        Expect.That(GetInt(tracker, "EndpointDisposed") == 1, "client-stream endpoint disposed");
-        Expect.That(GetInt(tracker, "ValidatorDisposed") == 1, "client-stream validator disposed");
-        Expect.That(GetInt(tracker, "DepDisposed") == 1, "client-stream dep disposed");
+        Expect.That(
+            GetInt(tracker, "EndpointDisposed") == 2,
+            "both client-stream endpoints disposed"
+        );
+        Expect.That(
+            GetInt(tracker, "ValidatorDisposed") == 2,
+            "both client-stream validators disposed"
+        );
+        Expect.That(GetInt(tracker, "DepDisposed") == 2, "both client-stream deps disposed");
         Expect.That(ParseTriplet(csOk).First == 1, "client-stream received 1 chunk");
 
         // 3. Single-endpoint duplex: normal call + validation-refused call have distinct per-call scopes and both dispose.

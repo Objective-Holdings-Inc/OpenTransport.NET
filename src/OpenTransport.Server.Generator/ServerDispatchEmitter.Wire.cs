@@ -715,7 +715,7 @@ internal static partial class ServerDispatchEmitter
         code.Line($"var {name} = {name}Value.Value;");
     }
 
-    private static void FrameHelpers(CodeWriter code, bool clientStreams)
+    private static void FrameHelpers(CodeWriter code)
     {
         foreach (var line in ValueWalk.Split('\n'))
         {
@@ -791,88 +791,6 @@ internal static partial class ServerDispatchEmitter
         code.Line("payload = frame.Payload.ToArray();");
         code.Close();
         code.Close();
-
-        if (clientStreams)
-        {
-            code.Line(
-                $"private delegate {Ser}.WireReason ReadMessage<T>({S}.SessionCodecKind codec, {Sys}.ReadOnlySpan<byte> input, out T value);"
-            );
-            code.Open(
-                $"private static async {Tasks}.ValueTask<bool> DrainMessagesAsync<T>({S}.OperationCall operation, {Coll}.List<T> messages, ReadMessage<T> read, {Threading}.CancellationToken cancellationToken)"
-            );
-            code.Open("while (true)");
-            code.Line(
-                "var raw = await operation.Stream.ReadAsync(cancellationToken).ConfigureAwait(false);"
-            );
-            code.Open("if (raw.Length == 0)");
-            code.Open("if (operation.Stream.PeerReset is not null)");
-            code.Line("return false;");
-            code.Close();
-            code.Line(
-                $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
-            );
-            code.Line("return false;");
-            code.Close();
-            code.Line(
-                $"var reason = {S}.FrameCodec.TryRead(raw.Span, operation.Transport, {S}.SessionLimits.MessagePayload, out var frame, out var consumed);"
-            );
-            code.Open($"if (reason == {S}.FrameReason.FrameTooLarge)");
-            code.Open($"if (raw.Span[0] == (byte){S}.FrameType.Message)");
-            code.Line(
-                $"await operation.WriteProblemAsync({S}.ProblemCodes.PayloadTooLarge, cancellationToken).ConfigureAwait(false);"
-            );
-            code.Close();
-            code.Open("else");
-            code.Line(
-                $"await operation.Stream.ResetAsync({S}.StreamResetCode.TooLarge, cancellationToken).ConfigureAwait(false);"
-            );
-            code.Close();
-            code.Line("return false;");
-            code.Close();
-            code.Open("if (operation.Stream.PeerReset is not null && frame is null)");
-            code.Line("return false;");
-            code.Close();
-            code.Open(
-                $"if (reason != {S}.FrameReason.None || frame is null || consumed != raw.Length)"
-            );
-            code.Line(
-                $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
-            );
-            code.Line("return false;");
-            code.Close();
-            code.Open($"if (frame.Type == {S}.FrameType.End)");
-            code.Line("return true;");
-            code.Close();
-            code.Open($"if (frame.Type != {S}.FrameType.Message)");
-            code.Line(
-                $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
-            );
-            code.Line("return false;");
-            code.Close();
-            code.Open(
-                "if (!operation.TryRetain((int)(frame.Payload.Length + 64 * CountValues(operation.Codec, frame.Payload.Span))))"
-            );
-            code.Line("return false;");
-            code.Close();
-            code.Line("var judged = read(operation.Codec, frame.Payload.Span, out var item);");
-            code.Open($"if (judged != {Ser}.WireReason.None)");
-            code.Line(
-                $"await operation.WriteProblemAsync({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode(judged)), cancellationToken).ConfigureAwait(false);"
-            );
-            code.Line("return false;");
-            code.Close();
-            code.Line("messages.Add(item);");
-            code.Close();
-            code.Close();
-            code.Open(
-                $"private static async {Coll}.IAsyncEnumerable<T> Enumerate<T>({Coll}.IReadOnlyList<T> items)"
-            );
-            code.Line($"await {Tasks}.Task.CompletedTask.ConfigureAwait(false);");
-            code.Open("foreach (var item in items)");
-            code.Line("yield return item;");
-            code.Close();
-            code.Close();
-        }
 
         code.Open(
             $"private static async {Tasks}.ValueTask WriteApplicationProblemAsync({S}.OperationCall operation, {S}.Problem problem, {Threading}.CancellationToken cancellationToken)"

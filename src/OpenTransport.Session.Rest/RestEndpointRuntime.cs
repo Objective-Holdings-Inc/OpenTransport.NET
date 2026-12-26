@@ -3,6 +3,7 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO.Pipelines;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -75,11 +76,14 @@ public static class RestEndpointRuntime
     )
     {
         var cancellation = context.RequestAborted;
-        // Cap the body to the operation MESSAGE ceiling (+1) when the host left Kestrel at 30 MiB.
+        // Cap the body to the operation ceiling (+1) when the host left Kestrel at 30 MiB.
         var maxBody = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
         if (maxBody is { IsReadOnly: false })
         {
-            maxBody.MaxRequestBodySize = options.MessageLimit + 1L;
+            maxBody.MaxRequestBodySize =
+                operation.Descriptor.Shape == CallShape.ClientStream
+                    ? options.ClientStreamLimit + 1L
+                    : options.MessageLimit + 1L;
         }
 
         var rawTarget = context.Features.Get<IHttpRequestFeature>()?.RawTarget;
@@ -401,32 +405,27 @@ public static class RestEndpointRuntime
         }
 
         ReadOnlyMemory<byte> requestBody = ReadOnlyMemory<byte>.Empty;
-        IReadOnlyList<ReadOnlyMemory<byte>> requestFrames = [];
+        IAsyncEnumerable<ReadOnlyMemory<byte>> requestFrames = RestInvocation.EmptyRequestFrames;
+        var streamState = new ClientStreamState();
         if (NeedsRequestBody(operation))
         {
-            var body = await ReadBodyAsync(context, options.MessageLimit, cancellation)
-                .ConfigureAwait(false);
-            if (body.Problem is not null)
+            // Lift Kestrel's wire-framing-inclusive cap once auth, authz, draining and rate
+            // limiting have passed; ReadFramesAsync / ReadBodyAsync enforce decoded byte limits.
+            if (maxBody is { IsReadOnly: false })
             {
-                await WriteProblemAsync(
-                        context,
-                        body.Problem,
-                        responseCodec,
-                        principal is not null,
-                        allow: null
-                    )
-                    .ConfigureAwait(false);
-                return;
+                maxBody.MaxRequestBodySize = null;
             }
 
             if (operation.Descriptor.Shape == CallShape.ClientStream)
             {
-                var frames = ReadFrames(body.Bytes, requestCodec, options.MessageLimit);
-                if (frames.Problem is not null)
+                if (
+                    context.Request.ContentLength is > 0 and var length
+                    && length > options.ClientStreamLimit
+                )
                 {
                     await WriteProblemAsync(
                             context,
-                            frames.Problem,
+                            ProblemCodes.PayloadTooLarge,
                             responseCodec,
                             principal is not null,
                             allow: null
@@ -435,10 +434,31 @@ public static class RestEndpointRuntime
                     return;
                 }
 
-                requestFrames = frames.Messages;
+                requestFrames = ReadFramesAsync(
+                    context,
+                    options.MessageLimit,
+                    options.ClientStreamLimit,
+                    streamState,
+                    cancellation
+                );
             }
             else
             {
+                var body = await ReadBodyAsync(context, options.MessageLimit, cancellation)
+                    .ConfigureAwait(false);
+                if (body.Problem is not null)
+                {
+                    await WriteProblemAsync(
+                            context,
+                            body.Problem,
+                            responseCodec,
+                            principal is not null,
+                            allow: null
+                        )
+                        .ConfigureAwait(false);
+                    return;
+                }
+
                 requestBody = body.Bytes;
             }
         }
@@ -465,17 +485,64 @@ public static class RestEndpointRuntime
         {
             await operation.Invoke(invocation, cancellation).ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
             throw;
         }
         catch (ProblemException ex)
         {
-            invocation.CompleteProblem(FilterHandlerProblem(operation.Descriptor, ex.Problem));
+            if (invocation.Completion == RestCompletion.None)
+            {
+                invocation.CompleteProblem(FilterHandlerProblem(operation.Descriptor, ex.Problem));
+            }
         }
         catch
         {
-            invocation.CompleteProblem(ProblemCodes.InternalError);
+            if (invocation.Completion == RestCompletion.None)
+            {
+                invocation.CompleteProblem(ProblemCodes.InternalError);
+            }
+        }
+
+        if (
+            operation.Descriptor.Shape == CallShape.ClientStream
+            && NeedsRequestBody(operation)
+            && invocation.Completion == RestCompletion.Unary
+            && streamState.Fault is null
+            && !streamState.SawEnd
+        )
+        {
+            try
+            {
+                await foreach (
+                    var _ in requestFrames.WithCancellation(cancellation).ConfigureAwait(false)
+                ) { }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (ProblemException ex)
+            {
+                streamState.Fault ??= ex.Problem;
+            }
+            catch
+            {
+                streamState.Fault ??= ProblemCodes.Create(400, "invalid-data");
+            }
+        }
+
+        if (streamState.Fault is { } fault)
+        {
+            await WriteProblemAsync(
+                    context,
+                    fault,
+                    responseCodec,
+                    principal is not null,
+                    allow: null
+                )
+                .ConfigureAwait(false);
+            return;
         }
 
         await WriteInvocationAsync(
@@ -523,6 +590,19 @@ public static class RestEndpointRuntime
                     .ConfigureAwait(false);
                 return;
             case RestCompletion.ServerStream:
+                if (descriptor.Shape == CallShape.ClientStream)
+                {
+                    await WriteProblemAsync(
+                            context,
+                            ProblemCodes.InternalError,
+                            codec,
+                            authenticated,
+                            allow: null
+                        )
+                        .ConfigureAwait(false);
+                    return;
+                }
+
                 await WriteServerStreamAsync(
                         context,
                         invocation.ServerStream!,
@@ -904,15 +984,33 @@ public static class RestEndpointRuntime
             {
                 throw;
             }
+            catch (BadHttpRequestException ex)
+                when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+            {
+                return ([], ProblemCodes.PayloadTooLarge);
+            }
             catch
             {
                 return ([], ProblemCodes.Create(400, "invalid-data"));
             }
 
             var span = result.Buffer;
-            if (buffer.WrittenCount + (int)span.Length > messageLimit)
+            if (buffer.WrittenCount + span.Length > messageLimit)
             {
-                reader.AdvanceTo(span.End);
+                try
+                {
+                    reader.AdvanceTo(span.End);
+                }
+                catch (BadHttpRequestException ex)
+                    when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+                {
+                    return ([], ProblemCodes.PayloadTooLarge);
+                }
+                catch
+                {
+                    return ([], ProblemCodes.PayloadTooLarge);
+                }
+
                 return ([], ProblemCodes.PayloadTooLarge);
             }
 
@@ -923,7 +1021,20 @@ public static class RestEndpointRuntime
                 buffer.Advance(segment.Length);
             }
 
-            reader.AdvanceTo(span.End);
+            try
+            {
+                reader.AdvanceTo(span.End);
+            }
+            catch (BadHttpRequestException ex)
+                when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+            {
+                return ([], ProblemCodes.PayloadTooLarge);
+            }
+            catch
+            {
+                return ([], ProblemCodes.Create(400, "invalid-data"));
+            }
+
             if (result.IsCompleted)
             {
                 break;
@@ -933,76 +1044,331 @@ public static class RestEndpointRuntime
         return (buffer.WrittenMemory.ToArray(), null);
     }
 
-    private static (IReadOnlyList<ReadOnlyMemory<byte>> Messages, Problem? Problem) ReadFrames(
-        byte[] body,
-        SessionCodecKind codec,
-        int messageLimit
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "A truncated or aborted body is 400 invalid-data; the exception text is not a wire value."
+    )]
+    private static async IAsyncEnumerable<ReadOnlyMemory<byte>> ReadFramesAsync(
+        HttpContext context,
+        int messageLimit,
+        long streamLimit,
+        ClientStreamState state,
+        [EnumeratorCancellation] CancellationToken cancellation = default
     )
     {
-        _ = codec;
-        var messages = new List<ReadOnlyMemory<byte>>();
-        var remaining = body.AsSpan();
-        var sawEnd = false;
-        while (remaining.Length > 0)
+        if (state.Fault is { } existingFault)
         {
-            var reason = FrameCodec.TryRead(
-                remaining,
-                SessionTransportKind.WebSocket,
-                messageLimit,
-                out var frame,
-                out var consumed
-            );
-            if (reason == FrameReason.FrameTooLarge)
+            throw new ProblemException(existingFault);
+        }
+
+        if (state.SawEnd)
+        {
+            yield break;
+        }
+
+        var reader = context.Request.BodyReader;
+        var buffered = state.UnconsumedBuffered;
+        while (true)
+        {
+            ReadResult result;
+            try
             {
-                return ([], ProblemCodes.PayloadTooLarge);
+                result = await reader.ReadAsync(cancellation).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (BadHttpRequestException ex)
+                when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+            {
+                state.Fault ??= ProblemCodes.PayloadTooLarge;
+                throw new ProblemException(ProblemCodes.PayloadTooLarge);
+            }
+            catch
+            {
+                var problem = ProblemCodes.Create(400, "invalid-data");
+                state.Fault ??= problem;
+                throw new ProblemException(problem);
             }
 
-            if (reason != FrameReason.None || frame is null)
+            var buffer = result.Buffer;
+            var newlyRead = buffer.Length - buffered;
+            if (newlyRead > 0)
             {
-                var detail = reason == FrameReason.None ? "frame-order" : reason.ToCode();
-                return ([], ProblemCodes.Create(400, "invalid-data", detail));
+                state.TotalBytes += newlyRead;
+                if (state.TotalBytes > streamLimit)
+                {
+                    state.Fault ??= ProblemCodes.PayloadTooLarge;
+                    state.UnconsumedBuffered = 0;
+                    AdvanceReader(reader, buffer.End, buffer.End, state);
+                    throw new ProblemException(ProblemCodes.PayloadTooLarge);
+                }
             }
 
-            remaining = remaining[consumed..];
-            switch (frame.Type)
+            if (state.SawEndFrame)
             {
-                case FrameType.Message:
-                    messages.Add(frame.Payload);
+                if (buffer.Length > 0)
+                {
+                    var problem = ProblemCodes.Create(
+                        400,
+                        "invalid-data",
+                        FrameReason.FrameLength.ToCode()
+                    );
+                    state.Fault ??= problem;
+                    state.UnconsumedBuffered = 0;
+                    AdvanceReader(reader, buffer.End, buffer.End, state);
+                    throw new ProblemException(problem);
+                }
+
+                buffered = 0;
+                state.UnconsumedBuffered = 0;
+                AdvanceReader(reader, buffer.End, buffer.End, state);
+                if (result.IsCompleted)
+                {
+                    state.SawEnd = true;
+                    yield break;
+                }
+
+                continue;
+            }
+
+            var yielded = false;
+            while (buffer.Length > 0)
+            {
+                var parsed = TryReadFrameFromSequence(
+                    buffer,
+                    messageLimit,
+                    result.IsCompleted,
+                    out var frame,
+                    out var consumed,
+                    out var fault
+                );
+                if (fault is not null)
+                {
+                    state.Fault ??= fault;
+                    state.UnconsumedBuffered = 0;
+                    AdvanceReader(reader, buffer.End, buffer.End, state);
+                    throw new ProblemException(fault);
+                }
+
+                if (!parsed)
+                {
                     break;
-                case FrameType.End:
-                    sawEnd = true;
-                    if (remaining.Length != 0)
+                }
+
+                buffer = buffer.Slice(consumed);
+                if (frame!.Type == FrameType.Message)
+                {
+                    buffered = buffer.Length;
+                    state.UnconsumedBuffered = buffered;
+                    AdvanceReader(reader, buffer.Start, buffer.Start, state);
+                    yield return frame.Payload;
+                    yielded = true;
+                    break;
+                }
+
+                if (frame.Type == FrameType.End)
+                {
+                    state.SawEndFrame = true;
+                    if (buffer.Length > 0)
                     {
-                        return (
-                            [],
-                            ProblemCodes.Create(
-                                400,
-                                "invalid-data",
-                                FrameReason.FrameLength.ToCode()
-                            )
+                        var problem = ProblemCodes.Create(
+                            400,
+                            "invalid-data",
+                            FrameReason.FrameLength.ToCode()
                         );
+                        state.Fault ??= problem;
+                        state.UnconsumedBuffered = 0;
+                        AdvanceReader(reader, buffer.End, buffer.End, state);
+                        throw new ProblemException(problem);
                     }
 
                     break;
-                default:
-                    return (
-                        [],
-                        ProblemCodes.Create(400, "invalid-data", FrameReason.FrameOrder.ToCode())
-                    );
+                }
+
+                var orderProblem = ProblemCodes.Create(
+                    400,
+                    "invalid-data",
+                    FrameReason.FrameOrder.ToCode()
+                );
+                state.Fault ??= orderProblem;
+                state.UnconsumedBuffered = 0;
+                AdvanceReader(reader, buffer.End, buffer.End, state);
+                throw new ProblemException(orderProblem);
             }
 
-            if (sawEnd)
+            if (yielded)
             {
-                break;
+                continue;
             }
-        }
 
-        if (!sawEnd)
+            if (result.IsCompleted)
+            {
+                buffered = 0;
+                state.UnconsumedBuffered = 0;
+                if (!state.SawEndFrame)
+                {
+                    var problem = ProblemCodes.Create(400, "invalid-data", "missing-end");
+                    state.Fault ??= problem;
+                    AdvanceReader(reader, buffer.End, buffer.End, state);
+                    throw new ProblemException(problem);
+                }
+
+                AdvanceReader(reader, buffer.End, buffer.End, state);
+                state.SawEnd = true;
+                yield break;
+            }
+
+            buffered = buffer.Length;
+            state.UnconsumedBuffered = buffered;
+            AdvanceReader(reader, buffer.Start, buffer.End, state);
+        }
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "A truncated or aborted body is 400 invalid-data; the exception text is not a wire value."
+    )]
+    private static void AdvanceReader(
+        PipeReader reader,
+        SequencePosition consumed,
+        SequencePosition examined,
+        ClientStreamState state
+    )
+    {
+        try
         {
-            return ([], ProblemCodes.Create(400, "invalid-data", "missing-end"));
+            reader.AdvanceTo(consumed, examined);
+        }
+        catch (BadHttpRequestException ex)
+            when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+        {
+            state.Fault ??= ProblemCodes.PayloadTooLarge;
+            throw new ProblemException(state.Fault);
+        }
+        catch
+        {
+            var problem = ProblemCodes.Create(400, "invalid-data");
+            state.Fault ??= problem;
+            throw new ProblemException(state.Fault);
+        }
+    }
+
+    private sealed class ClientStreamState
+    {
+        internal Problem? Fault;
+        internal bool SawEndFrame;
+        internal bool SawEnd;
+        internal long TotalBytes;
+        internal long UnconsumedBuffered;
+    }
+
+    private static bool TryReadFrameFromSequence(
+        ReadOnlySequence<byte> buffer,
+        int messageLimit,
+        bool isCompleted,
+        out SessionFrame? frame,
+        out int consumed,
+        out Problem? fault
+    )
+    {
+        frame = null;
+        consumed = 0;
+        fault = null;
+
+        if (buffer.IsSingleSegment)
+        {
+            var reason = FrameCodec.TryRead(
+                buffer.FirstSpan,
+                SessionTransportKind.WebSocket,
+                messageLimit,
+                out frame,
+                out consumed
+            );
+            return JudgeFrameReason(reason, frame, isCompleted, out fault);
         }
 
-        return (messages, null);
+        Span<byte> header = stackalloc byte[9];
+        var headerLen = (int)Math.Min(header.Length, buffer.Length);
+        buffer.Slice(0, headerLen).CopyTo(header);
+        var headerReason = FrameCodec.TryRead(
+            header[..headerLen],
+            SessionTransportKind.WebSocket,
+            messageLimit,
+            out frame,
+            out consumed
+        );
+        if (headerReason != FrameReason.UnderRead)
+        {
+            return JudgeFrameReason(headerReason, frame, isCompleted, out fault);
+        }
+
+        var offset = 1;
+        var varintReason = SessionVarint.TryRead(
+            header[..headerLen],
+            ref offset,
+            out var payloadLen
+        );
+        if (varintReason != FrameReason.None)
+        {
+            return JudgeFrameReason(varintReason, null, isCompleted, out fault);
+        }
+
+        var frameLen = offset + (int)payloadLen;
+        if (buffer.Length < frameLen)
+        {
+            return JudgeFrameReason(FrameReason.UnderRead, null, isCompleted, out fault);
+        }
+
+        var rented = ArrayPool<byte>.Shared.Rent(frameLen);
+        try
+        {
+            buffer.Slice(0, frameLen).CopyTo(rented);
+            var reason = FrameCodec.TryRead(
+                rented.AsSpan(0, frameLen),
+                SessionTransportKind.WebSocket,
+                messageLimit,
+                out frame,
+                out consumed
+            );
+            return JudgeFrameReason(reason, frame, isCompleted, out fault);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    private static bool JudgeFrameReason(
+        FrameReason reason,
+        SessionFrame? frame,
+        bool isCompleted,
+        out Problem? fault
+    )
+    {
+        fault = null;
+        if (reason == FrameReason.None && frame is not null)
+        {
+            return true;
+        }
+
+        if (reason == FrameReason.UnderRead && !isCompleted)
+        {
+            return false;
+        }
+
+        if (reason == FrameReason.FrameTooLarge)
+        {
+            fault = ProblemCodes.PayloadTooLarge;
+            return false;
+        }
+
+        var detail = reason == FrameReason.None ? "frame-order" : reason.ToCode();
+        fault = ProblemCodes.Create(400, "invalid-data", detail);
+        return false;
     }
 
     private static bool TryReadBearer(HttpContext context, out string? token, out bool present)

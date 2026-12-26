@@ -10,6 +10,9 @@ namespace OpenTransport.Session.Rest;
 /// </summary>
 public sealed class RestHostOptions
 {
+    /// <summary>Default total byte limit for a framed REST client-stream request body: 64 MiB.</summary>
+    public const long DefaultClientStreamLimit = 64L * 1024 * 1024;
+
     /// <summary>Builds the options of one REST host.</summary>
     /// <param name="allowedOrigins">The origins of OT-SES-012; a request without <c>Origin</c> is not refused for it.</param>
     /// <param name="validator">The same validator <see cref="SessionServer"/> uses.</param>
@@ -19,19 +22,26 @@ public sealed class RestHostOptions
     /// <param name="authorizer">
     /// The per-call authorizer; <see cref="DefaultOpenTransportAuthorizer.Instance"/> when omitted.
     /// </param>
+    /// <param name="clientStreamLimit">
+    /// The total byte limit of a framed REST client-stream request body; defaults to
+    /// <see cref="DefaultClientStreamLimit"/>. Must be positive and at most <see cref="long.MaxValue"/> - 1.
+    /// </param>
     public RestHostOptions(
         IReadOnlyList<string> allowedOrigins,
         ICredentialValidator validator,
         TimeProvider? timeProvider = null,
         Func<bool>? isDraining = null,
         int messageLimit = SessionLimits.MessagePayload,
-        IOpenTransportAuthorizer? authorizer = null
+        IOpenTransportAuthorizer? authorizer = null,
+        long clientStreamLimit = DefaultClientStreamLimit
     )
     {
         ArgumentNullException.ThrowIfNull(allowedOrigins);
         ArgumentNullException.ThrowIfNull(validator);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(messageLimit);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(messageLimit, SessionLimits.MessagePayload);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(clientStreamLimit);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(clientStreamLimit, long.MaxValue - 1);
         var copied = new string[allowedOrigins.Count];
         for (var i = 0; i < copied.Length; i++)
         {
@@ -59,6 +69,7 @@ public sealed class RestHostOptions
         IsDraining = isDraining;
         MessageLimit = messageLimit;
         Authorizer = authorizer ?? DefaultOpenTransportAuthorizer.Instance;
+        ClientStreamLimit = clientStreamLimit;
     }
 
     /// <summary>The origins a browser may use (OT-SES-012, OT-SES-832).</summary>
@@ -78,6 +89,9 @@ public sealed class RestHostOptions
 
     /// <summary>The per-call authorizer (defaults to <see cref="DefaultOpenTransportAuthorizer.Instance"/>).</summary>
     public IOpenTransportAuthorizer Authorizer { get; }
+
+    /// <summary>The total byte limit for a framed REST client-stream request body.</summary>
+    public long ClientStreamLimit { get; }
 
     /// <summary>
     /// Optional per-call rate limiter invoked after authentication and authorization, before body reading and

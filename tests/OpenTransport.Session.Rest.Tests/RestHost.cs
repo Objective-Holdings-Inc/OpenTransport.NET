@@ -217,10 +217,15 @@ internal sealed class RestHost : IAsyncDisposable
             "POST",
             "v1/items/upload",
             Op("v1/items/upload", CallShape.ClientStream, [], ["member"], [400, 413]),
-            (invocation, _) =>
+            async (invocation, cancellation) =>
             {
+                await foreach (
+                    var _ in invocation
+                        .RequestFrames.WithCancellation(cancellation)
+                        .ConfigureAwait(false)
+                ) { }
+
                 invocation.CompleteUnary(Wires.Tick(invocation.Codec, 3));
-                return ValueTask.CompletedTask;
             }
         );
         Map(

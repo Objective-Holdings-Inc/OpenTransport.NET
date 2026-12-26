@@ -353,16 +353,12 @@ internal sealed class ServerDispatchEmissionTests
         Expect.That(run.CompileProblems.Count == 0, string.Join("\n", run.CompileProblems));
         var dispatcher = run.Files["DemoDispatcher.g.cs"];
         Expect.That(
-            dispatcher.Contains("foreach (var item in messages)", StringComparison.Ordinal),
-            "client-stream validates drained items"
+            !dispatcher.Contains("DrainMessagesAsync", StringComparison.Ordinal),
+            "client-stream streams incrementally without buffering"
         );
         Expect.That(
-            dispatcher.Contains("ValidateAsync(item, cancellationToken)", StringComparison.Ordinal),
-            "client-stream item validator"
-        );
-        Expect.That(
-            dispatcher.Contains("ValidateAsync(item, ct)", StringComparison.Ordinal),
-            "duplex item validator"
+            dispatcher.Split("ValidateAsync(item, cancellationToken)").Length - 1 == 2,
+            "both client-stream and duplex validate items incrementally"
         );
     }
 

@@ -71,18 +71,6 @@ internal static partial class ServerDispatchEmitter
             WriteRestInvoker(code, op, callContext, cancellationToken);
         }
 
-        if (restOps.Any(o => o.Operation.Shape == "client-stream"))
-        {
-            code.Open(
-                $"private static async {Coll}.IAsyncEnumerable<T> Enumerate<T>({Coll}.IReadOnlyList<T> items)"
-            );
-            code.Line($"await {Tasks}.Task.CompletedTask.ConfigureAwait(false);");
-            code.Open("foreach (var item in items)");
-            code.Line("yield return item;");
-            code.Close();
-            code.Close();
-        }
-
         WireHelpers(code, TypesOf(restOps));
         code.Close();
         return code.ToString();
@@ -312,18 +300,59 @@ internal static partial class ServerDispatchEmitter
     )
     {
         var requestType = TypeName(op.Operation.Request!);
-        code.Line($"var messages = new {Coll}.List<{requestType}>();");
-        code.Open("foreach (var frame in invocation.RequestFrames)");
+        code.Line(
+            $"var validator = {Di}.ServiceProviderServiceExtensions.GetService<{S}.IRequestValidator<{requestType}>>(invocation.RequestServices);"
+        );
+        code.Line("var incomingFault = false;");
+        code.Line("var sawEnd = false;");
+        code.Open(
+            $"async {Coll}.IAsyncEnumerable<{requestType}> Incoming({CancelAttr} {Threading}.CancellationToken ct)"
+        );
+        code.Open("if (incomingFault)");
+        code.Line($"throw new {S}.ProblemException({S}.ProblemCodes.InternalError);");
+        code.Close();
+        code.Open(
+            $"await foreach (var frame in {AsyncEnum}.WithCancellation(invocation.RequestFrames, ct).ConfigureAwait(false))"
+        );
         code.Line($"{requestType} item;");
         code.Line("var itemReason = Read(invocation.RequestCodec, frame.Span, out item);");
         code.Open($"if (itemReason != {Ser}.WireReason.None)");
+        code.Line("incomingFault = true;");
         code.Line(
-            $"invocation.CompleteProblem({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode(itemReason)));"
+            $"var otProblem = {S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode(itemReason));"
         );
-        code.Line("return;");
+        code.Line("invocation.CompleteProblem(otProblem);");
+        code.Line($"throw new {S}.ProblemException(otProblem);");
         code.Close();
-        RestValidate(code, "item", op.Operation.Request!);
-        code.Line("messages.Add(item);");
+        code.Open("if (validator is not null)");
+        code.Line($"{Coll}.IReadOnlyList<{S}.ProblemError>? validationErrors;");
+        code.Open("try");
+        code.Line(
+            "validationErrors = await validator.ValidateAsync(item, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        code.Open(
+            $"catch ({Sys}.OperationCanceledException) when (cancellationToken.IsCancellationRequested)"
+        );
+        code.Line("throw;");
+        code.Close();
+        code.Open("catch");
+        code.Line("incomingFault = true;");
+        code.Line($"invocation.CompleteProblem({S}.ProblemCodes.InternalError);");
+        code.Line($"throw new {S}.ProblemException({S}.ProblemCodes.InternalError);");
+        code.Close();
+        code.Open("if (validationErrors is { Count: > 0 })");
+        code.Line("incomingFault = true;");
+        code.Line(
+            $"var otProblem = {S}.ProblemCodes.Create(422, \"validation\", errors: validationErrors);"
+        );
+        code.Line("invocation.CompleteProblem(otProblem);");
+        code.Line($"throw new {S}.ProblemException(otProblem);");
+        code.Close();
+        code.Close();
+        code.Line("yield return item;");
+        code.Close();
+        code.Line("sawEnd = true;");
         code.Close();
         code.Line(
             $"var stub = {Di}.ServiceProviderServiceExtensions.GetRequiredService<{stubType}>(invocation.RequestServices);"
@@ -332,6 +361,18 @@ internal static partial class ServerDispatchEmitter
         code.Line(
             $"var response = await stub.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}).ConfigureAwait(false);"
         );
+        code.Open("if (incomingFault)");
+        code.Line("return;");
+        code.Close();
+        code.Open("if (!sawEnd)");
+        code.Open(
+            $"await foreach (var _ in {AsyncEnum}.ConfigureAwait(Incoming(cancellationToken), false))"
+        );
+        code.Close();
+        code.Open("if (incomingFault)");
+        code.Line("return;");
+        code.Close();
+        code.Close();
         RestCompleteUnary(code, "response");
     }
 

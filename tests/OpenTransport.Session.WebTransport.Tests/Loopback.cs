@@ -19,6 +19,7 @@ internal sealed class Loopback : IAsyncDisposable
     private readonly WebTransportSessionHost _host;
     private readonly TimeSpan _idleTimeout;
     private readonly TimeSpan _keepAliveInterval;
+    private readonly string _catalogVersion;
     private readonly byte[] _hash;
     private Task<WebTransportServerSession>? _pending;
     private int _disposed;
@@ -31,7 +32,8 @@ internal sealed class Loopback : IAsyncDisposable
         ManualTimeProvider time,
         NamedTokens tokens,
         TimeSpan idleTimeout,
-        TimeSpan keepAliveInterval
+        TimeSpan keepAliveInterval,
+        string catalogVersion
     )
     {
         _certificate = certificate;
@@ -42,6 +44,7 @@ internal sealed class Loopback : IAsyncDisposable
         Tokens = tokens;
         _idleTimeout = idleTimeout;
         _keepAliveInterval = keepAliveInterval;
+        _catalogVersion = catalogVersion;
         _hash = SHA256.HashData(certificate.RawData);
     }
 
@@ -92,12 +95,14 @@ internal sealed class Loopback : IAsyncDisposable
         Task? holdAuthentication = null,
         IOpenTransportAuthorizer? authorizer = null,
         IOpenTransportRateLimiter? rateLimiter = null,
-        TimeProvider? serverTimeProvider = null
+        TimeProvider? serverTimeProvider = null,
+        IOperationCatalog? catalog = null
     )
     {
         var certificate = LoopbackCertificate.Create();
         try
         {
+            var effectiveCatalog = catalog ?? new DeskCatalog();
             var time = new ManualTimeProvider(
                 new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)
             );
@@ -129,7 +134,7 @@ internal sealed class Loopback : IAsyncDisposable
                         ["https://app.example"],
                         sessionOptions,
                         validator ?? new FixtureValidator(),
-                        new DeskCatalog(),
+                        effectiveCatalog,
                         maxSessions,
                         handler ?? new ItemHandler(),
                         recordHubs
@@ -140,7 +145,7 @@ internal sealed class Loopback : IAsyncDisposable
                         ["https://app.example"],
                         sessionOptions,
                         validator ?? new FixtureValidator(),
-                        new DeskCatalog(),
+                        effectiveCatalog,
                         maxSessions,
                         scopeFactory,
                         CancellationToken.None
@@ -157,7 +162,8 @@ internal sealed class Loopback : IAsyncDisposable
                 time,
                 new NamedTokens("member"),
                 idle,
-                keepAlive
+                keepAlive,
+                effectiveCatalog.Version
             );
         }
         catch
@@ -270,7 +276,7 @@ internal sealed class Loopback : IAsyncDisposable
         new()
         {
             TimeProvider = Time,
-            CatalogVersion = "2.1",
+            CatalogVersion = _catalogVersion,
             EnableAutoRefresh = false,
             IdleTimeout = _idleTimeout,
             KeepAliveInterval = _keepAliveInterval,

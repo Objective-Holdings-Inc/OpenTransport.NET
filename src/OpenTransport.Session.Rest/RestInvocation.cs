@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using OpenTransport.Session;
 
@@ -23,7 +24,7 @@ public sealed class RestInvocation
         SessionCodecKind responseCodec,
         CallContext context,
         ReadOnlyMemory<byte> requestBody,
-        IReadOnlyList<ReadOnlyMemory<byte>> requestFrames,
+        IAsyncEnumerable<ReadOnlyMemory<byte>> requestFrames,
         IServiceProvider requestServices
     )
     {
@@ -56,7 +57,7 @@ public sealed class RestInvocation
     public ReadOnlyMemory<byte> RequestBody { get; }
 
     /// <summary>The <c>MESSAGE</c> payloads of a client-stream request, in order, without <c>END</c>.</summary>
-    public IReadOnlyList<ReadOnlyMemory<byte>> RequestFrames { get; }
+    public IAsyncEnumerable<ReadOnlyMemory<byte>> RequestFrames { get; }
 
     /// <summary>The request's service provider (per-request hub scoping, OT-SES-840).</summary>
     public IServiceProvider RequestServices { get; }
@@ -93,6 +94,9 @@ public sealed class RestInvocation
         _problem = problem;
     }
 
+    internal static IAsyncEnumerable<ReadOnlyMemory<byte>> EmptyRequestFrames =>
+        EmptyFrames.Instance;
+
     internal RestCompletion Completion => _completion;
 
     internal ReadOnlyMemory<byte> UnaryPayload => _unary ?? ReadOnlyMemory<byte>.Empty;
@@ -106,6 +110,26 @@ public sealed class RestInvocation
         if (_completion != RestCompletion.None)
         {
             throw new InvalidOperationException("The REST invocation has already completed.");
+        }
+    }
+
+    private sealed class EmptyFrames : IAsyncEnumerable<ReadOnlyMemory<byte>>
+    {
+        internal static readonly EmptyFrames Instance = new();
+
+        public IAsyncEnumerator<ReadOnlyMemory<byte>> GetAsyncEnumerator(
+            CancellationToken cancellationToken = default
+        ) => EmptyEnumerator.Instance;
+
+        private sealed class EmptyEnumerator : IAsyncEnumerator<ReadOnlyMemory<byte>>
+        {
+            internal static readonly EmptyEnumerator Instance = new();
+
+            public ReadOnlyMemory<byte> Current => ReadOnlyMemory<byte>.Empty;
+
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+            public ValueTask<bool> MoveNextAsync() => new(false);
         }
     }
 }

@@ -177,7 +177,7 @@ internal static partial class ServerDispatchEmitter
             code.Close();
         }
 
-        FrameHelpers(code, dispatchable.Any(o => o.Operation.Shape == "client-stream"));
+        FrameHelpers(code);
         WireHelpers(code, TypesOf(dispatchable));
         code.Close();
         return code.ToString();
@@ -406,12 +406,9 @@ internal static partial class ServerDispatchEmitter
             case "client-stream":
             {
                 var requestType = TypeName(op.Operation.Request!);
-                code.Line($"var messages = new {Coll}.List<{requestType}>();");
-                code.Open(
-                    $"if (!await DrainMessagesAsync<{requestType}>(operation, messages, Read, cancellationToken).ConfigureAwait(false))"
-                );
-                code.Line("return;");
-                code.Close();
+                code.Line("var incomingFault = false;");
+                code.Line("var sawEnd = false;");
+                code.Line($"{Tasks}.Task<{Sys}.ReadOnlyMemory<byte>>? pendingRead = null;");
                 OpenSingleScope(
                     code,
                     useDiScopeFactory,
@@ -431,38 +428,44 @@ internal static partial class ServerDispatchEmitter
                     code.Close();
                 }
 
-                if (useDiScopeFactory || validatorFactory is not null)
-                {
-                    code.Open("if (otValidator is not null)");
-                    code.Open("foreach (var item in messages)");
-                    code.Line(
-                        "var otValidationErrors = await otValidator.ValidateAsync(item, cancellationToken).ConfigureAwait(false);"
-                    );
-                    code.Open("if (otValidationErrors is { Count: > 0 })");
-                    code.Line(
-                        $"await operation.WriteProblemAsync({S}.ProblemCodes.Create(422, \"validation\", errors: otValidationErrors), cancellationToken).ConfigureAwait(false);"
-                    );
-                    code.Line("return;");
-                    code.Close();
-                    code.Close();
-                    code.Close();
-                }
-
+                EmitStreamIncoming(
+                    code,
+                    requestType,
+                    useDiScopeFactory || validatorFactory is not null ? "otValidator" : null
+                );
                 ResolveSingleEndpoint(code, useDiScopeFactory, endpointType, factoryField);
                 WriteCallContext(code);
                 code.Line(
                     $"var response = await otEndpoint.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}).ConfigureAwait(false);"
                 );
-                code.Open("if (operation.ServerEnded)");
+                code.Open("if (incomingFault || operation.ServerEnded)");
                 code.Line("return;");
                 code.Close();
+                code.Open("if (!sawEnd)");
+                code.Open(
+                    $"await foreach (var _ in {AsyncEnum}.ConfigureAwait(Incoming(cancellationToken), false))"
+                );
+                code.Close();
+                code.Open("if (incomingFault || !sawEnd || operation.ServerEnded)");
+                code.Line("return;");
+                code.Close();
+                code.Close();
                 WriteResponse(code, "response");
-                CloseSingleScope(code, useDiScopeFactory, validatorFactory is not null);
+                CloseSingleScope(
+                    code,
+                    useDiScopeFactory,
+                    validatorFactory is not null,
+                    hasIncomingFault: true,
+                    hasPendingRead: true
+                );
                 break;
             }
             case "duplex":
             {
                 var requestType = TypeName(op.Operation.Request!);
+                code.Line("var incomingFault = false;");
+                code.Line("var sawEnd = false;");
+                code.Line($"{Tasks}.Task<{Sys}.ReadOnlyMemory<byte>>? pendingRead = null;");
                 OpenSingleScope(
                     code,
                     useDiScopeFactory,
@@ -482,94 +485,11 @@ internal static partial class ServerDispatchEmitter
                     code.Close();
                 }
 
-                code.Line("var incomingFault = false;");
-                code.Open(
-                    $"async {Coll}.IAsyncEnumerable<{requestType}> Incoming({CancelAttr} {Threading}.CancellationToken ct)"
+                EmitStreamIncoming(
+                    code,
+                    requestType,
+                    useDiScopeFactory || validatorFactory is not null ? "otValidator" : null
                 );
-                code.Open("while (true)");
-                code.Line(
-                    "var incoming = await operation.Stream.ReadAsync(ct).ConfigureAwait(false);"
-                );
-                code.Open("if (incoming.Length == 0)");
-                code.Open("if (operation.Stream.PeerReset is not null)");
-                code.Line("yield break;");
-                code.Close();
-                code.Line("incomingFault = true;");
-                code.Line(
-                    $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, ct).ConfigureAwait(false);"
-                );
-                code.Line("yield break;");
-                code.Close();
-                code.Line(
-                    $"var reason = {S}.FrameCodec.TryRead(incoming.Span, operation.Transport, {S}.SessionLimits.MessagePayload, out var frame, out var consumed);"
-                );
-                code.Open($"if (reason == {S}.FrameReason.FrameTooLarge)");
-                code.Line("incomingFault = true;");
-                code.Open($"if (incoming.Span[0] == (byte){S}.FrameType.Message)");
-                code.Line(
-                    $"await operation.WriteProblemAsync({S}.ProblemCodes.PayloadTooLarge, ct).ConfigureAwait(false);"
-                );
-                code.Close();
-                code.Open("else");
-                code.Line(
-                    $"await operation.Stream.ResetAsync({S}.StreamResetCode.TooLarge, ct).ConfigureAwait(false);"
-                );
-                code.Close();
-                code.Line("yield break;");
-                code.Close();
-                code.Open("if (operation.Stream.PeerReset is not null && frame is null)");
-                code.Line("yield break;");
-                code.Close();
-                code.Open(
-                    $"if (reason != {S}.FrameReason.None || frame is null || consumed != incoming.Length)"
-                );
-                code.Line("incomingFault = true;");
-                code.Line(
-                    $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, ct).ConfigureAwait(false);"
-                );
-                code.Line("yield break;");
-                code.Close();
-                code.Open($"if (frame.Type == {S}.FrameType.End)");
-                code.Line("yield break;");
-                code.Close();
-                code.Open($"if (frame.Type != {S}.FrameType.Message)");
-                code.Line("incomingFault = true;");
-                code.Line(
-                    $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, ct).ConfigureAwait(false);"
-                );
-                code.Line("yield break;");
-                code.Close();
-                code.Line($"{requestType} item;");
-                code.Line("var itemReason = Read(operation.Codec, frame.Payload.Span, out item);");
-                code.Line(
-                    "operation.ReleaseRetained((int)(frame.Payload.Length + 64 * CountValues(operation.Codec, frame.Payload.Span)));"
-                );
-                code.Open($"if (itemReason != {Ser}.WireReason.None)");
-                code.Line("incomingFault = true;");
-                code.Line(
-                    $"await operation.WriteProblemAsync({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode(itemReason)), ct).ConfigureAwait(false);"
-                );
-                code.Line("yield break;");
-                code.Close();
-                if (useDiScopeFactory || validatorFactory is not null)
-                {
-                    code.Open("if (otValidator is not null)");
-                    code.Line(
-                        "var otValidationErrors = await otValidator.ValidateAsync(item, ct).ConfigureAwait(false);"
-                    );
-                    code.Open("if (otValidationErrors is { Count: > 0 })");
-                    code.Line(
-                        $"await operation.WriteProblemAsync({S}.ProblemCodes.Create(422, \"validation\", errors: otValidationErrors), ct).ConfigureAwait(false);"
-                    );
-                    code.Line("incomingFault = true;");
-                    code.Line("yield break;");
-                    code.Close();
-                    code.Close();
-                }
-
-                code.Line("yield return item;");
-                code.Close();
-                code.Close();
                 ResolveSingleEndpoint(code, useDiScopeFactory, endpointType, factoryField);
                 WriteCallContext(code);
                 code.Open(
@@ -582,7 +502,13 @@ internal static partial class ServerDispatchEmitter
                     "await operation.WriteEndAsync(cancellationToken).ConfigureAwait(false);"
                 );
                 code.Close();
-                CloseSingleScope(code, useDiScopeFactory, validatorFactory is not null);
+                CloseSingleScope(
+                    code,
+                    useDiScopeFactory,
+                    validatorFactory is not null,
+                    hasIncomingFault: true,
+                    hasPendingRead: true
+                );
                 break;
             }
             default:
@@ -638,21 +564,33 @@ internal static partial class ServerDispatchEmitter
     private static void CloseSingleScope(
         CodeWriter code,
         bool useDiScopeFactory,
-        bool hasNonDiValidator
+        bool hasNonDiValidator,
+        bool hasIncomingFault = false,
+        bool hasPendingRead = false
     )
     {
         code.Close();
-        StubFaults(code);
+        StubFaults(code, hasIncomingFault);
         if (useDiScopeFactory)
         {
             code.Close();
             code.Open("finally");
+            if (hasPendingRead)
+            {
+                EmitObservePendingRead(code);
+            }
+
             code.Line("await otScope.DisposeAsync().ConfigureAwait(false);");
             code.Close();
             return;
         }
 
         code.Open("finally");
+        if (hasPendingRead)
+        {
+            EmitObservePendingRead(code);
+        }
+
         if (hasNonDiValidator)
         {
             code.Open("try");
@@ -826,33 +764,174 @@ internal static partial class ServerDispatchEmitter
     )
     {
         var requestType = TypeName(op.Operation.Request!);
-        code.Line($"var messages = new {Coll}.List<{requestType}>();");
-        code.Open(
-            $"if (!await DrainMessagesAsync<{requestType}>(operation, messages, Read, cancellationToken).ConfigureAwait(false))"
+        var validatorField = validators.FirstOrDefault(v =>
+            v.RequestType is not null
+            && SymbolEqualityComparer.Default.Equals(v.RequestType, op.Operation.Request)
         );
-        code.Line("return;");
-        code.Close();
-        code.Open("foreach (var item in messages)");
-        ValidateValue(
-            code,
-            "item",
-            op.Operation.Request!,
-            validators,
-            "cancellationToken",
-            "return;"
-        );
-        code.Close();
+        code.Line("var incomingFault = false;");
+        code.Line("var sawEnd = false;");
+        code.Line($"{Tasks}.Task<{Sys}.ReadOnlyMemory<byte>>? pendingRead = null;");
+        EmitStreamIncoming(code, requestType, validatorField?.Name);
         WriteCallContext(code);
         code.Open("try");
         code.Line(
             $"var response = await {stub}.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}).ConfigureAwait(false);"
         );
-        code.Open("if (operation.ServerEnded)");
+        code.Open("if (incomingFault || operation.ServerEnded)");
         code.Line("return;");
+        code.Close();
+        code.Open("if (!sawEnd)");
+        code.Open(
+            $"await foreach (var _ in {AsyncEnum}.ConfigureAwait(Incoming(cancellationToken), false))"
+        );
+        code.Close();
+        code.Open("if (incomingFault || !sawEnd || operation.ServerEnded)");
+        code.Line("return;");
+        code.Close();
         code.Close();
         WriteResponse(code, "response");
         code.Close();
-        StubFaults(code);
+        StubFaults(code, hasIncomingFault: true);
+        code.Open("finally");
+        EmitObservePendingRead(code);
+        code.Close();
+    }
+
+    private static void EmitObservePendingRead(CodeWriter code)
+    {
+        code.Open("if (pendingRead is not null)");
+        code.Line(
+            $"_ = pendingRead.ContinueWith(static t => _ = t.Exception, {Threading}.CancellationToken.None, {Tasks}.TaskContinuationOptions.OnlyOnFaulted | {Tasks}.TaskContinuationOptions.ExecuteSynchronously, {Tasks}.TaskScheduler.Default);"
+        );
+        code.Close();
+    }
+
+    private static void EmitStreamIncoming(
+        CodeWriter code,
+        string requestType,
+        string? validatorExpr
+    )
+    {
+        code.Open(
+            $"async {Coll}.IAsyncEnumerable<{requestType}> Incoming({CancelAttr} {Threading}.CancellationToken ct)"
+        );
+        code.Open("if (incomingFault)");
+        code.Line($"throw new {Sys}.OperationCanceledException();");
+        code.Close();
+        code.Open("if (sawEnd)");
+        code.Line("yield break;");
+        code.Close();
+        code.Open("while (true)");
+        code.Line("ct.ThrowIfCancellationRequested();");
+        code.Line("pendingRead ??= operation.Stream.ReadAsync(cancellationToken).AsTask();");
+        code.Line(
+            "var incoming = await (ct.CanBeCanceled && ct != cancellationToken ? pendingRead.WaitAsync(ct) : pendingRead).ConfigureAwait(false);"
+        );
+        code.Line("pendingRead = null;");
+        code.Open("if (incoming.Length == 0)");
+        code.Line("incomingFault = true;");
+        code.Open("if (operation.Stream.PeerReset is null)");
+        code.Line(
+            $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        code.Line($"throw new {Sys}.OperationCanceledException();");
+        code.Close();
+        code.Line(
+            $"var reason = {S}.FrameCodec.TryRead(incoming.Span, operation.Transport, {S}.SessionLimits.MessagePayload, out var frame, out var consumed);"
+        );
+        code.Open($"if (reason == {S}.FrameReason.FrameTooLarge)");
+        code.Line("incomingFault = true;");
+        code.Open($"if (incoming.Span[0] == (byte){S}.FrameType.Message)");
+        code.Line(
+            $"await operation.WriteProblemAsync({S}.ProblemCodes.PayloadTooLarge, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        code.Open("else");
+        code.Line(
+            $"await operation.Stream.ResetAsync({S}.StreamResetCode.TooLarge, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        code.Line($"throw new {Sys}.OperationCanceledException();");
+        code.Close();
+        code.Open("if (operation.Stream.PeerReset is not null && frame is null)");
+        code.Line("incomingFault = true;");
+        code.Line($"throw new {Sys}.OperationCanceledException();");
+        code.Close();
+        code.Open(
+            $"if (reason != {S}.FrameReason.None || frame is null || consumed != incoming.Length)"
+        );
+        code.Line("incomingFault = true;");
+        code.Line(
+            $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Line($"throw new {Sys}.OperationCanceledException();");
+        code.Close();
+        code.Open($"if (frame.Type == {S}.FrameType.End)");
+        code.Line("sawEnd = true;");
+        code.Line("yield break;");
+        code.Close();
+        code.Open($"if (frame.Type != {S}.FrameType.Message)");
+        code.Line("incomingFault = true;");
+        code.Line(
+            $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Line($"throw new {Sys}.OperationCanceledException();");
+        code.Close();
+        code.Line(
+            "var heldCharge = (int)(frame.Payload.Length + 64 * CountValues(operation.Codec, frame.Payload.Span));"
+        );
+        code.Line($"{requestType} item;");
+        code.Line($"{Ser}.WireReason itemReason;");
+        code.Open("try");
+        code.Line("itemReason = Read(operation.Codec, frame.Payload.Span, out item);");
+        code.Close();
+        code.Open("finally");
+        code.Line("operation.ReleaseRetained(heldCharge);");
+        code.Close();
+        code.Open($"if (itemReason != {Ser}.WireReason.None)");
+        code.Line("incomingFault = true;");
+        code.Line(
+            $"await operation.WriteProblemAsync({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode(itemReason)), cancellationToken).ConfigureAwait(false);"
+        );
+        code.Line($"throw new {Sys}.OperationCanceledException();");
+        code.Close();
+        if (validatorExpr is not null)
+        {
+            code.Open($"if ({validatorExpr} is not null)");
+            code.Line($"{Coll}.IReadOnlyList<{S}.ProblemError>? otValidationErrors;");
+            code.Open("try");
+            code.Line(
+                $"otValidationErrors = await {validatorExpr}.ValidateAsync(item, cancellationToken).ConfigureAwait(false);"
+            );
+            code.Close();
+            code.Open(
+                $"catch ({Sys}.OperationCanceledException) when (cancellationToken.IsCancellationRequested)"
+            );
+            code.Line("throw;");
+            code.Close();
+            code.Open("catch");
+            code.Line("incomingFault = true;");
+            code.Open("if (!operation.ServerEnded)");
+            code.Line(
+                $"await operation.WriteProblemAsync({S}.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);"
+            );
+            code.Close();
+            code.Line($"throw new {Sys}.OperationCanceledException();");
+            code.Close();
+            code.Open("if (otValidationErrors is { Count: > 0 })");
+            code.Line("incomingFault = true;");
+            code.Line(
+                $"await operation.WriteProblemAsync({S}.ProblemCodes.Create(422, \"validation\", errors: otValidationErrors), cancellationToken).ConfigureAwait(false);"
+            );
+            code.Line($"throw new {Sys}.OperationCanceledException();");
+            code.Close();
+            code.Close();
+        }
+
+        code.Line("yield return item;");
+        code.Close();
+        code.Close();
     }
 
     private static void DuplexHandle(
@@ -866,85 +945,14 @@ internal static partial class ServerDispatchEmitter
     )
     {
         var requestType = TypeName(op.Operation.Request!);
+        var validatorField = validators.FirstOrDefault(v =>
+            v.RequestType is not null
+            && SymbolEqualityComparer.Default.Equals(v.RequestType, op.Operation.Request)
+        );
         code.Line("var incomingFault = false;");
-        code.Open(
-            $"async {Coll}.IAsyncEnumerable<{requestType}> Incoming({CancelAttr} {Threading}.CancellationToken ct)"
-        );
-        code.Open("while (true)");
-        code.Line("var incoming = await operation.Stream.ReadAsync(ct).ConfigureAwait(false);");
-        code.Open("if (incoming.Length == 0)");
-        code.Open($"if (operation.Stream.PeerReset is not null)");
-        code.Line("yield break;");
-        code.Close();
-        code.Line("incomingFault = true;");
-        code.Line(
-            $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, ct).ConfigureAwait(false);"
-        );
-        code.Line("yield break;");
-        code.Close();
-        code.Line(
-            $"var reason = {S}.FrameCodec.TryRead(incoming.Span, operation.Transport, {S}.SessionLimits.MessagePayload, out var frame, out var consumed);"
-        );
-        code.Open($"if (reason == {S}.FrameReason.FrameTooLarge)");
-        code.Line("incomingFault = true;");
-        code.Open($"if (incoming.Span[0] == (byte){S}.FrameType.Message)");
-        code.Line(
-            $"await operation.WriteProblemAsync({S}.ProblemCodes.PayloadTooLarge, ct).ConfigureAwait(false);"
-        );
-        code.Close();
-        code.Open("else");
-        code.Line(
-            $"await operation.Stream.ResetAsync({S}.StreamResetCode.TooLarge, ct).ConfigureAwait(false);"
-        );
-        code.Close();
-        code.Line("yield break;");
-        code.Close();
-        code.Open("if (operation.Stream.PeerReset is not null && frame is null)");
-        code.Line("yield break;");
-        code.Close();
-        code.Open(
-            $"if (reason != {S}.FrameReason.None || frame is null || consumed != incoming.Length)"
-        );
-        code.Line("incomingFault = true;");
-        code.Line(
-            $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, ct).ConfigureAwait(false);"
-        );
-        code.Line("yield break;");
-        code.Close();
-        code.Open($"if (frame.Type == {S}.FrameType.End)");
-        code.Line("yield break;");
-        code.Close();
-        code.Open($"if (frame.Type != {S}.FrameType.Message)");
-        code.Line("incomingFault = true;");
-        code.Line(
-            $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, ct).ConfigureAwait(false);"
-        );
-        code.Line("yield break;");
-        code.Close();
-        code.Line($"{requestType} item;");
-        code.Line("var itemReason = Read(operation.Codec, frame.Payload.Span, out item);");
-        code.Line(
-            "operation.ReleaseRetained((int)(frame.Payload.Length + 64 * CountValues(operation.Codec, frame.Payload.Span)));"
-        );
-        code.Open($"if (itemReason != {Ser}.WireReason.None)");
-        code.Line("incomingFault = true;");
-        code.Line(
-            $"await operation.WriteProblemAsync({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode(itemReason)), ct).ConfigureAwait(false);"
-        );
-        code.Line("yield break;");
-        code.Close();
-        ValidateValue(
-            code,
-            "item",
-            op.Operation.Request!,
-            validators,
-            "ct",
-            "incomingFault = true;",
-            "yield break;"
-        );
-        code.Line("yield return item;");
-        code.Close();
-        code.Close();
+        code.Line("var sawEnd = false;");
+        code.Line($"{Tasks}.Task<{Sys}.ReadOnlyMemory<byte>>? pendingRead = null;");
+        EmitStreamIncoming(code, requestType, validatorField?.Name);
         WriteCallContext(code);
         code.Open("try");
         code.Open(
@@ -956,7 +964,10 @@ internal static partial class ServerDispatchEmitter
         code.Line("await operation.WriteEndAsync(cancellationToken).ConfigureAwait(false);");
         code.Close();
         code.Close();
-        StubFaults(code);
+        StubFaults(code, hasIncomingFault: true);
+        code.Open("finally");
+        EmitObservePendingRead(code);
+        code.Close();
     }
 
     private static void DecodeRequest(CodeWriter code, ITypeSymbol request)
@@ -1061,11 +1072,7 @@ internal static partial class ServerDispatchEmitter
 
             if (op.Operation.Shape is "client-stream" or "duplex")
             {
-                args.Add(
-                    op.Operation.Shape == "duplex"
-                        ? "Incoming(cancellationToken)"
-                        : "Enumerate(messages)"
-                );
+                args.Add("Incoming(cancellationToken)");
                 continue;
             }
 
@@ -1075,17 +1082,38 @@ internal static partial class ServerDispatchEmitter
         return string.Join(", ", args);
     }
 
-    private static void StubFaults(CodeWriter code)
+    private static void StubFaults(CodeWriter code, bool hasIncomingFault = false)
     {
         code.Open($"catch ({S}.ProblemException ex)");
+        if (hasIncomingFault)
+        {
+            code.Open("if (incomingFault)");
+            code.Line("return;");
+            code.Close();
+        }
+
         code.Line(
             "await WriteApplicationProblemAsync(operation, ex.Problem, cancellationToken).ConfigureAwait(false);"
         );
         code.Close();
         code.Open($"catch ({Sys}.OperationCanceledException)");
+        if (hasIncomingFault)
+        {
+            code.Open("if (incomingFault)");
+            code.Line("return;");
+            code.Close();
+        }
+
         code.Line("throw;");
         code.Close();
         code.Open("catch");
+        if (hasIncomingFault)
+        {
+            code.Open("if (incomingFault)");
+            code.Line("return;");
+            code.Close();
+        }
+
         code.Line("await WriteUnhandledAsync(operation, cancellationToken).ConfigureAwait(false);");
         code.Close();
     }
