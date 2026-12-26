@@ -364,6 +364,16 @@ public sealed partial class SessionServer : IAsyncDisposable
                     .ConfigureAwait(false);
             }
         }
+        catch (OperationCanceledException)
+        {
+            // A control write failed while the run token was not cancelled (for example, a peer
+            // aborted the control stream). Close the transport so the session slot is released.
+            if (_transport.CloseCode is null && !_closing)
+            {
+                await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+        }
         finally
         {
             try
@@ -466,8 +476,16 @@ public sealed partial class SessionServer : IAsyncDisposable
             }
         }
 
-        await WriteControlAsync(FrameBytes.Encode(SessionFrame.Drain), cancellationToken)
-            .ConfigureAwait(false);
+        try
+        {
+            await WriteControlAsync(FrameBytes.Encode(SessionFrame.Drain), cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // The control stream write failed (for example, the peer aborted the control stream);
+            // the mandatory drain idle wait and going-away close below still run.
+        }
 
         if (!idle.IsCompleted)
         {
@@ -669,9 +687,20 @@ public sealed partial class SessionServer : IAsyncDisposable
     private async Task HandshakeAsync(CancellationToken cancellationToken)
     {
         using var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var handshakeGate = new object();
+        var handshakeDisposed = false;
         _handshakeTimer = _options.TimeProvider.CreateTimer(
-            static state => ((CancellationTokenSource)state!).Cancel(),
-            handshakeCts,
+            _ =>
+            {
+                lock (handshakeGate)
+                {
+                    if (!handshakeDisposed)
+                    {
+                        handshakeCts.Cancel();
+                    }
+                }
+            },
+            state: null,
             _options.HandshakeTimeout,
             Timeout.InfiniteTimeSpan
         );
@@ -708,15 +737,24 @@ public sealed partial class SessionServer : IAsyncDisposable
                 return;
             }
 
+            var versionMismatch = hello.Major != CatalogVersion.Major(_catalog.Version);
             var serverHello = FrameBytes.Encode(
                 FrameType.Hello,
                 _transport.Codec,
                 (codec, output) =>
                     ProtocolCodec.WriteHello(codec, output, new Hello(_catalog.Version))
             );
-            await WriteControlAsync(serverHello, handshakeCts.Token).ConfigureAwait(false);
+            try
+            {
+                await WriteControlAsync(serverHello, handshakeCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+                when (versionMismatch && !handshakeCts.IsCancellationRequested)
+            {
+                // The control stream write failed; the mandatory version-mismatch close below still runs.
+            }
 
-            if (hello.Major != CatalogVersion.Major(_catalog.Version))
+            if (versionMismatch)
             {
                 await CloseAsync(SessionCloseCode.VersionMismatch, CancellationToken.None)
                     .ConfigureAwait(false);
@@ -920,6 +958,8 @@ public sealed partial class SessionServer : IAsyncDisposable
                 (codec, output) =>
                     ProtocolCodec.WriteAuthenticated(codec, output, new Authenticated(microseconds))
             );
+            _handshakeTimer?.Dispose();
+            _handshakeTimer = null;
             await WriteControlAsync(authenticated, cancellationToken).ConfigureAwait(false);
             _authenticatedWritten.TrySetResult();
         }
@@ -932,6 +972,10 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             _handshakeTimer?.Dispose();
             _handshakeTimer = null;
+            lock (handshakeGate)
+            {
+                handshakeDisposed = true;
+            }
         }
     }
 
@@ -1113,8 +1157,17 @@ public sealed partial class SessionServer : IAsyncDisposable
 
         if (current is null || !incoming.SameSubject(current))
         {
-            await WriteProblemAsync(ProblemCodes.SubjectChanged, cancellationToken)
-                .ConfigureAwait(false);
+            try
+            {
+                await WriteProblemAsync(ProblemCodes.SubjectChanged, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // The control stream write failed (for example, the peer aborted the control stream);
+                // the mandatory subject-changed close below still runs.
+            }
+
             await CloseAsync(SessionCloseCode.SubjectChanged, CancellationToken.None)
                 .ConfigureAwait(false);
             return;
@@ -2299,8 +2352,16 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     private async ValueTask RefuseAuthenticateAsync()
     {
-        await WriteProblemAsync(ProblemCodes.Unauthenticated, CancellationToken.None)
-            .ConfigureAwait(false);
+        try
+        {
+            await WriteProblemAsync(ProblemCodes.Unauthenticated, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // The control stream write failed; the mandatory unauthenticated close still runs.
+        }
+
         await CloseAsync(SessionCloseCode.Unauthenticated, CancellationToken.None)
             .ConfigureAwait(false);
     }

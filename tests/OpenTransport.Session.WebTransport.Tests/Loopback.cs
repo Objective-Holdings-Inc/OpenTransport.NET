@@ -91,7 +91,8 @@ internal sealed class Loopback : IAsyncDisposable
         ICredentialValidator? validator = null,
         Task? holdAuthentication = null,
         IOpenTransportAuthorizer? authorizer = null,
-        IOpenTransportRateLimiter? rateLimiter = null
+        IOpenTransportRateLimiter? rateLimiter = null,
+        TimeProvider? serverTimeProvider = null
     )
     {
         var certificate = LoopbackCertificate.Create();
@@ -111,7 +112,7 @@ internal sealed class Loopback : IAsyncDisposable
             tuneListener?.Invoke(listenerOptions);
             var sessionOptions = new SessionOptions
             {
-                TimeProvider = time,
+                TimeProvider = serverTimeProvider ?? time,
                 IdleTimeout = idle,
                 KeepAliveInterval = keepAlive,
                 AllowAnonymous = allowAnonymous,

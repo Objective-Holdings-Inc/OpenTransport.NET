@@ -50,6 +50,9 @@ internal sealed class BindingLimits
     /// <summary>Tests observe that a release armed its dispose bound. Production leaves it null.</summary>
     internal Action? ReleaseBoundArmed { get; set; }
 
+    /// <summary>Tests observe that a stream began its session-close wait. Production leaves it null.</summary>
+    internal Action? SessionCloseWaitArmed { get; set; }
+
     /// <summary>
     /// Tests hold the reset watches of the streams that subscribe while this is set, until it completes, so only a
     /// read or a write can observe a peer abort first. Production leaves it null.

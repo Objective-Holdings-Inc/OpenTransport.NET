@@ -77,6 +77,7 @@ internal sealed class WebTransportDuplex : IDuplexSession, ILostConnection, IAsy
                 PublishFromClosed,
                 _limits,
                 frameDeadlineClosesSession: false,
+                boundReadSessionCloseWait: false,
                 role: StreamRole.Control
             );
         }
@@ -140,6 +141,29 @@ internal sealed class WebTransportDuplex : IDuplexSession, ILostConnection, IAsy
     {
         get => _limits.ReleaseBoundArmed;
         set => _limits.ReleaseBoundArmed = value;
+    }
+
+    /// <summary>Tests observe that a stream began its session-close wait. Production leaves it null.</summary>
+    internal Action? SessionCloseWaitArmed
+    {
+        get => _limits.SessionCloseWaitArmed;
+        set => _limits.SessionCloseWaitArmed = value;
+    }
+
+    /// <summary>Tests observe when the control stream's send side closed. Production does not read it.</summary>
+    internal Task? ControlWritesClosed =>
+        (_server ? _serverControl.Inner : _clientControl)?.WritesClosed;
+
+    /// <summary>Tests await the control stream's send-side close task once the stream is accepted. Production does not call it.</summary>
+    internal async Task<Task?> GetControlWritesClosedAsync(CancellationToken cancellationToken)
+    {
+        if (!_server)
+        {
+            return _clientControl?.WritesClosed;
+        }
+
+        var raw = await _pendingControl.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        return raw?.WritesClosed;
     }
 
     /// <summary>Tests hold the reset watches of later streams until this completes. Production leaves it null.</summary>
@@ -219,6 +243,7 @@ internal sealed class WebTransportDuplex : IDuplexSession, ILostConnection, IAsy
             PublishFromClosed,
             _limits,
             frameDeadlineClosesSession: false,
+            boundReadSessionCloseWait: false,
             role: StreamRole.ClientOperation
         );
     }
@@ -421,6 +446,7 @@ internal sealed class WebTransportDuplex : IDuplexSession, ILostConnection, IAsy
             PublishFromClosed,
             _limits,
             frameDeadlineClosesSession: false,
+            boundReadSessionCloseWait: true,
             role: StreamRole.ServerOperation
         );
         try
@@ -532,6 +558,8 @@ internal sealed class WebTransportDuplex : IDuplexSession, ILostConnection, IAsy
 
         internal ServerControlStream(WebTransportDuplex duplex) => _duplex = duplex;
 
+        internal WebTransportFrameStream? Inner => _inner;
+
         public StreamResetCode? PeerReset => _inner?.PeerReset;
 
         public async ValueTask<ReadOnlyMemory<byte>> ReadAsync(CancellationToken cancellationToken)
@@ -615,6 +643,7 @@ internal sealed class WebTransportDuplex : IDuplexSession, ILostConnection, IAsy
                 _duplex.PublishFromClosed,
                 _duplex._limits,
                 frameDeadlineClosesSession: true,
+                boundReadSessionCloseWait: true,
                 role: StreamRole.Control
             );
             return _inner;

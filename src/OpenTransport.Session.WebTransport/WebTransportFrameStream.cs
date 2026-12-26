@@ -11,13 +11,15 @@ namespace OpenTransport.Session.WebTransport;
 
 /// <summary>
 /// One WebTransport stream as an <see cref="IDuplexStream"/>. One read returns one frame. A session-ending
-/// abort waits until the session close is visible before the read returns empty. A claimed length above the
-/// frame's section 12 limit is returned as the header alone (OT-SES-101). Bytes enter the shared session
-/// budget before they are pulled from QUIC (OT-SES-950). A peer reset is observed without a read or a write
-/// (OT-SES-501): <c>RESET_STREAM</c> faults the reading side of the QUIC stream at once, even with data still
-/// unread, and <c>STOP_SENDING</c> faults the writing side, the one signal of a client that already sent its FIN.
-/// A FIN completes the reading side only after the data is read and does not fault it. The first peer abort,
-/// whichever path sees it, is the one reset raised.
+/// abort on a write or a server read waits up to <see cref="SessionCloseWaitTimeout"/> for the session close
+/// to become visible before failing the write or returning empty; a client read waits for the session close
+/// bounded only by the caller's token so a slow genuine close still publishes its close code. A claimed length
+/// above the frame's section 12 limit is returned as the header alone (OT-SES-101). Bytes enter the shared
+/// session budget before they are pulled from QUIC (OT-SES-950). A peer reset is observed without a read or a
+/// write (OT-SES-501): <c>RESET_STREAM</c> faults the reading side of the QUIC stream at once, even with data
+/// still unread, and <c>STOP_SENDING</c> faults the writing side, the one signal of a client that already sent
+/// its FIN. A FIN completes the reading side only after the data is read and does not fault it. The first peer
+/// abort, whichever path sees it, is the one reset raised.
 /// </summary>
 internal sealed class WebTransportFrameStream
     : IDuplexStream,
@@ -34,12 +36,23 @@ internal sealed class WebTransportFrameStream
     private const int PeerFinSeen = 4;
     private const int SendAborted = 8;
     private const int PeerAborted = 16;
+
+    /// <summary>
+    /// Maximum time writes and server reads wait for <see cref="WebTransportSession.Closed"/> after observing
+    /// <see cref="WebTransportError.SessionClosed"/> or <see cref="WebTransportError.SessionReset"/> (client
+    /// reads wait without this bound). A genuine session close delivers the close capsule alongside stream
+    /// teardown; a peer that forges <c>WT_SESSION_GONE</c> (<c>0x170D7B68</c>) while leaving the <c>CONNECT</c>
+    /// stream open must not stall the write or hold a session slot indefinitely.
+    /// </summary>
+    internal static readonly TimeSpan SessionCloseWaitTimeout = TimeSpan.FromMilliseconds(500);
+
     private static readonly ReadOnlyMemory<byte> EndFrame = FrameBytes.Encode(SessionFrame.End);
     private readonly WebTransportStream _stream;
     private readonly WebTransportSession _session;
     private readonly Action _publishSessionEnd;
     private readonly BindingLimits _limits;
     private readonly bool _frameDeadlineClosesSession;
+    private readonly bool _boundReadSessionCloseWait;
     private readonly StreamRole _role;
     private readonly object _resetSync = new();
     private byte[] _buffer = new byte[StartCapacity];
@@ -67,6 +80,7 @@ internal sealed class WebTransportFrameStream
         Action publishSessionEnd,
         BindingLimits limits,
         bool frameDeadlineClosesSession,
+        bool boundReadSessionCloseWait,
         StreamRole role
     )
     {
@@ -75,8 +89,11 @@ internal sealed class WebTransportFrameStream
         _publishSessionEnd = publishSessionEnd;
         _limits = limits;
         _frameDeadlineClosesSession = frameDeadlineClosesSession;
+        _boundReadSessionCloseWait = boundReadSessionCloseWait;
         _role = role;
     }
+
+    internal Task WritesClosed => _stream.WritesClosed;
 
     public StreamResetCode? PeerReset
     {
@@ -241,6 +258,10 @@ internal sealed class WebTransportFrameStream
         catch (WebTransportException ex) when (StreamIsGone(ex))
         {
             ObservePeerReset(ex);
+            if (ex.Error is WebTransportError.SessionClosed or WebTransportError.SessionReset)
+            {
+                await WaitForSessionEndAsync(cancellationToken).ConfigureAwait(false);
+            }
 
             // The operation task is not observed. A peer abort or a closed session ends the write.
             throw new OperationCanceledException("The stream write ended with the peer.", ex);
@@ -920,25 +941,80 @@ internal sealed class WebTransportFrameStream
 
     private async ValueTask EndForSessionAsync(CancellationToken cancellationToken)
     {
-        if (!_session.Closed.IsCompleted)
+        await WaitForSessionEndAsync(
+                _session.Closed,
+                _publishSessionEnd,
+                _limits.Clock,
+                _limits.SessionCloseWaitArmed,
+                bounded: _boundReadSessionCloseWait,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        _peerFinished = true;
+        _count = _offset;
+    }
+
+    private ValueTask WaitForSessionEndAsync(CancellationToken cancellationToken) =>
+        WaitForSessionEndAsync(
+            _session.Closed,
+            _publishSessionEnd,
+            _limits.Clock,
+            _limits.SessionCloseWaitArmed,
+            bounded: true,
+            cancellationToken
+        );
+
+    internal static async ValueTask WaitForSessionEndAsync(
+        Task sessionClosed,
+        Action publishSessionEnd,
+        TimeProvider clock,
+        Action? waitArmed,
+        bool bounded,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!sessionClosed.IsCompleted)
         {
+            CancellationTokenSource? bound = null;
+            ITimer? timer = null;
             try
             {
-                await _session.Closed.WaitAsync(cancellationToken).ConfigureAwait(false);
+                var waitToken = cancellationToken;
+                if (bounded)
+                {
+                    bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    timer = clock.CreateTimer(
+                        static state => CancelBound((CancellationTokenSource)state!),
+                        bound,
+                        SessionCloseWaitTimeout,
+                        Timeout.InfiniteTimeSpan
+                    );
+                    waitToken = bound.Token;
+                }
+
+                waitArmed?.Invoke();
+                await sessionClosed.WaitAsync(waitToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
+                when (bounded && !cancellationToken.IsCancellationRequested)
             {
-                throw;
+                // The bound expired before the session closed (e.g. a peer forged WT_SESSION_GONE while
+                // leaving CONNECT open). Fall back to failing the write or ending the read so existing
+                // close paths run.
+                return;
             }
             catch (WebTransportException)
             {
                 // Closed faulted. Publish maps that to going-away.
             }
+            finally
+            {
+                timer?.Dispose();
+                bound?.Dispose();
+            }
         }
 
-        _publishSessionEnd();
-        _peerFinished = true;
-        _count = _offset;
+        publishSessionEnd();
     }
 
     private void ArmFrameDeadline(ref CancellationTokenSource? frameDeadline)
