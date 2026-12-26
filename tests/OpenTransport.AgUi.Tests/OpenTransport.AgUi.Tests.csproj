@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <RootNamespace>OpenTransport.AgUi.Tests</RootNamespace>
+    <!-- Test code has no synchronization context; await using IAsyncDisposable trips CA2007 on DisposeAsync. -->
+    <NoWarn>$(NoWarn);CA2007;CA1822</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="TUnit" Version="1.90.0" />
+    <ProjectReference Include="../../src/OpenTransport.AgUi/OpenTransport.AgUi.csproj" />
+    <ProjectReference Include="../../src/OpenTransport.Session/OpenTransport.Session.csproj" />
+    <ProjectReference Include="../../src/OpenTransport.Serialization/OpenTransport.Serialization.csproj" />
+    <ProjectReference
+      Include="../../src/OpenTransport.Server.Generator/OpenTransport.Server.Generator.csproj"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+    />
+    <Compile Include="../OpenTransport.Serialization.Tests/Expect.cs" Link="Expect.cs" />
+    <None Include="Vectors/agui-wire-vectors.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

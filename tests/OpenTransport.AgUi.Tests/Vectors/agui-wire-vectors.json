@@ -1,0 +1,354 @@
+{
+  "events": [
+    {
+      "type": "TEXT_MESSAGE_START",
+      "timestamp": 1730000000001,
+      "subagentRunId": "sub-1",
+      "messageId": "msg-1",
+      "role": "assistant",
+      "name": "helper",
+      "metadata": { "traceId": "t-1" }
+    },
+    {
+      "type": "TEXT_MESSAGE_CONTENT",
+      "messageId": "msg-1",
+      "delta": "Hello, world!"
+    },
+    {
+      "type": "TEXT_MESSAGE_END",
+      "messageId": "msg-1"
+    },
+    {
+      "type": "TEXT_MESSAGE_CHUNK",
+      "messageId": "msg-2",
+      "role": "assistant",
+      "delta": "chunk",
+      "name": "helper"
+    },
+    {
+      "type": "TOOL_CALL_START",
+      "toolCallId": "tc-1",
+      "toolCallName": "search",
+      "parentMessageId": "msg-1"
+    },
+    {
+      "type": "TOOL_CALL_ARGS",
+      "toolCallId": "tc-1",
+      "delta": "{\"q\":\"ag-ui\"}"
+    },
+    {
+      "type": "TOOL_CALL_END",
+      "toolCallId": "tc-1"
+    },
+    {
+      "type": "TOOL_CALL_CHUNK",
+      "toolCallId": "tc-2",
+      "toolCallName": "lookup",
+      "parentMessageId": "msg-1",
+      "delta": "{}"
+    },
+    {
+      "type": "TOOL_CALL_RESULT",
+      "messageId": "msg-tool-1",
+      "toolCallId": "tc-1",
+      "content": { "hits": 2 },
+      "role": "tool"
+    },
+    {
+      "type": "STATE_SNAPSHOT",
+      "snapshot": { "step": 1, "items": ["a", "b"] }
+    },
+    {
+      "type": "STATE_DELTA",
+      "delta": [
+        { "op": "add", "path": "/count", "value": 1 },
+        { "op": "replace", "path": "/count", "value": 2 },
+        { "op": "copy", "from": "/count", "path": "/copied" },
+        { "op": "move", "from": "/copied", "path": "/moved" },
+        { "op": "test", "path": "/moved", "value": 2 },
+        { "op": "remove", "path": "/moved" }
+      ]
+    },
+    {
+      "type": "MESSAGES_SNAPSHOT",
+      "messages": [
+        { "id": "m-dev", "role": "developer", "content": "Be concise.", "name": "dev" },
+        { "id": "m-sys", "role": "system", "content": "System prompt." },
+        {
+          "id": "m-asst",
+          "role": "assistant",
+          "content": "Calling tool.",
+          "toolCalls": [
+            {
+              "id": "tc-1",
+              "type": "function",
+              "function": { "name": "search", "arguments": "{\"q\":\"ag-ui\"}" }
+            }
+          ]
+        },
+        { "id": "m-user", "role": "user", "content": "Hi there" },
+        { "id": "m-tool", "role": "tool", "toolCallId": "tc-1", "content": "ok", "error": null },
+        { "id": "m-act", "role": "activity", "activityType": "progress", "content": { "pct": 50 } },
+        { "id": "m-reas", "role": "reasoning", "content": "Step by step", "encryptedValue": "enc-1" }
+      ]
+    },
+    {
+      "type": "ACTIVITY_SNAPSHOT",
+      "messageId": "act-1",
+      "activityType": "plan",
+      "content": { "tasks": ["one"] },
+      "replace": true
+    },
+    {
+      "type": "ACTIVITY_DELTA",
+      "messageId": "act-1",
+      "activityType": "plan",
+      "patch": [
+        { "op": "add", "path": "/tasks/-", "value": "two" }
+      ]
+    },
+    {
+      "type": "RAW",
+      "event": { "vendor": "sample", "code": 42 },
+      "source": "provider"
+    },
+    {
+      "type": "CUSTOM",
+      "name": "metrics.tick",
+      "value": { "ms": 12 }
+    },
+    {
+      "type": "RUN_STARTED",
+      "threadId": "th-1",
+      "runId": "run-1",
+      "protocolVersion": "1.1",
+      "parentRunId": "run-0"
+    },
+    {
+      "type": "RUN_FINISHED",
+      "threadId": "th-1",
+      "runId": "run-1",
+      "result": { "done": true },
+      "outcome": { "type": "success", "pendingToolCallIds": ["tc-9"] },
+      "usage": [
+        {
+          "provider": "model-host",
+          "model": "v1",
+          "inputTokens": 100,
+          "outputTokens": 50,
+          "totalTokens": 150,
+          "reasoningTokens": 10,
+          "cachedInputTokens": 20,
+          "cacheWriteInputTokens": 5
+        }
+      ]
+    },
+    {
+      "type": "RUN_FINISHED",
+      "threadId": "th-1",
+      "runId": "run-2",
+      "outcome": {
+        "type": "interrupt",
+        "interrupts": [
+          {
+            "id": "int-1",
+            "reason": "approval",
+            "message": "Approve action?",
+            "toolCallId": "tc-1",
+            "responseSchema": { "type": "boolean" },
+            "expiresAt": "2026-12-31T23:59:59Z",
+            "subagentRunId": "sub-1",
+            "metadata": { "priority": "high" }
+          }
+        ]
+      }
+    },
+    {
+      "type": "RUN_FINISHED",
+      "threadId": "th-1",
+      "runId": "run-3",
+      "outcome": { "type": "cancelled" }
+    },
+    {
+      "type": "RUN_ERROR",
+      "message": "Upstream timeout",
+      "code": "TIMEOUT"
+    },
+    {
+      "type": "STEP_STARTED",
+      "stepName": "plan"
+    },
+    {
+      "type": "STEP_FINISHED",
+      "stepName": "plan"
+    },
+    {
+      "type": "REASONING_START",
+      "messageId": "r-1"
+    },
+    {
+      "type": "REASONING_MESSAGE_START",
+      "messageId": "r-1",
+      "role": "reasoning"
+    },
+    {
+      "type": "REASONING_MESSAGE_CONTENT",
+      "messageId": "r-1",
+      "delta": "Thinking..."
+    },
+    {
+      "type": "REASONING_MESSAGE_END",
+      "messageId": "r-1"
+    },
+    {
+      "type": "REASONING_MESSAGE_CHUNK",
+      "messageId": "r-2",
+      "delta": "quick"
+    },
+    {
+      "type": "REASONING_END",
+      "messageId": "r-1"
+    },
+    {
+      "type": "REASONING_ENCRYPTED_VALUE",
+      "subtype": "message",
+      "entityId": "r-1",
+      "encryptedValue": "opaque-blob"
+    },
+    {
+      "type": "SUBAGENT_STARTED",
+      "subagentRunId": "sub-1",
+      "name": "researcher",
+      "description": "Gathers facts",
+      "parentSubagentRunId": "sub-0",
+      "parentToolCallId": "tc-1",
+      "parentMessageId": "msg-1"
+    },
+    {
+      "type": "SUBAGENT_FINISHED",
+      "subagentRunId": "sub-1",
+      "result": { "summary": "ok" },
+      "outcome": { "type": "success" }
+    },
+    {
+      "type": "SUBAGENT_FINISHED",
+      "subagentRunId": "sub-2",
+      "outcome": { "type": "suspended", "interruptIds": ["int-1"] }
+    },
+    {
+      "type": "SUBAGENT_ERROR",
+      "subagentRunId": "sub-1",
+      "message": "Failed",
+      "code": "SUB_ERR"
+    }
+  ],
+  "contentParts": [
+    { "type": "text", "id": "p-1", "text": "hello", "metadata": { "lang": "en" } },
+    { "type": "image", "source": { "type": "data", "value": "AQID", "mimeType": "image/png" } },
+    { "type": "audio", "source": { "type": "url", "value": "https://example.invalid/a.mp3", "mimeType": "audio/mpeg" } },
+    { "type": "video", "source": { "type": "file", "value": "file-123", "provider": "storage", "mimeType": "video/mp4" } },
+    { "type": "document", "source": { "type": "url", "value": "https://example.invalid/doc.pdf" } }
+  ],
+  "capabilities": {
+    "identity": {
+      "name": "reference-agent",
+      "type": "assistant",
+      "description": "Test agent",
+      "version": "1.0.0",
+      "provider": "example",
+      "documentationUrl": "https://example.invalid/docs",
+      "metadata": { "tier": "standard" }
+    },
+    "transport": {
+      "streaming": true,
+      "websocket": true,
+      "httpBinary": true,
+      "pushNotifications": false,
+      "resumable": true
+    },
+    "tools": {
+      "supported": true,
+      "items": [
+        {
+          "name": "search",
+          "description": "Search index",
+          "parameters": { "type": "object" },
+          "metadata": { "safe": true }
+        }
+      ],
+      "parallelCalls": true,
+      "clientProvided": true
+    },
+    "output": {
+      "structuredOutput": true,
+      "supportedMimeTypes": ["text/plain", "application/json"]
+    },
+    "state": {
+      "snapshots": true,
+      "deltas": true,
+      "memory": false,
+      "persistentState": true
+    },
+    "multiAgent": {
+      "supported": true,
+      "delegation": true,
+      "handoffs": false,
+      "subagents": [
+        { "name": "researcher", "description": "Finds references" }
+      ]
+    },
+    "reasoning": {
+      "supported": true,
+      "streaming": true,
+      "encrypted": true
+    },
+    "multimodal": {
+      "input": { "image": true, "audio": true, "video": false, "pdf": true, "file": true },
+      "output": { "image": false, "audio": true }
+    },
+    "execution": {
+      "codeExecution": true,
+      "sandboxed": true,
+      "maxIterations": 16,
+      "maxExecutionTime": 30000
+    },
+    "humanInTheLoop": {
+      "supported": true,
+      "approvals": true,
+      "interventions": true,
+      "feedback": true,
+      "interrupts": true,
+      "approveWithEdits": true
+    },
+    "custom": { "experimental": true }
+  },
+  "runInput": {
+    "threadId": "th-1",
+    "runId": "run-1",
+    "protocolVersion": "1.1",
+    "parentRunId": "run-0",
+    "state": { "mode": "active" },
+    "messages": [
+      { "id": "m-1", "role": "user", "content": "Hello" }
+    ],
+    "tools": [
+      { "name": "search", "description": "Search" }
+    ],
+    "context": [
+      { "description": "locale", "value": "en-US" }
+    ],
+    "forwardedProps": { "flag": true },
+    "resume": [
+      { "interruptId": "int-1", "status": "approved", "payload": { "ok": true }, "metadata": { "by": "reviewer" } }
+    ]
+  },
+  "refusals": {
+    "missingDiscriminator": "{\"messageId\":\"m-1\"}",
+    "unknownPatchOp": "{\"type\":\"STATE_DELTA\",\"delta\":[{\"op\":\"bogus\",\"path\":\"/a\"}]}",
+    "nonObjectMetadata": "{\"type\":\"STEP_STARTED\",\"stepName\":\"s\",\"metadata\":\"not-an-object\"}",
+    "nonObjectActivityContent": "{\"type\":\"ACTIVITY_SNAPSHOT\",\"messageId\":\"a\",\"activityType\":\"t\",\"content\":\"not-an-object\"}",
+    "unknownEventType": "{\"type\":\"FUTURE_EVENT\",\"payload\":1}",
+    "unknownOutcomeType": "{\"type\":\"RUN_FINISHED\",\"threadId\":\"t\",\"runId\":\"r\",\"outcome\":{\"type\":\"future\"}}",
+    "unknownMessageRole": "{\"type\":\"MESSAGES_SNAPSHOT\",\"messages\":[{\"id\":\"1\",\"role\":\"future\",\"content\":\"x\"}]}"
+  }
+}

@@ -1,0 +1,792 @@
+#nullable enable
+abstract OpenTransport.AgUi.AguiEvent.Type.get -> string!
+abstract OpenTransport.AgUi.AguiMessage.Role.get -> string!
+abstract OpenTransport.AgUi.AguiRunSession.ExecuteRunAsync(OpenTransport.AgUi.RunAgentInput! input, OpenTransport.Session.CallContext? context, System.Threading.CancellationToken cancellationToken) -> System.Collections.Generic.IAsyncEnumerable<OpenTransport.AgUi.AguiEvent!>!
+abstract OpenTransport.AgUi.ContentPart.Type.get -> string!
+abstract OpenTransport.AgUi.JsonPatchOperation.Op.get -> string!
+abstract OpenTransport.AgUi.PartSource.Type.get -> string!
+abstract OpenTransport.AgUi.RunFinishedOutcome.Type.get -> string!
+abstract OpenTransport.AgUi.SubagentFinishedOutcome.Type.get -> string!
+const OpenTransport.AgUi.AguiEventTypes.ACTIVITY_DELTA = "ACTIVITY_DELTA" -> string!
+const OpenTransport.AgUi.AguiEventTypes.ACTIVITY_SNAPSHOT = "ACTIVITY_SNAPSHOT" -> string!
+const OpenTransport.AgUi.AguiEventTypes.CUSTOM = "CUSTOM" -> string!
+const OpenTransport.AgUi.AguiEventTypes.MESSAGES_SNAPSHOT = "MESSAGES_SNAPSHOT" -> string!
+const OpenTransport.AgUi.AguiEventTypes.RAW = "RAW" -> string!
+const OpenTransport.AgUi.AguiEventTypes.REASONING_ENCRYPTED_VALUE = "REASONING_ENCRYPTED_VALUE" -> string!
+const OpenTransport.AgUi.AguiEventTypes.REASONING_END = "REASONING_END" -> string!
+const OpenTransport.AgUi.AguiEventTypes.REASONING_MESSAGE_CHUNK = "REASONING_MESSAGE_CHUNK" -> string!
+const OpenTransport.AgUi.AguiEventTypes.REASONING_MESSAGE_CONTENT = "REASONING_MESSAGE_CONTENT" -> string!
+const OpenTransport.AgUi.AguiEventTypes.REASONING_MESSAGE_END = "REASONING_MESSAGE_END" -> string!
+const OpenTransport.AgUi.AguiEventTypes.REASONING_MESSAGE_START = "REASONING_MESSAGE_START" -> string!
+const OpenTransport.AgUi.AguiEventTypes.REASONING_START = "REASONING_START" -> string!
+const OpenTransport.AgUi.AguiEventTypes.RUN_ERROR = "RUN_ERROR" -> string!
+const OpenTransport.AgUi.AguiEventTypes.RUN_FINISHED = "RUN_FINISHED" -> string!
+const OpenTransport.AgUi.AguiEventTypes.RUN_STARTED = "RUN_STARTED" -> string!
+const OpenTransport.AgUi.AguiEventTypes.STATE_DELTA = "STATE_DELTA" -> string!
+const OpenTransport.AgUi.AguiEventTypes.STATE_SNAPSHOT = "STATE_SNAPSHOT" -> string!
+const OpenTransport.AgUi.AguiEventTypes.STEP_FINISHED = "STEP_FINISHED" -> string!
+const OpenTransport.AgUi.AguiEventTypes.STEP_STARTED = "STEP_STARTED" -> string!
+const OpenTransport.AgUi.AguiEventTypes.SUBAGENT_ERROR = "SUBAGENT_ERROR" -> string!
+const OpenTransport.AgUi.AguiEventTypes.SUBAGENT_FINISHED = "SUBAGENT_FINISHED" -> string!
+const OpenTransport.AgUi.AguiEventTypes.SUBAGENT_STARTED = "SUBAGENT_STARTED" -> string!
+const OpenTransport.AgUi.AguiEventTypes.TEXT_MESSAGE_CHUNK = "TEXT_MESSAGE_CHUNK" -> string!
+const OpenTransport.AgUi.AguiEventTypes.TEXT_MESSAGE_CONTENT = "TEXT_MESSAGE_CONTENT" -> string!
+const OpenTransport.AgUi.AguiEventTypes.TEXT_MESSAGE_END = "TEXT_MESSAGE_END" -> string!
+const OpenTransport.AgUi.AguiEventTypes.TEXT_MESSAGE_START = "TEXT_MESSAGE_START" -> string!
+const OpenTransport.AgUi.AguiEventTypes.TOOL_CALL_ARGS = "TOOL_CALL_ARGS" -> string!
+const OpenTransport.AgUi.AguiEventTypes.TOOL_CALL_CHUNK = "TOOL_CALL_CHUNK" -> string!
+const OpenTransport.AgUi.AguiEventTypes.TOOL_CALL_END = "TOOL_CALL_END" -> string!
+const OpenTransport.AgUi.AguiEventTypes.TOOL_CALL_RESULT = "TOOL_CALL_RESULT" -> string!
+const OpenTransport.AgUi.AguiEventTypes.TOOL_CALL_START = "TOOL_CALL_START" -> string!
+const OpenTransport.AgUi.AguiJsonPatch.MaxOperations = 1024 -> int
+const OpenTransport.AgUi.AguiProtocol.SchemaId = "https://ag-ui.com/spec/draft/schema.json" -> string!
+const OpenTransport.AgUi.AguiProtocol.SchemaUrl = "https://docs.ag-ui.com/spec/draft/schema.json" -> string!
+const OpenTransport.AgUi.AguiProtocol.Version = "1.1" -> string!
+OpenTransport.AgUi.ActivityDeltaEvent
+OpenTransport.AgUi.ActivityDeltaEvent.ActivityDeltaEvent() -> void
+OpenTransport.AgUi.ActivityDeltaEvent.ActivityType.get -> string!
+OpenTransport.AgUi.ActivityDeltaEvent.ActivityType.init -> void
+OpenTransport.AgUi.ActivityDeltaEvent.MessageId.get -> string!
+OpenTransport.AgUi.ActivityDeltaEvent.MessageId.init -> void
+OpenTransport.AgUi.ActivityDeltaEvent.Patch.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.AgUi.JsonPatchOperation!>!
+OpenTransport.AgUi.ActivityDeltaEvent.Patch.init -> void
+OpenTransport.AgUi.ActivityMessage
+OpenTransport.AgUi.ActivityMessage.ActivityMessage() -> void
+OpenTransport.AgUi.ActivityMessage.ActivityType.get -> string!
+OpenTransport.AgUi.ActivityMessage.ActivityType.init -> void
+OpenTransport.AgUi.ActivityMessage.Content.get -> OpenTransport.Serialization.JsonNode!
+OpenTransport.AgUi.ActivityMessage.Content.init -> void
+OpenTransport.AgUi.ActivitySnapshotEvent
+OpenTransport.AgUi.ActivitySnapshotEvent.ActivitySnapshotEvent() -> void
+OpenTransport.AgUi.ActivitySnapshotEvent.ActivityType.get -> string!
+OpenTransport.AgUi.ActivitySnapshotEvent.ActivityType.init -> void
+OpenTransport.AgUi.ActivitySnapshotEvent.Content.get -> OpenTransport.Serialization.JsonNode!
+OpenTransport.AgUi.ActivitySnapshotEvent.Content.init -> void
+OpenTransport.AgUi.ActivitySnapshotEvent.MessageId.get -> string!
+OpenTransport.AgUi.ActivitySnapshotEvent.MessageId.init -> void
+OpenTransport.AgUi.ActivitySnapshotEvent.Replace.get -> bool?
+OpenTransport.AgUi.ActivitySnapshotEvent.Replace.init -> void
+OpenTransport.AgUi.AddOperation
+OpenTransport.AgUi.AddOperation.AddOperation() -> void
+OpenTransport.AgUi.AddOperation.Value.get -> OpenTransport.Serialization.JsonNode?
+OpenTransport.AgUi.AddOperation.Value.init -> void
+OpenTransport.AgUi.AgentCapabilities
+OpenTransport.AgUi.AgentCapabilities.AgentCapabilities() -> void
+OpenTransport.AgUi.AgentCapabilities.Custom.get -> OpenTransport.Serialization.JsonNode?
+OpenTransport.AgUi.AgentCapabilities.Custom.init -> void
+OpenTransport.AgUi.AgentCapabilities.Execution.get -> OpenTransport.AgUi.ExecutionCapabilities?
+OpenTransport.AgUi.AgentCapabilities.Execution.init -> void
+OpenTransport.AgUi.AgentCapabilities.HumanInTheLoop.get -> OpenTransport.AgUi.HumanInTheLoopCapabilities?
+OpenTransport.AgUi.AgentCapabilities.HumanInTheLoop.init -> void
+OpenTransport.AgUi.AgentCapabilities.Identity.get -> OpenTransport.AgUi.IdentityCapabilities?
+OpenTransport.AgUi.AgentCapabilities.Identity.init -> void
+OpenTransport.AgUi.AgentCapabilities.MultiAgent.get -> OpenTransport.AgUi.MultiAgentCapabilities?
+OpenTransport.AgUi.AgentCapabilities.MultiAgent.init -> void
+OpenTransport.AgUi.AgentCapabilities.Multimodal.get -> OpenTransport.AgUi.MultimodalCapabilities?
+OpenTransport.AgUi.AgentCapabilities.Multimodal.init -> void
+OpenTransport.AgUi.AgentCapabilities.Output.get -> OpenTransport.AgUi.OutputCapabilities?
+OpenTransport.AgUi.AgentCapabilities.Output.init -> void
+OpenTransport.AgUi.AgentCapabilities.Reasoning.get -> OpenTransport.AgUi.ReasoningCapabilities?
+OpenTransport.AgUi.AgentCapabilities.Reasoning.init -> void
+OpenTransport.AgUi.AgentCapabilities.State.get -> OpenTransport.AgUi.StateCapabilities?
+OpenTransport.AgUi.AgentCapabilities.State.init -> void
+OpenTransport.AgUi.AgentCapabilities.Tools.get -> OpenTransport.AgUi.ToolsCapabilities?
+OpenTransport.AgUi.AgentCapabilities.Tools.init -> void
+OpenTransport.AgUi.AgentCapabilities.Transport.get -> OpenTransport.AgUi.TransportCapabilities?
+OpenTransport.AgUi.AgentCapabilities.Transport.init -> void
+OpenTransport.AgUi.AguiAck
+OpenTransport.AgUi.AguiAck.AguiAck() -> void
+OpenTransport.AgUi.AguiAck.Ok.get -> bool
+OpenTransport.AgUi.AguiAck.Ok.init -> void
+OpenTransport.AgUi.AguiEmpty
+OpenTransport.AgUi.AguiEmpty.AguiEmpty() -> void
+OpenTransport.AgUi.AguiEvent
+OpenTransport.AgUi.AguiEvent.AguiEvent() -> void
+OpenTransport.AgUi.AguiEvent.Metadata.get -> OpenTransport.Serialization.JsonNode?
+OpenTransport.AgUi.AguiEvent.Metadata.init -> void
+OpenTransport.AgUi.AguiEvent.RawEvent.get -> OpenTransport.Serialization.JsonNode?
+OpenTransport.AgUi.AguiEvent.RawEvent.init -> void
+OpenTransport.AgUi.AguiEvent.Timestamp.get -> long?
+OpenTransport.AgUi.AguiEvent.Timestamp.init -> void
+OpenTransport.AgUi.AguiEventTypes
+OpenTransport.AgUi.AguiJsonCodec
+OpenTransport.AgUi.AguiJsonPatch
+OpenTransport.AgUi.AguiMessage
+OpenTransport.AgUi.AguiMessage.AguiMessage() -> void
+OpenTransport.AgUi.AguiMessage.Id.get -> string!
+OpenTransport.AgUi.AguiMessage.Id.init -> void
+OpenTransport.AgUi.AguiMessage.Metadata.get -> OpenTransport.Serialization.JsonNode?
+OpenTransport.AgUi.AguiMessage.Metadata.init -> void
+OpenTransport.AgUi.AguiMessage.SubagentRunId.get -> string?
+OpenTransport.AgUi.AguiMessage.SubagentRunId.init -> void
+OpenTransport.AgUi.AguiProtocol
+OpenTransport.AgUi.AguiRunRegistry
+OpenTransport.AgUi.AguiRunRegistry.AguiRunRegistry() -> void
+OpenTransport.AgUi.AguiRunRegistry.CancelAsync(string! runId, string? owner, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
+OpenTransport.AgUi.AguiRunSession
+OpenTransport.AgUi.AguiRunSession.AguiRunSession() -> void
+OpenTransport.AgUi.AguiRunSession.AguiRunSession(OpenTransport.AgUi.AguiRunRegistry! registry) -> void
+OpenTransport.AgUi.AguiRunSession.RunAsync(OpenTransport.AgUi.RunAgentInput! input, OpenTransport.Session.CallContext? context, System.Threading.CancellationToken cancellationToken) -> System.Collections.Generic.IAsyncEnumerable<OpenTransport.AgUi.AguiEvent!>!
+OpenTransport.AgUi.AssistantMessage
+OpenTransport.AgUi.AssistantMessage.AssistantMessage() -> void
+OpenTransport.AgUi.AssistantMessage.Content.get -> string?
+OpenTransport.AgUi.AssistantMessage.Content.init -> void
+OpenTransport.AgUi.AssistantMessage.EncryptedValue.get -> string?
+OpenTransport.AgUi.AssistantMessage.EncryptedValue.init -> void
+OpenTransport.AgUi.AssistantMessage.Name.get -> string?
+OpenTransport.AgUi.AssistantMessage.Name.init -> void
+OpenTransport.AgUi.AssistantMessage.ToolCalls.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.AgUi.ToolCall!>?
+OpenTransport.AgUi.AssistantMessage.ToolCalls.init -> void
+OpenTransport.AgUi.AttributableAguiEvent
+OpenTransport.AgUi.AttributableAguiEvent.AttributableAguiEvent() -> void
+OpenTransport.AgUi.AttributableAguiEvent.SubagentRunId.get -> string?
+OpenTransport.AgUi.AttributableAguiEvent.SubagentRunId.init -> void
+OpenTransport.AgUi.AudioPart
+OpenTransport.AgUi.AudioPart.AudioPart() -> void
+OpenTransport.AgUi.AudioPart.Source.get -> OpenTransport.AgUi.PartSource!
+OpenTransport.AgUi.AudioPart.Source.init -> void
+OpenTransport.AgUi.CancelRunRequest
+OpenTransport.AgUi.CancelRunRequest.CancelRunRequest() -> void
+OpenTransport.AgUi.CancelRunRequest.RunId.get -> string!
+OpenTransport.AgUi.CancelRunRequest.RunId.init -> void
+OpenTransport.AgUi.ContentPart
+OpenTransport.AgUi.ContentPart.ContentPart() -> void
+OpenTransport.AgUi.ContentPart.Id.get -> string?
+OpenTransport.AgUi.ContentPart.Id.init -> void
+OpenTransport.AgUi.ContentPart.Metadata.get -> OpenTransport.Serialization.JsonNode?
+OpenTransport.AgUi.ContentPart.Metadata.init -> void
+OpenTransport.AgUi.ContextItem
+OpenTransport.AgUi.ContextItem.ContextItem() -> void
+OpenTransport.AgUi.ContextItem.Description.get -> string!
+OpenTransport.AgUi.ContextItem.Description.init -> void
+OpenTransport.AgUi.ContextItem.Value.get -> string!
+OpenTransport.AgUi.ContextItem.Value.init -> void
+OpenTransport.AgUi.CopyOperation
+OpenTransport.AgUi.CopyOperation.CopyOperation() -> void
+OpenTransport.AgUi.CopyOperation.From.get -> string!
+OpenTransport.AgUi.CopyOperation.From.init -> void
+OpenTransport.AgUi.CustomEvent
+OpenTransport.AgUi.CustomEvent.CustomEvent() -> void
+OpenTransport.AgUi.CustomEvent.Name.get -> string!
+OpenTransport.AgUi.CustomEvent.Name.init -> void
+OpenTransport.AgUi.CustomEvent.Value.get -> OpenTransport.Serialization.JsonNode!
+OpenTransport.AgUi.CustomEvent.Value.init -> void
+OpenTransport.AgUi.DataSource
+OpenTransport.AgUi.DataSource.DataSource() -> void
+OpenTransport.AgUi.DataSource.MimeType.get -> string!
+OpenTransport.AgUi.DataSource.MimeType.init -> void
+OpenTransport.AgUi.DataSource.Value.get -> string!
+OpenTransport.AgUi.DataSource.Value.init -> void
+OpenTransport.AgUi.DeveloperMessage
+OpenTransport.AgUi.DeveloperMessage.Content.get -> string!
+OpenTransport.AgUi.DeveloperMessage.Content.init -> void
+OpenTransport.AgUi.DeveloperMessage.DeveloperMessage() -> void
+OpenTransport.AgUi.DeveloperMessage.EncryptedValue.get -> string?
+OpenTransport.AgUi.DeveloperMessage.EncryptedValue.init -> void
+OpenTransport.AgUi.DeveloperMessage.Name.get -> string?
+OpenTransport.AgUi.DeveloperMessage.Name.init -> void
+OpenTransport.AgUi.DocumentPart
+OpenTransport.AgUi.DocumentPart.DocumentPart() -> void
+OpenTransport.AgUi.DocumentPart.Source.get -> OpenTransport.AgUi.PartSource!
+OpenTransport.AgUi.DocumentPart.Source.init -> void
+OpenTransport.AgUi.ExecutionCapabilities
+OpenTransport.AgUi.ExecutionCapabilities.CodeExecution.get -> bool?
+OpenTransport.AgUi.ExecutionCapabilities.CodeExecution.init -> void
+OpenTransport.AgUi.ExecutionCapabilities.ExecutionCapabilities() -> void
+OpenTransport.AgUi.ExecutionCapabilities.MaxExecutionTime.get -> long?
+OpenTransport.AgUi.ExecutionCapabilities.MaxExecutionTime.init -> void
+OpenTransport.AgUi.ExecutionCapabilities.MaxIterations.get -> long?
+OpenTransport.AgUi.ExecutionCapabilities.MaxIterations.init -> void
+OpenTransport.AgUi.ExecutionCapabilities.Sandboxed.get -> bool?
+OpenTransport.AgUi.ExecutionCapabilities.Sandboxed.init -> void
+OpenTransport.AgUi.FileSource
+OpenTransport.AgUi.FileSource.FileSource() -> void
+OpenTransport.AgUi.FileSource.MimeType.get -> string?
+OpenTransport.AgUi.FileSource.MimeType.init -> void
+OpenTransport.AgUi.FileSource.Provider.get -> string?
+OpenTransport.AgUi.FileSource.Provider.init -> void
+OpenTransport.AgUi.FileSource.Value.get -> string!
+OpenTransport.AgUi.FileSource.Value.init -> void
+OpenTransport.AgUi.FunctionCall
+OpenTransport.AgUi.FunctionCall.Arguments.get -> string!
+OpenTransport.AgUi.FunctionCall.Arguments.init -> void
+OpenTransport.AgUi.FunctionCall.FunctionCall() -> void
+OpenTransport.AgUi.FunctionCall.Name.get -> string!
+OpenTransport.AgUi.FunctionCall.Name.init -> void
+OpenTransport.AgUi.HumanInTheLoopCapabilities
+OpenTransport.AgUi.HumanInTheLoopCapabilities.Approvals.get -> bool?
+OpenTransport.AgUi.HumanInTheLoopCapabilities.Approvals.init -> void
+OpenTransport.AgUi.HumanInTheLoopCapabilities.ApproveWithEdits.get -> bool?
+OpenTransport.AgUi.HumanInTheLoopCapabilities.ApproveWithEdits.init -> void
+OpenTransport.AgUi.HumanInTheLoopCapabilities.Feedback.get -> bool?
+OpenTransport.AgUi.HumanInTheLoopCapabilities.Feedback.init -> void
+OpenTransport.AgUi.HumanInTheLoopCapabilities.HumanInTheLoopCapabilities() -> void
+OpenTransport.AgUi.HumanInTheLoopCapabilities.Interrupts.get -> bool?
+OpenTransport.AgUi.HumanInTheLoopCapabilities.Interrupts.init -> void
+OpenTransport.AgUi.HumanInTheLoopCapabilities.Interventions.get -> bool?
+OpenTransport.AgUi.HumanInTheLoopCapabilities.Interventions.init -> void
+OpenTransport.AgUi.HumanInTheLoopCapabilities.Supported.get -> bool?
+OpenTransport.AgUi.HumanInTheLoopCapabilities.Supported.init -> void
+OpenTransport.AgUi.IAguiServer
+OpenTransport.AgUi.IAguiServer.CancelRunAsync(OpenTransport.AgUi.CancelRunRequest! request, OpenTransport.Session.CallContext? context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.AgUi.AguiAck!>
+OpenTransport.AgUi.IAguiServer.GetCapabilitiesAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.AgUi.AgentCapabilities!>
+OpenTransport.AgUi.IAguiServer.RunAsync(OpenTransport.AgUi.RunAgentInput! input, OpenTransport.Session.CallContext? context, System.Threading.CancellationToken cancellationToken) -> System.Collections.Generic.IAsyncEnumerable<OpenTransport.AgUi.AguiEvent!>!
+OpenTransport.AgUi.IdentityCapabilities
+OpenTransport.AgUi.IdentityCapabilities.Description.get -> string?
+OpenTransport.AgUi.IdentityCapabilities.Description.init -> void
+OpenTransport.AgUi.IdentityCapabilities.DocumentationUrl.get -> string?
+OpenTransport.AgUi.IdentityCapabilities.DocumentationUrl.init -> void
+OpenTransport.AgUi.IdentityCapabilities.IdentityCapabilities() -> void
+OpenTransport.AgUi.IdentityCapabilities.Metadata.get -> OpenTransport.Serialization.JsonNode?
+OpenTransport.AgUi.IdentityCapabilities.Metadata.init -> void
+OpenTransport.AgUi.IdentityCapabilities.Name.get -> string?
+OpenTransport.AgUi.IdentityCapabilities.Name.init -> void
+OpenTransport.AgUi.IdentityCapabilities.Provider.get -> string?
+OpenTransport.AgUi.IdentityCapabilities.Provider.init -> void
+OpenTransport.AgUi.IdentityCapabilities.Type.get -> string?
+OpenTransport.AgUi.IdentityCapabilities.Type.init -> void
+OpenTransport.AgUi.IdentityCapabilities.Version.get -> string?
+OpenTransport.AgUi.IdentityCapabilities.Version.init -> void
+OpenTransport.AgUi.ImagePart
+OpenTransport.AgUi.ImagePart.ImagePart() -> void
+OpenTransport.AgUi.ImagePart.Source.get -> OpenTransport.AgUi.PartSource!
+OpenTransport.AgUi.ImagePart.Source.init -> void
+OpenTransport.AgUi.Interrupt
+OpenTransport.AgUi.Interrupt.ExpiresAt.get -> string?
+OpenTransport.AgUi.Interrupt.ExpiresAt.init -> void
+OpenTransport.AgUi.Interrupt.Id.get -> string!
+OpenTransport.AgUi.Interrupt.Id.init -> void
+OpenTransport.AgUi.Interrupt.Interrupt() -> void
+OpenTransport.AgUi.Interrupt.Message.get -> string?
+OpenTransport.AgUi.Interrupt.Message.init -> void
+OpenTransport.AgUi.Interrupt.Metadata.get -> OpenTransport.Serialization.JsonNode?
+OpenTransport.AgUi.Interrupt.Metadata.init -> void
+OpenTransport.AgUi.Interrupt.Reason.get -> string!
+OpenTransport.AgUi.Interrupt.Reason.init -> void
+OpenTransport.AgUi.Interrupt.ResponseSchema.get -> OpenTransport.Serialization.JsonNode?
+OpenTransport.AgUi.Interrupt.ResponseSchema.init -> void
+OpenTransport.AgUi.Interrupt.SubagentRunId.get -> string?
+OpenTransport.AgUi.Interrupt.SubagentRunId.init -> void
+OpenTransport.AgUi.Interrupt.ToolCallId.get -> string?
+OpenTransport.AgUi.Interrupt.ToolCallId.init -> void
+OpenTransport.AgUi.JsonPatchOperation
+OpenTransport.AgUi.JsonPatchOperation.JsonPatchOperation() -> void
+OpenTransport.AgUi.JsonPatchOperation.Path.get -> string!
+OpenTransport.AgUi.JsonPatchOperation.Path.init -> void
+OpenTransport.AgUi.MessagesSnapshotEvent
+OpenTransport.AgUi.MessagesSnapshotEvent.Messages.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.AgUi.AguiMessage!>!
+OpenTransport.AgUi.MessagesSnapshotEvent.Messages.init -> void
+OpenTransport.AgUi.MessagesSnapshotEvent.MessagesSnapshotEvent() -> void
+OpenTransport.AgUi.MoveOperation
+OpenTransport.AgUi.MoveOperation.From.get -> string!
+OpenTransport.AgUi.MoveOperation.From.init -> void
+OpenTransport.AgUi.MoveOperation.MoveOperation() -> void
+OpenTransport.AgUi.MultiAgentCapabilities
+OpenTransport.AgUi.MultiAgentCapabilities.Delegation.get -> bool?
+OpenTransport.AgUi.MultiAgentCapabilities.Delegation.init -> void
+OpenTransport.AgUi.MultiAgentCapabilities.Handoffs.get -> bool?
+OpenTransport.AgUi.MultiAgentCapabilities.Handoffs.init -> void
+OpenTransport.AgUi.MultiAgentCapabilities.MultiAgentCapabilities() -> void
+OpenTransport.AgUi.MultiAgentCapabilities.Subagents.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.AgUi.SubagentInfo!>?
+OpenTransport.AgUi.MultiAgentCapabilities.Subagents.init -> void
+OpenTransport.AgUi.MultiAgentCapabilities.Supported.get -> bool?
+OpenTransport.AgUi.MultiAgentCapabilities.Supported.init -> void
+OpenTransport.AgUi.MultimodalCapabilities
+OpenTransport.AgUi.MultimodalCapabilities.Input.get -> OpenTransport.AgUi.MultimodalInputCapabilities?
+OpenTransport.AgUi.MultimodalCapabilities.Input.init -> void
+OpenTransport.AgUi.MultimodalCapabilities.MultimodalCapabilities() -> void
+OpenTransport.AgUi.MultimodalCapabilities.Output.get -> OpenTransport.AgUi.MultimodalOutputCapabilities?
+OpenTransport.AgUi.MultimodalCapabilities.Output.init -> void
+OpenTransport.AgUi.MultimodalInputCapabilities
+OpenTransport.AgUi.MultimodalInputCapabilities.Audio.get -> bool?
+OpenTransport.AgUi.MultimodalInputCapabilities.Audio.init -> void
+OpenTransport.AgUi.MultimodalInputCapabilities.File.get -> bool?
+OpenTransport.AgUi.MultimodalInputCapabilities.File.init -> void
+OpenTransport.AgUi.MultimodalInputCapabilities.Image.get -> bool?
+OpenTransport.AgUi.MultimodalInputCapabilities.Image.init -> void
+OpenTransport.AgUi.MultimodalInputCapabilities.MultimodalInputCapabilities() -> void
+OpenTransport.AgUi.MultimodalInputCapabilities.Pdf.get -> bool?
+OpenTransport.AgUi.MultimodalInputCapabilities.Pdf.init -> void
+OpenTransport.AgUi.MultimodalInputCapabilities.Video.get -> bool?
+OpenTransport.AgUi.MultimodalInputCapabilities.Video.init -> void
+OpenTransport.AgUi.MultimodalOutputCapabilities
+OpenTransport.AgUi.MultimodalOutputCapabilities.Audio.get -> bool?
+OpenTransport.AgUi.MultimodalOutputCapabilities.Audio.init -> void
+OpenTransport.AgUi.MultimodalOutputCapabilities.Image.get -> bool?
+OpenTransport.AgUi.MultimodalOutputCapabilities.Image.init -> void
+OpenTransport.AgUi.MultimodalOutputCapabilities.MultimodalOutputCapabilities() -> void
+OpenTransport.AgUi.OutputCapabilities
+OpenTransport.AgUi.OutputCapabilities.OutputCapabilities() -> void
+OpenTransport.AgUi.OutputCapabilities.StructuredOutput.get -> bool?
+OpenTransport.AgUi.OutputCapabilities.StructuredOutput.init -> void
+OpenTransport.AgUi.OutputCapabilities.SupportedMimeTypes.get -> System.Collections.Generic.IReadOnlyList<string!>?
+OpenTransport.AgUi.OutputCapabilities.SupportedMimeTypes.init -> void
+OpenTransport.AgUi.PartSource
+OpenTransport.AgUi.PartSource.PartSource() -> void
+OpenTransport.AgUi.RawEvent
+OpenTransport.AgUi.RawEvent.Event.get -> OpenTransport.Serialization.JsonNode!
+OpenTransport.AgUi.RawEvent.Event.init -> void
+OpenTransport.AgUi.RawEvent.RawEvent() -> void
+OpenTransport.AgUi.RawEvent.Source.get -> string?
+OpenTransport.AgUi.RawEvent.Source.init -> void
+OpenTransport.AgUi.ReasoningCapabilities
+OpenTransport.AgUi.ReasoningCapabilities.Encrypted.get -> bool?
+OpenTransport.AgUi.ReasoningCapabilities.Encrypted.init -> void
+OpenTransport.AgUi.ReasoningCapabilities.ReasoningCapabilities() -> void
+OpenTransport.AgUi.ReasoningCapabilities.Streaming.get -> bool?
+OpenTransport.AgUi.ReasoningCapabilities.Streaming.init -> void
+OpenTransport.AgUi.ReasoningCapabilities.Supported.get -> bool?
+OpenTransport.AgUi.ReasoningCapabilities.Supported.init -> void
+OpenTransport.AgUi.ReasoningEncryptedValueEvent
+OpenTransport.AgUi.ReasoningEncryptedValueEvent.EncryptedValue.get -> string!
+OpenTransport.AgUi.ReasoningEncryptedValueEvent.EncryptedValue.init -> void
+OpenTransport.AgUi.ReasoningEncryptedValueEvent.EntityId.get -> string!
+OpenTransport.AgUi.ReasoningEncryptedValueEvent.EntityId.init -> void
+OpenTransport.AgUi.ReasoningEncryptedValueEvent.ReasoningEncryptedValueEvent() -> void
+OpenTransport.AgUi.ReasoningEncryptedValueEvent.Subtype.get -> string!
+OpenTransport.AgUi.ReasoningEncryptedValueEvent.Subtype.init -> void
+OpenTransport.AgUi.ReasoningEndEvent
+OpenTransport.AgUi.ReasoningEndEvent.MessageId.get -> string!
+OpenTransport.AgUi.ReasoningEndEvent.MessageId.init -> void
+OpenTransport.AgUi.ReasoningEndEvent.ReasoningEndEvent() -> void
+OpenTransport.AgUi.ReasoningMessage
+OpenTransport.AgUi.ReasoningMessage.Content.get -> string!
+OpenTransport.AgUi.ReasoningMessage.Content.init -> void
+OpenTransport.AgUi.ReasoningMessage.EncryptedValue.get -> string?
+OpenTransport.AgUi.ReasoningMessage.EncryptedValue.init -> void
+OpenTransport.AgUi.ReasoningMessage.ReasoningMessage() -> void
+OpenTransport.AgUi.ReasoningMessageChunkEvent
+OpenTransport.AgUi.ReasoningMessageChunkEvent.Delta.get -> string?
+OpenTransport.AgUi.ReasoningMessageChunkEvent.Delta.init -> void
+OpenTransport.AgUi.ReasoningMessageChunkEvent.MessageId.get -> string?
+OpenTransport.AgUi.ReasoningMessageChunkEvent.MessageId.init -> void
+OpenTransport.AgUi.ReasoningMessageChunkEvent.ReasoningMessageChunkEvent() -> void
+OpenTransport.AgUi.ReasoningMessageContentEvent
+OpenTransport.AgUi.ReasoningMessageContentEvent.Delta.get -> string!
+OpenTransport.AgUi.ReasoningMessageContentEvent.Delta.init -> void
+OpenTransport.AgUi.ReasoningMessageContentEvent.MessageId.get -> string!
+OpenTransport.AgUi.ReasoningMessageContentEvent.MessageId.init -> void
+OpenTransport.AgUi.ReasoningMessageContentEvent.ReasoningMessageContentEvent() -> void
+OpenTransport.AgUi.ReasoningMessageEndEvent
+OpenTransport.AgUi.ReasoningMessageEndEvent.MessageId.get -> string!
+OpenTransport.AgUi.ReasoningMessageEndEvent.MessageId.init -> void
+OpenTransport.AgUi.ReasoningMessageEndEvent.ReasoningMessageEndEvent() -> void
+OpenTransport.AgUi.ReasoningMessageStartEvent
+OpenTransport.AgUi.ReasoningMessageStartEvent.MessageId.get -> string!
+OpenTransport.AgUi.ReasoningMessageStartEvent.MessageId.init -> void
+OpenTransport.AgUi.ReasoningMessageStartEvent.ReasoningMessageStartEvent() -> void
+OpenTransport.AgUi.ReasoningMessageStartEvent.Role.get -> string!
+OpenTransport.AgUi.ReasoningMessageStartEvent.Role.init -> void
+OpenTransport.AgUi.ReasoningStartEvent
+OpenTransport.AgUi.ReasoningStartEvent.MessageId.get -> string!
+OpenTransport.AgUi.ReasoningStartEvent.MessageId.init -> void
+OpenTransport.AgUi.ReasoningStartEvent.ReasoningStartEvent() -> void
+OpenTransport.AgUi.RemoveOperation
+OpenTransport.AgUi.RemoveOperation.RemoveOperation() -> void
+OpenTransport.AgUi.ReplaceOperation
+OpenTransport.AgUi.ReplaceOperation.ReplaceOperation() -> void
+OpenTransport.AgUi.ReplaceOperation.Value.get -> OpenTransport.Serialization.JsonNode?
+OpenTransport.AgUi.ReplaceOperation.Value.init -> void
+OpenTransport.AgUi.ResumeEntry
+OpenTransport.AgUi.ResumeEntry.InterruptId.get -> string!
+OpenTransport.AgUi.ResumeEntry.InterruptId.init -> void
+OpenTransport.AgUi.ResumeEntry.Metadata.get -> OpenTransport.Serialization.JsonNode?
+OpenTransport.AgUi.ResumeEntry.Metadata.init -> void
+OpenTransport.AgUi.ResumeEntry.Payload.get -> OpenTransport.Serialization.JsonNode?
+OpenTransport.AgUi.ResumeEntry.Payload.init -> void
+OpenTransport.AgUi.ResumeEntry.ResumeEntry() -> void
+OpenTransport.AgUi.ResumeEntry.Status.get -> string!
+OpenTransport.AgUi.ResumeEntry.Status.init -> void
+OpenTransport.AgUi.RunAgentInput
+OpenTransport.AgUi.RunAgentInput.Context.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.AgUi.ContextItem!>?
+OpenTransport.AgUi.RunAgentInput.Context.init -> void
+OpenTransport.AgUi.RunAgentInput.ForwardedProps.get -> OpenTransport.Serialization.JsonNode?
+OpenTransport.AgUi.RunAgentInput.ForwardedProps.init -> void
+OpenTransport.AgUi.RunAgentInput.Messages.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.AgUi.AguiMessage!>!
+OpenTransport.AgUi.RunAgentInput.Messages.init -> void
+OpenTransport.AgUi.RunAgentInput.ParentRunId.get -> string?
+OpenTransport.AgUi.RunAgentInput.ParentRunId.init -> void
+OpenTransport.AgUi.RunAgentInput.ProtocolVersion.get -> string?
+OpenTransport.AgUi.RunAgentInput.ProtocolVersion.init -> void
+OpenTransport.AgUi.RunAgentInput.Resume.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.AgUi.ResumeEntry!>?
+OpenTransport.AgUi.RunAgentInput.Resume.init -> void
+OpenTransport.AgUi.RunAgentInput.RunAgentInput() -> void
+OpenTransport.AgUi.RunAgentInput.RunId.get -> string!
+OpenTransport.AgUi.RunAgentInput.RunId.init -> void
+OpenTransport.AgUi.RunAgentInput.State.get -> OpenTransport.Serialization.JsonNode?
+OpenTransport.AgUi.RunAgentInput.State.init -> void
+OpenTransport.AgUi.RunAgentInput.ThreadId.get -> string!
+OpenTransport.AgUi.RunAgentInput.ThreadId.init -> void
+OpenTransport.AgUi.RunAgentInput.Tools.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.AgUi.Tool!>?
+OpenTransport.AgUi.RunAgentInput.Tools.init -> void
+OpenTransport.AgUi.RunErrorEvent
+OpenTransport.AgUi.RunErrorEvent.Code.get -> string?
+OpenTransport.AgUi.RunErrorEvent.Code.init -> void
+OpenTransport.AgUi.RunErrorEvent.Message.get -> string!
+OpenTransport.AgUi.RunErrorEvent.Message.init -> void
+OpenTransport.AgUi.RunErrorEvent.RunErrorEvent() -> void
+OpenTransport.AgUi.RunErrorEvent.Usage.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.AgUi.TokenUsage!>?
+OpenTransport.AgUi.RunErrorEvent.Usage.init -> void
+OpenTransport.AgUi.RunFinishedCancelledOutcome
+OpenTransport.AgUi.RunFinishedCancelledOutcome.RunFinishedCancelledOutcome() -> void
+OpenTransport.AgUi.RunFinishedEvent
+OpenTransport.AgUi.RunFinishedEvent.Outcome.get -> OpenTransport.AgUi.RunFinishedOutcome?
+OpenTransport.AgUi.RunFinishedEvent.Outcome.init -> void
+OpenTransport.AgUi.RunFinishedEvent.Result.get -> OpenTransport.Serialization.JsonNode?
+OpenTransport.AgUi.RunFinishedEvent.Result.init -> void
+OpenTransport.AgUi.RunFinishedEvent.RunFinishedEvent() -> void
+OpenTransport.AgUi.RunFinishedEvent.RunId.get -> string!
+OpenTransport.AgUi.RunFinishedEvent.RunId.init -> void
+OpenTransport.AgUi.RunFinishedEvent.ThreadId.get -> string!
+OpenTransport.AgUi.RunFinishedEvent.ThreadId.init -> void
+OpenTransport.AgUi.RunFinishedEvent.Usage.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.AgUi.TokenUsage!>?
+OpenTransport.AgUi.RunFinishedEvent.Usage.init -> void
+OpenTransport.AgUi.RunFinishedInterruptOutcome
+OpenTransport.AgUi.RunFinishedInterruptOutcome.Interrupts.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.AgUi.Interrupt!>!
+OpenTransport.AgUi.RunFinishedInterruptOutcome.Interrupts.init -> void
+OpenTransport.AgUi.RunFinishedInterruptOutcome.RunFinishedInterruptOutcome() -> void
+OpenTransport.AgUi.RunFinishedOutcome
+OpenTransport.AgUi.RunFinishedOutcome.RunFinishedOutcome() -> void
+OpenTransport.AgUi.RunFinishedSuccessOutcome
+OpenTransport.AgUi.RunFinishedSuccessOutcome.PendingToolCallIds.get -> System.Collections.Generic.IReadOnlyList<string!>?
+OpenTransport.AgUi.RunFinishedSuccessOutcome.PendingToolCallIds.init -> void
+OpenTransport.AgUi.RunFinishedSuccessOutcome.RunFinishedSuccessOutcome() -> void
+OpenTransport.AgUi.RunStartedEvent
+OpenTransport.AgUi.RunStartedEvent.Input.get -> OpenTransport.AgUi.RunAgentInput?
+OpenTransport.AgUi.RunStartedEvent.Input.init -> void
+OpenTransport.AgUi.RunStartedEvent.ParentRunId.get -> string?
+OpenTransport.AgUi.RunStartedEvent.ParentRunId.init -> void
+OpenTransport.AgUi.RunStartedEvent.ProtocolVersion.get -> string?
+OpenTransport.AgUi.RunStartedEvent.ProtocolVersion.init -> void
+OpenTransport.AgUi.RunStartedEvent.RunId.get -> string!
+OpenTransport.AgUi.RunStartedEvent.RunId.init -> void
+OpenTransport.AgUi.RunStartedEvent.RunStartedEvent() -> void
+OpenTransport.AgUi.RunStartedEvent.ThreadId.get -> string!
+OpenTransport.AgUi.RunStartedEvent.ThreadId.init -> void
+OpenTransport.AgUi.StateCapabilities
+OpenTransport.AgUi.StateCapabilities.Deltas.get -> bool?
+OpenTransport.AgUi.StateCapabilities.Deltas.init -> void
+OpenTransport.AgUi.StateCapabilities.Memory.get -> bool?
+OpenTransport.AgUi.StateCapabilities.Memory.init -> void
+OpenTransport.AgUi.StateCapabilities.PersistentState.get -> bool?
+OpenTransport.AgUi.StateCapabilities.PersistentState.init -> void
+OpenTransport.AgUi.StateCapabilities.Snapshots.get -> bool?
+OpenTransport.AgUi.StateCapabilities.Snapshots.init -> void
+OpenTransport.AgUi.StateCapabilities.StateCapabilities() -> void
+OpenTransport.AgUi.StateDeltaEvent
+OpenTransport.AgUi.StateDeltaEvent.Delta.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.AgUi.JsonPatchOperation!>!
+OpenTransport.AgUi.StateDeltaEvent.Delta.init -> void
+OpenTransport.AgUi.StateDeltaEvent.StateDeltaEvent() -> void
+OpenTransport.AgUi.StateSnapshotEvent
+OpenTransport.AgUi.StateSnapshotEvent.Snapshot.get -> OpenTransport.Serialization.JsonNode!
+OpenTransport.AgUi.StateSnapshotEvent.Snapshot.init -> void
+OpenTransport.AgUi.StateSnapshotEvent.StateSnapshotEvent() -> void
+OpenTransport.AgUi.StepFinishedEvent
+OpenTransport.AgUi.StepFinishedEvent.StepFinishedEvent() -> void
+OpenTransport.AgUi.StepFinishedEvent.StepName.get -> string!
+OpenTransport.AgUi.StepFinishedEvent.StepName.init -> void
+OpenTransport.AgUi.StepStartedEvent
+OpenTransport.AgUi.StepStartedEvent.StepName.get -> string!
+OpenTransport.AgUi.StepStartedEvent.StepName.init -> void
+OpenTransport.AgUi.StepStartedEvent.StepStartedEvent() -> void
+OpenTransport.AgUi.SubagentErrorEvent
+OpenTransport.AgUi.SubagentErrorEvent.Code.get -> string?
+OpenTransport.AgUi.SubagentErrorEvent.Code.init -> void
+OpenTransport.AgUi.SubagentErrorEvent.Message.get -> string!
+OpenTransport.AgUi.SubagentErrorEvent.Message.init -> void
+OpenTransport.AgUi.SubagentErrorEvent.SubagentErrorEvent() -> void
+OpenTransport.AgUi.SubagentErrorEvent.SubagentRunId.get -> string!
+OpenTransport.AgUi.SubagentErrorEvent.SubagentRunId.init -> void
+OpenTransport.AgUi.SubagentFinishedEvent
+OpenTransport.AgUi.SubagentFinishedEvent.Outcome.get -> OpenTransport.AgUi.SubagentFinishedOutcome?
+OpenTransport.AgUi.SubagentFinishedEvent.Outcome.init -> void
+OpenTransport.AgUi.SubagentFinishedEvent.Result.get -> OpenTransport.Serialization.JsonNode?
+OpenTransport.AgUi.SubagentFinishedEvent.Result.init -> void
+OpenTransport.AgUi.SubagentFinishedEvent.SubagentFinishedEvent() -> void
+OpenTransport.AgUi.SubagentFinishedEvent.SubagentRunId.get -> string!
+OpenTransport.AgUi.SubagentFinishedEvent.SubagentRunId.init -> void
+OpenTransport.AgUi.SubagentFinishedOutcome
+OpenTransport.AgUi.SubagentFinishedOutcome.SubagentFinishedOutcome() -> void
+OpenTransport.AgUi.SubagentFinishedSuccessOutcome
+OpenTransport.AgUi.SubagentFinishedSuccessOutcome.SubagentFinishedSuccessOutcome() -> void
+OpenTransport.AgUi.SubagentFinishedSuspendedOutcome
+OpenTransport.AgUi.SubagentFinishedSuspendedOutcome.InterruptIds.get -> System.Collections.Generic.IReadOnlyList<string!>?
+OpenTransport.AgUi.SubagentFinishedSuspendedOutcome.InterruptIds.init -> void
+OpenTransport.AgUi.SubagentFinishedSuspendedOutcome.SubagentFinishedSuspendedOutcome() -> void
+OpenTransport.AgUi.SubagentInfo
+OpenTransport.AgUi.SubagentInfo.Description.get -> string?
+OpenTransport.AgUi.SubagentInfo.Description.init -> void
+OpenTransport.AgUi.SubagentInfo.Name.get -> string!
+OpenTransport.AgUi.SubagentInfo.Name.init -> void
+OpenTransport.AgUi.SubagentInfo.SubagentInfo() -> void
+OpenTransport.AgUi.SubagentStartedEvent
+OpenTransport.AgUi.SubagentStartedEvent.Description.get -> string?
+OpenTransport.AgUi.SubagentStartedEvent.Description.init -> void
+OpenTransport.AgUi.SubagentStartedEvent.Name.get -> string!
+OpenTransport.AgUi.SubagentStartedEvent.Name.init -> void
+OpenTransport.AgUi.SubagentStartedEvent.ParentMessageId.get -> string?
+OpenTransport.AgUi.SubagentStartedEvent.ParentMessageId.init -> void
+OpenTransport.AgUi.SubagentStartedEvent.ParentSubagentRunId.get -> string?
+OpenTransport.AgUi.SubagentStartedEvent.ParentSubagentRunId.init -> void
+OpenTransport.AgUi.SubagentStartedEvent.ParentToolCallId.get -> string?
+OpenTransport.AgUi.SubagentStartedEvent.ParentToolCallId.init -> void
+OpenTransport.AgUi.SubagentStartedEvent.SubagentRunId.get -> string!
+OpenTransport.AgUi.SubagentStartedEvent.SubagentRunId.init -> void
+OpenTransport.AgUi.SubagentStartedEvent.SubagentStartedEvent() -> void
+OpenTransport.AgUi.SystemMessage
+OpenTransport.AgUi.SystemMessage.Content.get -> string!
+OpenTransport.AgUi.SystemMessage.Content.init -> void
+OpenTransport.AgUi.SystemMessage.EncryptedValue.get -> string?
+OpenTransport.AgUi.SystemMessage.EncryptedValue.init -> void
+OpenTransport.AgUi.SystemMessage.Name.get -> string?
+OpenTransport.AgUi.SystemMessage.Name.init -> void
+OpenTransport.AgUi.SystemMessage.SystemMessage() -> void
+OpenTransport.AgUi.TestOperation
+OpenTransport.AgUi.TestOperation.TestOperation() -> void
+OpenTransport.AgUi.TestOperation.Value.get -> OpenTransport.Serialization.JsonNode?
+OpenTransport.AgUi.TestOperation.Value.init -> void
+OpenTransport.AgUi.TextMessageChunkEvent
+OpenTransport.AgUi.TextMessageChunkEvent.Delta.get -> string?
+OpenTransport.AgUi.TextMessageChunkEvent.Delta.init -> void
+OpenTransport.AgUi.TextMessageChunkEvent.MessageId.get -> string?
+OpenTransport.AgUi.TextMessageChunkEvent.MessageId.init -> void
+OpenTransport.AgUi.TextMessageChunkEvent.Name.get -> string?
+OpenTransport.AgUi.TextMessageChunkEvent.Name.init -> void
+OpenTransport.AgUi.TextMessageChunkEvent.Role.get -> string?
+OpenTransport.AgUi.TextMessageChunkEvent.Role.init -> void
+OpenTransport.AgUi.TextMessageChunkEvent.TextMessageChunkEvent() -> void
+OpenTransport.AgUi.TextMessageContentEvent
+OpenTransport.AgUi.TextMessageContentEvent.Delta.get -> string!
+OpenTransport.AgUi.TextMessageContentEvent.Delta.init -> void
+OpenTransport.AgUi.TextMessageContentEvent.MessageId.get -> string!
+OpenTransport.AgUi.TextMessageContentEvent.MessageId.init -> void
+OpenTransport.AgUi.TextMessageContentEvent.TextMessageContentEvent() -> void
+OpenTransport.AgUi.TextMessageEndEvent
+OpenTransport.AgUi.TextMessageEndEvent.MessageId.get -> string!
+OpenTransport.AgUi.TextMessageEndEvent.MessageId.init -> void
+OpenTransport.AgUi.TextMessageEndEvent.TextMessageEndEvent() -> void
+OpenTransport.AgUi.TextMessageStartEvent
+OpenTransport.AgUi.TextMessageStartEvent.MessageId.get -> string!
+OpenTransport.AgUi.TextMessageStartEvent.MessageId.init -> void
+OpenTransport.AgUi.TextMessageStartEvent.Name.get -> string?
+OpenTransport.AgUi.TextMessageStartEvent.Name.init -> void
+OpenTransport.AgUi.TextMessageStartEvent.Role.get -> string?
+OpenTransport.AgUi.TextMessageStartEvent.Role.init -> void
+OpenTransport.AgUi.TextMessageStartEvent.TextMessageStartEvent() -> void
+OpenTransport.AgUi.TextPart
+OpenTransport.AgUi.TextPart.Text.get -> string!
+OpenTransport.AgUi.TextPart.Text.init -> void
+OpenTransport.AgUi.TextPart.TextPart() -> void
+OpenTransport.AgUi.TokenUsage
+OpenTransport.AgUi.TokenUsage.CachedInputTokens.get -> long?
+OpenTransport.AgUi.TokenUsage.CachedInputTokens.init -> void
+OpenTransport.AgUi.TokenUsage.CacheWriteInputTokens.get -> long?
+OpenTransport.AgUi.TokenUsage.CacheWriteInputTokens.init -> void
+OpenTransport.AgUi.TokenUsage.InputTokens.get -> long?
+OpenTransport.AgUi.TokenUsage.InputTokens.init -> void
+OpenTransport.AgUi.TokenUsage.Model.get -> string?
+OpenTransport.AgUi.TokenUsage.Model.init -> void
+OpenTransport.AgUi.TokenUsage.OutputTokens.get -> long?
+OpenTransport.AgUi.TokenUsage.OutputTokens.init -> void
+OpenTransport.AgUi.TokenUsage.Provider.get -> string?
+OpenTransport.AgUi.TokenUsage.Provider.init -> void
+OpenTransport.AgUi.TokenUsage.ReasoningTokens.get -> long?
+OpenTransport.AgUi.TokenUsage.ReasoningTokens.init -> void
+OpenTransport.AgUi.TokenUsage.TokenUsage() -> void
+OpenTransport.AgUi.TokenUsage.TotalTokens.get -> long?
+OpenTransport.AgUi.TokenUsage.TotalTokens.init -> void
+OpenTransport.AgUi.Tool
+OpenTransport.AgUi.Tool.Description.get -> string!
+OpenTransport.AgUi.Tool.Description.init -> void
+OpenTransport.AgUi.Tool.Metadata.get -> OpenTransport.Serialization.JsonNode?
+OpenTransport.AgUi.Tool.Metadata.init -> void
+OpenTransport.AgUi.Tool.Name.get -> string!
+OpenTransport.AgUi.Tool.Name.init -> void
+OpenTransport.AgUi.Tool.Parameters.get -> OpenTransport.Serialization.JsonNode?
+OpenTransport.AgUi.Tool.Parameters.init -> void
+OpenTransport.AgUi.Tool.Tool() -> void
+OpenTransport.AgUi.ToolCall
+OpenTransport.AgUi.ToolCall.EncryptedValue.get -> string?
+OpenTransport.AgUi.ToolCall.EncryptedValue.init -> void
+OpenTransport.AgUi.ToolCall.Function.get -> OpenTransport.AgUi.FunctionCall!
+OpenTransport.AgUi.ToolCall.Function.init -> void
+OpenTransport.AgUi.ToolCall.Id.get -> string!
+OpenTransport.AgUi.ToolCall.Id.init -> void
+OpenTransport.AgUi.ToolCall.Metadata.get -> OpenTransport.Serialization.JsonNode?
+OpenTransport.AgUi.ToolCall.Metadata.init -> void
+OpenTransport.AgUi.ToolCall.ToolCall() -> void
+OpenTransport.AgUi.ToolCall.Type.get -> string!
+OpenTransport.AgUi.ToolCall.Type.init -> void
+OpenTransport.AgUi.ToolCallArgsEvent
+OpenTransport.AgUi.ToolCallArgsEvent.Delta.get -> string!
+OpenTransport.AgUi.ToolCallArgsEvent.Delta.init -> void
+OpenTransport.AgUi.ToolCallArgsEvent.ToolCallArgsEvent() -> void
+OpenTransport.AgUi.ToolCallArgsEvent.ToolCallId.get -> string!
+OpenTransport.AgUi.ToolCallArgsEvent.ToolCallId.init -> void
+OpenTransport.AgUi.ToolCallChunkEvent
+OpenTransport.AgUi.ToolCallChunkEvent.Delta.get -> string?
+OpenTransport.AgUi.ToolCallChunkEvent.Delta.init -> void
+OpenTransport.AgUi.ToolCallChunkEvent.ParentMessageId.get -> string?
+OpenTransport.AgUi.ToolCallChunkEvent.ParentMessageId.init -> void
+OpenTransport.AgUi.ToolCallChunkEvent.ToolCallChunkEvent() -> void
+OpenTransport.AgUi.ToolCallChunkEvent.ToolCallId.get -> string?
+OpenTransport.AgUi.ToolCallChunkEvent.ToolCallId.init -> void
+OpenTransport.AgUi.ToolCallChunkEvent.ToolCallName.get -> string?
+OpenTransport.AgUi.ToolCallChunkEvent.ToolCallName.init -> void
+OpenTransport.AgUi.ToolCallEndEvent
+OpenTransport.AgUi.ToolCallEndEvent.ToolCallEndEvent() -> void
+OpenTransport.AgUi.ToolCallEndEvent.ToolCallId.get -> string!
+OpenTransport.AgUi.ToolCallEndEvent.ToolCallId.init -> void
+OpenTransport.AgUi.ToolCallResultEvent
+OpenTransport.AgUi.ToolCallResultEvent.Content.get -> OpenTransport.Serialization.JsonNode!
+OpenTransport.AgUi.ToolCallResultEvent.Content.init -> void
+OpenTransport.AgUi.ToolCallResultEvent.MessageId.get -> string!
+OpenTransport.AgUi.ToolCallResultEvent.MessageId.init -> void
+OpenTransport.AgUi.ToolCallResultEvent.Role.get -> string?
+OpenTransport.AgUi.ToolCallResultEvent.Role.init -> void
+OpenTransport.AgUi.ToolCallResultEvent.ToolCallId.get -> string!
+OpenTransport.AgUi.ToolCallResultEvent.ToolCallId.init -> void
+OpenTransport.AgUi.ToolCallResultEvent.ToolCallResultEvent() -> void
+OpenTransport.AgUi.ToolCallStartEvent
+OpenTransport.AgUi.ToolCallStartEvent.ParentMessageId.get -> string?
+OpenTransport.AgUi.ToolCallStartEvent.ParentMessageId.init -> void
+OpenTransport.AgUi.ToolCallStartEvent.ToolCallId.get -> string!
+OpenTransport.AgUi.ToolCallStartEvent.ToolCallId.init -> void
+OpenTransport.AgUi.ToolCallStartEvent.ToolCallName.get -> string!
+OpenTransport.AgUi.ToolCallStartEvent.ToolCallName.init -> void
+OpenTransport.AgUi.ToolCallStartEvent.ToolCallStartEvent() -> void
+OpenTransport.AgUi.ToolMessage
+OpenTransport.AgUi.ToolMessage.Content.get -> OpenTransport.Serialization.JsonNode!
+OpenTransport.AgUi.ToolMessage.Content.init -> void
+OpenTransport.AgUi.ToolMessage.EncryptedValue.get -> string?
+OpenTransport.AgUi.ToolMessage.EncryptedValue.init -> void
+OpenTransport.AgUi.ToolMessage.Error.get -> string?
+OpenTransport.AgUi.ToolMessage.Error.init -> void
+OpenTransport.AgUi.ToolMessage.ToolCallId.get -> string!
+OpenTransport.AgUi.ToolMessage.ToolCallId.init -> void
+OpenTransport.AgUi.ToolMessage.ToolMessage() -> void
+OpenTransport.AgUi.ToolsCapabilities
+OpenTransport.AgUi.ToolsCapabilities.ClientProvided.get -> bool?
+OpenTransport.AgUi.ToolsCapabilities.ClientProvided.init -> void
+OpenTransport.AgUi.ToolsCapabilities.Items.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.AgUi.Tool!>?
+OpenTransport.AgUi.ToolsCapabilities.Items.init -> void
+OpenTransport.AgUi.ToolsCapabilities.ParallelCalls.get -> bool?
+OpenTransport.AgUi.ToolsCapabilities.ParallelCalls.init -> void
+OpenTransport.AgUi.ToolsCapabilities.Supported.get -> bool?
+OpenTransport.AgUi.ToolsCapabilities.Supported.init -> void
+OpenTransport.AgUi.ToolsCapabilities.ToolsCapabilities() -> void
+OpenTransport.AgUi.TransportCapabilities
+OpenTransport.AgUi.TransportCapabilities.HttpBinary.get -> bool?
+OpenTransport.AgUi.TransportCapabilities.HttpBinary.init -> void
+OpenTransport.AgUi.TransportCapabilities.PushNotifications.get -> bool?
+OpenTransport.AgUi.TransportCapabilities.PushNotifications.init -> void
+OpenTransport.AgUi.TransportCapabilities.Resumable.get -> bool?
+OpenTransport.AgUi.TransportCapabilities.Resumable.init -> void
+OpenTransport.AgUi.TransportCapabilities.Streaming.get -> bool?
+OpenTransport.AgUi.TransportCapabilities.Streaming.init -> void
+OpenTransport.AgUi.TransportCapabilities.TransportCapabilities() -> void
+OpenTransport.AgUi.TransportCapabilities.Websocket.get -> bool?
+OpenTransport.AgUi.TransportCapabilities.Websocket.init -> void
+OpenTransport.AgUi.UrlSource
+OpenTransport.AgUi.UrlSource.MimeType.get -> string?
+OpenTransport.AgUi.UrlSource.MimeType.init -> void
+OpenTransport.AgUi.UrlSource.UrlSource() -> void
+OpenTransport.AgUi.UrlSource.Value.get -> string!
+OpenTransport.AgUi.UrlSource.Value.init -> void
+OpenTransport.AgUi.UserMessage
+OpenTransport.AgUi.UserMessage.Content.get -> OpenTransport.Serialization.JsonNode!
+OpenTransport.AgUi.UserMessage.Content.init -> void
+OpenTransport.AgUi.UserMessage.EncryptedValue.get -> string?
+OpenTransport.AgUi.UserMessage.EncryptedValue.init -> void
+OpenTransport.AgUi.UserMessage.Name.get -> string?
+OpenTransport.AgUi.UserMessage.Name.init -> void
+OpenTransport.AgUi.UserMessage.UserMessage() -> void
+OpenTransport.AgUi.VideoPart
+OpenTransport.AgUi.VideoPart.Source.get -> OpenTransport.AgUi.PartSource!
+OpenTransport.AgUi.VideoPart.Source.init -> void
+OpenTransport.AgUi.VideoPart.VideoPart() -> void
+override OpenTransport.AgUi.ActivityDeltaEvent.Type.get -> string!
+override OpenTransport.AgUi.ActivityMessage.Role.get -> string!
+override OpenTransport.AgUi.ActivitySnapshotEvent.Type.get -> string!
+override OpenTransport.AgUi.AddOperation.Op.get -> string!
+override OpenTransport.AgUi.AssistantMessage.Role.get -> string!
+override OpenTransport.AgUi.AudioPart.Type.get -> string!
+override OpenTransport.AgUi.CopyOperation.Op.get -> string!
+override OpenTransport.AgUi.CustomEvent.Type.get -> string!
+override OpenTransport.AgUi.DataSource.Type.get -> string!
+override OpenTransport.AgUi.DeveloperMessage.Role.get -> string!
+override OpenTransport.AgUi.DocumentPart.Type.get -> string!
+override OpenTransport.AgUi.FileSource.Type.get -> string!
+override OpenTransport.AgUi.ImagePart.Type.get -> string!
+override OpenTransport.AgUi.MessagesSnapshotEvent.Type.get -> string!
+override OpenTransport.AgUi.MoveOperation.Op.get -> string!
+override OpenTransport.AgUi.RawEvent.Type.get -> string!
+override OpenTransport.AgUi.ReasoningEncryptedValueEvent.Type.get -> string!
+override OpenTransport.AgUi.ReasoningEndEvent.Type.get -> string!
+override OpenTransport.AgUi.ReasoningMessage.Role.get -> string!
+override OpenTransport.AgUi.ReasoningMessageChunkEvent.Type.get -> string!
+override OpenTransport.AgUi.ReasoningMessageContentEvent.Type.get -> string!
+override OpenTransport.AgUi.ReasoningMessageEndEvent.Type.get -> string!
+override OpenTransport.AgUi.ReasoningMessageStartEvent.Type.get -> string!
+override OpenTransport.AgUi.ReasoningStartEvent.Type.get -> string!
+override OpenTransport.AgUi.RemoveOperation.Op.get -> string!
+override OpenTransport.AgUi.ReplaceOperation.Op.get -> string!
+override OpenTransport.AgUi.RunErrorEvent.Type.get -> string!
+override OpenTransport.AgUi.RunFinishedCancelledOutcome.Type.get -> string!
+override OpenTransport.AgUi.RunFinishedEvent.Type.get -> string!
+override OpenTransport.AgUi.RunFinishedInterruptOutcome.Type.get -> string!
+override OpenTransport.AgUi.RunFinishedSuccessOutcome.Type.get -> string!
+override OpenTransport.AgUi.RunStartedEvent.Type.get -> string!
+override OpenTransport.AgUi.StateDeltaEvent.Type.get -> string!
+override OpenTransport.AgUi.StateSnapshotEvent.Type.get -> string!
+override OpenTransport.AgUi.StepFinishedEvent.Type.get -> string!
+override OpenTransport.AgUi.StepStartedEvent.Type.get -> string!
+override OpenTransport.AgUi.SubagentErrorEvent.Type.get -> string!
+override OpenTransport.AgUi.SubagentFinishedEvent.Type.get -> string!
+override OpenTransport.AgUi.SubagentFinishedSuccessOutcome.Type.get -> string!
+override OpenTransport.AgUi.SubagentFinishedSuspendedOutcome.Type.get -> string!
+override OpenTransport.AgUi.SubagentStartedEvent.Type.get -> string!
+override OpenTransport.AgUi.SystemMessage.Role.get -> string!
+override OpenTransport.AgUi.TestOperation.Op.get -> string!
+override OpenTransport.AgUi.TextMessageChunkEvent.Type.get -> string!
+override OpenTransport.AgUi.TextMessageContentEvent.Type.get -> string!
+override OpenTransport.AgUi.TextMessageEndEvent.Type.get -> string!
+override OpenTransport.AgUi.TextMessageStartEvent.Type.get -> string!
+override OpenTransport.AgUi.TextPart.Type.get -> string!
+override OpenTransport.AgUi.ToolCallArgsEvent.Type.get -> string!
+override OpenTransport.AgUi.ToolCallChunkEvent.Type.get -> string!
+override OpenTransport.AgUi.ToolCallEndEvent.Type.get -> string!
+override OpenTransport.AgUi.ToolCallResultEvent.Type.get -> string!
+override OpenTransport.AgUi.ToolCallStartEvent.Type.get -> string!
+override OpenTransport.AgUi.ToolMessage.Role.get -> string!
+override OpenTransport.AgUi.UrlSource.Type.get -> string!
+override OpenTransport.AgUi.UserMessage.Role.get -> string!
+override OpenTransport.AgUi.VideoPart.Type.get -> string!
+static OpenTransport.AgUi.AguiJsonCodec.DecodeCapabilities(string! json) -> OpenTransport.AgUi.AgentCapabilities!
+static OpenTransport.AgUi.AguiJsonCodec.DecodeCapabilitiesFromJsonNode(OpenTransport.Serialization.JsonNode! node) -> OpenTransport.AgUi.AgentCapabilities!
+static OpenTransport.AgUi.AguiJsonCodec.DecodeContentPart(string! json) -> OpenTransport.AgUi.ContentPart!
+static OpenTransport.AgUi.AguiJsonCodec.DecodeContentPartFromJsonNode(OpenTransport.Serialization.JsonNode! node) -> OpenTransport.AgUi.ContentPart!
+static OpenTransport.AgUi.AguiJsonCodec.DecodeEvent(string! json) -> OpenTransport.AgUi.AguiEvent!
+static OpenTransport.AgUi.AguiJsonCodec.DecodeEvents(string! json) -> System.Collections.Generic.IReadOnlyList<OpenTransport.AgUi.AguiEvent!>!
+static OpenTransport.AgUi.AguiJsonCodec.DecodeInput(string! json) -> OpenTransport.AgUi.RunAgentInput!
+static OpenTransport.AgUi.AguiJsonCodec.DecodeInputFromJsonNode(OpenTransport.Serialization.JsonNode! node) -> OpenTransport.AgUi.RunAgentInput!
+static OpenTransport.AgUi.AguiJsonCodec.DecodePartSource(string! json) -> OpenTransport.AgUi.PartSource!
+static OpenTransport.AgUi.AguiJsonCodec.DecodePartSourceFromJsonNode(OpenTransport.Serialization.JsonNode! node) -> OpenTransport.AgUi.PartSource!
+static OpenTransport.AgUi.AguiJsonCodec.EncodeCapabilities(OpenTransport.AgUi.AgentCapabilities! capabilities) -> string!
+static OpenTransport.AgUi.AguiJsonCodec.EncodeContentPart(OpenTransport.AgUi.ContentPart! part) -> string!
+static OpenTransport.AgUi.AguiJsonCodec.EncodeEvent(OpenTransport.AgUi.AguiEvent! evt) -> string!
+static OpenTransport.AgUi.AguiJsonCodec.EncodeInput(OpenTransport.AgUi.RunAgentInput! input) -> string!
+static OpenTransport.AgUi.AguiJsonCodec.EncodePartSource(OpenTransport.AgUi.PartSource! source) -> string!
+static OpenTransport.AgUi.AguiJsonCodec.ToJsonNode(OpenTransport.AgUi.AgentCapabilities! capabilities) -> OpenTransport.Serialization.JsonNode!
+static OpenTransport.AgUi.AguiJsonCodec.ToJsonNode(OpenTransport.AgUi.AguiEvent! evt) -> OpenTransport.Serialization.JsonNode!
+static OpenTransport.AgUi.AguiJsonCodec.ToJsonNode(OpenTransport.AgUi.ContentPart! part) -> OpenTransport.Serialization.JsonNode!
+static OpenTransport.AgUi.AguiJsonCodec.ToJsonNode(OpenTransport.AgUi.PartSource! source) -> OpenTransport.Serialization.JsonNode!
+static OpenTransport.AgUi.AguiJsonCodec.ToJsonNode(OpenTransport.AgUi.RunAgentInput! input) -> OpenTransport.Serialization.JsonNode!
+static OpenTransport.AgUi.AguiJsonCodec.TryDecodeEvent(string! json, out OpenTransport.AgUi.AguiEvent? evt) -> bool
+static OpenTransport.AgUi.AguiJsonCodec.TryFromJsonNode(OpenTransport.Serialization.JsonNode! node, out OpenTransport.AgUi.AguiEvent? evt) -> bool
+static OpenTransport.AgUi.AguiJsonPatch.Apply(OpenTransport.Serialization.JsonNode? target, System.Collections.Generic.IReadOnlyList<OpenTransport.AgUi.JsonPatchOperation!>! operations) -> OpenTransport.Serialization.JsonNode?
+static readonly OpenTransport.AgUi.AguiEventTypes.All -> System.Collections.Generic.IReadOnlyList<string!>!
+virtual OpenTransport.AgUi.AguiRunSession.CancelRunAsync(OpenTransport.AgUi.CancelRunRequest! request, OpenTransport.Session.CallContext? context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.AgUi.AguiAck!>
+virtual OpenTransport.AgUi.AguiRunSession.Capabilities.get -> OpenTransport.AgUi.AgentCapabilities!
+virtual OpenTransport.AgUi.AguiRunSession.CreateRunStarted(OpenTransport.AgUi.RunAgentInput! input) -> OpenTransport.AgUi.RunStartedEvent!
+virtual OpenTransport.AgUi.AguiRunSession.GetCapabilitiesAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.AgUi.AgentCapabilities!>

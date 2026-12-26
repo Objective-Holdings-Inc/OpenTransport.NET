@@ -212,6 +212,7 @@ string[] projects =
         "OpenTransport.Server.Generator.csproj"
     ),
     Path.Combine(root, "src", "OpenTransport.Session", "OpenTransport.Session.csproj"),
+    Path.Combine(root, "src", "OpenTransport.AgUi", "OpenTransport.AgUi.csproj"),
     Path.Combine(
         root,
         "src",
