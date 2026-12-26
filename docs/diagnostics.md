@@ -259,13 +259,15 @@ Fix: do not use a larger version of the generic inside it; give the recursion a 
 [DataContract] public sealed record Box<T>([property: DataMember] T Value, [property: DataMember] Box<Box<T>>? Next);
 ```
 
-## Catalog diagnostics (OTS0029 to OTS0036)
+## Catalog diagnostics (OTS0029 to OTS0040)
 
-These are raised only when a catalog is wanted (the MSBuild property `OpenTransportCatalog` is `true`, or `OpenTransportCatalogOutput` is
-set; see `docs/design/catalog-writer.md`). The catalog format (`spec/catalog.md`) refuses things S2 accepts, and the writer never
-emits a catalog that the format refuses: the fault is an error, at the symbol, and nothing is generated. The message starts with the
-code of `spec/catalog.md` section 12 (`reserved-word:`), so one id covers a family and each message names its code. A contract that
-publishes no catalog is not affected.
+`OTS0029` is raised only when a catalog is wanted (the MSBuild property `OpenTransportCatalog` is `true`, or `OpenTransportCatalogOutput` is
+set; see `docs/design/catalog-writer.md`). `OTS0030` to `OTS0040` run whenever a catalog is wanted or the project declares any
+`[OpenTransportService]`, so server dispatch and REST generation enforce the same catalog and security rules even when no catalog file is
+emitted. The catalog format (`spec/catalog.md`) refuses things S2 accepts, and the generator never emits a catalog or server dispatch that
+the format refuses: the fault is an error, at the symbol, and nothing is generated. The message starts with the code of `spec/catalog.md`
+section 12 (`reserved-word:`), so one id covers a family and each message names its code. A serialization-only contract with no
+`[OpenTransportService]` that publishes no catalog is not affected.
 
 ## OTS0029
 

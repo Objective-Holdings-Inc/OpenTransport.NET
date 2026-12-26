@@ -127,19 +127,24 @@ public static class WireGenerator
         }
 
         CatalogOutput? catalog = null;
-        if (catalogInfo is not null)
+        if (catalogInfo is not null || services is { Count: > 0 })
         {
-            var info = CatalogRules.CheckInfo(catalogInfo, diagnostics);
-            if (info is null)
+            (string Title, string Version)? info = null;
+            if (catalogInfo is not null)
             {
-                hasErrors = true;
+                info = CatalogRules.CheckInfo(catalogInfo, diagnostics);
+                if (info is null)
+                {
+                    hasErrors = true;
+                }
             }
-            else if (!hasErrors)
+
+            if (!hasErrors)
             {
                 var document = CatalogBuilder.Build(
                     walker,
-                    info.Value.Title,
-                    info.Value.Version,
+                    info?.Title ?? string.Empty,
+                    info?.Version ?? string.Empty,
                     diagnostics,
                     services
                 );
@@ -148,7 +153,7 @@ public static class WireGenerator
                 );
                 CatalogRules.Check(document, candidates, diagnostics);
                 hasErrors = diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error);
-                if (!hasErrors)
+                if (!hasErrors && catalogInfo is not null)
                 {
                     catalog = new CatalogOutput(CatalogJson.Write(document));
                 }
