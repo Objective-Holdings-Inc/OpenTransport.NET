@@ -28,6 +28,11 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
     private readonly IOperationHandler? _handler;
     private readonly IReadOnlyList<IRecordHub>? _recordHubs;
     private readonly Func<SessionHandlerScope>? _scopeFactory;
+    private readonly Func<
+        SessionScopeContext,
+        CancellationToken,
+        ValueTask<SessionHandlerScope>
+    >? _asyncScopeFactory;
     private readonly int _maxSessions;
     private readonly Channel<WebSocketServerSession> _accepted;
     private readonly List<WebSocketServerSession> _tracked = [];
@@ -46,6 +51,11 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         IOperationHandler? handler,
         IReadOnlyList<IRecordHub>? recordHubs,
         Func<SessionHandlerScope>? scopeFactory,
+        Func<
+            SessionScopeContext,
+            CancellationToken,
+            ValueTask<SessionHandlerScope>
+        >? asyncScopeFactory,
         int maxSessions
     )
     {
@@ -57,6 +67,7 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         _handler = handler;
         _recordHubs = recordHubs;
         _scopeFactory = scopeFactory;
+        _asyncScopeFactory = asyncScopeFactory;
         _maxSessions = maxSessions;
         _accepted = Channel.CreateBounded<WebSocketServerSession>(
             new BoundedChannelOptions(16)
@@ -229,6 +240,35 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         IReadOnlyList<IRecordHub>? recordHubs,
         Func<SessionHandlerScope>? scopeFactory,
         int maxSessions
+    ) =>
+        Create(
+            mount,
+            allowedOrigins,
+            options,
+            validator,
+            catalog,
+            handler,
+            recordHubs,
+            scopeFactory,
+            asyncScopeFactory: null,
+            maxSessions
+        );
+
+    internal static WebSocketSessionHost Create(
+        string mount,
+        IReadOnlyList<string> allowedOrigins,
+        SessionOptions options,
+        ICredentialValidator validator,
+        IOperationCatalog catalog,
+        IOperationHandler? handler,
+        IReadOnlyList<IRecordHub>? recordHubs,
+        Func<SessionHandlerScope>? scopeFactory,
+        Func<
+            SessionScopeContext,
+            CancellationToken,
+            ValueTask<SessionHandlerScope>
+        >? asyncScopeFactory,
+        int maxSessions
     )
     {
         ArgumentNullException.ThrowIfNull(mount);
@@ -253,6 +293,7 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
             handler,
             recordHubs,
             scopeFactory,
+            asyncScopeFactory,
             maxSessions
         );
     }
@@ -440,20 +481,34 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         {
             // The activity of the session runs until its transport closes (SessionTelemetry).
             activity = SessionTelemetry.Establish(SessionTransportKind.WebSocket, httpVersion);
-            if (_scopeFactory is not null)
+            if (_asyncScopeFactory is not null)
             {
-                scope = _scopeFactory();
-                ArgumentNullException.ThrowIfNull(scope);
+                server = new SessionServer(
+                    duplex,
+                    _options,
+                    _validator,
+                    _catalog,
+                    _asyncScopeFactory
+                );
+            }
+            else
+            {
+                if (_scopeFactory is not null)
+                {
+                    scope = _scopeFactory();
+                    ArgumentNullException.ThrowIfNull(scope);
+                }
+
+                server = new SessionServer(
+                    duplex,
+                    _options,
+                    _validator,
+                    _catalog,
+                    scope?.Handler ?? _handler,
+                    scope?.RecordHubs ?? _recordHubs
+                );
             }
 
-            server = new SessionServer(
-                duplex,
-                _options,
-                _validator,
-                _catalog,
-                scope?.Handler ?? _handler,
-                scope?.RecordHubs ?? _recordHubs
-            );
             server.UseSessionBuffer(duplex.Budget);
             if (diRateLimiter is not null)
             {
@@ -611,6 +666,54 @@ public static class WebSocketSessionEndpointRouteBuilderExtensions
             handler: null,
             recordHubs: null,
             scopeFactory,
+            maxSessions
+        );
+        endpoints.Map("/" + mount + "-ws", host.HandleAsync);
+        return host;
+    }
+
+    /// <summary>
+    /// Maps <c>/{mount}-ws</c> and builds one <see cref="SessionHandlerScope"/> per accepted session after
+    /// authentication completes (OT-SES-600).
+    /// </summary>
+    /// <param name="endpoints">The endpoint route builder.</param>
+    /// <param name="mount">The service mount, without a leading slash.</param>
+    /// <param name="allowedOrigins">Origins a browser may use. A request without Origin is not refused for it.</param>
+    /// <param name="options">The session options. Validated before the route is mapped.</param>
+    /// <param name="validator">The credential validator.</param>
+    /// <param name="catalog">The operations of this service.</param>
+    /// <param name="maxSessions">
+    /// The session cap: upgraded sessions alive at once, closed or not, until disposed. An upgrade over it is refused
+    /// with 503 before a session is built (OT-SES-005). At least 1.
+    /// </param>
+    /// <param name="scopeFactory">
+    /// Creates the handler, record hubs, refresh hook, and owner of one session after authentication completes.
+    /// Disposed when the session ends.
+    /// </param>
+    /// <returns>The host. Dispose it to drop sessions the caller has not disposed.</returns>
+    public static WebSocketSessionHost MapOpenTransportWebSocket(
+        this IEndpointRouteBuilder endpoints,
+        string mount,
+        IReadOnlyList<string> allowedOrigins,
+        SessionOptions options,
+        ICredentialValidator validator,
+        IOperationCatalog catalog,
+        int maxSessions,
+        Func<SessionScopeContext, CancellationToken, ValueTask<SessionHandlerScope>> scopeFactory
+    )
+    {
+        ArgumentNullException.ThrowIfNull(endpoints);
+        ArgumentNullException.ThrowIfNull(scopeFactory);
+        var host = WebSocketSessionHost.Create(
+            mount,
+            allowedOrigins,
+            options,
+            validator,
+            catalog,
+            handler: null,
+            recordHubs: null,
+            scopeFactory: null,
+            asyncScopeFactory: scopeFactory,
             maxSessions
         );
         endpoints.Map("/" + mount + "-ws", host.HandleAsync);

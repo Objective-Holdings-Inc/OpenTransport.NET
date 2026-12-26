@@ -102,8 +102,13 @@ OpenTransport.Session.IDuplexStream.StopSendingAsync(OpenTransport.Session.Strea
 OpenTransport.Session.IDuplexStream.WriteAsync(System.ReadOnlyMemory<byte> frame, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.IOpenTransportAuthorizer
 OpenTransport.Session.IOpenTransportAuthorizer.AuthorizeAsync(OpenTransport.Session.SessionPrincipal? principal, OpenTransport.Session.OperationDescriptor! operation, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
+OpenTransport.Session.IOpenTransportCallScopeInitializer
+OpenTransport.Session.IOpenTransportCallScopeInitializer.InitializeAsync(System.IServiceProvider! services, OpenTransport.Session.CallContext! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.IOpenTransportRateLimiter
 OpenTransport.Session.IOpenTransportRateLimiter.AllowAsync(OpenTransport.Session.CallRateLimitContext! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
+OpenTransport.Session.IOpenTransportSessionScopeInitializer
+OpenTransport.Session.IOpenTransportSessionScopeInitializer.InitializeAsync(System.IServiceProvider! services, OpenTransport.Session.SessionScopeContext! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.IOpenTransportSessionScopeInitializer.OnCredentialRefreshedAsync(System.IServiceProvider! services, OpenTransport.Session.SessionScopeContext! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.IOperationCatalog
 OpenTransport.Session.IOperationCatalog.TryGet(string! key, out OpenTransport.Session.OperationDescriptor? operation) -> bool
 OpenTransport.Session.IOperationCatalog.Version.get -> string!
@@ -377,6 +382,8 @@ OpenTransport.Session.SessionHandlerScope
 OpenTransport.Session.SessionHandlerScope.Attach.get -> System.Action<OpenTransport.Session.SessionServer!>?
 OpenTransport.Session.SessionHandlerScope.DisposeAsync() -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.SessionHandlerScope.Handler.get -> OpenTransport.Session.IOperationHandler?
+OpenTransport.Session.SessionHandlerScope.OnCredentialRefreshed.get -> System.Func<OpenTransport.Session.SessionScopeContext!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask>?
+OpenTransport.Session.SessionHandlerScope.OnCredentialRefreshed.init -> void
 OpenTransport.Session.SessionHandlerScope.Owner.get -> System.IAsyncDisposable?
 OpenTransport.Session.SessionHandlerScope.RecordHubs.get -> System.Collections.Generic.IReadOnlyList<OpenTransport.Session.IRecordHub!>?
 OpenTransport.Session.SessionHandlerScope.SessionHandlerScope(OpenTransport.Session.IOperationHandler? handler = null, System.Collections.Generic.IReadOnlyList<OpenTransport.Session.IRecordHub!>? recordHubs = null, System.IAsyncDisposable? owner = null, System.Action<OpenTransport.Session.SessionServer!>? attach = null) -> void
@@ -437,6 +444,13 @@ OpenTransport.Session.SessionPrincipal.Roles.get -> System.Collections.Generic.I
 OpenTransport.Session.SessionPrincipal.SameSubject(OpenTransport.Session.SessionPrincipal! other) -> bool
 OpenTransport.Session.SessionPrincipal.SessionPrincipal(string! subject, string! issuer, System.Collections.Generic.IReadOnlyList<string!>! roles, System.DateTimeOffset? issuedAt, System.Collections.Generic.IReadOnlyDictionary<string!, System.Collections.Generic.IReadOnlyList<string!>!>? claims = null) -> void
 OpenTransport.Session.SessionPrincipal.Subject.get -> string!
+OpenTransport.Session.SessionScopeContext
+OpenTransport.Session.SessionScopeContext.Claims.get -> System.Collections.Generic.IReadOnlyDictionary<string!, System.Collections.Generic.IReadOnlyList<string!>!>!
+OpenTransport.Session.SessionScopeContext.Codec.get -> OpenTransport.Session.SessionCodecKind
+OpenTransport.Session.SessionScopeContext.Principal.get -> OpenTransport.Session.SessionPrincipal?
+OpenTransport.Session.SessionScopeContext.RemoteAddress.get -> System.Net.IPAddress?
+OpenTransport.Session.SessionScopeContext.SessionScopeContext(OpenTransport.Session.SessionPrincipal? principal, OpenTransport.Session.SessionTransportKind transport, OpenTransport.Session.SessionCodecKind codec, System.Net.IPAddress? remoteAddress = null) -> void
+OpenTransport.Session.SessionScopeContext.Transport.get -> OpenTransport.Session.SessionTransportKind
 OpenTransport.Session.SessionServer
 OpenTransport.Session.SessionServer.CloseCode.get -> OpenTransport.Session.SessionCloseCode?
 OpenTransport.Session.SessionServer.DisposeAsync() -> System.Threading.Tasks.ValueTask
@@ -450,6 +464,7 @@ OpenTransport.Session.SessionServer.PublishRecordGone(string! operationKey, Syst
 OpenTransport.Session.SessionServer.PushAsync(string! operationKey, OpenTransport.Session.ClientPushWrite! write, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.ClientPushResult>
 OpenTransport.Session.SessionServer.RevokeAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.SessionServer.RunAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
+OpenTransport.Session.SessionServer.SessionServer(OpenTransport.Session.IDuplexSession! transport, OpenTransport.Session.SessionOptions! options, OpenTransport.Session.ICredentialValidator! validator, OpenTransport.Session.IOperationCatalog! catalog, System.Func<OpenTransport.Session.SessionScopeContext!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<OpenTransport.Session.SessionHandlerScope!>!>! scopeFactory) -> void
 OpenTransport.Session.SessionServer.SessionServer(OpenTransport.Session.IDuplexSession! transport, OpenTransport.Session.SessionOptions! options, OpenTransport.Session.ICredentialValidator! validator, OpenTransport.Session.IOperationCatalog! catalog, OpenTransport.Session.IOperationHandler? handler = null, System.Collections.Generic.IReadOnlyList<OpenTransport.Session.IRecordHub!>? recordHubs = null) -> void
 OpenTransport.Session.SessionServer.Start() -> void
 OpenTransport.Session.SessionServer.WhenClientChannelReadyAsync(string! hubKey, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>

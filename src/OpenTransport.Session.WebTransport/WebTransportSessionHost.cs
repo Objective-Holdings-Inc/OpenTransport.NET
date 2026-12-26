@@ -26,6 +26,11 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
     private readonly IOperationHandler? _handler;
     private readonly IReadOnlyList<IRecordHub>? _recordHubs;
     private readonly Func<SessionHandlerScope>? _scopeFactory;
+    private readonly Func<
+        SessionScopeContext,
+        CancellationToken,
+        ValueTask<SessionHandlerScope>
+    >? _asyncScopeFactory;
     private readonly CancellationTokenSource _run = new();
     private readonly Channel<WebTransportServerSession> _accepted;
     private readonly List<WebTransportServerSession> _tracked = [];
@@ -45,7 +50,12 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
         IOperationHandler? handler,
         IReadOnlyList<IRecordHub>? recordHubs,
         Func<SessionHandlerScope>? scopeFactory,
-        int maxSessions
+        int maxSessions,
+        Func<
+            SessionScopeContext,
+            CancellationToken,
+            ValueTask<SessionHandlerScope>
+        >? asyncScopeFactory = null
     )
     {
         _listener = listener;
@@ -58,6 +68,7 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
         _handler = handler;
         _recordHubs = recordHubs;
         _scopeFactory = scopeFactory;
+        _asyncScopeFactory = asyncScopeFactory;
         _accepted = Channel.CreateBounded<WebTransportServerSession>(
             new BoundedChannelOptions(AcceptQueueCapacity)
             {
@@ -351,6 +362,137 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
         );
     }
 
+    /// <summary>
+    /// Listens, then accepts. One <see cref="SessionHandlerScope"/> is created per accepted session after
+    /// authentication completes (OT-SES-600).
+    /// </summary>
+    /// <param name="listenerOptions">The listener options. Liveness fields are overwritten from <paramref name="options"/>.</param>
+    /// <param name="mount">The service mount, without a leading slash.</param>
+    /// <param name="allowedOrigins">Origins a browser may use. A request without Origin is not refused for it.</param>
+    /// <param name="options">The session options. The transport clock is not this clock.</param>
+    /// <param name="validator">The credential validator.</param>
+    /// <param name="catalog">The operations of this service.</param>
+    /// <param name="maxSessions">
+    /// The session cap: accepted sessions alive at once, until their transport closed. A CONNECT over it is refused
+    /// with 503 before a session is built (OT-SES-005). At least 1.
+    /// </param>
+    /// <param name="scopeFactory">
+    /// Creates the handler, record hubs, refresh hook, and owner of one session after authentication completes.
+    /// Disposed when the session ends.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the listen.</param>
+    /// <returns>The host. The caller disposes <see cref="Listener"/>.</returns>
+    [SuppressMessage(
+        "Reliability",
+        "CA2000:Dispose objects before losing scope",
+        Justification = "The caller owns Listener and disposes it. The catch disposes it when Start fails."
+    )]
+    public static async Task<WebTransportSessionHost> ListenAsync(
+        WebTransportListenerOptions listenerOptions,
+        string mount,
+        IReadOnlyList<string> allowedOrigins,
+        SessionOptions options,
+        ICredentialValidator validator,
+        IOperationCatalog catalog,
+        int maxSessions,
+        Func<SessionScopeContext, CancellationToken, ValueTask<SessionHandlerScope>> scopeFactory,
+        CancellationToken cancellationToken
+    )
+    {
+        ArgumentNullException.ThrowIfNull(listenerOptions);
+        ArgumentNullException.ThrowIfNull(scopeFactory);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxSessions, 1);
+        ArgumentNullException.ThrowIfNull(mount);
+        ArgumentNullException.ThrowIfNull(allowedOrigins);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(validator);
+        ArgumentNullException.ThrowIfNull(catalog);
+        options.Validate();
+        listenerOptions.IdleTimeout = options.IdleTimeout;
+        listenerOptions.KeepAliveInterval = options.KeepAliveInterval;
+        var listener = await WebTransportListener
+            .ListenAsync(listenerOptions, cancellationToken)
+            .ConfigureAwait(false);
+        try
+        {
+            return Start(
+                listener,
+                mount,
+                allowedOrigins,
+                options,
+                validator,
+                catalog,
+                maxSessions,
+                scopeFactory
+            );
+        }
+        catch
+        {
+            await listener.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Starts accepting with one <see cref="SessionHandlerScope"/> per session created after authentication
+    /// completes (OT-SES-600). The accept loop is running before this returns.
+    /// </summary>
+    /// <param name="listener">The listener. The caller keeps it.</param>
+    /// <param name="mount">The service mount, without a leading slash.</param>
+    /// <param name="allowedOrigins">Origins a browser may use. A request without Origin is not refused for it.</param>
+    /// <param name="options">The session options. The transport clock is not this clock.</param>
+    /// <param name="validator">The credential validator.</param>
+    /// <param name="catalog">The operations of this service.</param>
+    /// <param name="maxSessions">
+    /// The session cap: accepted sessions alive at once, until their transport closed. A CONNECT over it is refused
+    /// with 503 before a session is built (OT-SES-005). At least 1.
+    /// </param>
+    /// <param name="scopeFactory">
+    /// Creates the handler, record hubs, refresh hook, and owner of one session after authentication completes.
+    /// Disposed when the session ends.
+    /// </param>
+    /// <returns>The host.</returns>
+    public static WebTransportSessionHost Start(
+        WebTransportListener listener,
+        string mount,
+        IReadOnlyList<string> allowedOrigins,
+        SessionOptions options,
+        ICredentialValidator validator,
+        IOperationCatalog catalog,
+        int maxSessions,
+        Func<SessionScopeContext, CancellationToken, ValueTask<SessionHandlerScope>> scopeFactory
+    )
+    {
+        ArgumentNullException.ThrowIfNull(listener);
+        ArgumentNullException.ThrowIfNull(scopeFactory);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxSessions, 1);
+        ArgumentNullException.ThrowIfNull(mount);
+        ArgumentNullException.ThrowIfNull(allowedOrigins);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(validator);
+        ArgumentNullException.ThrowIfNull(catalog);
+        options.Validate();
+        var origins = new string[allowedOrigins.Count];
+        for (var i = 0; i < allowedOrigins.Count; i++)
+        {
+            origins[i] = allowedOrigins[i];
+        }
+
+        return new WebTransportSessionHost(
+            listener,
+            mount,
+            origins,
+            options,
+            validator,
+            catalog,
+            handler: null,
+            recordHubs: null,
+            scopeFactory: null,
+            maxSessions,
+            asyncScopeFactory: scopeFactory
+        );
+    }
+
     /// <summary>Sessions the CONNECT checks accepted. The caller disposes each one.</summary>
     /// <param name="cancellationToken">Cancels the wait.</param>
     /// <returns>The sessions.</returns>
@@ -623,20 +765,34 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
             // The activity of the session runs until its transport closes (SessionTelemetry). WebTransport runs over
             // HTTP/3.
             activity = SessionTelemetry.Establish(SessionTransportKind.WebTransport, "3");
-            if (_scopeFactory is not null)
+            if (_asyncScopeFactory is not null)
             {
-                scope = _scopeFactory();
-                ArgumentNullException.ThrowIfNull(scope);
+                server = new SessionServer(
+                    duplex,
+                    _options,
+                    _validator,
+                    _catalog,
+                    _asyncScopeFactory
+                );
+            }
+            else
+            {
+                if (_scopeFactory is not null)
+                {
+                    scope = _scopeFactory();
+                    ArgumentNullException.ThrowIfNull(scope);
+                }
+
+                server = new SessionServer(
+                    duplex,
+                    _options,
+                    _validator,
+                    _catalog,
+                    scope?.Handler ?? _handler,
+                    scope?.RecordHubs ?? _recordHubs
+                );
             }
 
-            server = new SessionServer(
-                duplex,
-                _options,
-                _validator,
-                _catalog,
-                scope?.Handler ?? _handler,
-                scope?.RecordHubs ?? _recordHubs
-            );
             server.UseSessionBuffer(duplex.Budget);
             scope?.Attach?.Invoke(server);
             wrapped = new WebTransportServerSession(server, duplex, Forget, scope);

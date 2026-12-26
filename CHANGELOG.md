@@ -4,6 +4,16 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### DI scope initializers for per-call and post-auth session scopes (#273)
+
+- Add `SessionScopeContext`, `IOpenTransportCallScopeInitializer` (invoked on REST and Session single-endpoint calls
+  after auth, authz, and rate limiting, before validators and handlers), and `IOpenTransportSessionScopeInitializer`
+  (invoked post-`AUTHENTICATE` and on `REFRESH` via `SessionHandlerScope.OnCredentialRefreshed`, bounded by
+  `RefreshValidationDeadline` before `RejudgeLiveAsync`).
+- Add post-`AUTHENTICATE` async scope factory overloads across `SessionServer`, `WebSocketSessionHost`,
+  `WebTransportSessionHost`, and generated `{Service}Bindings.CreateScopeAsync` (hubless services keep zero empty
+  session scope allocation and run call-scope initializers per call; non-DI factories do not run DI initializers).
+
 ### Bounded pre-session retry on `H3_SETTINGS_ERROR` (`OpenTransport.Session.WebTransport`; #262)
 
 - `WebTransportSessionConnector.ConnectAsync` retries up to 2 times (at most 3 connections total, with 25 ms and 75 ms

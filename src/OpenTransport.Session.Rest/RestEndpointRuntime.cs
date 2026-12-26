@@ -471,6 +471,28 @@ public static class RestEndpointRuntime
             responseCodec,
             context.Connection.RemoteIpAddress
         );
+        try
+        {
+            await RunCallScopeInitializersAsync(context.RequestServices, callContext, cancellation)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            await WriteProblemAsync(
+                    context,
+                    ProblemCodes.InternalError,
+                    responseCodec,
+                    principal is not null,
+                    allow: null
+                )
+                .ConfigureAwait(false);
+            return;
+        }
+
         var invocation = new RestInvocation(
             slots,
             principal,
@@ -1521,6 +1543,33 @@ public static class RestEndpointRuntime
         }
 
         return writer.WrittenMemory.ToArray();
+    }
+
+    private static async ValueTask RunCallScopeInitializersAsync(
+        IServiceProvider? services,
+        CallContext callContext,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            services?.GetService(typeof(IEnumerable<IOpenTransportCallScopeInitializer>))
+            is not IEnumerable<IOpenTransportCallScopeInitializer> initializers
+        )
+        {
+            return;
+        }
+
+        foreach (var initializer in initializers)
+        {
+            if (initializer is null)
+            {
+                continue;
+            }
+
+            await initializer
+                .InitializeAsync(services, callContext, cancellationToken)
+                .ConfigureAwait(false);
+        }
     }
 
     private static string UnaryMedia(SessionCodecKind codec) =>

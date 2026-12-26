@@ -17,7 +17,14 @@ public sealed partial class SessionServer : IAsyncDisposable
     private readonly SessionOptions _options;
     private readonly ICredentialValidator _validator;
     private readonly IOperationCatalog _catalog;
-    private readonly IOperationHandler? _handler;
+    private readonly Func<
+        SessionScopeContext,
+        CancellationToken,
+        ValueTask<SessionHandlerScope>
+    >? _scopeFactory;
+    private IOperationHandler? _handler;
+    private SessionHandlerScope? _ownedScope;
+    private List<Task>? _lateScopeDisposals;
     private readonly Dictionary<string, IRecordHub> _recordHubs;
     private readonly Dictionary<string, LiveStream> _channels = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TaskCompletionSource<bool>> _channelWaits = new(
@@ -102,6 +109,30 @@ public sealed partial class SessionServer : IAsyncDisposable
                 );
             }
         }
+    }
+
+    /// <summary>
+    /// Builds a server for one duplex session whose handler scope is created asynchronously after
+    /// authentication completes (OT-SES-600). The server owns and disposes the created scope.
+    /// </summary>
+    /// <param name="transport">The abstract duplex session.</param>
+    /// <param name="options">The options; <see cref="SessionOptions.Validate"/> runs here.</param>
+    /// <param name="validator">The credential validator. The library never parses a token.</param>
+    /// <param name="catalog">The operations of this service.</param>
+    /// <param name="scopeFactory">
+    /// Creates the handler, record hubs, refresh hook, and owner of this session after authentication completes.
+    /// </param>
+    public SessionServer(
+        IDuplexSession transport,
+        SessionOptions options,
+        ICredentialValidator validator,
+        IOperationCatalog catalog,
+        Func<SessionScopeContext, CancellationToken, ValueTask<SessionHandlerScope>> scopeFactory
+    )
+        : this(transport, options, validator, catalog, handler: null, recordHubs: null)
+    {
+        ArgumentNullException.ThrowIfNull(scopeFactory);
+        _scopeFactory = scopeFactory;
     }
 
     /// <summary>
@@ -605,8 +636,34 @@ public sealed partial class SessionServer : IAsyncDisposable
         finally
         {
             StopTimers();
-            _controlWrite.Dispose();
-            _runCts.Dispose();
+            SessionHandlerScope? ownedScope;
+            Task[]? lateDisposals;
+            lock (_gate)
+            {
+                ownedScope = _ownedScope;
+                _ownedScope = null;
+                lateDisposals =
+                    _lateScopeDisposals is { Count: > 0 } ? [.. _lateScopeDisposals] : null;
+                _lateScopeDisposals = null;
+            }
+
+            try
+            {
+                if (ownedScope is not null)
+                {
+                    await ownedScope.DisposeAsync().ConfigureAwait(false);
+                }
+
+                if (lateDisposals is not null)
+                {
+                    await Task.WhenAll(lateDisposals).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                _controlWrite.Dispose();
+                _runCts.Dispose();
+            }
         }
     }
 
@@ -682,6 +739,107 @@ public sealed partial class SessionServer : IAsyncDisposable
             TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default
         );
+    }
+
+    private void ObserveAndDisposeLateScope(Task<SessionHandlerScope> task)
+    {
+        var tracking = DisposeLateScopeAsync(task);
+        lock (_gate)
+        {
+            if (_disposed != 0)
+            {
+                Observe(tracking);
+                return;
+            }
+
+            _lateScopeDisposals ??= [];
+            _lateScopeDisposals.Add(tracking);
+        }
+
+        _ = tracking.ContinueWith(
+            static (completed, state) =>
+            {
+                var self = (SessionServer)state!;
+                lock (self._gate)
+                {
+                    self._lateScopeDisposals?.Remove(completed);
+                }
+            },
+            this,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "A late scope disposal runs after the handshake timed out; failures are observed without crashing the process."
+    )]
+    private static async Task DisposeLateScopeAsync(Task<SessionHandlerScope> task)
+    {
+        try
+        {
+            var scope = await task.ConfigureAwait(false);
+            if (scope is not null)
+            {
+                await scope.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+        catch (Exception)
+        {
+            // Observed so the late scope cannot surface an unobserved exception.
+        }
+    }
+
+    private static bool TryCollectRecordHubs(
+        IReadOnlyList<IRecordHub>? recordHubs,
+        out Dictionary<string, IRecordHub> map
+    )
+    {
+        map = new Dictionary<string, IRecordHub>(StringComparer.Ordinal);
+        if (recordHubs is null)
+        {
+            return true;
+        }
+
+        foreach (var hub in recordHubs)
+        {
+            if (
+                hub is null
+                || string.IsNullOrEmpty(hub.OperationKey)
+                || !map.TryAdd(hub.OperationKey, hub)
+            )
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "A failing scope attach closes the session internal-error and disposes the scope; the exception text is not a wire value."
+    )]
+    private bool TryAttachScope(SessionHandlerScope scope)
+    {
+        if (scope.Attach is null)
+        {
+            return true;
+        }
+
+        try
+        {
+            scope.Attach(this);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     private async Task HandshakeAsync(CancellationToken cancellationToken)
@@ -886,6 +1044,94 @@ public sealed partial class SessionServer : IAsyncDisposable
                 await held.ConfigureAwait(false);
             }
 
+            SessionHandlerScope? createdScope = null;
+            Dictionary<string, IRecordHub>? scopedRecordHubs = null;
+            if (_scopeFactory is not null)
+            {
+                var preScopeClosing = false;
+                var preScopeRevoked = false;
+                lock (_gate)
+                {
+                    if (_disposed != 0 || _closing)
+                    {
+                        _revokedSubjects = null;
+                        preScopeClosing = true;
+                    }
+                    else if (
+                        principal is not null
+                        && _revokedSubjects is not null
+                        && _revokedSubjects.Contains((principal.Subject, principal.Issuer))
+                    )
+                    {
+                        _revokedSubjects = null;
+                        _closing = true;
+                        EndChannelWaitsLocked();
+                        preScopeRevoked = true;
+                    }
+                }
+
+                if (preScopeClosing)
+                {
+                    return;
+                }
+
+                if (preScopeRevoked)
+                {
+                    await CloseAsync(SessionCloseCode.AuthExpired, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                var scopeContext = new SessionScopeContext(
+                    principal,
+                    _transport.Transport,
+                    _transport.Codec,
+                    _transport.RemoteAddress
+                );
+                var scopeTask = Task.Run(
+                    () => _scopeFactory(scopeContext, handshakeCts.Token).AsTask(),
+                    CancellationToken.None
+                );
+                if (
+                    !await CompletesWithinDeadlineAsync(
+                            scopeTask,
+                            handshakeCts.Token,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false)
+                )
+                {
+                    ObserveAndDisposeLateScope(scopeTask);
+                    return;
+                }
+
+                createdScope = await scopeTask.ConfigureAwait(false);
+                if (createdScope is null)
+                {
+                    await CloseAsync(SessionCloseCode.InternalError, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                if (
+                    !TryCollectRecordHubs(createdScope.RecordHubs, out scopedRecordHubs)
+                    || !TryAttachScope(createdScope)
+                )
+                {
+                    try
+                    {
+                        await CloseAsync(SessionCloseCode.InternalError, CancellationToken.None)
+                            .ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        await createdScope.DisposeAsync().ConfigureAwait(false);
+                    }
+
+                    return;
+                }
+            }
+
             // The monotonic reading comes first, so the deadline is never later than the lifetime that is sent.
             var startedAt = _options.TimeProvider.GetTimestamp();
             now = _options.TimeProvider.GetUtcNow();
@@ -899,7 +1145,18 @@ public sealed partial class SessionServer : IAsyncDisposable
             var left = LifetimeLeft(expiry, now, acceptedTimestamp, startedAt);
             if (left < TimeSpan.FromTicks(TimeSpan.TicksPerMicrosecond))
             {
-                await RefuseAuthenticateAsync().ConfigureAwait(false);
+                try
+                {
+                    await RefuseAuthenticateAsync().ConfigureAwait(false);
+                }
+                finally
+                {
+                    if (createdScope is not null)
+                    {
+                        await createdScope.DisposeAsync().ConfigureAwait(false);
+                    }
+                }
+
                 return;
             }
 
@@ -925,6 +1182,19 @@ public sealed partial class SessionServer : IAsyncDisposable
                 }
                 else
                 {
+                    if (createdScope is not null)
+                    {
+                        _ownedScope = createdScope;
+                        _handler = createdScope.Handler;
+                        if (scopedRecordHubs is not null)
+                        {
+                            foreach (var entry in scopedRecordHubs)
+                            {
+                                _recordHubs[entry.Key] = entry.Value;
+                            }
+                        }
+                    }
+
                     _revokedSubjects = null;
                     _principal = principal;
                     _principalVersion++;
@@ -941,13 +1211,29 @@ public sealed partial class SessionServer : IAsyncDisposable
 
             if (alreadyClosing)
             {
+                if (createdScope is not null)
+                {
+                    await createdScope.DisposeAsync().ConfigureAwait(false);
+                }
+
                 return;
             }
 
             if (revokedDuringHandshake)
             {
-                await CloseAsync(SessionCloseCode.AuthExpired, CancellationToken.None)
-                    .ConfigureAwait(false);
+                try
+                {
+                    await CloseAsync(SessionCloseCode.AuthExpired, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+                finally
+                {
+                    if (createdScope is not null)
+                    {
+                        await createdScope.DisposeAsync().ConfigureAwait(false);
+                    }
+                }
+
                 return;
             }
 
@@ -1254,11 +1540,72 @@ public sealed partial class SessionServer : IAsyncDisposable
         // code name only. Closing first would skip the stream PROBLEM (OT-SES-241); a control
         // PROBLEM after REFRESHED would be a second answer (OT-SES-251).
         var hookFailed = InvokeRefreshedHook(incoming);
+        Func<SessionScopeContext, CancellationToken, ValueTask>? scopeRefresh;
+        lock (_gate)
+        {
+            scopeRefresh = _ownedScope?.OnCredentialRefreshed;
+        }
+
+        if (
+            scopeRefresh is not null
+            && await InvokeScopeRefreshedAsync(scopeRefresh, incoming, cancellationToken)
+                .ConfigureAwait(false)
+        )
+        {
+            hookFailed = true;
+        }
+
         await RejudgeLiveAsync(live, incoming, cancellationToken).ConfigureAwait(false);
         if (hookFailed)
         {
             await CloseAsync(SessionCloseCode.InternalError, cancellationToken)
                 .ConfigureAwait(false);
+        }
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "OT-SES-260: every throw or timeout from the scope refresh hook is an internal-error after the re-judge; the exception text is not a wire value."
+    )]
+    private async ValueTask<bool> InvokeScopeRefreshedAsync(
+        Func<SessionScopeContext, CancellationToken, ValueTask> scopeRefresh,
+        SessionPrincipal incoming,
+        CancellationToken cancellationToken
+    )
+    {
+        using var deadlineSource = new CancellationTokenSource(
+            _options.RefreshValidationDeadline,
+            _options.TimeProvider
+        );
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            deadlineSource.Token
+        );
+        var refreshContext = new SessionScopeContext(
+            incoming,
+            _transport.Transport,
+            _transport.Codec,
+            _transport.RemoteAddress
+        );
+        var work = Task.Run(
+            () => scopeRefresh(refreshContext, linked.Token).AsTask(),
+            CancellationToken.None
+        );
+        try
+        {
+            await work.WaitAsync(linked.Token).ConfigureAwait(false);
+            return false;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            Observe(work);
+            throw;
+        }
+        catch (Exception)
+        {
+            Observe(work);
+            return true;
         }
     }
 

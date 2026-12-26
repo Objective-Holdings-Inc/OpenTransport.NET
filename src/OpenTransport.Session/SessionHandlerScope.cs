@@ -44,6 +44,16 @@ public sealed class SessionHandlerScope : IAsyncDisposable
     /// <summary>Runs after the session server is constructed.</summary>
     public Action<SessionServer>? Attach { get; }
 
+    /// <summary>
+    /// Optional async callback run after an accepted <c>REFRESH</c> writes <c>REFRESHED</c> and before live
+    /// streams are re-judged (OT-SES-260), allowing a session DI scope to update ambient principal state.
+    /// </summary>
+    public Func<SessionScopeContext, CancellationToken, ValueTask>? OnCredentialRefreshed
+    {
+        get;
+        init;
+    }
+
     /// <summary>Disposes <see cref="Owner"/>.</summary>
     public ValueTask DisposeAsync() => Owner is null ? default : Owner.DisposeAsync();
 }

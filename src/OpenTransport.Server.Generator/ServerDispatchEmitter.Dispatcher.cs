@@ -163,7 +163,11 @@ internal static partial class ServerDispatchEmitter
             );
         }
 
-        if (useFactoryFallback)
+        if (useDiScopeFactory)
+        {
+            EmitInitializeSingleScope(code);
+        }
+        else if (useFactoryFallback)
         {
             code.Open(
                 $"private static async {Tasks}.ValueTask DisposeEndpointAsync(object endpoint)"
@@ -341,7 +345,11 @@ internal static partial class ServerDispatchEmitter
                 }
 
                 ResolveSingleEndpoint(code, useDiScopeFactory, endpointType, factoryField);
-                WriteCallContext(code);
+                if (!useDiScopeFactory)
+                {
+                    WriteCallContext(code);
+                }
+
                 code.Line(
                     $"var response = await otEndpoint.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}).ConfigureAwait(false);"
                 );
@@ -389,7 +397,11 @@ internal static partial class ServerDispatchEmitter
                 }
 
                 ResolveSingleEndpoint(code, useDiScopeFactory, endpointType, factoryField);
-                WriteCallContext(code);
+                if (!useDiScopeFactory)
+                {
+                    WriteCallContext(code);
+                }
+
                 code.Open(
                     $"await foreach (var item in {AsyncEnum}.ConfigureAwait(otEndpoint.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}), false))"
                 );
@@ -434,7 +446,11 @@ internal static partial class ServerDispatchEmitter
                     useDiScopeFactory || validatorFactory is not null ? "otValidator" : null
                 );
                 ResolveSingleEndpoint(code, useDiScopeFactory, endpointType, factoryField);
-                WriteCallContext(code);
+                if (!useDiScopeFactory)
+                {
+                    WriteCallContext(code);
+                }
+
                 code.Line(
                     $"var response = await otEndpoint.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}).ConfigureAwait(false);"
                 );
@@ -491,7 +507,11 @@ internal static partial class ServerDispatchEmitter
                     useDiScopeFactory || validatorFactory is not null ? "otValidator" : null
                 );
                 ResolveSingleEndpoint(code, useDiScopeFactory, endpointType, factoryField);
-                WriteCallContext(code);
+                if (!useDiScopeFactory)
+                {
+                    WriteCallContext(code);
+                }
+
                 code.Open(
                     $"await foreach (var item in {AsyncEnum}.ConfigureAwait(otEndpoint.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}), false))"
                 );
@@ -530,6 +550,12 @@ internal static partial class ServerDispatchEmitter
             code.Line($"var otScope = {DiExtensions}.CreateAsyncScope(_serviceScopeFactory);");
             code.Open("try");
             code.Line("var otServices = otScope.ServiceProvider;");
+            WriteCallContext(code);
+            code.Open(
+                "if (!await InitializeSingleScopeAsync(otServices, callContext, operation, cancellationToken).ConfigureAwait(false))"
+            );
+            code.Line("return;");
+            code.Close();
             code.Open("try");
             return;
         }
@@ -541,6 +567,40 @@ internal static partial class ServerDispatchEmitter
         }
 
         code.Open("try");
+    }
+
+    private static void EmitInitializeSingleScope(CodeWriter code)
+    {
+        code.Open(
+            $"private static async {Tasks}.ValueTask<bool> InitializeSingleScopeAsync({Sys}.IServiceProvider services, {S}.CallContext callContext, {S}.OperationCall operation, {Threading}.CancellationToken cancellationToken)"
+        );
+        code.Line(
+            $"var otInitializers = {DiExtensions}.GetService<{Coll}.IEnumerable<{S}.IOpenTransportCallScopeInitializer>>(services);"
+        );
+        code.Open("if (otInitializers is null)");
+        code.Line("return true;");
+        code.Close();
+        code.Open("try");
+        code.Open("foreach (var otInitializer in otInitializers)");
+        code.Open("if (otInitializer is null)");
+        code.Line("continue;");
+        code.Close();
+        code.Line(
+            "await otInitializer.InitializeAsync(services, callContext, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        code.Line("return true;");
+        code.Close();
+        code.Open(
+            $"catch ({Sys}.OperationCanceledException) when (cancellationToken.IsCancellationRequested)"
+        );
+        code.Line("throw;");
+        code.Close();
+        code.Open("catch");
+        code.Line("await WriteUnhandledAsync(operation, cancellationToken).ConfigureAwait(false);");
+        code.Line("return false;");
+        code.Close();
+        code.Close();
     }
 
     private static void ResolveSingleEndpoint(
