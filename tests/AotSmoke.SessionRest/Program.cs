@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
@@ -68,6 +69,17 @@ catch (ArgumentNullException)
 var options = new RestHostOptions(["https://app.example"], new SmokeValidator())
 {
     RateLimiter = new SmokeRateLimiter(),
+    RequestTimeout = TimeSpan.FromSeconds(30),
+    ConfigureEndpoint = static (_, endpoint) => endpoint.WithMetadata("smoke-host"),
+    OperationOptions = new Dictionary<string, RestOperationOptions>(StringComparer.Ordinal)
+    {
+        ["v1/items/{id}"] = new RestOperationOptions
+        {
+            ClientStreamLimit = 1024 * 1024,
+            RequestTimeout = Timeout.InfiniteTimeSpan,
+            ConfigureEndpoint = static endpoint => endpoint.WithMetadata("smoke-op"),
+        },
+    },
 };
 var operation = new RestOperation(
     "GET",
@@ -88,6 +100,7 @@ var operation = new RestOperation(
 );
 
 _ = app.MapOpenTransportRest(operation, options);
+_ = app.MapOpenTransportRestOperations([operation], options).WithMetadata("smoke-batch");
 _ = app.MapOpenTransportNotAllowed("v1/items/client");
 _ = app.MapOpenTransportRestFallback();
 _ = new KestrelServerLimits().ConfigureOpenTransportKestrelLimits();

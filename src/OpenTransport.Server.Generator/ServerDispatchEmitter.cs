@@ -87,7 +87,10 @@ internal static partial class ServerDispatchEmitter
         var bindingsName = serviceName + "Bindings";
         var sessionOps = SessionOperations(service).ToList();
         var restOps = RestOperations(service).ToList();
-        var emitRest = di.RestHostOptions is not null && di.EndpointRouteBuilder is not null;
+        var emitRest =
+            di.RestHostOptions is not null
+            && di.EndpointRouteBuilder is not null
+            && di.EndpointConventionBuilder is not null;
         if (sessionOps.Count == 0)
         {
             if (emitRest)
@@ -751,6 +754,11 @@ internal static partial class ServerDispatchEmitter
 
         internal INamedTypeSymbol? EndpointRouteBuilder { get; } =
             compilation.GetTypeByMetadataName("Microsoft.AspNetCore.Routing.IEndpointRouteBuilder");
+
+        internal INamedTypeSymbol? EndpointConventionBuilder { get; } =
+            compilation.GetTypeByMetadataName(
+                "Microsoft.AspNetCore.Builder.IEndpointConventionBuilder"
+            );
 
         internal INamedTypeSymbol? RestHostOptions { get; } =
             compilation.GetTypeByMetadataName("OpenTransport.Session.Rest.RestHostOptions");

@@ -4,6 +4,18 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### REST conventions, timeouts, and per-operation limits (`OpenTransport.Session.Rest`, `OpenTransport.Server.Generator`; #261)
+
+- Added `RestOperationOptions` (`MessageLimit`, `ClientStreamLimit`, `RequestTimeout`, `ConfigureEndpoint`) and
+  `RestHostOptions` `RequestTimeout`, `OperationOptions`, and `ConfigureEndpoint`, plus `MapOpenTransportRestOperations`
+  and generated `{Service}Rest.OperationKeys` and `Map{Service}Rest` returning `IEndpointConventionBuilder`.
+- Both finite and infinite OpenTransport timeouts disable ASP.NET Core's `RequestTimeouts` middleware so
+  `RestEndpointRuntime` enforces the cooperative `CancellationToken` timeout and returns OT-SES-401 `503 unavailable`
+  problems instead of bare middleware `504` responses.
+- `MapOpenTransportRestOperations` validates that every `OperationOptions` key matches a mapped operation before
+  mapping any route, and `MapOpenTransportRest` rejects ASP.NET Core `IAuthorizeData` (`RequireAuthorization`)
+  metadata because routes carry `AllowAnonymous` for OT-SES-803.
+
 ### Bounded pre-session retry on `H3_SETTINGS_ERROR` (`OpenTransport.Session.WebTransport`; #262)
 
 - `WebTransportSessionConnector.ConnectAsync` retries up to 2 times (at most 3 connections total, with 25 ms and 75 ms

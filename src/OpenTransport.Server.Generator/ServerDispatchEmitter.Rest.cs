@@ -32,23 +32,68 @@ internal static partial class ServerDispatchEmitter
             "/// <summary>Maps the REST projection of this service (OT-SES-800 to OT-SES-840).</summary>"
         );
         code.Open($"{access} static class {serviceName}Rest");
+        var orderedByConst = restOps.OrderBy(o => o.Constant, StringComparer.Ordinal).ToList();
+        foreach (var op in orderedByConst)
+        {
+            code.Line($"/// <summary>The composed path of <c>{op.Operation.Name}</c>.</summary>");
+            code.Line($"public const string {op.Constant} = {Quote(op.ComposedPath)};");
+        }
+
+        code.Line(
+            "/// <summary>All REST operation descriptor keys mapped by this service, with ordinal comparison.</summary>"
+        );
+        if (orderedByConst.Count == 0)
+        {
+            code.Line(
+                $"public static {Coll}.IReadOnlySet<string> OperationKeys {{ get; }} = global::System.Collections.ObjectModel.ReadOnlySet<string>.Empty;"
+            );
+        }
+        else
+        {
+            var keyList = string.Join(", ", orderedByConst.Select(o => o.Constant));
+            code.Line(
+                $"public static {Coll}.IReadOnlySet<string> OperationKeys {{ get; }} = new global::System.Collections.ObjectModel.ReadOnlySet<string>(new {Coll}.HashSet<string>(new string[] {{ {keyList} }}, {Sys}.StringComparer.Ordinal));"
+            );
+        }
+
         if (includeAdd)
         {
             WriteRestAddHelper(code, serviceName, access, restOps);
         }
 
         code.Line(
-            "/// <summary>Maps REST operations, 405 routes for session-only and non-REST shapes, and an optional 404 fallback.</summary>"
+            "/// <summary>Maps REST operations, 405 routes for session-only and non-REST shapes, and an optional 404 fallback. Conventions attached to the returned builder apply only to mapped REST operation routes (not 405 or 404 routes) and must not attach ASP.NET Core RequireAuthorization metadata.</summary>"
         );
         code.Open(
-            $"{access} static global::Microsoft.AspNetCore.Routing.IEndpointRouteBuilder Map{serviceName}Rest(this global::Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints, {RestNs}.RestHostOptions options, bool fallback = false)"
+            $"{access} static global::Microsoft.AspNetCore.Builder.IEndpointConventionBuilder Map{serviceName}Rest(this global::Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints, {RestNs}.RestHostOptions options, bool fallback = false)"
         );
         code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(endpoints);");
         code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(options);");
-        foreach (var op in restOps.OrderBy(o => o.ComposedPath, StringComparer.Ordinal))
+        var orderedRestOps = restOps.OrderBy(o => o.ComposedPath, StringComparer.Ordinal).ToList();
+        if (orderedRestOps.Count == 0)
         {
             code.Line(
-                $"{RestNs}.RestEndpointRouteBuilderExtensions.MapOpenTransportRest(endpoints, new {RestNs}.RestOperation({Quote(op.Operation.Method!)}, {Quote(op.ComposedPath)}, {RestDescriptor(op)}, Invoke_{op.Constant}), options);"
+                $"var builder = {RestNs}.RestEndpointRouteBuilderExtensions.MapOpenTransportRestOperations(endpoints, {Sys}.Array.Empty<{RestNs}.RestOperation>(), options);"
+            );
+        }
+        else
+        {
+            code.Line($"var operations = new {RestNs}.RestOperation[]");
+            code.Line("{");
+            code.Indented(() =>
+            {
+                for (var i = 0; i < orderedRestOps.Count; i++)
+                {
+                    var op = orderedRestOps[i];
+                    var comma = i == orderedRestOps.Count - 1 ? string.Empty : ",";
+                    code.Line(
+                        $"new {RestNs}.RestOperation({Quote(op.Operation.Method!)}, {Quote(op.ComposedPath)}, {RestDescriptor(op)}, Invoke_{op.Constant}){comma}"
+                    );
+                }
+            });
+            code.Line("};");
+            code.Line(
+                $"var builder = {RestNs}.RestEndpointRouteBuilderExtensions.MapOpenTransportRestOperations(endpoints, operations, options);"
             );
         }
 
@@ -64,7 +109,7 @@ internal static partial class ServerDispatchEmitter
             $"{RestNs}.RestEndpointRouteBuilderExtensions.MapOpenTransportRestFallback(endpoints);"
         );
         code.Close();
-        code.Line("return endpoints;");
+        code.Line("return builder;");
         code.Close();
         foreach (var op in restOps.OrderBy(o => o.Constant, StringComparer.Ordinal))
         {
