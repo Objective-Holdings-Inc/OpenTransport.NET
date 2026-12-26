@@ -2600,7 +2600,26 @@ internal sealed class IncrementalClientStreamTests
         Action onCancelled
     ) : IDuplexStream
     {
-        public StreamResetCode? PeerReset => inner.PeerReset;
+        private bool _sawEmptyRead;
+        private int _cancelledForEmptyRead;
+
+        public StreamResetCode? PeerReset
+        {
+            get
+            {
+                if (
+                    Volatile.Read(ref _sawEmptyRead)
+                    && Interlocked.Exchange(ref _cancelledForEmptyRead, 1) == 0
+                    && getCts() is { } cts
+                )
+                {
+                    onCancelled();
+                    cts.Cancel();
+                }
+
+                return inner.PeerReset;
+            }
+        }
 
         public async ValueTask WriteAsync(
             ReadOnlyMemory<byte> frame,
@@ -2617,8 +2636,16 @@ internal sealed class IncrementalClientStreamTests
             await inner.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
         }
 
-        public ValueTask<ReadOnlyMemory<byte>> ReadAsync(CancellationToken cancellationToken) =>
-            inner.ReadAsync(cancellationToken);
+        public async ValueTask<ReadOnlyMemory<byte>> ReadAsync(CancellationToken cancellationToken)
+        {
+            var bytes = await inner.ReadAsync(cancellationToken).ConfigureAwait(false);
+            if (bytes.Length == 0)
+            {
+                Volatile.Write(ref _sawEmptyRead, true);
+            }
+
+            return bytes;
+        }
 
         public ValueTask FinishAsync(CancellationToken cancellationToken)
         {
@@ -2626,16 +2653,10 @@ internal sealed class IncrementalClientStreamTests
             return inner.FinishAsync(cancellationToken);
         }
 
-        public async ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken)
+        public ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken)
         {
-            if (getCts() is { } cts)
-            {
-                onCancelled();
-                await cts.CancelAsync().ConfigureAwait(false);
-            }
-
             cancellationToken.ThrowIfCancellationRequested();
-            await inner.ResetAsync(code, cancellationToken).ConfigureAwait(false);
+            return inner.ResetAsync(code, cancellationToken);
         }
 
         public ValueTask StopSendingAsync(StreamResetCode code, CancellationToken cancellationToken)
