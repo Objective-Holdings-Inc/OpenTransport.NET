@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
+using System.Threading;
+using System.Threading.Tasks;
 using OpenTransport.Session;
 
 namespace OpenTransport.Session.Rest;
@@ -12,6 +15,15 @@ public sealed class RestHostOptions
 {
     /// <summary>Default total byte limit for a framed REST client-stream request body: 64 MiB.</summary>
     public const long DefaultClientStreamLimit = 64L * 1024 * 1024;
+
+    private readonly HashSet<RestActiveCall> _activeCalls = [];
+    private TimeSpan _maximumCredentialLifetime = TimeSpan.FromHours(
+        SessionLimits.MaximumCredentialLifetimeHours
+    );
+    private TimeSpan _expiryGrace = TimeSpan.FromSeconds(SessionLimits.ExpiryGraceSeconds);
+    private TimeSpan _terminalWriteDeadline = TimeSpan.FromSeconds(
+        SessionLimits.TerminalWriteDeadlineSeconds
+    );
 
     /// <summary>Builds the options of one REST host.</summary>
     /// <param name="allowedOrigins">The origins of OT-SES-012; a request without <c>Origin</c> is not refused for it.</param>
@@ -101,4 +113,228 @@ public sealed class RestHostOptions
     /// per-call rate limiting when none is registered.
     /// </summary>
     public IOpenTransportRateLimiter? RateLimiter { get; init; }
+
+    /// <summary>
+    /// The cap of OT-SES-224, default one hour. A token without an expiry gets this lifetime from accept. It is at
+    /// least 30 seconds and at most 24 hours; a value outside that range throws, as the library does not cap it
+    /// silently.
+    /// </summary>
+    public TimeSpan MaximumCredentialLifetime
+    {
+        get => _maximumCredentialLifetime;
+        init
+        {
+            if (
+                value < TimeSpan.FromSeconds(SessionLimits.MaximumCredentialLifetimeFloorSeconds)
+                || value > TimeSpan.FromHours(SessionLimits.MaximumCredentialLifetimeCeilingHours)
+            )
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(value),
+                    value,
+                    "maximumCredentialLifetime is at least 30 seconds and at most 24 hours (OT-SES-224)."
+                );
+            }
+
+            _maximumCredentialLifetime = value;
+        }
+    }
+
+    /// <summary>
+    /// The grace of OT-SES-225 after the credential's expiry, default five seconds, at most thirty. A value outside
+    /// that range throws; the library does not cap it silently.
+    /// </summary>
+    public TimeSpan ExpiryGrace
+    {
+        get => _expiryGrace;
+        init
+        {
+            if (
+                value < TimeSpan.Zero
+                || value > TimeSpan.FromSeconds(SessionLimits.ExpiryGraceCeilingSeconds)
+            )
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(value),
+                    value,
+                    "expiryGrace is at least zero and at most 30 seconds (OT-SES-225)."
+                );
+            }
+
+            _expiryGrace = value;
+        }
+    }
+
+    /// <summary>
+    /// The terminal write deadline of OT-SES-944, default five seconds, greater than zero and at most thirty. A value
+    /// outside that range throws; the library does not cap it silently. Bounds auth-termination <c>401</c> responses
+    /// and terminal <c>PROBLEM</c> frames on REST server streams; stalling past it aborts the HTTP connection.
+    /// </summary>
+    public TimeSpan TerminalWriteDeadline
+    {
+        get => _terminalWriteDeadline;
+        init
+        {
+            if (
+                value <= TimeSpan.Zero
+                || value > TimeSpan.FromSeconds(SessionLimits.TerminalWriteDeadlineCeilingSeconds)
+            )
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(value),
+                    value,
+                    "terminalWriteDeadline is greater than zero and at most 30 seconds (OT-SES-944)."
+                );
+            }
+
+            _terminalWriteDeadline = value;
+        }
+    }
+
+    /// <summary>
+    /// Counts active authenticated REST calls on this host whose principal matches <paramref name="subject"/> and
+    /// <paramref name="issuer"/> (ordinal, OT-SES-252). Host-local only. Anonymous calls and calls still inside
+    /// credential validation are excluded, as are calls already expired, revoked, or completed.
+    /// </summary>
+    /// <param name="subject">The principal subject to match (ordinal).</param>
+    /// <param name="issuer">The principal issuer to match (ordinal).</param>
+    /// <returns>The number of matching active authenticated REST calls on this host.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="subject"/> or <paramref name="issuer"/> is <see langword="null"/>.</exception>
+    public int CountBySubject(string subject, string issuer)
+    {
+        ArgumentNullException.ThrowIfNull(subject);
+        ArgumentNullException.ThrowIfNull(issuer);
+        var count = 0;
+        lock (_activeCalls)
+        {
+            foreach (var call in _activeCalls)
+            {
+                if (call.MatchesActiveSubjectLocked(subject, issuer))
+                {
+                    count++;
+                }
+            }
+        }
+
+        return count;
+    }
+
+    /// <summary>
+    /// Cancels every active authenticated REST call on this host whose principal matches <paramref name="subject"/>
+    /// and <paramref name="issuer"/> (OT-SES-225). Host-local only; anonymous calls never match (OT-SES-226). Record
+    /// the revocation in the credential validator store before calling this method so new requests are refused; calls
+    /// still inside credential validation that overlap this call fail closed with <c>401 unauthenticated</c> before
+    /// reaching steps 5 to 9 if their principal matches. All matching calls are marked revoked before any cancellation
+    /// runs, then cancelled concurrently; a failing cancellation callback does not skip other targets (failures are
+    /// thrown after all targets are awaited). Already-revoked, expired, or completed calls are skipped, so repeated
+    /// calls are idempotent.
+    /// </summary>
+    /// <param name="subject">The principal subject to match (ordinal).</param>
+    /// <param name="issuer">The principal issuer to match (ordinal).</param>
+    /// <param name="cancellationToken">Observed when aggregating cancellation exceptions from callbacks.</param>
+    /// <returns>The number of matching active authenticated REST calls marked revoked.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="subject"/> or <paramref name="issuer"/> is <see langword="null"/>.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is canceled and every failing cancellation failed with cancellation.</exception>
+    /// <exception cref="AggregateException">More than one cancellation failed, and not all failures were due to cancellation of <paramref name="cancellationToken"/>.</exception>
+    public ValueTask<int> RevokeBySubjectAsync(
+        string subject,
+        string issuer,
+        CancellationToken cancellationToken = default
+    )
+    {
+        ArgumentNullException.ThrowIfNull(subject);
+        ArgumentNullException.ThrowIfNull(issuer);
+        List<RestActiveCall>? targets = null;
+        List<ITimer>? timersToDispose = null;
+        lock (_activeCalls)
+        {
+            foreach (var call in _activeCalls)
+            {
+                if (call.TryMarkRevokedOrPendingLocked(subject, issuer, out var timer))
+                {
+                    targets ??= [];
+                    targets.Add(call);
+                    if (timer is not null)
+                    {
+                        timersToDispose ??= [];
+                        timersToDispose.Add(timer);
+                    }
+                }
+            }
+
+            if (targets is not null)
+            {
+                foreach (var target in targets)
+                {
+                    _activeCalls.Remove(target);
+                }
+            }
+        }
+
+        if (timersToDispose is not null)
+        {
+            foreach (var timer in timersToDispose)
+            {
+                timer.Dispose();
+            }
+        }
+
+        if (targets is null)
+        {
+            return new ValueTask<int>(0);
+        }
+
+        return RevokeTargetsAsync(targets, cancellationToken);
+    }
+
+    internal RestActiveCall TrackPending()
+    {
+        var call = new RestActiveCall(this, _activeCalls);
+        lock (_activeCalls)
+        {
+            _activeCalls.Add(call);
+        }
+
+        return call;
+    }
+
+    internal void RemoveCallLocked(RestActiveCall call) => _activeCalls.Remove(call);
+
+    private static async ValueTask<int> RevokeTargetsAsync(
+        List<RestActiveCall> targets,
+        CancellationToken cancellationToken
+    )
+    {
+        var tasks = new Task<Exception?>[targets.Count];
+        for (var i = 0; i < targets.Count; i++)
+        {
+            tasks[i] = RevokeOneAsync(targets[i]);
+        }
+
+        var errors = await Task.WhenAll(tasks).ConfigureAwait(false);
+        SubjectRevocation.ThrowIfAny(
+            errors,
+            cancellationToken,
+            "Revoking matching REST calls was canceled."
+        );
+        return targets.Count;
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "Every target must be attempted and awaited before any failure is propagated to the caller."
+    )]
+    private static async Task<Exception?> RevokeOneAsync(RestActiveCall call)
+    {
+        try
+        {
+            await call.CancelAuthAsync().ConfigureAwait(false);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            return ex;
+        }
+    }
 }

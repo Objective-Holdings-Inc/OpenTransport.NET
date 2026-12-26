@@ -75,7 +75,8 @@ public static class RestEndpointRuntime
         RestHostOptions options
     )
     {
-        var cancellation = context.RequestAborted;
+        var requestAborted = context.RequestAborted;
+        var cancellation = requestAborted;
         // Cap the body to the operation ceiling (+1) when the host left Kestrel at 30 MiB.
         var maxBody = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
         if (maxBody is { IsReadOnly: false })
@@ -190,184 +191,174 @@ public static class RestEndpointRuntime
         }
 
         SessionPrincipal? principal = null;
-        if (!bearerPresent)
-        {
-            if (roles is not null)
-            {
-                await WriteUnauthenticatedAsync(context, origin).ConfigureAwait(false);
-                return;
-            }
-        }
-        else
-        {
-            CredentialValidation outcome;
-            try
-            {
-                outcome = await options
-                    .Validator.ValidateAsync(token!, options.TimeProvider.GetUtcNow(), cancellation)
-                    .ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch
-            {
-                await WriteProblemAsync(
-                        context,
-                        ProblemCodes.InternalError,
-                        SessionCodecKind.Json,
-                        authenticated: false,
-                        allow: null
-                    )
-                    .ConfigureAwait(false);
-                return;
-            }
-
-            if (!outcome.Accepted || outcome.Principal is null)
-            {
-                await WriteUnauthenticatedAsync(context, origin).ConfigureAwait(false);
-                return;
-            }
-
-            principal = outcome.Principal;
-            context.Response.Headers.CacheControl = "no-store";
-        }
-
-        // 5. Media types (OT-SES-810, 811).
-        if (
-            !TryNegotiate(
-                context,
-                operation,
-                out var requestCodec,
-                out var responseCodec,
-                out var mediaProblem
-            )
-        )
-        {
-            await WriteProblemAsync(
-                    context,
-                    mediaProblem!,
-                    SessionCodecKind.Json,
-                    principal is not null,
-                    allow: null
-                )
-                .ConfigureAwait(false);
-            return;
-        }
-
-        // 6. Path parameters (OT-SES-801).
-        var slots = new SlotValue[operation.Descriptor.Parameters.Count];
-        for (var i = 0; i < slots.Length; i++)
-        {
-            var raw = rawParameters![i];
-            var decode = RestPath.DecodeSegment(raw.AsSpan(), out var utf8);
-            if (decode != WireReason.None)
-            {
-                await WriteProblemAsync(
-                        context,
-                        ProblemCodes.Create(400, "invalid-data", decode.ToCode()),
-                        responseCodec,
-                        principal is not null,
-                        allow: null
-                    )
-                    .ConfigureAwait(false);
-                return;
-            }
-
-            var parse = RestPath.ParseSlot(
-                operation.Descriptor.Parameters[i].Kind,
-                utf8,
-                out var slot
-            );
-            if (parse != WireReason.None || slot is null)
-            {
-                await WriteProblemAsync(
-                        context,
-                        ProblemCodes.Create(400, "invalid-data", parse.ToCode()),
-                        responseCodec,
-                        principal is not null,
-                        allow: null
-                    )
-                    .ConfigureAwait(false);
-                return;
-            }
-
-            slots[i] = slot;
-        }
-
-        // 7. Authorization (OT-SES-312; default is SessionPrincipal.HoldsAny).
-        // OT-SES-316 before OT-SES-312: step 4 already returned 401 when roles is non-null and no bearer was accepted.
-        // Fail closed: deny or throw never reaches the handler.
-        bool authorized;
+        var responseCodec = SessionCodecKind.Json;
+        RestActiveCall? activeCall = null;
+        CancellationTokenSource? linkedCts = null;
         try
         {
-            authorized = await options
-                .Authorizer.AuthorizeAsync(principal, operation.Descriptor, cancellation)
-                .ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch
-        {
-            await WriteProblemAsync(
-                    context,
-                    ProblemCodes.InternalError,
-                    responseCodec,
-                    principal is not null,
-                    allow: null
-                )
-                .ConfigureAwait(false);
-            return;
-        }
+            if (!bearerPresent)
+            {
+                if (roles is not null)
+                {
+                    await WriteUnauthenticatedAsync(context, origin).ConfigureAwait(false);
+                    return;
+                }
+            }
+            else
+            {
+                var acceptedTimestamp = options.TimeProvider.GetTimestamp();
+                var validateNow = options.TimeProvider.GetUtcNow();
+                activeCall = options.TrackPending();
+                CredentialValidation outcome;
+                try
+                {
+                    outcome = await options
+                        .Validator.ValidateAsync(token!, validateNow, requestAborted)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch
+                {
+                    await WriteProblemAsync(
+                            context,
+                            ProblemCodes.InternalError,
+                            SessionCodecKind.Json,
+                            authenticated: false,
+                            allow: null
+                        )
+                        .ConfigureAwait(false);
+                    return;
+                }
 
-        if (!authorized)
-        {
-            await WriteProblemAsync(
-                    context,
-                    ProblemCodes.Forbidden,
-                    responseCodec,
-                    principal is not null,
-                    allow: null
-                )
-                .ConfigureAwait(false);
-            return;
-        }
+                if (!outcome.Accepted || outcome.Principal is null)
+                {
+                    await WriteUnauthenticatedAsync(context, origin).ConfigureAwait(false);
+                    return;
+                }
 
-        // 8. Body (OT-SES-810, 812, 950).
-        if (options.IsDraining?.Invoke() == true)
-        {
-            await WriteProblemAsync(
-                    context,
-                    ProblemCodes.Unavailable,
-                    responseCodec,
-                    principal is not null,
-                    allow: null
-                )
-                .ConfigureAwait(false);
-            return;
-        }
+                var expiry = CredentialExpiry.Cap(
+                    validateNow,
+                    outcome.Expiry,
+                    options.MaximumCredentialLifetime
+                );
+                var afterTimestamp = options.TimeProvider.GetTimestamp();
+                var afterNow = options.TimeProvider.GetUtcNow();
+                var left = LifetimeLeft(
+                    expiry,
+                    afterNow,
+                    acceptedTimestamp,
+                    afterTimestamp,
+                    options.MaximumCredentialLifetime,
+                    options.TimeProvider
+                );
+                if (left < TimeSpan.FromTicks(TimeSpan.TicksPerMicrosecond))
+                {
+                    await WriteUnauthenticatedAsync(context, origin).ConfigureAwait(false);
+                    return;
+                }
 
-        // Per-call rate limit runs after authentication and role authorization, before body reading and handler execution.
-        var rateLimiter = ResolveRateLimiter(options, context.RequestServices);
-        if (rateLimiter is not null)
-        {
-            bool allowed;
+                if (
+                    !activeCall.TryActivate(
+                        outcome.Principal,
+                        afterTimestamp,
+                        left + options.ExpiryGrace,
+                        options.TimeProvider
+                    )
+                )
+                {
+                    await WriteAuthEndedPreStartAsync(
+                            context,
+                            SessionCodecKind.Json,
+                            options.TerminalWriteDeadline,
+                            options.TimeProvider,
+                            requestAborted
+                        )
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                principal = outcome.Principal;
+                context.Response.Headers.CacheControl = "no-store";
+                linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
+                    requestAborted,
+                    activeCall.Token
+                );
+                cancellation = linkedCts.Token;
+            }
+
+            // 5. Media types (OT-SES-810, 811).
+            if (
+                !TryNegotiate(
+                    context,
+                    operation,
+                    out var requestCodec,
+                    out responseCodec,
+                    out var mediaProblem
+                )
+            )
+            {
+                await WriteProblemAsync(
+                        context,
+                        mediaProblem!,
+                        SessionCodecKind.Json,
+                        principal is not null,
+                        allow: null
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            // 6. Path parameters (OT-SES-801).
+            var slots = new SlotValue[operation.Descriptor.Parameters.Count];
+            for (var i = 0; i < slots.Length; i++)
+            {
+                var raw = rawParameters![i];
+                var decode = RestPath.DecodeSegment(raw.AsSpan(), out var utf8);
+                if (decode != WireReason.None)
+                {
+                    await WriteProblemAsync(
+                            context,
+                            ProblemCodes.Create(400, "invalid-data", decode.ToCode()),
+                            responseCodec,
+                            principal is not null,
+                            allow: null
+                        )
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                var parse = RestPath.ParseSlot(
+                    operation.Descriptor.Parameters[i].Kind,
+                    utf8,
+                    out var slot
+                );
+                if (parse != WireReason.None || slot is null)
+                {
+                    await WriteProblemAsync(
+                            context,
+                            ProblemCodes.Create(400, "invalid-data", parse.ToCode()),
+                            responseCodec,
+                            principal is not null,
+                            allow: null
+                        )
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                slots[i] = slot;
+            }
+
+            // 7. Authorization (OT-SES-312; default is SessionPrincipal.HoldsAny).
+            // OT-SES-316 before OT-SES-312: step 4 already returned 401 when roles is non-null and no bearer was accepted.
+            // Fail closed: deny or throw never reaches the handler.
+            bool authorized;
             try
             {
-                allowed = await rateLimiter
-                    .AllowAsync(
-                        new CallRateLimitContext(
-                            operation.Descriptor,
-                            principal,
-                            context.Connection.RemoteIpAddress,
-                            CallTransportKind.Rest,
-                            responseCodec
-                        ),
-                        cancellation
-                    )
+                authorized = await options
+                    .Authorizer.AuthorizeAsync(principal, operation.Descriptor, cancellation)
                     .ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
@@ -376,6 +367,19 @@ public static class RestEndpointRuntime
             }
             catch
             {
+                if (IsAuthEnded(activeCall, requestAborted))
+                {
+                    await WriteAuthEndedPreStartAsync(
+                            context,
+                            responseCodec,
+                            options.TerminalWriteDeadline,
+                            options.TimeProvider,
+                            requestAborted
+                        )
+                        .ConfigureAwait(false);
+                    return;
+                }
+
                 await WriteProblemAsync(
                         context,
                         ProblemCodes.InternalError,
@@ -387,12 +391,24 @@ public static class RestEndpointRuntime
                 return;
             }
 
-            if (!allowed)
+            if (IsAuthEnded(activeCall, requestAborted))
             {
-                cancellation.ThrowIfCancellationRequested();
+                await WriteAuthEndedPreStartAsync(
+                        context,
+                        responseCodec,
+                        options.TerminalWriteDeadline,
+                        options.TimeProvider,
+                        requestAborted
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            if (!authorized)
+            {
                 await WriteProblemAsync(
                         context,
-                        ProblemCodes.TooManyCalls,
+                        ProblemCodes.Forbidden,
                         responseCodec,
                         principal is not null,
                         allow: null
@@ -401,56 +417,75 @@ public static class RestEndpointRuntime
                 return;
             }
 
-            cancellation.ThrowIfCancellationRequested();
-        }
-
-        ReadOnlyMemory<byte> requestBody = ReadOnlyMemory<byte>.Empty;
-        IAsyncEnumerable<ReadOnlyMemory<byte>> requestFrames = RestInvocation.EmptyRequestFrames;
-        var streamState = new ClientStreamState();
-        if (NeedsRequestBody(operation))
-        {
-            // Lift Kestrel's wire-framing-inclusive cap once auth, authz, draining and rate
-            // limiting have passed; ReadFramesAsync / ReadBodyAsync enforce decoded byte limits.
-            if (maxBody is { IsReadOnly: false })
+            // 8. Body (OT-SES-810, 812, 950).
+            if (IsAuthEnded(activeCall, requestAborted))
             {
-                maxBody.MaxRequestBodySize = null;
-            }
-
-            if (operation.Descriptor.Shape == CallShape.ClientStream)
-            {
-                if (
-                    context.Request.ContentLength is > 0 and var length
-                    && length > options.ClientStreamLimit
-                )
-                {
-                    await WriteProblemAsync(
-                            context,
-                            ProblemCodes.PayloadTooLarge,
-                            responseCodec,
-                            principal is not null,
-                            allow: null
-                        )
-                        .ConfigureAwait(false);
-                    return;
-                }
-
-                requestFrames = ReadFramesAsync(
-                    context,
-                    options.MessageLimit,
-                    options.ClientStreamLimit,
-                    streamState,
-                    cancellation
-                );
-            }
-            else
-            {
-                var body = await ReadBodyAsync(context, options.MessageLimit, cancellation)
+                await WriteAuthEndedPreStartAsync(
+                        context,
+                        responseCodec,
+                        options.TerminalWriteDeadline,
+                        options.TimeProvider,
+                        requestAborted
+                    )
                     .ConfigureAwait(false);
-                if (body.Problem is not null)
+                return;
+            }
+
+            if (options.IsDraining?.Invoke() == true)
+            {
+                await WriteProblemAsync(
+                        context,
+                        ProblemCodes.Unavailable,
+                        responseCodec,
+                        principal is not null,
+                        allow: null
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            // Per-call rate limit runs after authentication and role authorization, before body reading and handler execution.
+            var rateLimiter = ResolveRateLimiter(options, context.RequestServices);
+            if (rateLimiter is not null)
+            {
+                bool allowed;
+                try
                 {
+                    allowed = await rateLimiter
+                        .AllowAsync(
+                            new CallRateLimitContext(
+                                operation.Descriptor,
+                                principal,
+                                context.Connection.RemoteIpAddress,
+                                CallTransportKind.Rest,
+                                responseCodec
+                            ),
+                            cancellation
+                        )
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch
+                {
+                    if (IsAuthEnded(activeCall, requestAborted))
+                    {
+                        await WriteAuthEndedPreStartAsync(
+                                context,
+                                responseCodec,
+                                options.TerminalWriteDeadline,
+                                options.TimeProvider,
+                                requestAborted
+                            )
+                            .ConfigureAwait(false);
+                        return;
+                    }
+
                     await WriteProblemAsync(
                             context,
-                            body.Problem,
+                            ProblemCodes.InternalError,
                             responseCodec,
                             principal is not null,
                             allow: null
@@ -459,101 +494,303 @@ public static class RestEndpointRuntime
                     return;
                 }
 
-                requestBody = body.Bytes;
-            }
-        }
+                if (IsAuthEnded(activeCall, requestAborted))
+                {
+                    await WriteAuthEndedPreStartAsync(
+                            context,
+                            responseCodec,
+                            options.TerminalWriteDeadline,
+                            options.TimeProvider,
+                            requestAborted
+                        )
+                        .ConfigureAwait(false);
+                    return;
+                }
 
-        // 9. Validation & handler (OT-SES-315, 820, 831, 840).
-        var callContext = new CallContext(
-            operation.Descriptor.Key,
-            principal,
-            CallTransportKind.Rest,
-            responseCodec,
-            context.Connection.RemoteIpAddress
-        );
-        var invocation = new RestInvocation(
-            slots,
-            principal,
-            requestCodec,
-            responseCodec,
-            callContext,
-            requestBody,
-            requestFrames,
-            context.RequestServices
-        );
-        try
-        {
-            await operation.Invoke(invocation, cancellation).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (ProblemException ex)
-        {
-            if (invocation.Completion == RestCompletion.None)
-            {
-                invocation.CompleteProblem(FilterHandlerProblem(operation.Descriptor, ex.Problem));
-            }
-        }
-        catch
-        {
-            if (invocation.Completion == RestCompletion.None)
-            {
-                invocation.CompleteProblem(ProblemCodes.InternalError);
-            }
-        }
+                if (!allowed)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    await WriteProblemAsync(
+                            context,
+                            ProblemCodes.TooManyCalls,
+                            responseCodec,
+                            principal is not null,
+                            allow: null
+                        )
+                        .ConfigureAwait(false);
+                    return;
+                }
 
-        if (
-            operation.Descriptor.Shape == CallShape.ClientStream
-            && NeedsRequestBody(operation)
-            && invocation.Completion == RestCompletion.Unary
-            && streamState.Fault is null
-            && !streamState.SawEnd
-        )
-        {
+                cancellation.ThrowIfCancellationRequested();
+            }
+
+            ReadOnlyMemory<byte> requestBody = ReadOnlyMemory<byte>.Empty;
+            IAsyncEnumerable<ReadOnlyMemory<byte>> requestFrames =
+                RestInvocation.EmptyRequestFrames;
+            var streamState = new ClientStreamState();
+            if (NeedsRequestBody(operation))
+            {
+                // Lift Kestrel's wire-framing-inclusive cap once auth, authz, draining and rate
+                // limiting have passed; ReadFramesAsync / ReadBodyAsync enforce decoded byte limits.
+                if (maxBody is { IsReadOnly: false })
+                {
+                    maxBody.MaxRequestBodySize = null;
+                }
+
+                if (operation.Descriptor.Shape == CallShape.ClientStream)
+                {
+                    if (
+                        context.Request.ContentLength is > 0 and var length
+                        && length > options.ClientStreamLimit
+                    )
+                    {
+                        await WriteProblemAsync(
+                                context,
+                                ProblemCodes.PayloadTooLarge,
+                                responseCodec,
+                                principal is not null,
+                                allow: null
+                            )
+                            .ConfigureAwait(false);
+                        return;
+                    }
+
+                    requestFrames = ReadFramesAsync(
+                        context,
+                        options.MessageLimit,
+                        options.ClientStreamLimit,
+                        streamState,
+                        cancellation
+                    );
+                }
+                else
+                {
+                    var body = await ReadBodyAsync(context, options.MessageLimit, cancellation)
+                        .ConfigureAwait(false);
+                    if (body.Problem is not null)
+                    {
+                        if (IsAuthEnded(activeCall, requestAborted))
+                        {
+                            await WriteAuthEndedPreStartAsync(
+                                    context,
+                                    responseCodec,
+                                    options.TerminalWriteDeadline,
+                                    options.TimeProvider,
+                                    requestAborted
+                                )
+                                .ConfigureAwait(false);
+                            return;
+                        }
+
+                        await WriteProblemAsync(
+                                context,
+                                body.Problem,
+                                responseCodec,
+                                principal is not null,
+                                allow: null
+                            )
+                            .ConfigureAwait(false);
+                        return;
+                    }
+
+                    requestBody = body.Bytes;
+                }
+            }
+
+            if (IsAuthEnded(activeCall, requestAborted))
+            {
+                await WriteAuthEndedPreStartAsync(
+                        context,
+                        responseCodec,
+                        options.TerminalWriteDeadline,
+                        options.TimeProvider,
+                        requestAborted
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            // 9. Validation & handler (OT-SES-315, 820, 831, 840).
+            var callContext = new CallContext(
+                operation.Descriptor.Key,
+                principal,
+                CallTransportKind.Rest,
+                responseCodec,
+                context.Connection.RemoteIpAddress
+            );
+            var invocation = new RestInvocation(
+                slots,
+                principal,
+                requestCodec,
+                responseCodec,
+                callContext,
+                requestBody,
+                requestFrames,
+                context.RequestServices
+            );
             try
             {
-                await foreach (
-                    var _ in requestFrames.WithCancellation(cancellation).ConfigureAwait(false)
-                ) { }
+                var invokeTask = operation.Invoke(invocation, cancellation);
+                if (!invokeTask.IsCompleted)
+                {
+                    var asTask = invokeTask.AsTask();
+                    if (activeCall is not null)
+                    {
+                        try
+                        {
+                            await asTask.WaitAsync(activeCall.Token).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                            when (IsAuthEnded(activeCall, requestAborted))
+                        {
+                            _ = ObserveFaultAsync(asTask);
+                            throw;
+                        }
+                    }
+                    else
+                    {
+                        await asTask.ConfigureAwait(false);
+                    }
+                }
+                else
+                {
+                    await invokeTask.ConfigureAwait(false);
+                }
             }
-            catch (OperationCanceledException)
+            catch when (IsAuthEnded(activeCall, requestAborted))
+            {
+                await WriteAuthEndedPreStartAsync(
+                        context,
+                        responseCodec,
+                        options.TerminalWriteDeadline,
+                        options.TimeProvider,
+                        requestAborted
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
             {
                 throw;
             }
             catch (ProblemException ex)
             {
-                streamState.Fault ??= ex.Problem;
+                if (invocation.Completion == RestCompletion.None)
+                {
+                    invocation.CompleteProblem(
+                        FilterHandlerProblem(operation.Descriptor, ex.Problem)
+                    );
+                }
             }
             catch
             {
-                streamState.Fault ??= ProblemCodes.Create(400, "invalid-data");
+                if (invocation.Completion == RestCompletion.None)
+                {
+                    invocation.CompleteProblem(ProblemCodes.InternalError);
+                }
             }
-        }
 
-        if (streamState.Fault is { } fault)
-        {
-            await WriteProblemAsync(
+            if (
+                operation.Descriptor.Shape == CallShape.ClientStream
+                && NeedsRequestBody(operation)
+                && invocation.Completion == RestCompletion.Unary
+                && streamState.Fault is null
+                && !streamState.SawEnd
+            )
+            {
+                try
+                {
+                    await foreach (
+                        var _ in requestFrames.WithCancellation(cancellation).ConfigureAwait(false)
+                    ) { }
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (ProblemException ex)
+                {
+                    streamState.Fault ??= ex.Problem;
+                }
+                catch
+                {
+                    streamState.Fault ??= ProblemCodes.Create(400, "invalid-data");
+                }
+            }
+
+            if (IsAuthEnded(activeCall, requestAborted))
+            {
+                await WriteAuthEndedPreStartAsync(
+                        context,
+                        responseCodec,
+                        options.TerminalWriteDeadline,
+                        options.TimeProvider,
+                        requestAborted
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            if (streamState.Fault is { } fault)
+            {
+                await WriteProblemAsync(
+                        context,
+                        fault,
+                        responseCodec,
+                        principal is not null,
+                        allow: null
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            await WriteInvocationAsync(
                     context,
-                    fault,
+                    operation.Descriptor,
+                    invocation,
                     responseCodec,
                     principal is not null,
-                    allow: null
+                    activeCall,
+                    options,
+                    cancellation,
+                    requestAborted
                 )
                 .ConfigureAwait(false);
-            return;
         }
+        catch (OperationCanceledException) when (IsAuthEnded(activeCall, requestAborted))
+        {
+            await WriteAuthEndedPreStartAsync(
+                    context,
+                    responseCodec,
+                    options.TerminalWriteDeadline,
+                    options.TimeProvider,
+                    requestAborted
+                )
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            linkedCts?.Dispose();
+            activeCall?.Dispose();
+        }
+    }
 
-        await WriteInvocationAsync(
-                context,
-                operation.Descriptor,
-                invocation,
-                responseCodec,
-                principal is not null,
-                cancellation
-            )
-            .ConfigureAwait(false);
+    private static bool IsAuthEnded(RestActiveCall? activeCall, CancellationToken requestAborted) =>
+        activeCall is { IsAuthEnded: true } && !requestAborted.IsCancellationRequested;
+
+    private static TimeSpan LifetimeLeft(
+        DateTimeOffset expiry,
+        DateTimeOffset now,
+        long acceptedTimestamp,
+        long afterTimestamp,
+        TimeSpan maximumLifetime,
+        TimeProvider timeProvider
+    )
+    {
+        var byExpiry = expiry - now;
+        var byCap =
+            maximumLifetime - timeProvider.GetElapsedTime(acceptedTimestamp, afterTimestamp);
+        return byCap < byExpiry ? byCap : byExpiry;
     }
 
     private static async Task WriteInvocationAsync(
@@ -562,9 +799,25 @@ public static class RestEndpointRuntime
         RestInvocation invocation,
         SessionCodecKind codec,
         bool authenticated,
-        CancellationToken cancellation
+        RestActiveCall? activeCall,
+        RestHostOptions options,
+        CancellationToken cancellation,
+        CancellationToken requestAborted
     )
     {
+        if (IsAuthEnded(activeCall, requestAborted))
+        {
+            await WriteAuthEndedPreStartAsync(
+                    context,
+                    codec,
+                    options.TerminalWriteDeadline,
+                    options.TimeProvider,
+                    requestAborted
+                )
+                .ConfigureAwait(false);
+            return;
+        }
+
         switch (invocation.Completion)
         {
             case RestCompletion.Problem:
@@ -585,9 +838,30 @@ public static class RestEndpointRuntime
                     context.Response.Headers.CacheControl = "no-store";
                 }
 
-                await context
-                    .Response.Body.WriteAsync(invocation.UnaryPayload, cancellation)
-                    .ConfigureAwait(false);
+                try
+                {
+                    await context
+                        .Response.Body.WriteAsync(invocation.UnaryPayload, cancellation)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (IsAuthEnded(activeCall, requestAborted))
+                {
+                    if (context.Response.HasStarted)
+                    {
+                        context.Abort();
+                        return;
+                    }
+
+                    await WriteAuthEndedPreStartAsync(
+                            context,
+                            codec,
+                            options.TerminalWriteDeadline,
+                            options.TimeProvider,
+                            requestAborted
+                        )
+                        .ConfigureAwait(false);
+                }
+
                 return;
             case RestCompletion.ServerStream:
                 if (descriptor.Shape == CallShape.ClientStream)
@@ -608,7 +882,10 @@ public static class RestEndpointRuntime
                         invocation.ServerStream!,
                         codec,
                         authenticated,
-                        cancellation
+                        activeCall,
+                        options,
+                        cancellation,
+                        requestAborted
                     )
                     .ConfigureAwait(false);
                 return;
@@ -635,16 +912,50 @@ public static class RestEndpointRuntime
         IAsyncEnumerable<ReadOnlyMemory<byte>> items,
         SessionCodecKind codec,
         bool authenticated,
-        CancellationToken cancellation
+        RestActiveCall? activeCall,
+        RestHostOptions options,
+        CancellationToken cancellation,
+        CancellationToken requestAborted
     )
     {
         var enumerator = items.GetAsyncEnumerator(cancellation);
+        Task<bool>? pendingMoveNext = null;
         try
         {
+            if (IsAuthEnded(activeCall, requestAborted))
+            {
+                await WriteAuthEndedPreStartAsync(
+                        context,
+                        codec,
+                        options.TerminalWriteDeadline,
+                        options.TimeProvider,
+                        requestAborted
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
+
             bool hasFirst;
             try
             {
-                hasFirst = await enumerator.MoveNextAsync().ConfigureAwait(false);
+                hasFirst = await MoveNextWithAuthAsync(
+                        enumerator,
+                        activeCall,
+                        t => pendingMoveNext = t
+                    )
+                    .ConfigureAwait(false);
+            }
+            catch when (IsAuthEnded(activeCall, requestAborted))
+            {
+                await WriteAuthEndedPreStartAsync(
+                        context,
+                        codec,
+                        options.TerminalWriteDeadline,
+                        options.TimeProvider,
+                        requestAborted
+                    )
+                    .ConfigureAwait(false);
+                return;
             }
             catch (OperationCanceledException)
             {
@@ -670,6 +981,19 @@ public static class RestEndpointRuntime
                         codec,
                         authenticated,
                         allow: null
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            if (IsAuthEnded(activeCall, requestAborted))
+            {
+                await WriteAuthEndedPreStartAsync(
+                        context,
+                        codec,
+                        options.TerminalWriteDeadline,
+                        options.TimeProvider,
+                        requestAborted
                     )
                     .ConfigureAwait(false);
                 return;
@@ -683,21 +1007,26 @@ public static class RestEndpointRuntime
             }
 
             var output = new ArrayBufferWriter<byte>();
-            if (hasFirst)
-            {
-                if (
-                    !await WriteMessageFrameAsync(context, output, enumerator.Current, cancellation)
-                        .ConfigureAwait(false)
-                )
-                {
-                    return;
-                }
-            }
-
+            var writingFrame = false;
             try
             {
-                while (await enumerator.MoveNextAsync().ConfigureAwait(false))
+                if (hasFirst)
                 {
+                    if (IsAuthEnded(activeCall, requestAborted))
+                    {
+                        await WriteBoundedProblemFrameAsync(
+                                context,
+                                codec,
+                                ProblemCodes.Unauthenticated,
+                                options.TerminalWriteDeadline,
+                                options.TimeProvider,
+                                requestAborted
+                            )
+                            .ConfigureAwait(false);
+                        return;
+                    }
+
+                    writingFrame = true;
                     if (
                         !await WriteMessageFrameAsync(
                                 context,
@@ -710,12 +1039,82 @@ public static class RestEndpointRuntime
                     {
                         return;
                     }
+
+                    writingFrame = false;
+                }
+
+                while (
+                    await MoveNextWithAuthAsync(enumerator, activeCall, t => pendingMoveNext = t)
+                        .ConfigureAwait(false)
+                )
+                {
+                    if (IsAuthEnded(activeCall, requestAborted))
+                    {
+                        await WriteBoundedProblemFrameAsync(
+                                context,
+                                codec,
+                                ProblemCodes.Unauthenticated,
+                                options.TerminalWriteDeadline,
+                                options.TimeProvider,
+                                requestAborted
+                            )
+                            .ConfigureAwait(false);
+                        return;
+                    }
+
+                    writingFrame = true;
+                    if (
+                        !await WriteMessageFrameAsync(
+                                context,
+                                output,
+                                enumerator.Current,
+                                cancellation
+                            )
+                            .ConfigureAwait(false)
+                    )
+                    {
+                        return;
+                    }
+
+                    writingFrame = false;
+                }
+
+                if (IsAuthEnded(activeCall, requestAborted))
+                {
+                    await WriteBoundedProblemFrameAsync(
+                            context,
+                            codec,
+                            ProblemCodes.Unauthenticated,
+                            options.TerminalWriteDeadline,
+                            options.TimeProvider,
+                            requestAborted
+                        )
+                        .ConfigureAwait(false);
+                    return;
                 }
 
                 output.Clear();
                 FrameCodec.Write(output, SessionFrame.End);
+                writingFrame = true;
                 await context
                     .Response.Body.WriteAsync(output.WrittenMemory, cancellation)
+                    .ConfigureAwait(false);
+                writingFrame = false;
+            }
+            catch when (writingFrame)
+            {
+                context.Abort();
+            }
+            catch when (IsAuthEnded(activeCall, requestAborted))
+            {
+                await WriteBoundedProblemFrameAsync(
+                        context,
+                        codec,
+                        ProblemCodes.Unauthenticated,
+                        options.TerminalWriteDeadline,
+                        options.TimeProvider,
+                        requestAborted
+                    )
                     .ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -728,7 +1127,7 @@ public static class RestEndpointRuntime
                         context,
                         codec,
                         ex.Problem.OrInternalError(),
-                        cancellation
+                        requestAborted
                     )
                     .ConfigureAwait(false);
             }
@@ -738,14 +1137,91 @@ public static class RestEndpointRuntime
                         context,
                         codec,
                         ProblemCodes.InternalError,
-                        cancellation
+                        requestAborted
                     )
                     .ConfigureAwait(false);
             }
         }
         finally
         {
+            if (pendingMoveNext is null || pendingMoveNext.IsCompleted)
+            {
+                await enumerator.DisposeAsync().ConfigureAwait(false);
+            }
+            else
+            {
+                _ = DisposeEnumeratorAfterPendingAsync(enumerator, pendingMoveNext);
+            }
+        }
+    }
+
+    private static async ValueTask<bool> MoveNextWithAuthAsync(
+        IAsyncEnumerator<ReadOnlyMemory<byte>> enumerator,
+        RestActiveCall? activeCall,
+        Action<Task<bool>?> setPending
+    )
+    {
+        var moveNext = enumerator.MoveNextAsync();
+        if (moveNext.IsCompleted)
+        {
+            return await moveNext.ConfigureAwait(false);
+        }
+
+        if (activeCall is null)
+        {
+            return await moveNext.ConfigureAwait(false);
+        }
+
+        var task = moveNext.AsTask();
+        setPending(task);
+        var result = await task.WaitAsync(activeCall.Token).ConfigureAwait(false);
+        setPending(null);
+        return result;
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "Detached task faults after auth termination must be observed so they cannot become unobserved task exceptions."
+    )]
+    private static async Task ObserveFaultAsync(Task task)
+    {
+        try
+        {
+            await task.ConfigureAwait(false);
+        }
+        catch
+        {
+            // Observed after auth termination already ended the HTTP response.
+        }
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "Deferred enumerator disposal waits for an in-flight MoveNextAsync to finish after auth termination and observes any failure."
+    )]
+    private static async Task DisposeEnumeratorAfterPendingAsync(
+        IAsyncEnumerator<ReadOnlyMemory<byte>> enumerator,
+        Task<bool> pending
+    )
+    {
+        try
+        {
+            _ = await pending.ConfigureAwait(false);
+        }
+        catch
+        {
+            // Observed so the deferred disposal always runs without faulting the thread pool.
+        }
+
+        try
+        {
             await enumerator.DisposeAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            // Observed after auth termination already ended the HTTP response.
         }
     }
 
@@ -1478,13 +1954,103 @@ public static class RestEndpointRuntime
         );
     }
 
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "A stalled or failing auth-termination write must abort the HTTP connection so the caller cannot outlive expiry or revocation."
+    )]
+    private static async Task WriteAuthEndedPreStartAsync(
+        HttpContext context,
+        SessionCodecKind codec,
+        TimeSpan deadline,
+        TimeProvider timeProvider,
+        CancellationToken requestAborted
+    )
+    {
+        if (context.Response.HasStarted)
+        {
+            context.Abort();
+            return;
+        }
+
+        using var deadlineCts = new CancellationTokenSource(deadline, timeProvider);
+        using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(
+            requestAborted,
+            deadlineCts.Token
+        );
+        try
+        {
+            context.Response.Headers.WWWAuthenticate = "Bearer";
+            await WriteProblemAsync(
+                    context,
+                    ProblemCodes.Unauthenticated,
+                    codec,
+                    authenticated: true,
+                    allow: null,
+                    cancellation: writeCts.Token
+                )
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!requestAborted.IsCancellationRequested)
+        {
+            context.Abort();
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            context.Abort();
+        }
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "A stalled or failing terminal PROBLEM frame write must abort the HTTP connection so the caller cannot outlive expiry or revocation."
+    )]
+    private static async Task WriteBoundedProblemFrameAsync(
+        HttpContext context,
+        SessionCodecKind codec,
+        Problem problem,
+        TimeSpan deadline,
+        TimeProvider timeProvider,
+        CancellationToken requestAborted
+    )
+    {
+        using var deadlineCts = new CancellationTokenSource(deadline, timeProvider);
+        using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(
+            requestAborted,
+            deadlineCts.Token
+        );
+        try
+        {
+            await WriteProblemFrameAsync(context, codec, problem, writeCts.Token)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!requestAborted.IsCancellationRequested)
+        {
+            context.Abort();
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            context.Abort();
+        }
+    }
+
     private static async Task WriteProblemAsync(
         HttpContext context,
         Problem problem,
         SessionCodecKind codec,
         bool authenticated,
         string? allow,
-        bool statusAlreadySet = false
+        bool statusAlreadySet = false,
+        CancellationToken cancellation = default
     )
     {
         problem = problem.OrInternalError();
@@ -1506,7 +2072,7 @@ public static class RestEndpointRuntime
             context.Response.Headers.CacheControl = "no-store";
         }
 
-        await context.Response.Body.WriteAsync(payload).ConfigureAwait(false);
+        await context.Response.Body.WriteAsync(payload, cancellation).ConfigureAwait(false);
     }
 
     private static byte[] EncodeProblemOrInternal(SessionCodecKind codec, Problem problem)

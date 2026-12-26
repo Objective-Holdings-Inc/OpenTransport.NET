@@ -4,6 +4,15 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Authenticated REST credential expiry and subject revocation (`OpenTransport.Session.Rest`; #275)
+
+- Added `MaximumCredentialLifetime`, `ExpiryGrace`, `TerminalWriteDeadline`, `CountBySubject`, and
+  `RevokeBySubjectAsync` on `RestHostOptions` (matching the WebSocket and WebTransport session host surface).
+- Enforces credential expiry at entry (OT-SES-224) and mid-call/mid-stream expiry plus grace and subject revocation
+  (OT-SES-225), racing active handlers and server streams against auth termination so `401 unauthenticated` wins over
+  `403`, `429`, `503`, and `500`, aborting mid-frame writes cleanly, deferring stream enumerator disposal until pending
+  `MoveNextAsync` completes, and observing throwing cancellation callbacks without crashing the timer thread.
+
 ### Bounded pre-session retry on `H3_SETTINGS_ERROR` (`OpenTransport.Session.WebTransport`; #262)
 
 - `WebTransportSessionConnector.ConnectAsync` retries up to 2 times (at most 3 connections total, with 25 ms and 75 ms
