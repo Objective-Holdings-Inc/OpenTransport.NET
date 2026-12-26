@@ -594,6 +594,7 @@ static OpenTransport.Session.FrameReasonExtensions.ToCode(this OpenTransport.Ses
 static OpenTransport.Session.ProblemCodes.ClientAlreadyOpen.get -> OpenTransport.Session.Problem!
 static OpenTransport.Session.ProblemCodes.ClientTooSlow.get -> OpenTransport.Session.Problem!
 static OpenTransport.Session.ProblemCodes.Create(int status, string! code, string? detail = null, System.Collections.Generic.IReadOnlyList<OpenTransport.Session.ProblemError!>? errors = null) -> OpenTransport.Session.Problem!
+static OpenTransport.Session.ProblemCodes.FilterHandlerProblem(OpenTransport.Session.OperationDescriptor! operation, OpenTransport.Session.Problem? problem) -> OpenTransport.Session.Problem!
 static OpenTransport.Session.ProblemCodes.Forbidden.get -> OpenTransport.Session.Problem!
 static OpenTransport.Session.ProblemCodes.InternalError.get -> OpenTransport.Session.Problem!
 static OpenTransport.Session.ProblemCodes.InvalidData.get -> OpenTransport.Session.Problem!

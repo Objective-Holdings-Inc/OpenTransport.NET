@@ -493,14 +493,16 @@ public static class RestEndpointRuntime
         {
             if (invocation.Completion == RestCompletion.None)
             {
-                invocation.CompleteProblem(FilterHandlerProblem(operation.Descriptor, ex.Problem));
+                invocation.CompleteProblem(
+                    ProblemCodes.FilterHandlerProblem(operation.Descriptor, ex.Problem)
+                );
             }
         }
         catch
         {
             if (invocation.Completion == RestCompletion.None)
             {
-                invocation.CompleteProblem(ProblemCodes.InternalError);
+                invocation.CompleteProtocolProblem(ProblemCodes.InternalError);
             }
         }
 
@@ -570,7 +572,19 @@ public static class RestEndpointRuntime
             case RestCompletion.Problem:
                 await WriteProblemAsync(
                         context,
-                        FilterHandlerProblem(descriptor, invocation.Problem!),
+                        ProblemCodes.FilterHandlerProblem(descriptor, invocation.Problem),
+                        codec,
+                        authenticated,
+                        allow: null
+                    )
+                    .ConfigureAwait(false);
+                return;
+            case RestCompletion.ProtocolProblem:
+                await WriteProblemAsync(
+                        context,
+                        ProblemCodes.IsProtocolTableProblem(invocation.Problem)
+                            ? invocation.Problem!
+                            : ProblemCodes.InternalError,
                         codec,
                         authenticated,
                         allow: null
@@ -605,6 +619,7 @@ public static class RestEndpointRuntime
 
                 await WriteServerStreamAsync(
                         context,
+                        descriptor,
                         invocation.ServerStream!,
                         codec,
                         authenticated,
@@ -632,6 +647,7 @@ public static class RestEndpointRuntime
     )]
     private static async Task WriteServerStreamAsync(
         HttpContext context,
+        OperationDescriptor descriptor,
         IAsyncEnumerable<ReadOnlyMemory<byte>> items,
         SessionCodecKind codec,
         bool authenticated,
@@ -654,7 +670,7 @@ public static class RestEndpointRuntime
             {
                 await WriteProblemAsync(
                         context,
-                        ex.Problem.OrInternalError(),
+                        ProblemCodes.FilterHandlerProblem(descriptor, ex.Problem),
                         codec,
                         authenticated,
                         allow: null
@@ -727,7 +743,7 @@ public static class RestEndpointRuntime
                 await WriteProblemFrameAsync(
                         context,
                         codec,
-                        ex.Problem.OrInternalError(),
+                        ProblemCodes.FilterHandlerProblem(descriptor, ex.Problem),
                         cancellation
                     )
                     .ConfigureAwait(false);
@@ -785,40 +801,6 @@ public static class RestEndpointRuntime
     ) =>
         options.RateLimiter
         ?? services?.GetService(typeof(IOpenTransportRateLimiter)) as IOpenTransportRateLimiter;
-
-    private static Problem FilterHandlerProblem(OperationDescriptor descriptor, Problem problem)
-    {
-        problem = problem.OrInternalError();
-        if (!problem.HasAllowedStatus)
-        {
-            return ProblemCodes.InternalError;
-        }
-
-        // Protocol table problems the runtime and generator emit (OT-SES-400) are not catalog-gated;
-        // handler problems with a peer type must list their status on the operation (OT-SES-411).
-        if (IsProtocolTableProblem(problem))
-        {
-            return problem;
-        }
-
-        foreach (var allowed in descriptor.Problems)
-        {
-            if (allowed == problem.Status)
-            {
-                return problem;
-            }
-        }
-
-        return ProblemCodes.InternalError;
-    }
-
-    private static bool IsProtocolTableProblem(Problem problem) =>
-        problem.Type.StartsWith(ProblemCodes.TypePrefix, StringComparison.Ordinal)
-        && string.Equals(
-            problem.Title,
-            problem.Type[ProblemCodes.TypePrefix.Length..],
-            StringComparison.Ordinal
-        );
 
     private static bool TryNegotiate(
         HttpContext context,

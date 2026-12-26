@@ -951,16 +951,8 @@ internal static partial class ServiceEmitter
         code.Open("if (operation.ServerEnded)");
         code.Line("return;");
         code.Close();
-        code.Open($"foreach (var allowed in operation.Operation.Problems)");
-        code.Open("if (allowed == problem.Status)");
         code.Line(
-            "await operation.WriteProblemAsync(problem, cancellationToken).ConfigureAwait(false);"
-        );
-        code.Line("return;");
-        code.Close();
-        code.Close();
-        code.Line(
-            $"await operation.WriteProblemAsync({S}.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);"
+            $"await operation.WriteProblemAsync({S}.ProblemCodes.FilterHandlerProblem(operation.Operation, problem), cancellationToken).ConfigureAwait(false);"
         );
         code.Close();
         code.Open(

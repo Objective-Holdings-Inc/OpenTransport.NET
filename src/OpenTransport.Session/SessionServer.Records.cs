@@ -761,7 +761,9 @@ public sealed partial class SessionServer
                         live,
                         [],
                         ends: true,
-                        problem: applied.Problem?.OrInternalError() ?? ProblemCodes.InternalError
+                        problem: applied.Problem is null
+                            ? ProblemCodes.InternalError
+                            : ProblemCodes.FilterHandlerProblem(live.Descriptor, applied.Problem)
                     );
                     return;
                 default:

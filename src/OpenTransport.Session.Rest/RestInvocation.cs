@@ -94,6 +94,19 @@ public sealed class RestInvocation
         _problem = problem;
     }
 
+    /// <summary>
+    /// Answers with a protocol problem from spec/session.md section 6.2 (for generated decode, validation, and encode
+    /// failures). A problem outside the section 6.2 table maps to 500 <c>internal-error</c>.
+    /// </summary>
+    /// <param name="problem">The protocol problem.</param>
+    public void CompleteProtocolProblem(Problem problem)
+    {
+        ArgumentNullException.ThrowIfNull(problem);
+        EnsureNone();
+        _completion = RestCompletion.ProtocolProblem;
+        _problem = problem;
+    }
+
     internal static IAsyncEnumerable<ReadOnlyMemory<byte>> EmptyRequestFrames =>
         EmptyFrames.Instance;
 
@@ -140,4 +153,5 @@ internal enum RestCompletion
     Unary = 1,
     ServerStream = 2,
     Problem = 3,
+    ProtocolProblem = 4,
 }

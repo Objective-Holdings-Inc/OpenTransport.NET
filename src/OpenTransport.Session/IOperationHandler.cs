@@ -142,6 +142,12 @@ public sealed class OperationCall
     /// <summary>Writes a terminal <c>PROBLEM</c> and finishes this direction.</summary>
     /// <param name="problem">The problem.</param>
     /// <param name="cancellationToken">Cancels the write.</param>
+    /// <remarks>
+    /// Enforces OT-SES-412 reserved-type filtering. Generated dispatchers additionally filter handler
+    /// problems through <see cref="ProblemCodes.FilterHandlerProblem"/>; hand-written
+    /// <see cref="IOperationHandler"/> implementations raising application problems must filter through
+    /// <see cref="ProblemCodes.FilterHandlerProblem"/> before calling this method.
+    /// </remarks>
     public ValueTask WriteProblemAsync(Problem problem, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(problem);

@@ -32,28 +32,81 @@ public static class ProblemCodes
         return new Problem(detail, errors ?? [], status, code, TypePrefix + code);
     }
 
-    // The codes of the table of section 6.2.
-    private static readonly HashSet<string> TableCodes = new(StringComparer.Ordinal)
+    // The codes and statuses of the table of section 6.2 (never the OT-SES-412 local codes).
+    private static readonly Dictionary<string, int> TableStatusByCode = new(StringComparer.Ordinal)
     {
-        "invalid-data",
-        "unsupported-media-type",
-        "query-not-allowed",
-        "token-in-url",
-        "unauthenticated",
-        "subject-changed",
-        "forbidden",
-        "unknown-operation",
-        "record-not-found",
-        "not-allowed",
-        "client-already-open",
-        "stale-credential",
-        "payload-too-large",
-        "validation",
-        "too-many-calls",
-        "internal-error",
-        "client-too-slow",
-        "unavailable",
+        ["invalid-data"] = 400,
+        ["unsupported-media-type"] = 400,
+        ["query-not-allowed"] = 400,
+        ["token-in-url"] = 400,
+        ["unauthenticated"] = 401,
+        ["subject-changed"] = 403,
+        ["forbidden"] = 403,
+        ["unknown-operation"] = 404,
+        ["record-not-found"] = 404,
+        ["not-allowed"] = 405,
+        ["client-already-open"] = 409,
+        ["stale-credential"] = 409,
+        ["payload-too-large"] = 413,
+        ["validation"] = 422,
+        ["too-many-calls"] = 429,
+        ["internal-error"] = 500,
+        ["client-too-slow"] = 503,
+        ["unavailable"] = 503,
     };
+
+    /// <summary>
+    /// Filters a problem raised by an application handler against the operation's declared problem statuses
+    /// (OT-SES-410, OT-SES-411, OT-SES-412): a <see langword="null"/> problem, a problem whose <c>type</c> is reserved
+    /// by OT-SES-412, a problem whose status is outside OT-SES-401, or a problem whose status is not listed in
+    /// <see cref="OperationDescriptor.Problems"/> maps to 500 <c>internal-error</c>.
+    /// </summary>
+    /// <param name="operation">The operation descriptor whose <see cref="OperationDescriptor.Problems"/> gates the status.</param>
+    /// <param name="problem">The problem raised by the handler, or <see langword="null"/>.</param>
+    /// <returns>The problem to write on the wire.</returns>
+    public static Problem FilterHandlerProblem(OperationDescriptor operation, Problem? problem)
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+        if (problem is null)
+        {
+            return InternalError;
+        }
+
+        problem = problem.OrInternalError();
+        if (!problem.HasAllowedStatus)
+        {
+            return InternalError;
+        }
+
+        foreach (var allowed in operation.Problems)
+        {
+            if (allowed == problem.Status)
+            {
+                return problem;
+            }
+        }
+
+        return InternalError;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="problem"/> is an exact protocol problem of spec/session.md section 6.2:
+    /// its <see cref="Problem.Type"/> is <see cref="TypePrefix"/> plus a table code, its <see cref="Problem.Title"/>
+    /// equals that code, and its <see cref="Problem.Status"/> is the table's exact status for that code.
+    /// Never matches the OT-SES-412 local codes (<c>token-provider-failed</c>, <c>connection-lost</c>).
+    /// </summary>
+    internal static bool IsProtocolTableProblem(Problem? problem)
+    {
+        if (problem is null || !problem.Type.StartsWith(TypePrefix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var code = problem.Type[TypePrefix.Length..];
+        return string.Equals(problem.Title, code, StringComparison.Ordinal)
+            && TableStatusByCode.TryGetValue(code, out var expectedStatus)
+            && problem.Status == expectedStatus;
+    }
 
     /// <summary>
     /// The text a client composes about a problem it read (OT-SES-404): the status and, when <c>type</c> is the protocol
@@ -64,12 +117,13 @@ public static class ProblemCodes
     {
         ArgumentNullException.ThrowIfNull(problem);
         var status = problem.Status.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        if (
-            problem.Type.StartsWith(TypePrefix, StringComparison.Ordinal)
-            && TableCodes.TryGetValue(problem.Type[TypePrefix.Length..], out var code)
-        )
+        if (problem.Type.StartsWith(TypePrefix, StringComparison.Ordinal))
         {
-            return status + " " + code;
+            var code = problem.Type[TypePrefix.Length..];
+            if (TableStatusByCode.ContainsKey(code))
+            {
+                return status + " " + code;
+            }
         }
 
         return status;

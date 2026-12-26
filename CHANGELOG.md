@@ -4,6 +4,14 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Unify handler `ProblemException` filtering (`OpenTransport.Session`, `OpenTransport.Session.Rest`; #260)
+
+- Share `ProblemCodes.FilterHandlerProblem` and exact section 6.2 `IsProtocolTableProblem` checks across Session,
+  REST unary, REST server-stream (before and after first item), and record-hub `RecordApplyKind.Fault` paths so
+  undeclared statuses, forged protocol types, and OT-SES-412 local problems collapse to `500 internal-error`.
+- Document that hand-written `IOperationHandler` implementations calling `OperationCall.WriteProblemAsync` must
+  filter application problems through `ProblemCodes.FilterHandlerProblem` first.
+
 ### Bounded pre-session retry on `H3_SETTINGS_ERROR` (`OpenTransport.Session.WebTransport`; #262)
 
 - `WebTransportSessionConnector.ConnectAsync` retries up to 2 times (at most 3 connections total, with 25 ms and 75 ms
