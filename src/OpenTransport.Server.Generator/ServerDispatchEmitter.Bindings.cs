@@ -244,13 +244,30 @@ internal static partial class ServerDispatchEmitter
 
         if (di.ServiceCollection is not null)
         {
-            WriteAddHelper(code, service, catalogName, access, dispatchable, restOps, records);
+            WriteAddHelper(
+                code,
+                service,
+                catalogName,
+                access,
+                dispatchable,
+                restOps,
+                records,
+                pushPartials
+            );
         }
 
         var emitDiScope = di.ServiceProvider is not null && di.ServiceCollection is not null;
         if (emitDiScope)
         {
-            WriteDiCreateScope(code, service, access, dispatchable, records, useDiScopeFactory);
+            WriteDiCreateScope(
+                code,
+                service,
+                access,
+                dispatchable,
+                records,
+                pushPartials,
+                useDiScopeFactory
+            );
         }
 
         if (di.EndpointRouteBuilder is not null && di.WebSocketHost is not null && emitDiScope)
@@ -279,7 +296,8 @@ internal static partial class ServerDispatchEmitter
         string access,
         IReadOnlyList<SessionOp> dispatchable,
         IReadOnlyList<SessionOp> restOps,
-        IReadOnlyList<RecordAdapter> records
+        IReadOnlyList<RecordAdapter> records,
+        IReadOnlyList<(CatalogHubInput Hub, INamedTypeSymbol Type)> pushPartials
     )
     {
         var serviceName = CatalogPath.Pascal(service.Id);
@@ -319,14 +337,9 @@ internal static partial class ServerDispatchEmitter
             }
         }
 
-        foreach (var hub in service.Hubs.OrderBy(h => h.Id, StringComparer.Ordinal))
+        foreach (var (_, hubType) in pushPartials)
         {
-            if (
-                hub.Symbol is INamedTypeSymbol hubType
-                && HubHasPush(hub)
-                && IsPartialType(hubType)
-                && registered.Add(hubType)
-            )
+            if (registered.Add(hubType))
             {
                 code.Line(
                     $"global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddScoped<{TypeName(hubType)}>(services);"
@@ -481,6 +494,7 @@ internal static partial class ServerDispatchEmitter
         string access,
         IReadOnlyList<SessionOp> dispatchable,
         IReadOnlyList<RecordAdapter> records,
+        IReadOnlyList<(CatalogHubInput Hub, INamedTypeSymbol Type)> pushPartials,
         bool useDiScopeFactory
     )
     {
@@ -502,7 +516,9 @@ internal static partial class ServerDispatchEmitter
             var hasRecord = records.Any(r =>
                 SymbolEqualityComparer.Default.Equals(r.HubType, hubType)
             );
-            var hasPush = HubHasPush(hub) && IsPartialType(hubType);
+            var hasPush = pushPartials.Any(p =>
+                SymbolEqualityComparer.Default.Equals(p.Type, hubType)
+            );
             if (!hasDispatch && !hasRecord && !hasPush)
             {
                 continue;

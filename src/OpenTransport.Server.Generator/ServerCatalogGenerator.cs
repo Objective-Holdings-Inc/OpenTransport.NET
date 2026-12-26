@@ -22,6 +22,7 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
     private const string DATA_CONTRACT = "System.Runtime.Serialization.DataContractAttribute";
     private const string KNOWN_TYPE = "System.Runtime.Serialization.KnownTypeAttribute";
     private const string WIRE_ROOTS = "OpenTransport.Serialization.Generated.WireRootsAttribute";
+    private const string SESSION_ASSEMBLY_NAME = "OpenTransport.Session";
     private const string SERVICE_ATTR = "OpenTransport.Session.OpenTransportServiceAttribute";
     private const string ENDPOINT_ATTR = "OpenTransport.Session.OpenTransportEndpointAttribute";
     private const string HUB_ATTR = "OpenTransport.Session.OpenTransportHubAttribute";
@@ -208,14 +209,15 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
     )
     {
         var diagnostics = new List<Diagnostic>();
+        var referenced = DiscoverReferencedAuthoringSymbols(compilation);
         var serviceInputs = BuildServices(
             compilation,
-            DistinctSorted(serviceSymbols),
-            DistinctSorted(endpointSymbols),
-            DistinctSorted(hubSymbols),
-            DistinctSorted(recordHubSymbols),
-            DistinctSorted(operationSymbols),
-            DistinctSorted(pushSymbols),
+            DistinctSorted(serviceSymbols, referenced.Services),
+            DistinctSorted(endpointSymbols, referenced.Endpoints),
+            DistinctSorted(hubSymbols, referenced.Hubs),
+            DistinctSorted(recordHubSymbols, referenced.RecordHubs),
+            DistinctSorted(operationSymbols, referenced.Operations),
+            DistinctSorted(pushSymbols, referenced.Pushes),
             diagnostics
         );
 
@@ -1698,12 +1700,288 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
         return true;
     }
 
-    private static List<T> DistinctSorted<T>(ImmutableArray<T> symbols)
+    private static ReferencedAuthoringSymbols DiscoverReferencedAuthoringSymbols(
+        Compilation compilation
+    )
+    {
+        var result = new ReferencedAuthoringSymbols();
+        var serviceAttr = compilation.GetTypeByMetadataName(SERVICE_ATTR);
+        var endpointAttr = compilation.GetTypeByMetadataName(ENDPOINT_ATTR);
+        var hubAttr = compilation.GetTypeByMetadataName(HUB_ATTR);
+        var recordHubAttr = compilation.GetTypeByMetadataName(RECORD_HUB_ATTR);
+        var operationAttr = compilation.GetTypeByMetadataName(OPERATION_ATTR);
+        var pushAttr = compilation.GetTypeByMetadataName(PUSH_ATTR);
+        if (
+            serviceAttr is null
+            && endpointAttr is null
+            && hubAttr is null
+            && recordHubAttr is null
+            && operationAttr is null
+            && pushAttr is null
+        )
+        {
+            return result;
+        }
+
+        var seenAssemblies = new HashSet<IAssemblySymbol>(SymbolEqualityComparer.Default);
+        var candidateAssemblies = new List<IAssemblySymbol>();
+        foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols)
+        {
+            if (
+                SymbolEqualityComparer.Default.Equals(assembly, compilation.Assembly)
+                || !ReferencesSessionAssembly(assembly)
+                || !seenAssemblies.Add(assembly)
+            )
+            {
+                continue;
+            }
+
+            candidateAssemblies.Add(assembly);
+        }
+
+        candidateAssemblies.Sort(
+            static (a, b) =>
+            {
+                var nameCmp = StringComparer.Ordinal.Compare(a.Identity.Name, b.Identity.Name);
+                return nameCmp != 0
+                    ? nameCmp
+                    : StringComparer.Ordinal.Compare(
+                        a.Identity.GetDisplayName(),
+                        b.Identity.GetDisplayName()
+                    );
+            }
+        );
+
+        foreach (var assembly in candidateAssemblies)
+        {
+            VisitNamespace(
+                compilation,
+                assembly.GlobalNamespace,
+                serviceAttr,
+                endpointAttr,
+                hubAttr,
+                recordHubAttr,
+                operationAttr,
+                pushAttr,
+                result
+            );
+        }
+
+        return result;
+    }
+
+    private static bool ReferencesSessionAssembly(IAssemblySymbol assembly)
+    {
+        if (string.Equals(assembly.Identity.Name, SESSION_ASSEMBLY_NAME, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        foreach (var module in assembly.Modules)
+        {
+            foreach (var referenced in module.ReferencedAssemblies)
+            {
+                if (string.Equals(referenced.Name, SESSION_ASSEMBLY_NAME, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static void VisitNamespace(
+        Compilation compilation,
+        INamespaceSymbol ns,
+        INamedTypeSymbol? serviceAttr,
+        INamedTypeSymbol? endpointAttr,
+        INamedTypeSymbol? hubAttr,
+        INamedTypeSymbol? recordHubAttr,
+        INamedTypeSymbol? operationAttr,
+        INamedTypeSymbol? pushAttr,
+        ReferencedAuthoringSymbols result
+    )
+    {
+        var types = ns.GetTypeMembers();
+        if (!types.IsDefaultOrEmpty)
+        {
+            var sortedTypes = new List<INamedTypeSymbol>(types.Length);
+            foreach (var type in types)
+            {
+                sortedTypes.Add(type);
+            }
+
+            sortedTypes.Sort(CompareTypesByMetadataName);
+            foreach (var type in sortedTypes)
+            {
+                VisitType(
+                    compilation,
+                    type,
+                    serviceAttr,
+                    endpointAttr,
+                    hubAttr,
+                    recordHubAttr,
+                    operationAttr,
+                    pushAttr,
+                    result
+                );
+            }
+        }
+
+        var sortedChildren = new List<INamespaceSymbol>();
+        foreach (var child in ns.GetNamespaceMembers())
+        {
+            sortedChildren.Add(child);
+        }
+
+        sortedChildren.Sort(
+            static (a, b) => StringComparer.Ordinal.Compare(a.MetadataName, b.MetadataName)
+        );
+        foreach (var child in sortedChildren)
+        {
+            VisitNamespace(
+                compilation,
+                child,
+                serviceAttr,
+                endpointAttr,
+                hubAttr,
+                recordHubAttr,
+                operationAttr,
+                pushAttr,
+                result
+            );
+        }
+    }
+
+    private static void VisitType(
+        Compilation compilation,
+        INamedTypeSymbol type,
+        INamedTypeSymbol? serviceAttr,
+        INamedTypeSymbol? endpointAttr,
+        INamedTypeSymbol? hubAttr,
+        INamedTypeSymbol? recordHubAttr,
+        INamedTypeSymbol? operationAttr,
+        INamedTypeSymbol? pushAttr,
+        ReferencedAuthoringSymbols result
+    )
+    {
+        if (!compilation.IsSymbolAccessibleWithin(type, compilation.Assembly))
+        {
+            return;
+        }
+
+        if (HasAttribute(type, serviceAttr))
+        {
+            result.Services.Add(type);
+        }
+
+        if (HasAttribute(type, endpointAttr))
+        {
+            result.Endpoints.Add(type);
+        }
+
+        if (HasAttribute(type, hubAttr))
+        {
+            result.Hubs.Add(type);
+        }
+
+        if (HasAttribute(type, recordHubAttr))
+        {
+            result.RecordHubs.Add(type);
+        }
+
+        if (operationAttr is not null || pushAttr is not null)
+        {
+            foreach (var member in type.GetMembers())
+            {
+                if (
+                    member is not IMethodSymbol method
+                    || method.IsImplicitlyDeclared
+                    || method.MethodKind != MethodKind.Ordinary
+                    || !compilation.IsSymbolAccessibleWithin(method, compilation.Assembly)
+                )
+                {
+                    continue;
+                }
+
+                if (HasAttribute(method, operationAttr))
+                {
+                    result.Operations.Add(method);
+                }
+
+                if (HasAttribute(method, pushAttr))
+                {
+                    result.Pushes.Add(method);
+                }
+            }
+        }
+
+        var nested = type.GetTypeMembers();
+        if (!nested.IsDefaultOrEmpty)
+        {
+            var sortedNested = new List<INamedTypeSymbol>(nested.Length);
+            foreach (var child in nested)
+            {
+                sortedNested.Add(child);
+            }
+
+            sortedNested.Sort(CompareTypesByMetadataName);
+            foreach (var child in sortedNested)
+            {
+                VisitType(
+                    compilation,
+                    child,
+                    serviceAttr,
+                    endpointAttr,
+                    hubAttr,
+                    recordHubAttr,
+                    operationAttr,
+                    pushAttr,
+                    result
+                );
+            }
+        }
+    }
+
+    private static int CompareTypesByMetadataName(INamedTypeSymbol a, INamedTypeSymbol b) =>
+        StringComparer.Ordinal.Compare(a.MetadataName, b.MetadataName);
+
+    private static bool HasAttribute(ISymbol symbol, INamedTypeSymbol? attributeType)
+    {
+        if (attributeType is null)
+        {
+            return false;
+        }
+
+        foreach (var attr in symbol.GetAttributes())
+        {
+            if (SymbolEqualityComparer.Default.Equals(attr.AttributeClass, attributeType))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static List<T> DistinctSorted<T>(
+        ImmutableArray<T> localSymbols,
+        IReadOnlyList<T> referencedSymbols
+    )
         where T : class, ISymbol
     {
         var seen = new HashSet<T>(SymbolEqualityComparer.Default);
-        var list = new List<T>();
-        foreach (var symbol in symbols)
+        var list = new List<T>(localSymbols.Length + referencedSymbols.Count);
+        foreach (var symbol in localSymbols)
+        {
+            if (seen.Add(symbol))
+            {
+                list.Add(symbol);
+            }
+        }
+
+        foreach (var symbol in referencedSymbols)
         {
             if (seen.Add(symbol))
             {
@@ -1713,12 +1991,44 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
 
         list.Sort(
             static (a, b) =>
-                StringComparer.Ordinal.Compare(
+            {
+                var cmp = StringComparer.Ordinal.Compare(
                     a.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                     b.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
-                )
+                );
+                if (cmp != 0)
+                {
+                    return cmp;
+                }
+
+                cmp = StringComparer.Ordinal.Compare(
+                    a.ContainingAssembly?.Identity.Name,
+                    b.ContainingAssembly?.Identity.Name
+                );
+                return cmp != 0
+                    ? cmp
+                    : StringComparer.Ordinal.Compare(
+                        a.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat),
+                        b.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)
+                    );
+            }
         );
         return list;
+    }
+
+    private sealed class ReferencedAuthoringSymbols
+    {
+        internal List<INamedTypeSymbol> Services { get; } = [];
+
+        internal List<INamedTypeSymbol> Endpoints { get; } = [];
+
+        internal List<INamedTypeSymbol> Hubs { get; } = [];
+
+        internal List<INamedTypeSymbol> RecordHubs { get; } = [];
+
+        internal List<IMethodSymbol> Operations { get; } = [];
+
+        internal List<IMethodSymbol> Pushes { get; } = [];
     }
 
     private static bool IsRoot(INamedTypeSymbol type) =>
