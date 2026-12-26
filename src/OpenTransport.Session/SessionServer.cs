@@ -44,6 +44,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private int _releasing;
     private ISessionBuffer _buffer;
     private IOpenTransportRateLimiter? _rateLimiter;
+    private IOpenTransportExceptionMapper? _exceptionMapper;
     private int _disposed;
     private long _expiryGeneration;
 
@@ -81,6 +82,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _options = options;
         _buffer = new LocalSessionBuffer(options.SessionBufferBytes);
         _rateLimiter = options.RateLimiter;
+        _exceptionMapper = options.ExceptionMapper;
         _validator = validator;
         _catalog = catalog;
         _handler = handler;
@@ -143,6 +145,40 @@ public sealed partial class SessionServer : IAsyncDisposable
             _rateLimiter = rateLimiter;
         }
     }
+
+    /// <summary>
+    /// Attaches an unhandled exception mapper resolved by the hosting binding (for example from DI) when
+    /// <see cref="SessionOptions.ExceptionMapper"/> was left unset. Call before <see cref="Start"/>.
+    /// </summary>
+    internal void UseExceptionMapper(IOpenTransportExceptionMapper exceptionMapper)
+    {
+        ArgumentNullException.ThrowIfNull(exceptionMapper);
+        lock (_gate)
+        {
+            if (_run is not null)
+            {
+                throw new InvalidOperationException(
+                    "The exception mapper is attached before the server starts."
+                );
+            }
+
+            _exceptionMapper = exceptionMapper;
+        }
+    }
+
+    private ValueTask<Problem> MapUnhandledExceptionAsync(
+        OperationDescriptor descriptor,
+        CallContext context,
+        Exception exception,
+        CancellationToken cancellationToken
+    ) =>
+        ExceptionMapping.MapAsync(
+            _exceptionMapper,
+            descriptor,
+            context,
+            exception,
+            cancellationToken
+        );
 
     /// <summary>
     /// The principal after a successful <c>AUTHENTICATE</c> or <c>REFRESH</c>; <see langword="null"/> before readiness
@@ -2098,7 +2134,8 @@ public sealed partial class SessionServer : IAsyncDisposable
                 _transport.Transport,
                 bytes => Retain(live, bytes),
                 bytes => ReleaseKept(live, bytes),
-                _transport.RemoteAddress
+                _transport.RemoteAddress,
+                (ex, ctx, ct) => MapUnhandledExceptionAsync(descriptor, ctx, ex, ct)
             );
             try
             {
@@ -2134,14 +2171,44 @@ public sealed partial class SessionServer : IAsyncDisposable
                     return;
                 }
 
+                var callContext = new CallContext(
+                    descriptor.Key,
+                    principal,
+                    CallContext.FromSession(_transport.Transport),
+                    _transport.Codec,
+                    _transport.RemoteAddress
+                );
+                var mapped = await MapUnhandledExceptionAsync(
+                        descriptor,
+                        callContext,
+                        ex,
+                        callLinked.Token
+                    )
+                    .ConfigureAwait(false);
+                if (IsEnding())
+                {
+                    return;
+                }
+
+                if (call.ServerEnded || live.HandlerEnded)
+                {
+                    if (
+                        _transport.Transport == SessionTransportKind.WebSocket
+                        && !live.ClientEnded
+                        && !live.ClientStopSent
+                        && !live.Stopping
+                    )
+                    {
+                        await StopClientSendingAsync(stream, live, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+
+                    return;
+                }
+
                 BeforeIdleTerminalClaim?.Invoke();
                 if (
-                    !await WriteProblemOnceAsync(
-                            stream,
-                            live,
-                            ProblemCodes.InternalError,
-                            cancellationToken
-                        )
+                    !await WriteProblemOnceAsync(stream, live, mapped, cancellationToken)
                         .ConfigureAwait(false)
                 )
                 {

@@ -1096,7 +1096,9 @@ internal static partial class ServerDispatchEmitter
             "await WriteApplicationProblemAsync(operation, ex.Problem, cancellationToken).ConfigureAwait(false);"
         );
         code.Close();
-        code.Open($"catch ({Sys}.OperationCanceledException)");
+        code.Open(
+            $"catch ({Sys}.OperationCanceledException) when (cancellationToken.IsCancellationRequested)"
+        );
         if (hasIncomingFault)
         {
             code.Open("if (incomingFault)");
@@ -1106,7 +1108,7 @@ internal static partial class ServerDispatchEmitter
 
         code.Line("throw;");
         code.Close();
-        code.Open("catch");
+        code.Open($"catch ({Sys}.Exception ex)");
         if (hasIncomingFault)
         {
             code.Open("if (incomingFault)");
@@ -1114,7 +1116,9 @@ internal static partial class ServerDispatchEmitter
             code.Close();
         }
 
-        code.Line("await WriteUnhandledAsync(operation, cancellationToken).ConfigureAwait(false);");
+        code.Line(
+            "await WriteUnhandledExceptionAsync(operation, ex, cancellationToken).ConfigureAwait(false);"
+        );
         code.Close();
     }
 

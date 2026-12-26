@@ -811,13 +811,13 @@ internal static partial class ServerDispatchEmitter
         );
         code.Close();
         code.Open(
-            $"private static async {Tasks}.ValueTask WriteUnhandledAsync({S}.OperationCall operation, {Threading}.CancellationToken cancellationToken)"
+            $"private static async {Tasks}.ValueTask WriteUnhandledExceptionAsync({S}.OperationCall operation, {Sys}.Exception exception, {Threading}.CancellationToken cancellationToken)"
         );
         code.Open("if (operation.ServerEnded)");
         code.Line("return;");
         code.Close();
         code.Line(
-            $"await operation.WriteProblemAsync({S}.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);"
+            "await operation.WriteUnhandledExceptionAsync(exception, cancellationToken).ConfigureAwait(false);"
         );
         code.Close();
     }

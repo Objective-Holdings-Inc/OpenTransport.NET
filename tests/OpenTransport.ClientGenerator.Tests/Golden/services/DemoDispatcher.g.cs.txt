@@ -90,13 +90,13 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
         {
             await WriteApplicationProblemAsync(operation, ex.Problem, cancellationToken).ConfigureAwait(false);
         }
-        catch (global::System.OperationCanceledException)
+        catch (global::System.OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
-        catch
+        catch (global::System.Exception ex)
         {
-            await WriteUnhandledAsync(operation, cancellationToken).ConfigureAwait(false);
+            await WriteUnhandledExceptionAsync(operation, ex, cancellationToken).ConfigureAwait(false);
         }
     }
     private async global::System.Threading.Tasks.ValueTask HandleOp_Calls_ChatAsync(global::OpenTransport.Session.OperationCall operation, global::System.Threading.CancellationToken cancellationToken)
@@ -191,13 +191,13 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
         {
             await WriteApplicationProblemAsync(operation, ex.Problem, cancellationToken).ConfigureAwait(false);
         }
-        catch (global::System.OperationCanceledException)
+        catch (global::System.OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
-        catch
+        catch (global::System.Exception ex)
         {
-            await WriteUnhandledAsync(operation, cancellationToken).ConfigureAwait(false);
+            await WriteUnhandledExceptionAsync(operation, ex, cancellationToken).ConfigureAwait(false);
         }
     }
     private async global::System.Threading.Tasks.ValueTask HandleOp_Calls_GetAsync(global::OpenTransport.Session.OperationCall operation, global::System.Threading.CancellationToken cancellationToken)
@@ -234,13 +234,13 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
         {
             await WriteApplicationProblemAsync(operation, ex.Problem, cancellationToken).ConfigureAwait(false);
         }
-        catch (global::System.OperationCanceledException)
+        catch (global::System.OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
-        catch
+        catch (global::System.Exception ex)
         {
-            await WriteUnhandledAsync(operation, cancellationToken).ConfigureAwait(false);
+            await WriteUnhandledExceptionAsync(operation, ex, cancellationToken).ConfigureAwait(false);
         }
     }
     private async global::System.Threading.Tasks.ValueTask HandleOp_Calls_PutAsync(global::OpenTransport.Session.OperationCall operation, global::System.Threading.CancellationToken cancellationToken)
@@ -278,13 +278,13 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
         {
             await WriteApplicationProblemAsync(operation, ex.Problem, cancellationToken).ConfigureAwait(false);
         }
-        catch (global::System.OperationCanceledException)
+        catch (global::System.OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
-        catch
+        catch (global::System.Exception ex)
         {
-            await WriteUnhandledAsync(operation, cancellationToken).ConfigureAwait(false);
+            await WriteUnhandledExceptionAsync(operation, ex, cancellationToken).ConfigureAwait(false);
         }
     }
     private async global::System.Threading.Tasks.ValueTask HandleOp_Calls_UploadAsync(global::OpenTransport.Session.OperationCall operation, global::System.Threading.CancellationToken cancellationToken)
@@ -314,13 +314,13 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
         {
             await WriteApplicationProblemAsync(operation, ex.Problem, cancellationToken).ConfigureAwait(false);
         }
-        catch (global::System.OperationCanceledException)
+        catch (global::System.OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
-        catch
+        catch (global::System.Exception ex)
         {
-            await WriteUnhandledAsync(operation, cancellationToken).ConfigureAwait(false);
+            await WriteUnhandledExceptionAsync(operation, ex, cancellationToken).ConfigureAwait(false);
         }
     }
     private async global::System.Threading.Tasks.ValueTask HandleOp_Calls_WatchAsync(global::OpenTransport.Session.OperationCall operation, global::System.Threading.CancellationToken cancellationToken)
@@ -366,13 +366,13 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
         {
             await WriteApplicationProblemAsync(operation, ex.Problem, cancellationToken).ConfigureAwait(false);
         }
-        catch (global::System.OperationCanceledException)
+        catch (global::System.OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
-        catch
+        catch (global::System.Exception ex)
         {
-            await WriteUnhandledAsync(operation, cancellationToken).ConfigureAwait(false);
+            await WriteUnhandledExceptionAsync(operation, ex, cancellationToken).ConfigureAwait(false);
         }
     }
     private static long CountValues(global::OpenTransport.Session.SessionCodecKind codec, global::System.ReadOnlySpan<byte> payload) =>
@@ -704,13 +704,13 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
         }
         await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);
     }
-    private static async global::System.Threading.Tasks.ValueTask WriteUnhandledAsync(global::OpenTransport.Session.OperationCall operation, global::System.Threading.CancellationToken cancellationToken)
+    private static async global::System.Threading.Tasks.ValueTask WriteUnhandledExceptionAsync(global::OpenTransport.Session.OperationCall operation, global::System.Exception exception, global::System.Threading.CancellationToken cancellationToken)
     {
         if (operation.ServerEnded)
         {
             return;
         }
-        await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);
+        await operation.WriteUnhandledExceptionAsync(exception, cancellationToken).ConfigureAwait(false);
     }
     private static global::OpenTransport.Serialization.WireReason Write(global::OpenTransport.Session.SessionCodecKind codec, global::System.Buffers.IBufferWriter<byte> output, Empty value)
     {

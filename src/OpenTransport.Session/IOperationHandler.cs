@@ -35,11 +35,14 @@ public sealed class OperationCall
         SessionTransportKind transport,
         Func<int, bool> retain,
         Action<int> release,
-        IPAddress? remoteAddress = null
+        IPAddress? remoteAddress = null,
+        Func<Exception, CallContext, CancellationToken, ValueTask<Problem>>? mapUnhandledException =
+            null
     )
     {
         _retain = retain ?? throw new ArgumentNullException(nameof(retain));
         _release = release ?? throw new ArgumentNullException(nameof(release));
+        _mapUnhandledException = mapUnhandledException;
         Operation = operation;
         Open = open;
         Principal = principal;
@@ -51,6 +54,12 @@ public sealed class OperationCall
 
     private readonly Func<int, bool> _retain;
     private readonly Action<int> _release;
+    private readonly Func<
+        Exception,
+        CallContext,
+        CancellationToken,
+        ValueTask<Problem>
+    >? _mapUnhandledException;
 
     /// <summary>
     /// Keeps what is charged for the message the call read last, and charges <paramref name="bytes"/> in all for it until the
@@ -162,6 +171,51 @@ public sealed class OperationCall
         return Stream is ITerminalStream terminal
             ? terminal.WriteProblemTerminalAsync(bytes, stopSending, cancellationToken)
             : WriteTerminalAsync(bytes, cancellationToken);
+    }
+
+    /// <summary>
+    /// Maps an unhandled handler <paramref name="exception"/> through the host's configured
+    /// <see cref="IOpenTransportExceptionMapper"/> (if any), filters the result against
+    /// <see cref="Operation"/> (OT-SES-401, OT-SES-410, OT-SES-411), and writes the resulting
+    /// <c>PROBLEM</c> frame when the server has not already ended the stream.
+    /// </summary>
+    /// <param name="exception">The unhandled exception thrown by the handler.</param>
+    /// <param name="cancellationToken">Cancels mapping and writing.</param>
+    public async ValueTask WriteUnhandledExceptionAsync(
+        Exception exception,
+        CancellationToken cancellationToken
+    )
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        if (ServerEnded)
+        {
+            return;
+        }
+
+        Problem problem;
+        if (_mapUnhandledException is not null)
+        {
+            var callContext = new CallContext(
+                Operation.Key,
+                Principal,
+                CallContext.FromSession(Transport),
+                Codec,
+                RemoteAddress
+            );
+            problem = await _mapUnhandledException(exception, callContext, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        else
+        {
+            problem = ProblemCodes.InternalError;
+        }
+
+        if (ServerEnded)
+        {
+            return;
+        }
+
+        await WriteProblemAsync(problem, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask WriteTerminalAsync(

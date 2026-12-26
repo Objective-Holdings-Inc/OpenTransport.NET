@@ -312,6 +312,10 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
             ? context.RequestServices?.GetService(typeof(IOpenTransportRateLimiter))
                 as IOpenTransportRateLimiter
             : null;
+        var diExceptionMapper = _options.ExceptionMapper is null
+            ? context.RequestServices?.GetService(typeof(IOpenTransportExceptionMapper))
+                as IOpenTransportExceptionMapper
+            : null;
         WebSocketWire? wire = await WebSocketWire
             .AcceptAsync(context, protocol)
             .ConfigureAwait(false);
@@ -327,7 +331,8 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
                     codec,
                     SessionTelemetry.HttpVersion(context.Request.Protocol),
                     context.Connection.RemoteIpAddress,
-                    diRateLimiter
+                    diRateLimiter,
+                    diExceptionMapper
                 );
                 wire = null;
             }
@@ -419,7 +424,8 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         SessionCodecKind codec,
         string httpVersion,
         IPAddress? remoteAddress,
-        IOpenTransportRateLimiter? diRateLimiter
+        IOpenTransportRateLimiter? diRateLimiter,
+        IOpenTransportExceptionMapper? diExceptionMapper
     )
     {
         var duplex = WebSocketDuplex.ForServer(
@@ -458,6 +464,11 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
             if (diRateLimiter is not null)
             {
                 server.UseRateLimiter(diRateLimiter);
+            }
+
+            if (diExceptionMapper is not null)
+            {
+                server.UseExceptionMapper(diExceptionMapper);
             }
 
             scope?.Attach?.Invoke(server);

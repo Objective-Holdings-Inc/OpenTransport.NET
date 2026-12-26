@@ -496,11 +496,20 @@ public static class RestEndpointRuntime
                 invocation.CompleteProblem(FilterHandlerProblem(operation.Descriptor, ex.Problem));
             }
         }
-        catch
+        catch (Exception ex)
         {
             if (invocation.Completion == RestCompletion.None)
             {
-                invocation.CompleteProblem(ProblemCodes.InternalError);
+                var mapped = await ExceptionMapping
+                    .MapAsync(
+                        () => ResolveExceptionMapper(options, context.RequestServices),
+                        operation.Descriptor,
+                        callContext,
+                        ex,
+                        cancellation
+                    )
+                    .ConfigureAwait(false);
+                invocation.CompleteProblem(mapped);
             }
         }
 
@@ -547,7 +556,9 @@ public static class RestEndpointRuntime
 
         await WriteInvocationAsync(
                 context,
+                options,
                 operation.Descriptor,
+                callContext,
                 invocation,
                 responseCodec,
                 principal is not null,
@@ -558,7 +569,9 @@ public static class RestEndpointRuntime
 
     private static async Task WriteInvocationAsync(
         HttpContext context,
+        RestHostOptions options,
         OperationDescriptor descriptor,
+        CallContext callContext,
         RestInvocation invocation,
         SessionCodecKind codec,
         bool authenticated,
@@ -605,6 +618,9 @@ public static class RestEndpointRuntime
 
                 await WriteServerStreamAsync(
                         context,
+                        options,
+                        descriptor,
+                        callContext,
                         invocation.ServerStream!,
                         codec,
                         authenticated,
@@ -632,6 +648,9 @@ public static class RestEndpointRuntime
     )]
     private static async Task WriteServerStreamAsync(
         HttpContext context,
+        RestHostOptions options,
+        OperationDescriptor descriptor,
+        CallContext callContext,
         IAsyncEnumerable<ReadOnlyMemory<byte>> items,
         SessionCodecKind codec,
         bool authenticated,
@@ -646,7 +665,7 @@ public static class RestEndpointRuntime
             {
                 hasFirst = await enumerator.MoveNextAsync().ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
             {
                 throw;
             }
@@ -662,15 +681,18 @@ public static class RestEndpointRuntime
                     .ConfigureAwait(false);
                 return;
             }
-            catch
+            catch (Exception ex)
             {
-                await WriteProblemAsync(
-                        context,
-                        ProblemCodes.InternalError,
-                        codec,
-                        authenticated,
-                        allow: null
+                var mapped = await ExceptionMapping
+                    .MapAsync(
+                        () => ResolveExceptionMapper(options, context.RequestServices),
+                        descriptor,
+                        callContext,
+                        ex,
+                        cancellation
                     )
+                    .ConfigureAwait(false);
+                await WriteProblemAsync(context, mapped, codec, authenticated, allow: null)
                     .ConfigureAwait(false);
                 return;
             }
@@ -694,9 +716,50 @@ public static class RestEndpointRuntime
                 }
             }
 
-            try
+            while (true)
             {
-                while (await enumerator.MoveNextAsync().ConfigureAwait(false))
+                bool hasNext;
+                try
+                {
+                    hasNext = await enumerator.MoveNextAsync().ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (ProblemException ex)
+                {
+                    await WriteProblemFrameAsync(
+                            context,
+                            codec,
+                            ex.Problem.OrInternalError(),
+                            cancellation
+                        )
+                        .ConfigureAwait(false);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    var mapped = await ExceptionMapping
+                        .MapAsync(
+                            () => ResolveExceptionMapper(options, context.RequestServices),
+                            descriptor,
+                            callContext,
+                            ex,
+                            cancellation
+                        )
+                        .ConfigureAwait(false);
+                    await WriteProblemFrameAsync(context, codec, mapped, cancellation)
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                if (!hasNext)
+                {
+                    break;
+                }
+
+                try
                 {
                     if (
                         !await WriteMessageFrameAsync(
@@ -711,36 +774,32 @@ public static class RestEndpointRuntime
                         return;
                     }
                 }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch
+                {
+                    context.Abort();
+                    return;
+                }
+            }
 
+            try
+            {
                 output.Clear();
                 FrameCodec.Write(output, SessionFrame.End);
                 await context
                     .Response.Body.WriteAsync(output.WrittenMemory, cancellation)
                     .ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
             {
                 throw;
             }
-            catch (ProblemException ex)
-            {
-                await WriteProblemFrameAsync(
-                        context,
-                        codec,
-                        ex.Problem.OrInternalError(),
-                        cancellation
-                    )
-                    .ConfigureAwait(false);
-            }
             catch
             {
-                await WriteProblemFrameAsync(
-                        context,
-                        codec,
-                        ProblemCodes.InternalError,
-                        cancellation
-                    )
-                    .ConfigureAwait(false);
+                context.Abort();
             }
         }
         finally
@@ -785,6 +844,14 @@ public static class RestEndpointRuntime
     ) =>
         options.RateLimiter
         ?? services?.GetService(typeof(IOpenTransportRateLimiter)) as IOpenTransportRateLimiter;
+
+    private static IOpenTransportExceptionMapper? ResolveExceptionMapper(
+        RestHostOptions options,
+        IServiceProvider? services
+    ) =>
+        options.ExceptionMapper
+        ?? services?.GetService(typeof(IOpenTransportExceptionMapper))
+            as IOpenTransportExceptionMapper;
 
     private static Problem FilterHandlerProblem(OperationDescriptor descriptor, Problem problem)
     {

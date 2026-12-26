@@ -6,6 +6,8 @@ OpenTransport.Session.Rest.RestHostOptions
 OpenTransport.Session.Rest.RestHostOptions.AllowedOrigins.get -> System.Collections.Generic.IReadOnlyList<string!>!
 OpenTransport.Session.Rest.RestHostOptions.Authorizer.get -> OpenTransport.Session.IOpenTransportAuthorizer!
 OpenTransport.Session.Rest.RestHostOptions.ClientStreamLimit.get -> long
+OpenTransport.Session.Rest.RestHostOptions.ExceptionMapper.get -> OpenTransport.Session.IOpenTransportExceptionMapper?
+OpenTransport.Session.Rest.RestHostOptions.ExceptionMapper.init -> void
 OpenTransport.Session.Rest.RestHostOptions.IsDraining.get -> System.Func<bool>?
 OpenTransport.Session.Rest.RestHostOptions.MessageLimit.get -> int
 OpenTransport.Session.Rest.RestHostOptions.RateLimiter.get -> OpenTransport.Session.IOpenTransportRateLimiter?

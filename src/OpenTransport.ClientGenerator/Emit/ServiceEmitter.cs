@@ -742,11 +742,15 @@ internal static partial class ServiceEmitter
             "await WriteApplicationProblemAsync(operation, ex.Problem, cancellationToken).ConfigureAwait(false);"
         );
         code.Close();
-        code.Open($"catch ({Sys}.OperationCanceledException)");
+        code.Open(
+            $"catch ({Sys}.OperationCanceledException) when (cancellationToken.IsCancellationRequested)"
+        );
         code.Line("throw;");
         code.Close();
-        code.Open("catch");
-        code.Line("await WriteUnhandledAsync(operation, cancellationToken).ConfigureAwait(false);");
+        code.Open($"catch ({Sys}.Exception ex)");
+        code.Line(
+            "await WriteUnhandledExceptionAsync(operation, ex, cancellationToken).ConfigureAwait(false);"
+        );
         code.Close();
     }
 
@@ -964,13 +968,13 @@ internal static partial class ServiceEmitter
         );
         code.Close();
         code.Open(
-            $"private static async {Tasks}.ValueTask WriteUnhandledAsync({S}.OperationCall operation, {Threading}.CancellationToken cancellationToken)"
+            $"private static async {Tasks}.ValueTask WriteUnhandledExceptionAsync({S}.OperationCall operation, {Sys}.Exception exception, {Threading}.CancellationToken cancellationToken)"
         );
         code.Open("if (operation.ServerEnded)");
         code.Line("return;");
         code.Close();
         code.Line(
-            $"await operation.WriteProblemAsync({S}.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);"
+            "await operation.WriteUnhandledExceptionAsync(exception, cancellationToken).ConfigureAwait(false);"
         );
         code.Close();
     }

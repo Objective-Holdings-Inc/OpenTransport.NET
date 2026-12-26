@@ -126,6 +126,14 @@ public sealed class SessionOptions
     /// </summary>
     public IOpenTransportRateLimiter? RateLimiter { get; init; }
 
+    /// <summary>
+    /// Optional transport-neutral mapper invoked on unhandled application handler exceptions. When set explicitly,
+    /// this mapper takes precedence over any DI registration. When <see langword="null"/>, WebSocket hosts and
+    /// generated <c>Start*WebTransport</c> hosts fall back to an <see cref="IOpenTransportExceptionMapper"/>
+    /// registered in DI; direct non-DI hosts answer 500 <c>internal-error</c>.
+    /// </summary>
+    public IOpenTransportExceptionMapper? ExceptionMapper { get; init; }
+
     /// <summary>Returns a copy of these options with <see cref="RateLimiter"/> set to <paramref name="rateLimiter"/>.</summary>
     /// <param name="rateLimiter">The per-call rate limiter to attach, or <see langword="null"/> for none.</param>
     /// <returns>A new <see cref="SessionOptions"/> carrying all other option values unchanged.</returns>
@@ -148,6 +156,35 @@ public sealed class SessionOptions
             RefreshPolicy = RefreshPolicy,
             Authorizer = Authorizer,
             RateLimiter = rateLimiter,
+            ExceptionMapper = ExceptionMapper,
+            AllowAnonymous = AllowAnonymous,
+            OnCredentialRefreshed = OnCredentialRefreshed,
+            HoldAuthentication = HoldAuthentication,
+        };
+
+    /// <summary>Returns a copy of these options with <see cref="ExceptionMapper"/> set to <paramref name="exceptionMapper"/>.</summary>
+    /// <param name="exceptionMapper">The unhandled exception mapper to attach, or <see langword="null"/> for none.</param>
+    /// <returns>A new <see cref="SessionOptions"/> carrying all other option values unchanged.</returns>
+    public SessionOptions WithExceptionMapper(IOpenTransportExceptionMapper? exceptionMapper) =>
+        new()
+        {
+            TimeProvider = TimeProvider,
+            MaximumCredentialLifetime = MaximumCredentialLifetime,
+            ExpiryGrace = ExpiryGrace,
+            HandshakeTimeout = HandshakeTimeout,
+            IdleTimeout = IdleTimeout,
+            KeepAliveInterval = KeepAliveInterval,
+            WebSocketPingInterval = WebSocketPingInterval,
+            StreamResetDisposeTimeout = StreamResetDisposeTimeout,
+            DrainDeadline = DrainDeadline,
+            RejudgeDeadline = RejudgeDeadline,
+            RefreshValidationDeadline = RefreshValidationDeadline,
+            TerminalWriteDeadline = TerminalWriteDeadline,
+            SessionBufferBytes = SessionBufferBytes,
+            RefreshPolicy = RefreshPolicy,
+            Authorizer = Authorizer,
+            RateLimiter = RateLimiter,
+            ExceptionMapper = exceptionMapper,
             AllowAnonymous = AllowAnonymous,
             OnCredentialRefreshed = OnCredentialRefreshed,
             HoldAuthentication = HoldAuthentication,

@@ -418,6 +418,14 @@ internal static partial class ServerDispatchEmitter
         code.Line("options = options.WithRateLimiter(rateLimiter);");
         code.Close();
         code.Close();
+        code.Open("if (options.ExceptionMapper is null)");
+        code.Line(
+            $"var exceptionMapper = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<{S}.IOpenTransportExceptionMapper>(services);"
+        );
+        code.Open("if (exceptionMapper is not null)");
+        code.Line("options = options.WithExceptionMapper(exceptionMapper);");
+        code.Close();
+        code.Close();
         code.Line(
             $"var catalog = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{catalogName}>(services);"
         );

@@ -174,12 +174,26 @@ public sealed partial class SessionServer
             // The re-judge, a reset or the end of the session cancelled the call, and the one that did owns the ending.
             return;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
             // A cancellation the call token did not cause is the hub's own failure (OT-SES-410). Nothing else
             // writes before hub.OpenAsync returns. The session token bounds the write, so a peer
             // that stopped reading cannot hold the operation slot past the session (OpenTransport.NET-archive#119).
-            await WriteProblemOnceAsync(stream, live, ProblemCodes.InternalError, cancellationToken)
+            var callContext = new CallContext(
+                descriptor.Key,
+                joined,
+                CallContext.FromSession(_transport.Transport),
+                _transport.Codec,
+                _transport.RemoteAddress
+            );
+            var mapped = await MapUnhandledExceptionAsync(
+                    descriptor,
+                    callContext,
+                    ex,
+                    callStop.Token
+                )
+                .ConfigureAwait(false);
+            await WriteProblemOnceAsync(stream, live, mapped, cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
@@ -720,15 +734,29 @@ public sealed partial class SessionServer
                     )
                     .ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 ReleaseFrameCharge(patchCharge);
                 return;
             }
-            catch (Exception)
+            catch (Exception ex)
             {
                 ReleaseFrameCharge(patchCharge);
-                OfferStrict(live, [], ends: true, problem: ProblemCodes.InternalError);
+                var callContext = new CallContext(
+                    live.Descriptor.Key,
+                    current,
+                    CallContext.FromSession(_transport.Transport),
+                    _transport.Codec,
+                    _transport.RemoteAddress
+                );
+                var mapped = await MapUnhandledExceptionAsync(
+                        live.Descriptor,
+                        callContext,
+                        ex,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                OfferStrict(live, [], ends: true, problem: mapped);
                 return;
             }
 

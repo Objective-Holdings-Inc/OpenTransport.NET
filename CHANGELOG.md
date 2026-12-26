@@ -4,6 +4,14 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Opt-in `IOpenTransportExceptionMapper` for REST and Session (`OpenTransport.Session`, `OpenTransport.Session.Rest`; #274)
+
+- Add `IOpenTransportExceptionMapper` with fail-closed `Problem` filtering and DI fallback across `RestHostOptions`,
+  `SessionOptions`, `SessionServer` (including record-hub `OpenAsync` and `ApplyAsync`), `WebSocketSessionHost`,
+  and generated `Start*WebTransport` hosts.
+- Resolve DI mappers inside the fail-closed guard, abort REST server streams instead of mapping transport write
+  failures after response start, and re-check `IsEnding()` / `ServerEnded` after awaiting async exception mapping.
+
 ### Bounded pre-session retry on `H3_SETTINGS_ERROR` (`OpenTransport.Session.WebTransport`; #262)
 
 - `WebTransportSessionConnector.ConnectAsync` retries up to 2 times (at most 3 connections total, with 25 ms and 75 ms
