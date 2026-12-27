@@ -137,6 +137,42 @@ cannot stop that work: the application's `ValidateAsync` must observe the token,
 `IRefreshPolicy.Accept` must not block. An abandoned validator or hook still holds a thread-pool
 thread until it returns, so enough of them can starve the pool and delay the close itself.
 
+### DI scope initializers
+
+A generated server can fill scoped services from the authenticated caller before application code resolves them.
+Register an implementation of either interface as a scoped or singleton service:
+
+- `IOpenTransportCallScopeInitializer` runs once per REST or session single-endpoint call, after authentication,
+  authorization and rate limiting and before validators and the handler. It gets the call's `CallContext`.
+- `IOpenTransportSessionScopeInitializer` runs for services with session-scoped hubs. `InitializeAsync` runs after
+  `AUTHENTICATE`, before hubs and hub validators are resolved. It gets a `SessionScopeContext`: the principal (null on
+  an anonymous session), its claims, the transport, the codec and the remote address. A failure closes the session
+  `internal-error`.
+
+The session scope is created after `AUTHENTICATE` by a
+`Func<SessionScopeContext, CancellationToken, ValueTask<SessionHandlerScope>>`. `SessionServer`, `WebSocketSessionHost`
+and `WebTransportSessionHost` take one. The generated `{Service}Bindings.CreateScopeAsync` takes
+`(IServiceProvider, SessionScopeContext, CancellationToken)`, so wrap it as
+`(context, ct) => {Service}Bindings.CreateScopeAsync(services, context, ct)`. The generated `Map{Service}WebSocket` and
+`Start{Service}WebTransport` use it. A factory of your own that does not call it runs no DI initializer. The generated
+synchronous `CreateScope(IServiceProvider)` of a service with session-scoped hubs throws `InvalidOperationException`
+while a session scope initializer is registered.
+
+`OnCredentialRefreshedAsync` runs after `REFRESHED` is written and after the live streams are re-judged
+([OT-SES-260](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)). The authorizer and
+`IRecordHub.MayRead` get the refreshed principal directly, so they must not depend on state the method updates. New
+hub calls, client channel opens and record patches wait from the moment the refreshed principal is stored: through the
+`REFRESHED` write, the re-judging of the live streams (one `rejudgeDeadline` per stream, one stream after another) and
+the method itself. `refreshValidationDeadline` bounds the method only. If it fails or passes its deadline, the session
+closes `internal-error` and what was waiting does not run.
+
+Logging: a call scope initializer that fails is answered `500 internal-error` and logged as
+`CallScopeInitializerFailed` by the REST host (EventId 10) and the WebSocket host (EventId 6). `WebSocketSessionHost`
+also logs session scope failures at `Error` (EventIds 7 to 14). An invalid record hub list is EventId 14, with a fixed
+message. It carries the exception when reading or enumerating the list threw, and none when a hub was null or an
+operation key was empty or used twice. `WebTransportSessionHost` has no `ILogger` and logs neither. No exception text
+goes on the wire.
+
 ### OPEN deadlines
 
 [OT-SES-510](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md).

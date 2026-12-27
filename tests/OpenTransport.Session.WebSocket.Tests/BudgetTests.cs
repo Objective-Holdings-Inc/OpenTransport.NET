@@ -182,6 +182,22 @@ internal sealed class BudgetTests
         // If the server's close frame went out without aborting the socket while a client 4 MiB write is still
         // blocked on the wire (the server already stopped reading on Overloaded), the client's AcknowledgeCloseAsync
         // waits up to CloseSendTimeout on loop.Time before aborting its socket and releasing writes (OT-SES-942).
+        // The bound may be armed after any one look at the clock, so the clock is advanced until the
+        // client has closed.
+        await WaitUntil(
+                () =>
+                {
+                    if (connected.Client.Transport.WhenClosed.IsCompleted)
+                    {
+                        return true;
+                    }
+
+                    loop.Time.AdvanceIfTimerDueWithin(WebSocketDuplex.CloseSendTimeout);
+                    return connected.Client.Transport.WhenClosed.IsCompleted;
+                },
+                "client closed"
+            )
+            .ConfigureAwait(false);
         await connected.Client.Transport.WhenClosed.Bound().ConfigureAwait(false);
         await WaitUntil(
                 () =>

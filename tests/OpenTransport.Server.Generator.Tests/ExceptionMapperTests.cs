@@ -269,7 +269,7 @@ internal sealed class ExceptionMapperTests
                         ICredentialValidator validator,
                         IOperationCatalog catalog,
                         int maxSessions,
-                        System.Func<SessionHandlerScope> scopeFactory,
+                        System.Func<SessionScopeContext, CancellationToken, ValueTask<SessionHandlerScope>> scopeFactory,
                         CancellationToken cancellationToken
                     )
                     {
@@ -338,6 +338,227 @@ internal sealed class ExceptionMapperTests
                 ? "an explicit SessionOptions.ExceptionMapper is kept"
                 : "the DI mapper is attached when none is set"
         );
+    }
+
+    [Test]
+    public async Task GeneratedStartWebTransport_InitializesTheSessionScopeAfterAuthenticate()
+    {
+        // The stub host offers a per-accept factory too, so generated code that used it would
+        // compile and fail here.
+        const string source = """
+            namespace Demo
+            {
+                [DataContract]
+                public sealed record EchoRequest
+                {
+                    [DataMember]
+                    public required string Tag { get; init; }
+                }
+
+                [DataContract]
+                public sealed record EchoReply
+                {
+                    [DataMember]
+                    public required string Message { get; init; }
+                }
+
+                public sealed class SessionAmbient
+                {
+                    public string? Subject { get; set; }
+                }
+
+                public sealed class SessionInitializer(SessionAmbient ambient) : IOpenTransportSessionScopeInitializer
+                {
+                    public static int Initialized { get; set; }
+
+                    public ValueTask InitializeAsync(System.IServiceProvider services, SessionScopeContext context, CancellationToken cancellationToken)
+                    {
+                        Initialized++;
+                        ambient.Subject = context.Principal?.Subject;
+                        return ValueTask.CompletedTask;
+                    }
+
+                    public ValueTask OnCredentialRefreshedAsync(System.IServiceProvider services, SessionScopeContext context, CancellationToken cancellationToken) =>
+                        ValueTask.CompletedTask;
+                }
+
+                [OpenTransportService("demo", "api", "demo/session", Roles = ["User"])]
+                public sealed class DemoService { }
+
+                [OpenTransportHub(typeof(DemoService), "echo", "echo")]
+                public sealed class EchoHub(SessionAmbient ambient)
+                {
+                    [OpenTransportOperation("Ping", "ping", Transports = OpenTransportTransports.Session, Problems = [400, 422])]
+                    public ValueTask<EchoReply> PingAsync(EchoRequest request, CallContext callContext, CancellationToken cancellationToken) =>
+                        ValueTask.FromResult(new EchoReply { Message = (ambient.Subject ?? "missing") + ":" + request.Tag });
+                }
+            }
+
+            namespace OpenTransport.WebTransport
+            {
+                public sealed class WebTransportListenerOptions { }
+            }
+
+            namespace OpenTransport.Session.WebTransport
+            {
+                public sealed class WebTransportServerSession : System.IAsyncDisposable
+                {
+                    public IDuplexSession Transport => throw new System.NotSupportedException();
+
+                    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+                }
+
+                public sealed class WebTransportSessionHost
+                {
+                    public static System.Func<SessionScopeContext, CancellationToken, ValueTask<SessionHandlerScope>>? Factory { get; private set; }
+
+                    public bool TakingSessions { get; set; } = true;
+
+                    public static Task<WebTransportSessionHost> ListenAsync(
+                        global::OpenTransport.WebTransport.WebTransportListenerOptions listenerOptions,
+                        string mount,
+                        IReadOnlyList<string> allowedOrigins,
+                        SessionOptions options,
+                        ICredentialValidator validator,
+                        IOperationCatalog catalog,
+                        int maxSessions,
+                        System.Func<SessionScopeContext, CancellationToken, ValueTask<SessionHandlerScope>> scopeFactory,
+                        CancellationToken cancellationToken
+                    )
+                    {
+                        Factory = scopeFactory;
+                        return Task.FromResult(new WebTransportSessionHost());
+                    }
+
+                    public static Task<WebTransportSessionHost> ListenAsync(
+                        global::OpenTransport.WebTransport.WebTransportListenerOptions listenerOptions,
+                        string mount,
+                        IReadOnlyList<string> allowedOrigins,
+                        SessionOptions options,
+                        ICredentialValidator validator,
+                        IOperationCatalog catalog,
+                        int maxSessions,
+                        System.Func<SessionHandlerScope> scopeFactory,
+                        CancellationToken cancellationToken
+                    ) => Task.FromResult(new WebTransportSessionHost());
+
+                    public async IAsyncEnumerable<WebTransportServerSession> AcceptAsync()
+                    {
+                        await Task.CompletedTask;
+                        yield break;
+                    }
+                }
+            }
+            """;
+
+        var run = ServerHarness.GenerateCatalog(source);
+        Expect.That(
+            run.GeneratorDiagnostics.Length == 0,
+            string.Join("\n", run.GeneratorDiagnostics)
+        );
+        Expect.That(run.CompileProblems.Count == 0, string.Join("\n", run.CompileProblems));
+
+        var assembly = run.Load();
+        var services = new ServiceCollection();
+        assembly
+            .GetType("Demo.DemoBindings")!
+            .GetMethod("AddDemo", BindingFlags.Public | BindingFlags.Static)!
+            .Invoke(null, [services]);
+        services.AddScoped(assembly.GetType("Demo.SessionAmbient")!);
+        services.AddScoped(
+            typeof(IOpenTransportSessionScopeInitializer),
+            assembly.GetType("Demo.SessionInitializer")!
+        );
+        var provider = services.BuildServiceProvider(
+            new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true }
+        );
+        await using var providerLifetime = provider.ConfigureAwait(false);
+        var listener = Activator.CreateInstance(
+            assembly.GetType("OpenTransport.WebTransport.WebTransportListenerOptions")!
+        );
+        var start = (Task)
+            assembly
+                .GetType("Demo.DemoBindings")!
+                .GetMethod("StartDemoWebTransport", BindingFlags.Public | BindingFlags.Static)!
+                .Invoke(
+                    null,
+                    [
+                        listener,
+                        AllowedOrigins,
+                        new OpenTransport.Session.SessionOptions(),
+                        new AllowUserValidator(),
+                        1,
+                        provider,
+                        CancellationToken.None,
+                    ]
+                )!;
+        await start.WaitAsync(Wait).ConfigureAwait(false);
+
+        var factory = (Func<
+            SessionScopeContext,
+            CancellationToken,
+            ValueTask<SessionHandlerScope>
+        >?)
+            assembly
+                .GetType("OpenTransport.Session.WebTransport.WebTransportSessionHost")!
+                .GetProperty("Factory")!
+                .GetValue(null);
+        Expect.That(factory is not null, "Start must pass the post-AUTHENTICATE scope factory");
+        var initialized = assembly.GetType("Demo.SessionInitializer")!.GetProperty("Initialized")!;
+        Expect.That((int)initialized.GetValue(null)! == 0, "initialized before a session");
+
+        var catalog = (IOperationCatalog)
+            Activator.CreateInstance(assembly.GetType("Demo.DemoCatalog")!)!;
+        var pair = new MemoryDuplexPair(SessionTransportKind.WebTransport, SessionCodecKind.Json);
+        var server = new SessionServer(
+            pair.Server,
+            new OpenTransport.Session.SessionOptions(),
+            new AllowUserValidator(),
+            catalog,
+            factory!
+        );
+        await using var serverLifetime = server.ConfigureAwait(false);
+        var client = new SessionClient(
+            pair.Client,
+            new SessionClientOptions
+            {
+                CatalogVersion = catalog.Version,
+                EnableAutoRefresh = false,
+            },
+            static (_, _) => new ValueTask<string>("u1")
+        );
+        await using var clientLifetime = client.ConfigureAwait(false);
+        server.Start();
+        await client
+            .HandshakeAsync(CancellationToken.None)
+            .AsTask()
+            .WaitAsync(Wait)
+            .ConfigureAwait(false);
+        Expect.That(
+            (int)initialized.GetValue(null)! == 1,
+            $"initializations {initialized.GetValue(null)}"
+        );
+
+        var stream = await client
+            .OpenCallAsync(new Open("api/echo/ping", []), CancellationToken.None)
+            .ConfigureAwait(false);
+        var message = new ArrayBufferWriter<byte>();
+        var body = System.Text.Encoding.UTF8.GetBytes("""{"tag":"a"}""");
+        FrameCodec.Write(message, new SessionFrame(FrameType.Message, body));
+        await stream
+            .WriteAsync(message.WrittenMemory, CancellationToken.None)
+            .ConfigureAwait(false);
+        var end = new ArrayBufferWriter<byte>();
+        FrameCodec.Write(end, SessionFrame.End);
+        await stream.WriteAsync(end.WrittenMemory, CancellationToken.None).ConfigureAwait(false);
+        await stream.FinishAsync(CancellationToken.None).ConfigureAwait(false);
+        var reply = await stream
+            .ReadAsync(CancellationToken.None)
+            .AsTask()
+            .WaitAsync(Wait)
+            .ConfigureAwait(false);
+        var text = System.Text.Encoding.UTF8.GetString(reply.Span);
+        Expect.That(text.Contains("\"u1:a\"", StringComparison.Ordinal), $"hub reply: {text}");
     }
 
     [Test]

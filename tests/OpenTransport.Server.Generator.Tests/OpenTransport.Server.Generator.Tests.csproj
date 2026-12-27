@@ -13,6 +13,7 @@
     <ProjectReference Include="../../src/OpenTransport.Serialization/OpenTransport.Serialization.csproj" />
     <ProjectReference Include="../../src/OpenTransport.Session/OpenTransport.Session.csproj" />
     <ProjectReference Include="../../src/OpenTransport.Session.Rest/OpenTransport.Session.Rest.csproj" />
+    <ProjectReference Include="../../src/OpenTransport.Session.WebSocket/OpenTransport.Session.WebSocket.csproj" />
     <ProjectReference Include="../../src/OpenTransport.Server.Generator/OpenTransport.Server.Generator.csproj" />
     <ProjectReference Include="../../src/OpenTransport.ClientGenerator/OpenTransport.ClientGenerator.csproj" />
     <ProjectReference Include="../../src/OpenTransport.OpenApi/OpenTransport.OpenApi.csproj" />

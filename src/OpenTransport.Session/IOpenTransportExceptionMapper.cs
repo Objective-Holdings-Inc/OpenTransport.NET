@@ -74,11 +74,16 @@ internal readonly record struct ExceptionMappingOutcome(
     bool MapperFound,
     Exception? MapperException,
     bool ResultCollapsed,
-    bool TransportWriteFault = false
+    bool TransportWriteFault = false,
+    bool CallScopeInitializerFault = false
 )
 {
-    /// <summary>True when the host has something to report: no mapper, a failed or unusable one.</summary>
-    internal bool ShouldReport => !MapperFound || MapperException is not null || ResultCollapsed;
+    /// <summary>
+    /// True when the host has something to report: no mapper, a failed or unusable one, or a failed
+    /// call scope initializer.
+    /// </summary>
+    internal bool ShouldReport =>
+        !MapperFound || MapperException is not null || ResultCollapsed || CallScopeInitializerFault;
 }
 
 internal static class ExceptionMapping

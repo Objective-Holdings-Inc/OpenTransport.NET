@@ -533,6 +533,40 @@ internal sealed class Http2WebSocketTests
     }
 
     [Test]
+    public async Task AbortWithoutCloseFramePropagatesPromptlyAsWebSocketExceptionOnClientOverHttp11()
+    {
+        // The loopback's clocks are manual and never advanced: no deadline ends the connection.
+        await using var loopback = await Loopback.StartAsync().ConfigureAwait(false);
+        using var client = new ClientWebSocket();
+        client.Options.AddSubProtocol(ProtocolTokens.MessagePack);
+
+        using var cts = new CancellationTokenSource(TestBounds.Limit);
+        var accept = loopback.AcceptServerAsync();
+        await client.ConnectAsync(loopback.Target("/desk-ws"), cts.Token).ConfigureAwait(false);
+        await using var serverSession = await accept
+            .WaitAsync(TestBounds.Limit, cts.Token)
+            .ConfigureAwait(false);
+
+        var receiveTask = client.ReceiveAsync(new byte[1024].AsMemory(), cts.Token).AsTask();
+        ((WebSocketDuplex)serverSession.Transport).Wire.Abort();
+
+        WebSocketException? caught = null;
+        try
+        {
+            await receiveTask.WaitAsync(TimeSpan.FromSeconds(5), cts.Token).ConfigureAwait(false);
+        }
+        catch (WebSocketException ex)
+        {
+            caught = ex;
+        }
+
+        Expect.That(
+            caught is not null,
+            "client ReceiveAsync did not fail with WebSocketException on server abort"
+        );
+    }
+
+    [Test]
     public async Task DetachAbortWaitsForInFlightAbortAndPreventsSubsequentAbortCallback()
     {
         using var cts = new CancellationTokenSource(TestBounds.Limit);

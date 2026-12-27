@@ -46,7 +46,8 @@ public sealed class OperationCall
             ValueTask<Problem>
         >? mapUnhandledException = null,
         Action<string>? problemDowngraded = null,
-        Func<bool>? isEnded = null
+        Func<bool>? isEnded = null,
+        Action<Exception, CallContext>? reportCallScopeInitializerFailure = null
     )
     {
         _retain = retain ?? throw new ArgumentNullException(nameof(retain));
@@ -54,6 +55,7 @@ public sealed class OperationCall
         _mapUnhandledException = mapUnhandledException;
         _problemDowngraded = problemDowngraded;
         _isEnded = isEnded;
+        _reportCallScopeInitializerFailure = reportCallScopeInitializerFailure;
         Operation = operation;
         Open = open;
         Principal = principal;
@@ -77,6 +79,8 @@ public sealed class OperationCall
     private readonly Action<string>? _problemDowngraded;
 
     private readonly Func<bool>? _isEnded;
+
+    private readonly Action<Exception, CallContext>? _reportCallScopeInitializerFailure;
 
     private static readonly object WriteFaultMarker = new();
 
@@ -314,6 +318,39 @@ public sealed class OperationCall
         }
 
         await WriteProblemAsync(problem, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Answers an <paramref name="exception"/> from an <see cref="IOpenTransportCallScopeInitializer"/>, its
+    /// construction included: reports it to the host's log and writes 500 <c>internal-error</c> when the stream has no
+    /// ending yet (OT-SES-410). The exception is never offered to the <see cref="IOpenTransportExceptionMapper"/>, and
+    /// the problem of a <see cref="ProblemException"/> is not used. A cancellation while the session is ending is
+    /// rethrown and not reported.
+    /// </summary>
+    /// <param name="exception">The exception of the call scope initializer.</param>
+    /// <param name="cancellationToken">Cancels the write.</param>
+    public async ValueTask WriteCallScopeInitializerFailureAsync(
+        Exception exception,
+        CancellationToken cancellationToken
+    )
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        _reportCallScopeInitializerFailure?.Invoke(
+            exception,
+            new CallContext(
+                Operation.Key,
+                Principal,
+                CallContext.FromSession(Transport),
+                Codec,
+                RemoteAddress
+            )
+        );
+
+        if (!IsCallEnded())
+        {
+            await WriteProblemAsync(ProblemCodes.InternalError, cancellationToken)
+                .ConfigureAwait(false);
+        }
     }
 
     private bool IsCallEnded() =>

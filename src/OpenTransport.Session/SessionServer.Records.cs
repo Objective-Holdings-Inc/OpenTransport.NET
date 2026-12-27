@@ -762,8 +762,27 @@ public sealed partial class SessionServer
                 return;
             }
 
-            var current = Principal;
-            if (current is null)
+            // A patch is a new hub call: it waits for the scope refresh hook, on the call token, so
+            // that a re-judge that ends this stream does not wait for the hook.
+            SessionPrincipal? current;
+            while (true)
+            {
+                Task? refreshing;
+                lock (_gate)
+                {
+                    refreshing = _scopeRefreshPending?.Task;
+                    current = _principal;
+                }
+
+                if (refreshing is null)
+                {
+                    break;
+                }
+
+                await refreshing.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            if (current is null || IsEnding())
             {
                 return;
             }

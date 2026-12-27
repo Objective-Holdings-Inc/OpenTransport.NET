@@ -90,7 +90,7 @@ internal sealed class WebSocketWire : IAsyncDisposable
         context.Response.Headers.SecWebSocketAccept = AcceptKey(key);
         context.Response.Headers.SecWebSocketProtocol = protocol;
         var raw = await upgrade.UpgradeAsync().ConfigureAwait(false);
-        return Create(raw, isServer: true, protocol, owner: null);
+        return Create(raw, isServer: true, protocol, owner: null, abort: context.Abort);
     }
 
     internal static async Task<WebSocketWire> ConnectAsync(
@@ -147,7 +147,7 @@ internal sealed class WebSocketWire : IAsyncDisposable
 
     internal void Abort() => _stream.Abort();
 
-    /// <summary>Detaches the HTTP/2 request abort callback so a pooled <see cref="HttpContext"/> can never be aborted after the request ends.</summary>
+    /// <summary>Detaches the request abort callback so a pooled <see cref="HttpContext"/> can never be aborted after the request ends.</summary>
     internal void DetachAbort() => _stream.DetachAbort();
 
     internal ValueTask WriteEmptyCloseAsync(CancellationToken cancellationToken) =>

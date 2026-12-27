@@ -491,6 +491,35 @@ public static class RestEndpointRuntime
             responseCodec,
             context.Connection.RemoteIpAddress
         );
+        try
+        {
+            await RunCallScopeInitializersAsync(context.RequestServices, callContext, cancellation)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // Never offered to the exception mapper, and a ProblemException here is not an
+            // application problem.
+            if (GetLogger(context) is { } logger)
+            {
+                RestLog.CallScopeInitializerFailed(logger, operation.Descriptor.Key, ex);
+            }
+
+            await WriteProblemAsync(
+                    context,
+                    ProblemCodes.InternalError,
+                    responseCodec,
+                    principal is not null,
+                    allow: null
+                )
+                .ConfigureAwait(false);
+            return;
+        }
+
         var invocation = new RestInvocation(
             slots,
             principal,
@@ -1752,6 +1781,33 @@ public static class RestEndpointRuntime
         )
         {
             RestLog.ProblemDowngraded(logger, operationKey);
+        }
+    }
+
+    private static async ValueTask RunCallScopeInitializersAsync(
+        IServiceProvider? services,
+        CallContext callContext,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            services?.GetService(typeof(IEnumerable<IOpenTransportCallScopeInitializer>))
+            is not IEnumerable<IOpenTransportCallScopeInitializer> initializers
+        )
+        {
+            return;
+        }
+
+        foreach (var initializer in initializers)
+        {
+            if (initializer is null)
+            {
+                continue;
+            }
+
+            await initializer
+                .InitializeAsync(services, callContext, cancellationToken)
+                .ConfigureAwait(false);
         }
     }
 

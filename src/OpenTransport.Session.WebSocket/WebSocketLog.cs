@@ -3,8 +3,9 @@ using Microsoft.Extensions.Logging;
 
 namespace OpenTransport.Session.WebSocket;
 
-// Events carry the operation key (the catalog template, never path values) and the exception. The
-// logging provider adds trace identifiers from Activity.Current.
+// Operation events carry the operation key (the catalog template, never path values) and the
+// exception; session scope events carry the exception when there is one. The logging provider adds
+// trace identifiers from Activity.Current.
 internal static partial class WebSocketLog
 {
     internal const string Category = "OpenTransport.Session.WebSocket";
@@ -62,6 +63,119 @@ internal static partial class WebSocketLog
         Exception exception
     );
 
+    [LoggerMessage(
+        EventId = 6,
+        Level = LogLevel.Error,
+        Message = "Call scope initializer failed for WebSocket operation {OperationKey}."
+    )]
+    internal static partial void CallScopeInitializerFailed(
+        ILogger logger,
+        string operationKey,
+        Exception exception
+    );
+
+    [LoggerMessage(
+        EventId = 7,
+        Level = LogLevel.Error,
+        Message = "Session scope factory failed for a WebSocket session."
+    )]
+    internal static partial void SessionScopeFactoryFailed(ILogger logger, Exception? exception);
+
+    [LoggerMessage(
+        EventId = 8,
+        Level = LogLevel.Error,
+        Message = "Session scope factory timed out for a WebSocket session."
+    )]
+    internal static partial void SessionScopeFactoryTimedOut(ILogger logger);
+
+    [LoggerMessage(
+        EventId = 9,
+        Level = LogLevel.Error,
+        Message = "Session scope factory returned no scope for a WebSocket session."
+    )]
+    internal static partial void SessionScopeFactoryReturnedNull(ILogger logger);
+
+    [LoggerMessage(
+        EventId = 10,
+        Level = LogLevel.Error,
+        Message = "Session scope attach failed for a WebSocket session."
+    )]
+    internal static partial void SessionScopeAttachFailed(ILogger logger, Exception? exception);
+
+    [LoggerMessage(
+        EventId = 11,
+        Level = LogLevel.Error,
+        Message = "Session scope refresh hook failed for a WebSocket session."
+    )]
+    internal static partial void SessionScopeRefreshHookFailed(
+        ILogger logger,
+        Exception? exception
+    );
+
+    [LoggerMessage(
+        EventId = 12,
+        Level = LogLevel.Error,
+        Message = "Session scope refresh hook timed out for a WebSocket session."
+    )]
+    internal static partial void SessionScopeRefreshHookTimedOut(ILogger logger);
+
+    [LoggerMessage(
+        EventId = 13,
+        Level = LogLevel.Error,
+        Message = "Late disposal of a WebSocket session scope failed."
+    )]
+    internal static partial void SessionScopeLateDisposalFailed(
+        ILogger logger,
+        Exception? exception
+    );
+
+    [LoggerMessage(
+        EventId = 14,
+        Level = LogLevel.Error,
+        Message = "Session scope record hub list is invalid for a WebSocket session."
+    )]
+    internal static partial void SessionScopeInvalidRecordHubs(
+        ILogger logger,
+        Exception? exception
+    );
+
+    internal static void ReportScopeFault(
+        ILogger logger,
+        SessionScopeFaultKind kind,
+        Exception? exception
+    )
+    {
+        switch (kind)
+        {
+            case SessionScopeFaultKind.FactoryFailed:
+                SessionScopeFactoryFailed(logger, exception);
+                break;
+            case SessionScopeFaultKind.FactoryTimedOut:
+                SessionScopeFactoryTimedOut(logger);
+                break;
+            case SessionScopeFaultKind.FactoryReturnedNull:
+                SessionScopeFactoryReturnedNull(logger);
+                break;
+            case SessionScopeFaultKind.AttachFailed:
+                SessionScopeAttachFailed(logger, exception);
+                break;
+            case SessionScopeFaultKind.RefreshHookFailed:
+                SessionScopeRefreshHookFailed(logger, exception);
+                break;
+            case SessionScopeFaultKind.RefreshHookTimedOut:
+                SessionScopeRefreshHookTimedOut(logger);
+                break;
+            case SessionScopeFaultKind.LateDisposalFailed:
+                SessionScopeLateDisposalFailed(logger, exception);
+                break;
+            case SessionScopeFaultKind.InvalidRecordHubs:
+                SessionScopeInvalidRecordHubs(logger, exception);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(kind), kind, null);
+        }
+    }
+
     internal static void Report(
         ILogger logger,
         CallContext context,
@@ -69,6 +183,12 @@ internal static partial class WebSocketLog
         ExceptionMappingOutcome outcome
     )
     {
+        if (outcome.CallScopeInitializerFault)
+        {
+            CallScopeInitializerFailed(logger, context.OperationKey, exception);
+            return;
+        }
+
         if (outcome.TransportWriteFault)
         {
             ResponseWriteFailed(logger, context.OperationKey, exception);

@@ -186,6 +186,67 @@ internal sealed class ExceptionMapperTests
     }
 
     [Test]
+    [Arguments(CallShape.Unary)]
+    [Arguments(CallShape.ServerStream)]
+    [Arguments(CallShape.ClientStream)]
+    [Arguments(CallShape.Duplex)]
+    public async Task CallScopeInitializerFailure_IsNotOfferedToTheMapper_AndIsLogged(
+        CallShape shape
+    )
+    {
+        Exception[] faults =
+        [
+            new InvalidOperationException("init-failed"),
+            new ProblemException(
+                new Problem(null, [], 409, "conflict", "https://app.example/problems/conflict")
+            ),
+        ];
+
+        foreach (var fault in faults)
+        {
+            var mapperCalls = 0;
+            var mapper = new ScriptableMapper(
+                (_, _, _) =>
+                {
+                    Interlocked.Increment(ref mapperCalls);
+                    return new ValueTask<Problem?>(
+                        new Problem(
+                            null,
+                            [],
+                            409,
+                            "conflict",
+                            "https://app.example/problems/conflict"
+                        )
+                    );
+                }
+            );
+            var logged = new ConcurrentQueue<Exception?>();
+
+            var (problem, events) = await RunOneFaultAsync(
+                    mapper,
+                    handler: new InitializerFailingHandler(fault),
+                    shape: shape,
+                    logged: logged
+                )
+                .ConfigureAwait(false);
+
+            Expect.That(
+                problem is { Status: 500, Title: "internal-error" },
+                $"{shape}: {problem.Status} {problem.Title}"
+            );
+            Expect.That(Volatile.Read(ref mapperCalls) == 0, $"mapper calls: {mapperCalls}");
+            Expect.That(
+                events.Count == 1 && events[0] == (LogLevel.Error, 6),
+                $"events: {string.Join(",", events)}"
+            );
+            Expect.That(
+                logged.TryPeek(out var exception) && ReferenceEquals(exception, fault),
+                "logged exception"
+            );
+        }
+    }
+
+    [Test]
     public async Task ExplicitMapperTakesPrecedenceOverDi()
     {
         var diCalls = 0;
@@ -470,11 +531,18 @@ internal sealed class ExceptionMapperTests
         List<(LogLevel Level, int EventId)> Events
     )> RunOneFaultAsync(
         IOpenTransportExceptionMapper? mapper,
-        Action<IServiceCollection>? configureServices = null
+        Action<IServiceCollection>? configureServices = null,
+        IOperationHandler? handler = null,
+        CallShape shape = CallShape.Unary,
+        ConcurrentQueue<Exception?>? logged = null
     )
     {
         var time = new ManualTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
-        using var logs = new OperationLogs("OpenTransport.Session.WebSocket", MapperCatalog.OpKey);
+        using var logs = new OperationLogs(
+            "OpenTransport.Session.WebSocket",
+            MapperCatalog.OpKey,
+            logged
+        );
         var builder = WebApplication.CreateBuilder();
         builder.Logging.ClearProviders();
         builder.Logging.AddProvider(logs);
@@ -482,7 +550,7 @@ internal sealed class ExceptionMapperTests
         configureServices?.Invoke(builder.Services);
         var app = builder.Build();
         app.UseWebSockets();
-        var catalog = new MapperCatalog();
+        var catalog = new MapperCatalog(shape);
         var host = app.MapOpenTransportWebSocket(
             "desk",
             ["https://app.example"],
@@ -490,7 +558,7 @@ internal sealed class ExceptionMapperTests
             new FixtureValidator(),
             catalog,
             8,
-            new ThrowingHandler()
+            handler ?? new ThrowingHandler()
         );
         await app.StartAsync().Within("kestrel start").ConfigureAwait(false);
         try
@@ -531,7 +599,11 @@ internal sealed class ExceptionMapperTests
         }
     }
 
-    private sealed class OperationLogs(string category, string operationKey) : ILoggerProvider
+    private sealed class OperationLogs(
+        string category,
+        string operationKey,
+        ConcurrentQueue<Exception?>? exceptions = null
+    ) : ILoggerProvider
     {
         private readonly ConcurrentQueue<(LogLevel Level, int EventId)> _events = new();
 
@@ -563,11 +635,14 @@ internal sealed class ExceptionMapperTests
                 )
                 {
                     owner._events.Enqueue((logLevel, eventId.Id));
+                    owner.Exceptions?.Enqueue(exception);
                 }
             }
         }
 
         private string Key => operationKey;
+
+        private ConcurrentQueue<Exception?>? Exceptions => exceptions;
     }
 
     private static async Task<WebSocketServerSession> AcceptOneAsync(WebSocketSessionHost host)
@@ -622,7 +697,7 @@ internal sealed class ExceptionMapperTests
         return problem!;
     }
 
-    private sealed class MapperCatalog : IOperationCatalog
+    private sealed class MapperCatalog(CallShape shape = CallShape.Unary) : IOperationCatalog
     {
         internal const string OpKey = "v1/items/throw";
         internal const string RecordOp = "v1/boards/open/{id}";
@@ -633,13 +708,7 @@ internal sealed class ExceptionMapperTests
         {
             if (string.Equals(key, OpKey, StringComparison.Ordinal))
             {
-                operation = new OperationDescriptor(
-                    OpKey,
-                    CallShape.Unary,
-                    [],
-                    ["member"],
-                    problems: [409]
-                );
+                operation = new OperationDescriptor(OpKey, shape, [], ["member"], problems: [409]);
                 return true;
             }
 
@@ -671,6 +740,21 @@ internal sealed class ExceptionMapperTests
         {
             _ = await operation.Stream.ReadAsync(cancellationToken).ConfigureAwait(false);
             throw new InvalidOperationException("ws-boom");
+        }
+    }
+
+    // What a generated dispatcher does when a call scope initializer throws.
+    private sealed class InitializerFailingHandler(Exception fault) : IOperationHandler
+    {
+        public async ValueTask HandleAsync(
+            OperationCall operation,
+            CancellationToken cancellationToken
+        )
+        {
+            _ = await operation.Stream.ReadAsync(cancellationToken).ConfigureAwait(false);
+            await operation
+                .WriteCallScopeInitializerFailureAsync(fault, cancellationToken)
+                .ConfigureAwait(false);
         }
     }
 

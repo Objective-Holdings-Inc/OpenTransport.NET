@@ -3,6 +3,19 @@ using System.Threading.Tasks;
 
 namespace OpenTransport.Session;
 
+// The session scope faults a host is told about; the wire never carries more than the close code.
+internal enum SessionScopeFaultKind
+{
+    FactoryFailed,
+    FactoryTimedOut,
+    FactoryReturnedNull,
+    AttachFailed,
+    RefreshHookFailed,
+    RefreshHookTimedOut,
+    LateDisposalFailed,
+    InvalidRecordHubs,
+}
+
 /// <summary>The server options of spec/session.md section 4.5 (informative) and section 12.</summary>
 public sealed class SessionOptions
 {
@@ -144,7 +157,8 @@ public sealed class SessionOptions
     /// <see cref="OperationCall"/> that the handler does not catch (one that misses the terminal write
     /// deadline included), for a failed <c>END</c> or <c>PROBLEM</c> write with which the session ends
     /// a handled call or a record open, and for a <see cref="ProblemException"/> thrown after the call
-    /// had its ending. Queued record and client channel writes, <c>OPEN</c> refusals made before a
+    /// had its ending, and for every exception of an <see cref="IOpenTransportCallScopeInitializer"/>,
+    /// which no mapper is offered. Queued record and client channel writes, <c>OPEN</c> refusals made before a
     /// handler or record hub runs, and the 403 writes of an authorization re-judge are not reported
     /// through it. A failed stop of the client's sending (<c>StopSendingAsync</c>) after the terminal
     /// <c>END</c> or <c>PROBLEM</c> frame and finish have gone out is neither mapped nor reported. It
@@ -164,28 +178,59 @@ public sealed class SessionOptions
     /// </summary>
     internal Action<string>? OnProblemDowngraded { get; init; }
 
+    /// <summary>
+    /// The host's report hook for a failed session scope: its factory, record hub list, attach,
+    /// refresh hook or late disposal. The exception is <see langword="null"/> for a timeout, for a
+    /// factory that returned no scope and for a record hub list with a null hub, an empty operation
+    /// key or a key used twice. A record hub list whose enumeration or operation key read threw is
+    /// reported with that exception. A fault that closes the session is reported after the close. A
+    /// host that reports sets it on the options it builds a server with.
+    /// </summary>
+    internal Action<SessionScopeFaultKind, Exception?>? OnSessionScopeFault { get; init; }
+
     /// <summary>Returns a copy of these options with <see cref="RateLimiter"/> set to <paramref name="rateLimiter"/>.</summary>
     /// <param name="rateLimiter">The per-call rate limiter to attach, or <see langword="null"/> for none.</param>
     /// <returns>A new <see cref="SessionOptions"/> carrying all other option values unchanged.</returns>
     public SessionOptions WithRateLimiter(IOpenTransportRateLimiter? rateLimiter) =>
-        Copy(rateLimiter, ExceptionMapper, OnExceptionMapped, OnProblemDowngraded);
+        Copy(
+            rateLimiter,
+            ExceptionMapper,
+            OnExceptionMapped,
+            OnProblemDowngraded,
+            OnSessionScopeFault
+        );
 
     /// <summary>Returns a copy of these options with <see cref="ExceptionMapper"/> set to <paramref name="exceptionMapper"/>.</summary>
     /// <param name="exceptionMapper">The unhandled exception mapper to attach, or <see langword="null"/> for none.</param>
     /// <returns>A new <see cref="SessionOptions"/> carrying all other option values unchanged.</returns>
     public SessionOptions WithExceptionMapper(IOpenTransportExceptionMapper? exceptionMapper) =>
-        Copy(RateLimiter, exceptionMapper, OnExceptionMapped, OnProblemDowngraded);
+        Copy(
+            RateLimiter,
+            exceptionMapper,
+            OnExceptionMapped,
+            OnProblemDowngraded,
+            OnSessionScopeFault
+        );
 
     internal SessionOptions WithReports(
         Action<CallContext, Exception, ExceptionMappingOutcome> onExceptionMapped,
-        Action<string> onProblemDowngraded
-    ) => Copy(RateLimiter, ExceptionMapper, onExceptionMapped, onProblemDowngraded);
+        Action<string> onProblemDowngraded,
+        Action<SessionScopeFaultKind, Exception?> onSessionScopeFault
+    ) =>
+        Copy(
+            RateLimiter,
+            ExceptionMapper,
+            onExceptionMapped,
+            onProblemDowngraded,
+            onSessionScopeFault
+        );
 
     private SessionOptions Copy(
         IOpenTransportRateLimiter? rateLimiter,
         IOpenTransportExceptionMapper? exceptionMapper,
         Action<CallContext, Exception, ExceptionMappingOutcome>? onExceptionMapped,
-        Action<string>? onProblemDowngraded
+        Action<string>? onProblemDowngraded,
+        Action<SessionScopeFaultKind, Exception?>? onSessionScopeFault
     ) =>
         new()
         {
@@ -208,6 +253,7 @@ public sealed class SessionOptions
             ExceptionMapper = exceptionMapper,
             OnExceptionMapped = onExceptionMapped,
             OnProblemDowngraded = onProblemDowngraded,
+            OnSessionScopeFault = onSessionScopeFault,
             AllowAnonymous = AllowAnonymous,
             OnCredentialRefreshed = OnCredentialRefreshed,
             HoldAuthentication = HoldAuthentication,

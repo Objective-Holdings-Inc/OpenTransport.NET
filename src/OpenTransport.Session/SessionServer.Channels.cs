@@ -247,8 +247,9 @@ public sealed partial class SessionServer
         BeforeLiveJoin?.Invoke();
         while (true)
         {
-            SessionPrincipal? stored;
-            long storedVersion;
+            SessionPrincipal? stored = null;
+            long storedVersion = 0;
+            Task? refreshing;
             lock (_gate)
             {
                 if (IsEnding())
@@ -257,25 +258,35 @@ public sealed partial class SessionServer
                     break;
                 }
 
-                stored = StoredSinceLocked(descriptor, checkedVersion);
-                if (stored is not null)
+                refreshing = _scopeRefreshPending?.Task;
+                if (refreshing is null)
                 {
-                    storedVersion = _principalVersion;
+                    stored = StoredSinceLocked(descriptor, checkedVersion);
+                    if (stored is not null)
+                    {
+                        storedVersion = _principalVersion;
+                    }
+                    else if (_channels.ContainsKey(hubKey))
+                    {
+                        occupied = true;
+                        break;
+                    }
+                    else
+                    {
+                        opened = CreateLive(descriptor, stream);
+                        opened.Channel = box;
+                        register(opened);
+                        _live.Add(opened);
+                        _channels.Add(hubKey, opened);
+                        break;
+                    }
                 }
-                else if (_channels.ContainsKey(hubKey))
-                {
-                    occupied = true;
-                    break;
-                }
-                else
-                {
-                    opened = CreateLive(descriptor, stream);
-                    opened.Channel = box;
-                    register(opened);
-                    _live.Add(opened);
-                    _channels.Add(hubKey, opened);
-                    break;
-                }
+            }
+
+            if (refreshing is not null)
+            {
+                await refreshing.WaitAsync(cancellationToken).ConfigureAwait(false);
+                continue;
             }
 
             authOutcome = await AuthorizeAsync(stored, descriptor, cancellationToken)

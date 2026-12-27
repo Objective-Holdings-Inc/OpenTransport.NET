@@ -251,6 +251,14 @@ internal static partial class ServerDispatchEmitter
         if (emitDiScope)
         {
             WriteDiCreateScope(code, service, access, dispatchable, records, useDiScopeFactory);
+            WriteDiCreateScopeAsync(
+                code,
+                service,
+                access,
+                dispatchable,
+                records,
+                useDiScopeFactory
+            );
         }
 
         if (di.EndpointRouteBuilder is not null && di.WebSocketHost is not null && emitDiScope)
@@ -360,7 +368,7 @@ internal static partial class ServerDispatchEmitter
             $"var catalog = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{catalogName}>(services);"
         );
         code.Line(
-            $"var host = global::OpenTransport.Session.WebSocket.WebSocketSessionEndpointRouteBuilderExtensions.MapOpenTransportWebSocket(endpoints, {Quote(mount)}, allowedOrigins, options, validator, catalog, maxSessions, () => CreateScope(services));"
+            $"var host = global::OpenTransport.Session.WebSocket.WebSocketSessionEndpointRouteBuilderExtensions.MapOpenTransportWebSocket(endpoints, {Quote(mount)}, allowedOrigins, options, validator, catalog, maxSessions, (context, ct) => CreateScopeAsync(services, context, ct));"
         );
         if (hasLifetime)
         {
@@ -439,7 +447,7 @@ internal static partial class ServerDispatchEmitter
         code.Line(
             "var host = await global::OpenTransport.Session.WebTransport.WebTransportSessionHost.ListenAsync(listenerOptions, "
                 + Quote(mount)
-                + ", allowedOrigins, options, validator, catalog, maxSessions, () => CreateScope(services), cancellationToken).ConfigureAwait(false);"
+                + ", allowedOrigins, options, validator, catalog, maxSessions, (context, ct) => CreateScopeAsync(services, context, ct), cancellationToken).ConfigureAwait(false);"
         );
         if (hasLifetime)
         {
@@ -483,13 +491,9 @@ internal static partial class ServerDispatchEmitter
         code.Close();
     }
 
-    private static void WriteDiCreateScope(
-        CodeWriter code,
+    private static List<INamedTypeSymbol> SelectHubsToResolve(
         CatalogServiceInput service,
-        string access,
-        IReadOnlyList<SessionOp> dispatchable,
-        IReadOnlyList<RecordAdapter> records,
-        bool useDiScopeFactory
+        IReadOnlyList<RecordAdapter> records
     )
     {
         var hubsToResolve = new List<INamedTypeSymbol>();
@@ -527,9 +531,22 @@ internal static partial class ServerDispatchEmitter
         }
 
         hubsToResolve.AddRange(recordOnlyHubs);
+        return hubsToResolve;
+    }
+
+    private static void WriteDiCreateScope(
+        CodeWriter code,
+        CatalogServiceInput service,
+        string access,
+        IReadOnlyList<SessionOp> dispatchable,
+        IReadOnlyList<RecordAdapter> records,
+        bool useDiScopeFactory
+    )
+    {
+        var hubsToResolve = SelectHubsToResolve(service, records);
 
         code.Line(
-            "/// <summary>Creates one session scope from the application's service provider (OT-SES-600). Single endpoints create a fresh scope per call.</summary>"
+            "/// <summary>Creates one session scope from the application's service provider (OT-SES-600). Single endpoints create a fresh scope per call. When the service declares session-scoped hubs, throws <see cref=\"global::System.InvalidOperationException\"/> if a session scope initializer is registered: use CreateScopeAsync, which gets the authenticated session context.</summary>"
         );
         code.Open(
             $"{access} static {S}.SessionHandlerScope CreateScope({Sys}.IServiceProvider services)"
@@ -550,6 +567,7 @@ internal static partial class ServerDispatchEmitter
         );
         code.Open("try");
         code.Line("var provider = scope.ServiceProvider;");
+        WriteRefuseSessionInitializers(code, "provider");
         var args = new List<string>();
         if (useDiScopeFactory)
         {
@@ -559,27 +577,15 @@ internal static partial class ServerDispatchEmitter
             args.Add("serviceScopeFactory");
         }
 
-        foreach (var hubType in hubsToResolve)
-        {
-            var local = Ident(Camel(hubType.Name));
-            code.Line(
-                $"var {local} = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{TypeName(hubType)}>(provider);"
-            );
-            args.Add(local);
-        }
-
-        foreach (
-            var (requestType, local) in ValidatorEntries(
-                dispatchable.Where(o => o.Hub is not null),
-                "Validator"
-            )
-        )
-        {
-            code.Line(
-                $"var {local} = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<{S}.IRequestValidator<{TypeName(requestType)}>>(provider);"
-            );
-            args.Add(local);
-        }
+        WriteHubResolutions(
+            code,
+            hubsToResolve,
+            dispatchable,
+            "provider",
+            (hubType, _) => Ident(Camel(hubType.Name)),
+            (param, _) => param,
+            args
+        );
 
         var call =
             args.Count == 0
@@ -589,6 +595,166 @@ internal static partial class ServerDispatchEmitter
         code.Close();
         code.Open("catch");
         code.Line("scope.DisposeAsync().AsTask().GetAwaiter().GetResult();");
+        code.Line("throw;");
+        code.Close();
+        code.Close();
+    }
+
+    // Resolves the hubs, then their validators, from the provider, and appends the locals to args.
+    private static void WriteHubResolutions(
+        CodeWriter code,
+        IReadOnlyList<INamedTypeSymbol> hubsToResolve,
+        IReadOnlyList<SessionOp> dispatchable,
+        string provider,
+        Func<INamedTypeSymbol, int, string> hubLocal,
+        Func<string, int, string> validatorLocal,
+        List<string> args
+    )
+    {
+        var hubIndex = 0;
+        foreach (var hubType in hubsToResolve)
+        {
+            var local = hubLocal(hubType, hubIndex++);
+            code.Line(
+                $"var {local} = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{TypeName(hubType)}>({provider});"
+            );
+            args.Add(local);
+        }
+
+        var validatorIndex = 0;
+        foreach (
+            var (requestType, param) in ValidatorEntries(
+                dispatchable.Where(o => o.Hub is not null),
+                "Validator"
+            )
+        )
+        {
+            var local = validatorLocal(param, validatorIndex++);
+            code.Line(
+                $"var {local} = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<{S}.IRequestValidator<{TypeName(requestType)}>>({provider});"
+            );
+            args.Add(local);
+        }
+    }
+
+    private static void WriteRefuseSessionInitializers(CodeWriter code, string provider)
+    {
+        code.Open(
+            $"if (global::System.Linq.Enumerable.Any(global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetServices<{S}.IOpenTransportSessionScopeInitializer>({provider})))"
+        );
+        code.Line(
+            $"throw new {Sys}.InvalidOperationException(\"An IOpenTransportSessionScopeInitializer is registered, and CreateScope cannot run it. Use CreateScopeAsync.\");"
+        );
+        code.Close();
+    }
+
+    private static void WriteDiCreateScopeAsync(
+        CodeWriter code,
+        CatalogServiceInput service,
+        string access,
+        IReadOnlyList<SessionOp> dispatchable,
+        IReadOnlyList<RecordAdapter> records,
+        bool useDiScopeFactory
+    )
+    {
+        var hubsToResolve = SelectHubsToResolve(service, records);
+
+        code.Line(
+            "/// <summary>Creates one post-authentication session scope from the application's service provider (OT-SES-600), running session scope initializers before resolving hubs and validators when the service declares session-scoped hubs. Hubless single-endpoint services run <see cref=\"global::OpenTransport.Session.IOpenTransportCallScopeInitializer\"/> per call without allocating an empty session scope; non-DI factories do not run DI initializers.</summary>"
+        );
+        if (hubsToResolve.Count == 0 && useDiScopeFactory)
+        {
+            code.Open(
+                $"{access} static {Tasks}.ValueTask<{S}.SessionHandlerScope> CreateScopeAsync({Sys}.IServiceProvider services, {S}.SessionScopeContext context, {Threading}.CancellationToken cancellationToken = default)"
+            );
+            code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(services);");
+            code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(context);");
+            code.Line(
+                "var otServiceScopeFactory = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<global::Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(services);"
+            );
+            code.Line(
+                $"return new {Tasks}.ValueTask<{S}.SessionHandlerScope>(CreateScope(otServiceScopeFactory));"
+            );
+            code.Close();
+            return;
+        }
+
+        code.Open(
+            $"{access} static async {Tasks}.ValueTask<{S}.SessionHandlerScope> CreateScopeAsync({Sys}.IServiceProvider services, {S}.SessionScopeContext context, {Threading}.CancellationToken cancellationToken = default)"
+        );
+        code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(services);");
+        code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(context);");
+        code.Line(
+            "var otScope = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.CreateAsyncScope(services);"
+        );
+        code.Open("try");
+        code.Line("var otProvider = otScope.ServiceProvider;");
+        code.Line(
+            $"var otInitializers = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<{Coll}.IEnumerable<{S}.IOpenTransportSessionScopeInitializer>>(otProvider);"
+        );
+        code.Open("if (otInitializers is not null)");
+        code.Open("foreach (var otInitializer in otInitializers)");
+        code.Open("if (otInitializer is null)");
+        code.Line("continue;");
+        code.Close();
+        code.Line(
+            "await otInitializer.InitializeAsync(otProvider, context, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        code.Close();
+
+        var args = new List<string>();
+        if (useDiScopeFactory)
+        {
+            code.Line(
+                "var otServiceScopeFactory = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<global::Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(services);"
+            );
+            args.Add("otServiceScopeFactory");
+        }
+
+        // Numbered locals: a hub or request named like a parameter cannot collide with them.
+        WriteHubResolutions(
+            code,
+            hubsToResolve,
+            dispatchable,
+            "otProvider",
+            (_, index) => $"otHub{index}",
+            (_, index) => $"otValidator{index}",
+            args
+        );
+
+        var call =
+            args.Count == 0
+                ? "CreateScope(otScope)"
+                : $"CreateScope({string.Join(", ", args)}, otScope)";
+        code.Line("var otCreated = " + call + ";");
+        code.Line(
+            $"return new {S}.SessionHandlerScope(otCreated.Handler, otCreated.RecordHubs, otCreated.Owner, otCreated.Attach)"
+        );
+        code.Line("{");
+        code.Indented(() =>
+        {
+            code.Open("OnCredentialRefreshed = async (refreshContext, ct) =>");
+            code.Line(
+                $"var otRefreshInitializers = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<{Coll}.IEnumerable<{S}.IOpenTransportSessionScopeInitializer>>(otProvider);"
+            );
+            code.Open("if (otRefreshInitializers is null)");
+            code.Line("return;");
+            code.Close();
+            code.Open("foreach (var otRefreshInitializer in otRefreshInitializers)");
+            code.Open("if (otRefreshInitializer is null)");
+            code.Line("continue;");
+            code.Close();
+            code.Line(
+                "await otRefreshInitializer.OnCredentialRefreshedAsync(otProvider, refreshContext, ct).ConfigureAwait(false);"
+            );
+            code.Close();
+            code.Close();
+        });
+        code.Line("};");
+        code.Close();
+        code.Open("catch");
+        code.Line("await otScope.DisposeAsync().ConfigureAwait(false);");
         code.Line("throw;");
         code.Close();
         code.Close();

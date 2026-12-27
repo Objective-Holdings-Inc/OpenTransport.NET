@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace OpenTransport.Session;
@@ -43,6 +44,30 @@ public sealed class SessionHandlerScope : IAsyncDisposable
 
     /// <summary>Runs after the session server is constructed.</summary>
     public Action<SessionServer>? Attach { get; }
+
+    /// <summary>
+    /// Optional async callback run after an accepted <c>REFRESH</c> writes <c>REFRESHED</c> and
+    /// after live streams are re-judged (OT-SES-260), allowing a session DI scope to update ambient
+    /// principal state.
+    /// </summary>
+    /// <remarks>
+    /// The re-judge does not wait for it, so <see cref="IRecordHub.MayRead"/> and the authorizer
+    /// judge from the principal they are given, not from state this callback updates. New hub calls,
+    /// record patches and client channels wait from the moment the refreshed principal is stored
+    /// until this callback has returned. That wait covers the <c>REFRESHED</c> write, the re-judge of
+    /// the live streams one after another (<see cref="SessionOptions.RejudgeDeadline"/> for each
+    /// stream) and this callback; <see cref="SessionOptions.RefreshValidationDeadline"/> bounds the
+    /// callback only. A callback that waits for a new call of its own session therefore times out.
+    /// A call already running keeps <see cref="OperationCall"/>'s principal, which is authoritative
+    /// over scoped state. A failure or timeout closes the session <c>internal-error</c>.
+    /// <c>WebSocketSessionHost</c> logs it at <c>Error</c>; <c>WebTransportSessionHost</c> has no
+    /// <c>ILogger</c> dependency and logs nothing.
+    /// </remarks>
+    public Func<
+        SessionScopeContext,
+        CancellationToken,
+        ValueTask
+    >? OnCredentialRefreshed { get; init; }
 
     /// <summary>Disposes <see cref="Owner"/>.</summary>
     public ValueTask DisposeAsync() => Owner is null ? default : Owner.DisposeAsync();

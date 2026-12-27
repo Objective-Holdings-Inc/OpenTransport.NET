@@ -104,4 +104,15 @@ internal static partial class RestLog
             + "64 KiB; answered 500."
     )]
     internal static partial void ProblemDowngraded(ILogger logger, string operationKey);
+
+    [LoggerMessage(
+        EventId = 10,
+        Level = LogLevel.Error,
+        Message = "Call scope initializer failed for REST operation {OperationKey}."
+    )]
+    internal static partial void CallScopeInitializerFailed(
+        ILogger logger,
+        string operationKey,
+        Exception exception
+    );
 }

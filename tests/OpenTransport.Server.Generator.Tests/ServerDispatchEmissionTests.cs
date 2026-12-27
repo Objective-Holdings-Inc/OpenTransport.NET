@@ -648,7 +648,11 @@ internal sealed class ServerDispatchEmissionTests
                         OpenTransport.Session.ICredentialValidator validator,
                         OpenTransport.Session.IOperationCatalog catalog,
                         int maxSessions,
-                        System.Func<OpenTransport.Session.SessionHandlerScope> scopeFactory,
+                        System.Func<
+                            OpenTransport.Session.SessionScopeContext,
+                            System.Threading.CancellationToken,
+                            System.Threading.Tasks.ValueTask<OpenTransport.Session.SessionHandlerScope>
+                        > scopeFactory,
                         System.Threading.CancellationToken cancellationToken
                     ) => System.Threading.Tasks.Task.FromResult(new WebTransportSessionHost());
 

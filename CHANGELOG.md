@@ -77,6 +77,33 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   `OperationCall` `MESSAGE`, `END`, or `PROBLEM` write that the handler does not catch to the mapper, and answer a
   credential validator's own timeout with a logged 500 problem.
 
+### DI scope initializers for per-call and post-auth session scopes (#273)
+
+- Add `SessionScopeContext`, `IOpenTransportCallScopeInitializer` (invoked on REST and Session single-endpoint calls
+  after auth, authz, and rate limiting, before validators and handlers), and `IOpenTransportSessionScopeInitializer`
+  (invoked post-`AUTHENTICATE` and on `REFRESH` via `SessionHandlerScope.OnCredentialRefreshed`, bounded by
+  `RefreshValidationDeadline` after `RejudgeLiveAsync`). On services with session-scoped hubs, the generated
+  synchronous `CreateScope(IServiceProvider)` throws when a session scope initializer is registered.
+- Add post-`AUTHENTICATE` async scope factory overloads across `SessionServer`, `WebSocketSessionHost`,
+  `WebTransportSessionHost`, and generated `{Service}Bindings.CreateScopeAsync` (hubless services keep zero empty
+  session scope allocation and run call-scope initializers per call; non-DI factories do not run DI initializers).
+  A hung async scope factory does not hold up session disposal.
+- The generated `Map{Service}WebSocket` and `Start{Service}WebTransport` now call `CreateScopeAsync` after
+  `AUTHENTICATE` instead of creating the session scope at accept.
+- With a scope refresh hook, new hub calls, record patches and client channels wait from the moment the refreshed
+  principal is stored, through the `REFRESHED` write, the re-judging of the live streams and the hook. A failure after
+  the store closes the session before anything that waited is released.
+- Session scope failures (factory, record hub list, attach, refresh hook, late disposal) are logged at `Error` by
+  `WebSocketSessionHost` (WebSocket EventIds 7 to 14), after the session is closed where the failure closes it.
+  `WebTransportSessionHost` has no `ILogger` and logs none.
+- A call scope initializer that throws, its constructor included, is answered `500 internal-error` without consulting
+  `IOpenTransportExceptionMapper`, a `ProblemException` included. The REST and WebSocket hosts log it as
+  `CallScopeInitializerFailed` (REST EventId 10, WebSocket EventId 6). Generated dispatchers report it through the new
+  `OperationCall.WriteCallScopeInitializerFailureAsync`.
+- WebSocket HTTP/1.1 upgrades now pass `HttpContext.Abort` to `WebSocketWire` (matching HTTP/2 Extended CONNECT), so an
+  OT-SES-942 close-send timeout abort terminates the upgraded connection instead of leaving the peer waiting until
+  disposal (fixes `BudgetTests.OtSes930_950_NeverReadingPeerStillClosesOverloaded`, alongside its manual-clock wait).
+
 ### Bounded pre-session retry on `H3_SETTINGS_ERROR` (`OpenTransport.Session.WebTransport`; #262)
 
 - `WebTransportSessionConnector.ConnectAsync` retries up to 2 times (at most 3 connections total, with 25 ms and 75 ms
