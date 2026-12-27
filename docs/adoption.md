@@ -234,8 +234,8 @@ operation (OT-SES-310 to 316): an anonymous session needs the operation to be ma
 is the hub's. The session layer is the same code for every shape, so the application writes no extra wiring.
 
 The operation has no REST route. A host that serves REST answers a request for its path with 405 `not-allowed`,
-before the credentials are judged (OT-SES-800, OT-SES-803), and not with 404; this repository serves no REST,
-the host that does is OpenEndpoints. The OpenAPI document (`opentransport-gen emit-openapi`) does not name the
+before the credentials are judged (OT-SES-800, OT-SES-803), and not with 404. The REST binding of this repository,
+`OpenTransport.Session.Rest`, does so. The OpenAPI document (`opentransport-gen emit-openapi`) does not name the
 operation, because it describes the REST surface; a `duplex` or a `push` keeps its `x-opentransport` entry.
 Leaving it out of the document hides nothing: the key is in every client generated from the catalog.
 
@@ -460,10 +460,6 @@ shows the server refusing a bit outside the mask (`invalid-data`).
 ### Not available yet
 
 - A Dart binding. The Dart repository is separate. This sample is C#.
-- The REST projection of an anonymous operation (OT-SES-830, the `Authorization` header rules). This
-  repository serves no REST; the host that does is OpenEndpoints. The session side works: an anonymous
-  session opens an operation the catalog marks `security.anonymous` (see "Anonymous sessions" below).
-  The sample marks none and sets `AllowAnonymous` false.
 - WebSocket fallback is `OpenTransport.Session.WebSocket`: `MapOpenTransportWebSocket` on
   `/{mount}-ws` and `WebSocketSessionConnector`. Credentials stay in `AUTHENTICATE`. See
   `docs/design/session-websocket.md`.

@@ -1,10 +1,17 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Primitives;
 using OpenTransport.Serialization;
 using OpenTransport.Session;
+using OpenTransport.Session.Tests;
 using TUnit.Core;
 
 namespace OpenTransport.Session.Rest.Tests;
@@ -609,6 +616,33 @@ internal sealed class RestScenarioTests
             refused.Header("Access-Control-Allow-Origin") is null,
             "no CORS on refused origin"
         );
+        ExpectScenarioAbsentHeaders("rest-cors-preflight", allowed, refused);
+    }
+
+    [Test]
+    public void AbsentHeadersAreRefusedWhateverTheirCase()
+    {
+        var answer = new RestAnswer(
+            403,
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Access-Control-Allow-Origin"] = "https://app.example",
+            },
+            []
+        );
+        using var named = JsonDocument.Parse(
+            """{ "status": 403, "absentHeaders": ["access-control-allow-origin"] }"""
+        );
+        using var other = JsonDocument.Parse(
+            """{ "status": 403, "absentHeaders": ["access-control-allow-credentials"] }"""
+        );
+        using var none = JsonDocument.Parse("""{ "status": 403 }""");
+
+        Expect.Throws<InvalidOperationException>(() =>
+            ExpectAbsentHeaders(named.RootElement, answer)
+        );
+        ExpectAbsentHeaders(other.RootElement, answer);
+        ExpectAbsentHeaders(none.RootElement, answer);
     }
 
     [Test]
@@ -821,6 +855,169 @@ internal sealed class RestScenarioTests
         Expect.That(host.Tracking.Gets == gets, "handler reached");
     }
 
+    [Test]
+    [Arguments("rest-overlap-selects-by-method")]
+    [Arguments("rest-overlap-literal-before-placeholder")]
+    [Arguments("rest-overlap-literal-is-case-sensitive")]
+    [Arguments("rest-overlap-raw-path")]
+    [Arguments("rest-overlap-method-not-allowed")]
+    [Arguments("rest-overlap-no-candidate")]
+    [Arguments("rest-overlap-preflight")]
+    [Arguments("rest-overlap-not-projected-hides-placeholder")]
+    [Arguments("rest-cors-vary-on-actual-responses")]
+    public async Task SharedScenario(string id)
+    {
+        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        using var document = ReadScenarios();
+        RestAnswer? answer = null;
+        foreach (var step in Steps(document, id))
+        {
+            var actor = step.GetProperty("actor").GetString();
+            if (actor == "client")
+            {
+                answer = await SendAsync(host, step.GetProperty("http")).ConfigureAwait(false);
+            }
+            else if (actor == "server")
+            {
+                Expect.That(answer is not null, id + ": a response without a request");
+                ExpectResponse(step.GetProperty("httpResponse"), answer!.Value);
+            }
+            else
+            {
+                ApplyApp(host, step);
+            }
+        }
+    }
+
+    private static JsonDocument ReadScenarios() =>
+        JsonDocument.Parse(
+            File.ReadAllBytes(
+                Path.Combine(SpecLocator.Find(), "conformance", "scenarios", "rest.json")
+            )
+        );
+
+    private static JsonElement.ArrayEnumerator Steps(JsonDocument document, string id) =>
+        document
+            .RootElement.GetProperty("scenarios")
+            .EnumerateArray()
+            .Single(scenario => scenario.GetProperty("id").GetString() == id)
+            .GetProperty("steps")
+            .EnumerateArray();
+
+    private static void ApplyApp(RestHost host, JsonElement step)
+    {
+        var operation = step.GetProperty("operation").GetString()!;
+        var action = step.GetProperty("do").GetString();
+        if (action == "expect-not-called")
+        {
+            var calls = host.Tracking.Calls[operation];
+            Expect.That(calls == 0, operation + " calls: " + calls);
+            return;
+        }
+
+        Expect.That(action == "return", "unknown app step: " + action);
+        Expect.That(host.Tracking.Returns.ContainsKey(operation), "not mapped: " + operation);
+        var value = step.GetProperty("value");
+        host.Tracking.Returns[operation] =
+            value.ValueKind == JsonValueKind.String
+                ? Wires.JsonString(value.GetString()!)
+                : Encoding.UTF8.GetBytes(value.GetRawText());
+    }
+
+    // Sent on the server's request, so the method's casing and the raw target arrive as written.
+    private static async Task<RestAnswer> SendAsync(RestHost host, JsonElement http)
+    {
+        var target = http.GetProperty("target").GetString()!;
+        var context = await host
+            .Server.SendAsync(ctx =>
+            {
+                ctx.Request.Method = http.GetProperty("method").GetString()!;
+                // As Kestrel does, the path is decoded except for an encoded slash.
+                ctx.Request.Path = string.Join(
+                    "%2F",
+                    target.Split("%2F").Select(Uri.UnescapeDataString)
+                );
+                ctx.Features.Get<IHttpRequestFeature>()!.RawTarget = target;
+                if (http.TryGetProperty("principal", out var principal))
+                {
+                    ctx.Request.Headers.Authorization =
+                        "Bearer " + RestHttp.Token(principal.GetString()!);
+                }
+
+                if (http.TryGetProperty("headers", out var headers))
+                {
+                    foreach (var header in headers.EnumerateObject())
+                    {
+                        ctx.Request.Headers[header.Name] =
+                            header.Value.ValueKind == JsonValueKind.Array
+                                ? new StringValues(
+                                    header
+                                        .Value.EnumerateArray()
+                                        .Select(static item => item.GetString())
+                                        .ToArray()
+                                )
+                                : new StringValues(header.Value.GetString());
+                    }
+                }
+
+                if (http.TryGetProperty("body", out var body))
+                {
+                    var bytes = Encoding.UTF8.GetBytes(body.GetProperty("value").GetRawText());
+                    ctx.Request.Body = new MemoryStream(bytes);
+                    ctx.Request.ContentLength = bytes.Length;
+                }
+            })
+            .ConfigureAwait(false);
+        using var memory = new MemoryStream();
+        await context.Response.Body.CopyToAsync(memory).ConfigureAwait(false);
+        var collected = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var header in context.Response.Headers)
+        {
+            collected[header.Key] = string.Join(", ", header.Value.ToArray());
+        }
+
+        return new RestAnswer(context.Response.StatusCode, collected, memory.ToArray());
+    }
+
+    private static void ExpectResponse(JsonElement expected, RestAnswer answer)
+    {
+        var status = expected.GetProperty("status").GetInt32();
+        Expect.That(answer.Status == status, "status " + answer.Status + ", expected " + status);
+        if (expected.TryGetProperty("headers", out var headers))
+        {
+            foreach (var header in headers.EnumerateObject())
+            {
+                var actual = answer.Header(header.Name);
+                Expect.That(actual == header.Value.GetString(), header.Name + ": " + actual);
+            }
+        }
+
+        ExpectAbsentHeaders(expected, answer);
+        if (!expected.TryGetProperty("body", out var body))
+        {
+            return;
+        }
+
+        if (body.TryGetProperty("value", out var value))
+        {
+            using var actual = JsonDocument.Parse(answer.Body);
+            Expect.That(
+                JsonElement.DeepEquals(value, actual.RootElement),
+                "body: " + Encoding.UTF8.GetString(answer.Body)
+            );
+            return;
+        }
+
+        var wanted = body.GetProperty("problem");
+        var problem = RestHttp.ReadProblem(answer.Body);
+        Expect.That(problem.Status == wanted.GetProperty("status").GetInt32(), "problem status");
+        Expect.That(problem.Title == wanted.GetProperty("title").GetString(), problem.Title);
+        if (wanted.TryGetProperty("detail", out var detail))
+        {
+            Expect.That(problem.Detail == detail.GetString(), problem.Detail ?? "null");
+        }
+    }
+
     private static async Task ExpectProblem(
         RestHost host,
         string method,
@@ -846,6 +1043,36 @@ internal sealed class RestScenarioTests
         if (detail is not null)
         {
             Expect.That(problem.Detail == detail, problem.Detail ?? "null");
+        }
+    }
+
+    // The answers are those to the requests of the rest.json scenario, one per httpResponse step.
+    private static void ExpectScenarioAbsentHeaders(string id, params RestAnswer[] answers)
+    {
+        using var document = ReadScenarios();
+        var expected = Steps(document, id)
+            .Where(static step => step.TryGetProperty("httpResponse", out _))
+            .Select(static step => step.GetProperty("httpResponse"))
+            .ToArray();
+        Expect.That(expected.Length == answers.Length, id + " responses: " + expected.Length);
+        for (var i = 0; i < expected.Length; i++)
+        {
+            ExpectAbsentHeaders(expected[i], answers[i]);
+        }
+    }
+
+    // A response must carry none of the headers its step names in absentHeaders, in any case.
+    private static void ExpectAbsentHeaders(JsonElement expected, RestAnswer answer)
+    {
+        if (!expected.TryGetProperty("absentHeaders", out var names))
+        {
+            return;
+        }
+
+        foreach (var name in names.EnumerateArray())
+        {
+            var header = name.GetString()!;
+            Expect.That(answer.Header(header) is null, header + ": " + answer.Header(header));
         }
     }
 

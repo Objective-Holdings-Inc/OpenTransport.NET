@@ -13,5 +13,7 @@
     <ProjectReference Include="../../src/OpenTransport.Session.Rest/OpenTransport.Session.Rest.csproj" />
     <ProjectReference Include="../../src/OpenTransport.Session/OpenTransport.Session.csproj" />
     <ProjectReference Include="../../src/OpenTransport.Serialization/OpenTransport.Serialization.csproj" />
+    <Compile Include="../OpenTransport.Serialization.Tests/SpecPin.cs" Link="SpecPin.cs" />
+    <Compile Include="../OpenTransport.Session.Tests/SpecLocator.cs" Link="SpecLocator.cs" />
   </ItemGroup>
 </Project>

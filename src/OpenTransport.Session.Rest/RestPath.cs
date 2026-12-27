@@ -1,6 +1,9 @@
 using System;
 using System.Buffers;
 using System.Text;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Routing.Patterns;
 using OpenTransport.Serialization;
 using OpenTransport.Session;
 
@@ -9,12 +12,15 @@ namespace OpenTransport.Session.Rest;
 /// <summary>Raw-target matching and OT-SES-801 percent-encoding plus kind grammar.</summary>
 internal static class RestPath
 {
+    private static readonly SearchValues<char> NotInAName = SearchValues.Create("{}*?:=");
+
     internal readonly struct Segment
     {
-        internal Segment(string? literal, int parameterIndex)
+        internal Segment(string? literal, int parameterIndex, bool isRest = false)
         {
             Literal = literal;
             ParameterIndex = parameterIndex;
+            IsRest = isRest;
         }
 
         internal string? Literal { get; }
@@ -22,10 +28,18 @@ internal static class RestPath
         internal int ParameterIndex { get; }
 
         internal bool IsParameter => Literal is null;
+
+        /// <summary>A trailing <c>{**name}</c>: any number of further segments, none included.</summary>
+        internal bool IsRest { get; }
     }
 
     internal static Segment[] ParseTemplate(string template)
     {
+        if (template.Length == 0)
+        {
+            return [];
+        }
+
         var parts = template.Split('/');
         var segments = new Segment[parts.Length];
         var parameter = 0;
@@ -45,22 +59,148 @@ internal static class RestPath
         return segments;
     }
 
-    internal static bool TryMatch(string rawPath, Segment[] template, out string[]? rawParameters)
+    /// <summary>
+    /// The template of a path that serves no REST method, which alone may end in a <c>{**name}</c>
+    /// catch-all (the client channel and every path below it, OT-SES-800).
+    /// </summary>
+    /// <exception cref="ArgumentException">
+    /// A segment is not a literal, <c>{name}</c> or that trailing catch-all: it would match nothing.
+    /// </exception>
+    internal static Segment[] ParseNotAllowedTemplate(string path)
     {
-        rawParameters = null;
-        var path = SplitPath(rawPath);
-        if (path.Length != template.Length)
+        var segments = ParseTemplate(path);
+        var parts = path.Split('/');
+        for (var i = 0; i < segments.Length; i++)
+        {
+            var part = parts[i];
+            if (
+                i == segments.Length - 1
+                && part is ['{', '*', '*', .. var rest, '}']
+                && IsName(rest)
+            )
+            {
+                segments[i] = new Segment(null, -1, isRest: true);
+            }
+            else if (
+                !(part is ['{', .. var name, '}'] && IsName(name))
+                && part.AsSpan().IndexOfAny('{', '}') >= 0
+            )
+            {
+                throw new ArgumentException(
+                    "A segment is a literal, {name} or a trailing {**name}: '" + part + "'.",
+                    nameof(path)
+                );
+            }
+        }
+
+        return segments;
+    }
+
+    private static bool IsName(string name) =>
+        name.Length > 0 && !name.AsSpan().ContainsAny(NotInAName);
+
+    /// <summary>
+    /// The segments of a built endpoint: the group prefix, which is what precedes the template in
+    /// <paramref name="pattern"/>, then <paramref name="template"/>.
+    /// </summary>
+    internal static Segment[] Compose(RoutePattern pattern, Segment[] template)
+    {
+        var prefix = pattern.PathSegments.Count - template.Length;
+        var segments = new Segment[pattern.PathSegments.Count];
+        for (var i = 0; i < prefix; i++)
+        {
+            var parts = pattern.PathSegments[i].Parts;
+            segments[i] = parts switch
+            {
+                [RoutePatternLiteralPart literal] => new Segment(literal.Content, -1),
+                [
+                    RoutePatternParameterPart
+                    {
+                        IsOptional: false,
+                        IsCatchAll: false,
+                        Default: null,
+                        ParameterPolicies.Count: 0
+                    },
+                ] => new Segment(null, -1),
+                _ => throw new InvalidOperationException(
+                    "A group prefix of an OpenTransport route holds only literal and {name} "
+                        + "segments: '"
+                        + pattern.RawText
+                        + "'."
+                ),
+            };
+        }
+
+        template.CopyTo(segments, prefix);
+        return segments;
+    }
+
+    /// <summary>Whether both templates have the same literals and placeholders.</summary>
+    internal static bool SameShape(Segment[] left, Segment[] right)
+    {
+        if (left.Length != right.Length)
         {
             return false;
         }
 
-        string[]? captured = null;
-        for (var i = 0; i < template.Length; i++)
+        for (var i = 0; i < left.Length; i++)
         {
+            if (
+                left[i].IsRest != right[i].IsRest
+                || !string.Equals(left[i].Literal, right[i].Literal, StringComparison.Ordinal)
+            )
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    internal static bool TryMatch(string rawPath, Segment[] template, out string[]? rawParameters)
+    {
+        string[]? captured = null;
+        var matched = Walk(rawPath, template, capture: true, ref captured);
+        rawParameters = matched ? captured ?? [] : null;
+        return matched;
+    }
+
+    /// <summary>As <see cref="TryMatch"/>, without copying any segment.</summary>
+    internal static bool Matches(string rawPath, Segment[] template)
+    {
+        string[]? captured = null;
+        return Walk(rawPath, template, capture: false, ref captured);
+    }
+
+    private static bool Walk(
+        string rawPath,
+        Segment[] template,
+        bool capture,
+        ref string[]? captured
+    )
+    {
+        var count = FixedCount(template);
+
+        // Walked segment by segment, never split: the path is unauthenticated input, and matching
+        // stops at the first segment that differs or is one too many.
+        var rest = rawPath.AsSpan(rawPath is ['/', ..] ? 1 : 0);
+        var ended = rest.IsEmpty;
+        for (var i = 0; i < count; i++)
+        {
+            if (ended)
+            {
+                return false;
+            }
+
+            var slash = rest.IndexOf('/');
+            var part = slash < 0 ? rest : rest[..slash];
+            ended = slash < 0;
+            rest = slash < 0 ? [] : rest[(slash + 1)..];
+
             var segment = template[i];
             if (segment.Literal is { } literal)
             {
-                if (!string.Equals(path[i], literal, StringComparison.Ordinal))
+                if (!part.SequenceEqual(literal))
                 {
                     return false;
                 }
@@ -68,17 +208,40 @@ internal static class RestPath
                 continue;
             }
 
-            if (path[i].Length == 0)
+            if (part.IsEmpty)
             {
                 return false;
             }
 
-            captured ??= new string[CountParameters(template)];
-            captured[segment.ParameterIndex] = path[i];
+            // A placeholder of a group prefix has no index and is not captured.
+            if (capture && segment.ParameterIndex >= 0)
+            {
+                captured ??= new string[CountParameters(template)];
+                captured[segment.ParameterIndex] = part.ToString();
+            }
         }
 
-        rawParameters = captured ?? [];
-        return true;
+        return ended || EndsInRest(template);
+    }
+
+    /// <summary>
+    /// Orders two overlapping templates: at the first segment where one is literal and the other a
+    /// placeholder, the literal ranks first. Then a template without a catch-all ranks before one with,
+    /// and of two catch-alls the longer. Zero when they have the same shape.
+    /// </summary>
+    internal static int CompareRank(Segment[] left, Segment[] right)
+    {
+        var count = Math.Min(FixedCount(left), FixedCount(right));
+        for (var i = 0; i < count; i++)
+        {
+            if (left[i].IsParameter != right[i].IsParameter)
+            {
+                return left[i].IsParameter ? 1 : -1;
+            }
+        }
+
+        var byRest = EndsInRest(left).CompareTo(EndsInRest(right));
+        return byRest != 0 ? byRest : right.Length.CompareTo(left.Length);
     }
 
     internal static WireReason DecodeSegment(ReadOnlySpan<char> raw, out byte[] utf8)
@@ -328,6 +491,19 @@ internal static class RestPath
         }
     }
 
+    /// <summary>The path of the request target before percent-decoding, without the path base.</summary>
+    internal static string RawPath(HttpContext context)
+    {
+        var rawTarget = context.Features.Get<IHttpRequestFeature>()?.RawTarget;
+        if (string.IsNullOrEmpty(rawTarget))
+        {
+            rawTarget =
+                (context.Request.Path.Value ?? "/") + (context.Request.QueryString.Value ?? "");
+        }
+
+        return StripPathBase(StripQueryAndFragment(rawTarget), context.Request.PathBase.Value);
+    }
+
     internal static string StripQueryAndFragment(string rawTarget)
     {
         var hash = rawTarget.IndexOf('#', StringComparison.Ordinal);
@@ -352,23 +528,17 @@ internal static class RestPath
         return path;
     }
 
-    private static string[] SplitPath(string rawPath)
-    {
-        var trimmed = rawPath.Length > 0 && rawPath[0] == '/' ? rawPath[1..] : rawPath;
-        if (trimmed.Length == 0)
-        {
-            return [];
-        }
+    private static bool EndsInRest(Segment[] template) => template is [.., { IsRest: true }];
 
-        return trimmed.Split('/');
-    }
+    private static int FixedCount(Segment[] template) =>
+        EndsInRest(template) ? template.Length - 1 : template.Length;
 
     private static int CountParameters(Segment[] template)
     {
         var count = 0;
         foreach (var segment in template)
         {
-            if (segment.IsParameter)
+            if (segment.ParameterIndex >= 0)
             {
                 count++;
             }

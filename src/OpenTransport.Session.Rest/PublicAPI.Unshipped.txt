@@ -40,8 +40,11 @@ const OpenTransport.Session.Rest.KestrelServerLimitsExtensions.AuthorizationFiel
 const OpenTransport.Session.Rest.RestHostOptions.DefaultClientStreamLimit = 67108864 -> long
 static OpenTransport.Session.Rest.KestrelServerLimitsExtensions.ConfigureOpenTransportKestrelLimits(this Microsoft.AspNetCore.Server.Kestrel.Core.KestrelServerLimits! limits) -> Microsoft.AspNetCore.Server.Kestrel.Core.KestrelServerLimits!
 static OpenTransport.Session.Rest.RestEndpointRouteBuilderExtensions.MapOpenTransportNotAllowed(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints, string! path) -> Microsoft.AspNetCore.Builder.IEndpointConventionBuilder!
+static OpenTransport.Session.Rest.RestEndpointRouteBuilderExtensions.MapOpenTransportNotAllowed(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints, string! path, OpenTransport.Session.Rest.RestHostOptions! options) -> Microsoft.AspNetCore.Builder.IEndpointConventionBuilder!
 static OpenTransport.Session.Rest.RestEndpointRouteBuilderExtensions.MapOpenTransportRest(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints, OpenTransport.Session.Rest.RestOperation! operation, OpenTransport.Session.Rest.RestHostOptions! options) -> Microsoft.AspNetCore.Builder.IEndpointConventionBuilder!
 static OpenTransport.Session.Rest.RestEndpointRouteBuilderExtensions.MapOpenTransportRestFallback(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints) -> Microsoft.AspNetCore.Builder.IEndpointConventionBuilder!
 static OpenTransport.Session.Rest.RestEndpointRuntime.HandleAsync(Microsoft.AspNetCore.Http.HttpContext! context, OpenTransport.Session.Rest.RestOperation! operation, OpenTransport.Session.Rest.RestHostOptions! options) -> System.Threading.Tasks.Task!
 static OpenTransport.Session.Rest.RestEndpointRuntime.NotAllowedAsync(Microsoft.AspNetCore.Http.HttpContext! context) -> System.Threading.Tasks.Task!
 static OpenTransport.Session.Rest.RestEndpointRuntime.UnknownOperationAsync(Microsoft.AspNetCore.Http.HttpContext! context) -> System.Threading.Tasks.Task!
+OpenTransport.Session.Rest.RestServiceCollectionExtensions
+static OpenTransport.Session.Rest.RestServiceCollectionExtensions.AddOpenTransportRest(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!

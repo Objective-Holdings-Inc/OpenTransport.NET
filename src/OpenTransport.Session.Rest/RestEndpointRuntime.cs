@@ -3,6 +3,7 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO.Pipelines;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
@@ -36,32 +37,74 @@ public static class RestEndpointRuntime
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(operation);
         ArgumentNullException.ThrowIfNull(options);
-        return HandleCoreAsync(context, operation, options);
+        return HandleAsync(context, operation, options, builder: null);
     }
 
     /// <summary>405 <c>not-allowed</c> with no <c>Allow</c> header (session-only, duplex, push, hub/client).</summary>
     public static Task NotAllowedAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        return WriteProblemAsync(
-            context,
-            ProblemCodes.NotAllowed,
-            SessionCodecKind.Json,
-            authenticated: false,
-            allow: null
-        );
+        return WriteRefusalAsync(context, ProblemCodes.NotAllowed, [], allow: null);
     }
+
+    /// <summary>Answers a mapped path that serves no REST method.</summary>
+    internal static Task RefuseMappedAsync(HttpContext context, RestBuilderRoutes builder) =>
+        RefuseAsync(context, SelectionOf(context), builder, []);
+
+    // The policy's finding for a routed request.
+    private static RestSelection SelectionOf(HttpContext context) =>
+        context.Features.Get<RestSelection>()
+        ?? throw new InvalidOperationException(
+            "No routing selection for an OpenTransport REST route."
+        );
+
+    // OT-SES-803 step 1 refusal: 404 unknown-operation when no route names the raw path, else 405
+    // not-allowed. Its CORS headers are judged by the options that own the path, and without such an
+    // owner by every one of the builder's and of the routes offered (OT-SES-832).
+    private static Task RefuseAsync(
+        HttpContext context,
+        RestSelection selection,
+        RestBuilderRoutes? builder,
+        List<RestHostOptions> own
+    ) =>
+        WriteRefusalAsync(
+            context,
+            selection.Known ? ProblemCodes.NotAllowed : ProblemCodes.UnknownOperation,
+            selection.Owners
+                ?? [.. (builder?.ServicesOn(context.Request) ?? own).Union(selection.Offered)],
+            selection.Allow
+        );
 
     /// <summary>404 <c>unknown-operation</c> (opt-in fallback).</summary>
     public static Task UnknownOperationAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
+        return RefuseUnknownAsync(context, []);
+    }
+
+    internal static Task RefuseUnknownAsync(HttpContext context, List<RestHostOptions> hosts) =>
+        WriteRefusalAsync(context, ProblemCodes.UnknownOperation, hosts, allow: null);
+
+    // A refusal before an operation is selected is application/problem+json whatever Accept says
+    // (OT-SES-811). A preflight refused here carries no Access-Control-* header (OT-SES-832).
+    private static Task WriteRefusalAsync(
+        HttpContext context,
+        Problem problem,
+        List<RestHostOptions> hosts,
+        string? allow
+    )
+    {
+        if (!RestRoute.IsPreflight(context.Request))
+        {
+            _ = ApplyOrigin(context, hosts);
+        }
+
         return WriteProblemAsync(
             context,
-            ProblemCodes.UnknownOperation,
+            problem,
             SessionCodecKind.Json,
             authenticated: false,
-            allow: null
+            allow
         );
     }
 
@@ -70,10 +113,11 @@ public static class RestEndpointRuntime
         "CA1031:Do not catch general exception types",
         Justification = "OT-SES-410 maps any throw from the validator or the handler to 500 internal-error; the exception text is not a wire value."
     )]
-    private static async Task HandleCoreAsync(
+    internal static async Task HandleAsync(
         HttpContext context,
         RestOperation operation,
-        RestHostOptions options
+        RestHostOptions options,
+        RestBuilderRoutes? builder
     )
     {
         var cancellation = context.RequestAborted;
@@ -87,59 +131,43 @@ public static class RestEndpointRuntime
                     : options.MessageLimit + 1L;
         }
 
-        var rawTarget = context.Features.Get<IHttpRequestFeature>()?.RawTarget;
-        if (string.IsNullOrEmpty(rawTarget))
-        {
-            rawTarget =
-                (context.Request.Path.Value ?? "/") + (context.Request.QueryString.Value ?? "");
-        }
+        var rawPath = RestPath.RawPath(context);
 
-        var rawPath = RestPath.StripQueryAndFragment(rawTarget);
-        var pathBase = context.Request.PathBase.Value;
-        rawPath = RestPath.StripPathBase(rawPath, pathBase);
-
-        // 1. Path names this route (case-sensitive raw target); then method / preflight.
-        if (!RestPath.TryMatch(rawPath, operation.Segments, out var rawParameters))
+        // 1. The path and the method select the operation (OT-SES-800). A routed request carries the
+        // policy's finding over every route offered; a direct call is judged against this one alone.
+        var requested = RestRoute.RequestedMethod(context.Request);
+        var routed = builder is null
+            ? null
+            : context.GetEndpoint()?.Metadata.GetMetadata<RestRoute>();
+        var route =
+            routed
+            ?? new RestRoute(
+                operation.Segments,
+                operation.Invoke is null ? null : operation.Method,
+                options
+            );
+        var selection = routed is null
+            ? RestSelection.Of([(route, 0)], rawPath, requested)
+            : SelectionOf(context);
+        if (
+            !ReferenceEquals(selection.Selected, route)
+            || !string.Equals(route.Method, requested, StringComparison.Ordinal)
+            || operation.Invoke is not { } invoke
+            || !route.TryMatch(rawPath, out var rawParameters)
+        )
         {
-            await WriteProblemAsync(
-                    context,
-                    ProblemCodes.UnknownOperation,
-                    SessionCodecKind.Json,
-                    authenticated: false,
-                    allow: null
-                )
-                .ConfigureAwait(false);
+            await RefuseAsync(context, selection, builder, [options]).ConfigureAwait(false);
             return;
         }
 
-        if (operation.Invoke is null)
+        if (RestRoute.IsPreflight(context.Request))
         {
-            await NotAllowedAsync(context).ConfigureAwait(false);
+            WritePreflight(context, options, operation.Method);
             return;
         }
 
-        var method = context.Request.Method;
-        if (!string.Equals(method, operation.Method, StringComparison.Ordinal))
-        {
-            if (
-                HttpMethods.IsOptions(method)
-                && context.Request.Headers.ContainsKey("Access-Control-Request-Method")
-            )
-            {
-                WritePreflight(context, options, operation.Method);
-                return;
-            }
-
-            await WriteProblemAsync(
-                    context,
-                    ProblemCodes.NotAllowed,
-                    SessionCodecKind.Json,
-                    authenticated: false,
-                    allow: operation.Method
-                )
-                .ConfigureAwait(false);
-            return;
-        }
+        // From here the response depends on Origin, and an allowed one can read it, a refusal too.
+        var originAllowed = ApplyOrigin(context, [options]);
 
         // 2. Query (OT-SES-802). Decoded keys so access%5Ftoken is token-in-url.
         if (context.Request.QueryString.HasValue)
@@ -158,35 +186,24 @@ public static class RestEndpointRuntime
         }
 
         // 3. Origin / CORS (OT-SES-832).
-        var origin =
-            context.Request.Headers.Origin.Count == 1 ? (string?)context.Request.Headers.Origin[0]
-            : context.Request.Headers.Origin.Count > 1 ? "\0"
-            : null;
-        if (origin is not null)
+        if (!originAllowed)
         {
-            if (origin == "\0" || !OriginAllowed(options.AllowedOrigins, origin))
-            {
-                context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                await WriteProblemAsync(
-                        context,
-                        ProblemCodes.Forbidden,
-                        SessionCodecKind.Json,
-                        authenticated: false,
-                        allow: null,
-                        statusAlreadySet: true
-                    )
-                    .ConfigureAwait(false);
-                return;
-            }
-
-            AttachCors(context, origin);
+            await WriteProblemAsync(
+                    context,
+                    ProblemCodes.Forbidden,
+                    SessionCodecKind.Json,
+                    authenticated: false,
+                    allow: null
+                )
+                .ConfigureAwait(false);
+            return;
         }
 
         // 4. Credentials (OT-SES-830).
         var roles = operation.Descriptor.Roles;
         if (!TryReadBearer(context, out var token, out var bearerPresent))
         {
-            await WriteUnauthenticatedAsync(context, origin).ConfigureAwait(false);
+            await WriteUnauthenticatedAsync(context).ConfigureAwait(false);
             return;
         }
 
@@ -195,7 +212,7 @@ public static class RestEndpointRuntime
         {
             if (roles is not null)
             {
-                await WriteUnauthenticatedAsync(context, origin).ConfigureAwait(false);
+                await WriteUnauthenticatedAsync(context).ConfigureAwait(false);
                 return;
             }
         }
@@ -236,7 +253,7 @@ public static class RestEndpointRuntime
 
             if (!outcome.Accepted || outcome.Principal is null)
             {
-                await WriteUnauthenticatedAsync(context, origin).ConfigureAwait(false);
+                await WriteUnauthenticatedAsync(context).ConfigureAwait(false);
                 return;
             }
 
@@ -532,7 +549,7 @@ public static class RestEndpointRuntime
         );
         try
         {
-            await operation.Invoke(invocation, cancellation).ConfigureAwait(false);
+            await invoke(invocation, cancellation).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
@@ -1714,16 +1731,37 @@ public static class RestEndpointRuntime
         context.Response.Headers.Append("Vary", "Origin");
     }
 
-    private static void AttachCors(HttpContext context, string origin)
+    // Marks an actual response as dependent on Origin and attaches the CORS headers for an allowed
+    // one (OT-SES-832). False, with no CORS header, unless every one of the hosts allows the origin.
+    private static bool ApplyOrigin(HttpContext context, List<RestHostOptions> hosts)
     {
+        context.Response.Headers.Append("Vary", "Origin");
+        var origins = context.Request.Headers.Origin;
+        if (origins.Count == 0)
+        {
+            return true;
+        }
+
+        if (origins.Count != 1 || origins[0] is not { } origin || hosts.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (var host in hosts)
+        {
+            if (!OriginAllowed(host.AllowedOrigins, origin))
+            {
+                return false;
+            }
+        }
+
         context.Response.Headers.AccessControlAllowOrigin = origin;
         context.Response.Headers.AccessControlExposeHeaders = "Allow, WWW-Authenticate";
-        context.Response.Headers.Append("Vary", "Origin");
+        return true;
     }
 
-    private static Task WriteUnauthenticatedAsync(HttpContext context, string? origin)
+    private static Task WriteUnauthenticatedAsync(HttpContext context)
     {
-        _ = origin;
         context.Response.Headers.WWWAuthenticate = "Bearer";
         return WriteProblemAsync(
             context,
@@ -1740,16 +1778,12 @@ public static class RestEndpointRuntime
         SessionCodecKind codec,
         bool authenticated,
         string? allow,
-        bool statusAlreadySet = false,
         string? operationKey = null
     )
     {
         var encoded = ProblemCodes.EncodeOrInternal(codec, problem);
         ReportDowngrade(context, operationKey, problem, encoded.Problem);
-        if (!statusAlreadySet)
-        {
-            context.Response.StatusCode = encoded.Problem.Status;
-        }
+        context.Response.StatusCode = encoded.Problem.Status;
 
         context.Response.ContentType =
             codec == SessionCodecKind.MessagePack ? ProblemMessagePack : ProblemJson;

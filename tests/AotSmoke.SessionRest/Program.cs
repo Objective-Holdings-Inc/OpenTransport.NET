@@ -1,6 +1,8 @@
 using System;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
@@ -14,8 +16,11 @@ using OpenTransport.Session.Rest;
 
 // Roots the REST binding for Native AOT. A null argument throws before a request is served.
 // Mapping a real operation, the not-allowed and fallback routes, and Kestrel limits keeps
-// those entry points in the binary. Exit 0 means they were linked. The last section serves live requests.
+// those entry points in the binary. Overlapping routes and the reporting paths are then served on
+// loopback ports the system picks. Exit 0 means every request was answered as expected.
 var builder = WebApplication.CreateBuilder();
+builder.Services.AddOpenTransportRest();
+builder.WebHost.UseUrls("http://127.0.0.1:0");
 var app = builder.Build();
 
 try
@@ -87,19 +92,86 @@ var operation = new RestOperation(
     static (invocation, cancellationToken) =>
     {
         _ = cancellationToken;
-        invocation.CompleteUnary(ReadOnlyMemory<byte>.Empty);
+        invocation.CompleteUnary("{}"u8.ToArray());
+        return ValueTask.CompletedTask;
+    }
+);
+
+// A literal POST path that overlaps the parameterized GET path above.
+var publish = new RestOperation(
+    "POST",
+    "v1/items/publish",
+    new OperationDescriptor("v1/items/publish", CallShape.Unary, [], ["member"]),
+    static (invocation, cancellationToken) =>
+    {
+        _ = cancellationToken;
+        invocation.CompleteUnary("{}"u8.ToArray());
         return ValueTask.CompletedTask;
     }
 );
 
 _ = app.MapOpenTransportRest(operation, options);
-_ = app.MapOpenTransportNotAllowed("v1/items/client");
+_ = app.MapOpenTransportRest(publish, options);
+_ = app.MapOpenTransportNotAllowed("v1/items/client/{**opentransportClientChannel}", options);
 _ = app.MapOpenTransportRestFallback();
 _ = new KestrelServerLimits().ConfigureOpenTransportKestrelLimits();
+
+await app.StartAsync().ConfigureAwait(false);
+using (var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) })
+{
+    client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "member");
+
+    using var body = new StringContent("{}");
+    body.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+    using var post = await client
+        .PostAsync(new Uri("v1/items/publish", UriKind.Relative), body)
+        .ConfigureAwait(false);
+    using var get = await client
+        .GetAsync(new Uri("v1/items/0b9e3f2a-4c1d-4e8f-9a7b-1c2d3e4f5a6b", UriKind.Relative))
+        .ConfigureAwait(false);
+    using var delete = await client
+        .DeleteAsync(new Uri("v1/items/publish", UriKind.Relative))
+        .ConfigureAwait(false);
+
+    // Below the client channel: no placeholder route and no Allow.
+    using var channel = await client
+        .GetAsync(new Uri("v1/items/client/a/b", UriKind.Relative))
+        .ConfigureAwait(false);
+
+    using var foreign = new HttpRequestMessage(
+        HttpMethod.Get,
+        new Uri("v1/items/publish", UriKind.Relative)
+    );
+    foreign.Headers.Add("Origin", "https://elsewhere.example");
+    using var refused = await client.SendAsync(foreign).ConfigureAwait(false);
+
+    if (
+        channel.StatusCode != HttpStatusCode.MethodNotAllowed
+        || channel.Content.Headers.Allow.Count != 0
+        || refused.Headers.Contains("Access-Control-Allow-Origin")
+        || !refused.Headers.Vary.Contains("Origin")
+    )
+    {
+        return 1;
+    }
+
+    if (
+        post.StatusCode != HttpStatusCode.OK
+        || get.StatusCode != HttpStatusCode.OK
+        || delete.StatusCode != HttpStatusCode.MethodNotAllowed
+        || string.Join(", ", delete.Content.Headers.Allow) != "GET, POST"
+    )
+    {
+        return 1;
+    }
+}
+
+await app.StopAsync().ConfigureAwait(false);
 
 // One live round trip per reporting path, so the published binary runs the mapper, the
 // WireEncodeException and every mapper-related RestLog event.
 var live = WebApplication.CreateBuilder();
+live.Services.AddOpenTransportRest();
 live.WebHost.UseUrls("http://127.0.0.1:0");
 using var probe = new CollapseProbe("OpenTransport.Session.Rest", 7);
 live.Logging.AddProvider(probe);
@@ -224,10 +296,15 @@ file sealed class SmokeValidator : ICredentialValidator
         CancellationToken cancellationToken
     )
     {
-        _ = token;
-        _ = now;
         _ = cancellationToken;
-        return new ValueTask<CredentialValidation>(CredentialValidation.Refused);
+        return new ValueTask<CredentialValidation>(
+            token == "member"
+                ? CredentialValidation.Accept(
+                    new SessionPrincipal("s1", "https://issuer.example", ["member"], now),
+                    now.AddSeconds(300)
+                )
+                : CredentialValidation.Refused
+        );
     }
 }
 

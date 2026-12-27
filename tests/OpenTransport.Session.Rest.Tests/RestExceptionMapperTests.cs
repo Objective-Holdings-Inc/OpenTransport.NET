@@ -491,6 +491,7 @@ internal sealed class RestExceptionMapperTests
         );
 
         var encodeBuilder = WebApplication.CreateBuilder();
+        encodeBuilder.Services.AddOpenTransportRest();
         encodeBuilder.WebHost.UseTestServer(o => o.PreserveExecutionContext = true);
         encodeBuilder.Logging.ClearProviders();
         var encodeApp = encodeBuilder.Build();
@@ -718,6 +719,7 @@ internal sealed class RestExceptionMapperTests
             : ProblemCodes.Create(500, "internal-error");
         using var logs = new RecordingLoggerProvider();
         var builder = WebApplication.CreateBuilder();
+        builder.Services.AddOpenTransportRest();
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         builder.Logging.AddProvider(logs);
@@ -785,6 +787,7 @@ internal sealed class RestExceptionMapperTests
         var aborts = 0;
         using var logs = new RecordingLoggerProvider();
         var builder = WebApplication.CreateBuilder();
+        builder.Services.AddOpenTransportRest();
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         builder.Logging.AddProvider(logs);
@@ -985,6 +988,7 @@ internal sealed class RestExceptionMapperTests
         HttpContext? current = null;
         var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var builder = WebApplication.CreateBuilder();
+        builder.Services.AddOpenTransportRest();
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         builder.Logging.AddProvider(logs);
@@ -1104,6 +1108,7 @@ internal sealed class RestExceptionMapperTests
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var builder = WebApplication.CreateBuilder();
+        builder.Services.AddOpenTransportRest();
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         var app = builder.Build();
@@ -1246,6 +1251,7 @@ internal sealed class RestExceptionMapperTests
     )
     {
         var builder = WebApplication.CreateBuilder();
+        builder.Services.AddOpenTransportRest();
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         if (logs is not null)
@@ -1555,6 +1561,7 @@ internal sealed class RestExceptionMapperTests
     )
     {
         var builder = WebApplication.CreateBuilder();
+        builder.Services.AddOpenTransportRest();
         builder.WebHost.UseTestServer(o => o.PreserveExecutionContext = true);
         builder.Logging.ClearProviders();
         configureServices(builder.Services);

@@ -558,24 +558,29 @@ internal sealed class ServerDispatchEmissionTests
         var rest = run.Files["DemoRest.g.cs"];
         Expect.That(
             rest.Contains(
-                "MapOpenTransportNotAllowed(endpoints, \"api/desk/latest\")",
+                "MapOpenTransportNotAllowed(endpoints, \"api/desk/latest\", options)",
                 StringComparison.Ordinal
             ),
             "session-only 405"
         );
         Expect.That(
             rest.Contains(
-                "MapOpenTransportNotAllowed(endpoints, \"api/desk/chat/{id}\")",
+                "MapOpenTransportNotAllowed(endpoints, \"api/desk/chat/{id}\", options)",
                 StringComparison.Ordinal
             ),
             "duplex 405"
         );
         Expect.That(
             rest.Contains(
-                "MapOpenTransportNotAllowed(endpoints, \"api/desk/client\")",
+                "MapOpenTransportNotAllowed(endpoints, \"api/desk/client/{**opentransportClientChannel}\", options)",
                 StringComparison.Ordinal
             ),
             "hub client 405"
+        );
+        Expect.That(
+            run.Files["DemoBindings.g.cs"]
+                .Contains("AddOpenTransportRest(services)", StringComparison.Ordinal),
+            "AddDemo registers the REST routing policy"
         );
         Expect.That(
             !rest.Contains("Invoke_Op_Desk_Latest", StringComparison.Ordinal),

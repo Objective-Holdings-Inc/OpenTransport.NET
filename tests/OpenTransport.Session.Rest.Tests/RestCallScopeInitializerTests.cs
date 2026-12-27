@@ -386,6 +386,7 @@ internal sealed class RestCallScopeInitializerTests
     )
     {
         var builder = WebApplication.CreateBuilder();
+        builder.Services.AddOpenTransportRest();
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         configureServices(builder.Services);

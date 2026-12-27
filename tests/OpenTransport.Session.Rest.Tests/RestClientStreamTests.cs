@@ -1226,6 +1226,7 @@ internal sealed class RestClientStreamTests
     )
     {
         var builder = WebApplication.CreateBuilder();
+        builder.Services.AddOpenTransportRest();
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         var validator = new RestValidator();

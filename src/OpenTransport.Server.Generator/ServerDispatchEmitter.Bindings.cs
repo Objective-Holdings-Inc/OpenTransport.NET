@@ -244,7 +244,16 @@ internal static partial class ServerDispatchEmitter
 
         if (di.ServiceCollection is not null)
         {
-            WriteAddHelper(code, service, catalogName, access, dispatchable, restOps, records);
+            WriteAddHelper(
+                code,
+                service,
+                catalogName,
+                access,
+                dispatchable,
+                restOps,
+                records,
+                mapsRest: di.RestHostOptions is not null && di.EndpointRouteBuilder is not null
+            );
         }
 
         var emitDiScope = di.ServiceProvider is not null && di.ServiceCollection is not null;
@@ -287,7 +296,8 @@ internal static partial class ServerDispatchEmitter
         string access,
         IReadOnlyList<SessionOp> dispatchable,
         IReadOnlyList<SessionOp> restOps,
-        IReadOnlyList<RecordAdapter> records
+        IReadOnlyList<RecordAdapter> records,
+        bool mapsRest
     )
     {
         var serviceName = CatalogPath.Pascal(service.Id);
@@ -340,6 +350,11 @@ internal static partial class ServerDispatchEmitter
                     $"global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddScoped<{TypeName(hubType)}>(services);"
                 );
             }
+        }
+
+        if (mapsRest)
+        {
+            code.Line(RestRegistration);
         }
 
         code.Line("return services;");

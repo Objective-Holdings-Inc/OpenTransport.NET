@@ -6,7 +6,7 @@
 # OpenTransport.NET is this repository: its commit is the commit that carries this file, so its line says self.
 # The OpenTransport line must equal build/spec-pin.txt and the OpenTransport.Quic line must equal
 # build/quic-pin.txt: move the pair in one change.
-OpenTransport 20b65f2329d58bbca6fe35d70e1ee86fb0b49af1
+OpenTransport 1139eb26dbfc126dcff402163a32a8d475493a55
 OpenTransport.Quic 0a4dd5ab97eb84f02aad20295a5060f9a0bf8467
 OpenTransport.NET self
 OpenSerializers 98bbef66d7d5eb1f1683f99cf6f8494cd48319f1

@@ -4,6 +4,47 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Method-aware REST route matching (`OpenTransport.Session.Rest`; #281)
+
+- Implements OT-SES-800, OT-SES-803 and OT-SES-832 as changed by `OpenTransport#130`, which this entry depends on.
+  The spec and conformance pin is `OpenTransport` commit `1139eb26`.
+- **Breaking:** call `services.AddOpenTransportRest()` before mapping. It registers the routing policy that selects the
+  operation, among the routes each router offers. The mapping methods throw without it; the generated `Add{Service}`
+  calls it.
+- New `MapOpenTransportNotAllowed(path, options)` overload: a refusal on that path carries CORS headers only for the
+  origins of its own service. The generated REST mapping uses it.
+- A refusal that no service owns (a 404, or a path mapped without options) carries CORS headers only when every
+  service mapped on the same route builder for the request's host allows the origin.
+- `MapOpenTransportRestFallback` also answers a path whose last segment holds a dot, so static files are served only
+  by middleware that runs before routing.
+- `MapOpenTransportRestFallback` may be mapped more than once (two services with `fallback: true`): of those routing
+  ranks the same, the first mapped answers, with its own conventions. It was an ambiguous match (500).
+- Non-REST paths mapped twice, or beside a path that differs only in letter case, no longer fail with an ambiguous
+  match (500).
+- A group prefix holds only literal and `{name}` segments. Every other form (a constraint, a default, an optional, a
+  catch-all or a mixed segment such as `v{version}`) is refused when the endpoints are built, also above a
+  `MapOpenTransportNotAllowed` path.
+- `MapOpenTransportNotAllowed` throws `ArgumentException` for a path segment that is not a literal, `{name}` or a
+  trailing `{**name}`. Such a path matched nothing and was answered 404.
+- Where mapped REST paths overlap (a literal `POST publish` beside `GET {name}`), a request now reaches the route that
+  serves its raw path and method. It was judged by the literal route alone and answered 405 `not-allowed`.
+- A 405 `Allow` header names every method served for the path, sorted (`GET, POST`). It is omitted when a non-REST path
+  owns the request path.
+- A CORS preflight whose `Access-Control-Request-Method` is not served for the path (or is empty or repeated) is now 405
+  `not-allowed`, whatever its origin and with no `Access-Control-Allow-*` header; from an allowed origin it was 204.
+- Paths mapped with `MapOpenTransportNotAllowed` match their literals case-sensitively against the raw target, like
+  operation routes: another casing is 404 `unknown-operation`, or goes to a route that serves it.
+- Overlaps are found across `MapGroup` builders, and a group prefix is part of the matched path. An operation mapped
+  under a non-empty prefix was answered 404.
+- Only the routes the request's router offers, for its host (`RequireHost`), take a request or appear in `Allow`.
+- `MapOpenTransportNotAllowed` with the path shape of a REST route of the same builder throws
+  `InvalidOperationException`; across builders the two are an ambiguous match when routing scores them equally, and
+  are otherwise answered 405 `not-allowed`.
+- The generated REST mapping reserves `<hub>/client` and every path below it, with or without a `push`, so no
+  placeholder route serves them. `MapOpenTransportNotAllowed` takes a trailing `{**name}` for this.
+- Every actual REST response carries `Vary: Origin`. A 404, 405 or query refusal now carries the CORS headers for an
+  allowed origin. A preflight refusal and a response to another origin carry no `Access-Control-*` header.
+
 ### Deliver, then close (`OpenTransport.Session` and both bindings, the generators; #296)
 
 - When the peer closes with a code other than `protocol-violation`, or the connection is lost, a side delivers what it had
@@ -1040,8 +1081,8 @@ The rules are those of spec 1c6e8f1 and later, ahead of the current pin: this ch
   else written; a `duplex` and a `push` keep their `x-opentransport` entry.
 - The four `hubs.json` scenarios `hub-session-only-unary`, `-server-stream`, `-client-stream` and
   `-needs-a-principal` are classified in the slice and run, on the server side, on both session transports and both codecs against the new
-  hub `local` of `session.catalog.json`; the generated client call is compiled by the generator tests, not driven. `rest.json::rest-session-only-hub-operation` is not run: this repository
-  serves no REST (the 405 `not-allowed` of OT-SES-800 is the REST host's, OpenEndpoints).
+  hub `local` of `session.catalog.json`; the generated client call is compiled by the generator tests, not driven. `rest.json::rest-session-only-hub-operation` is not run: the operation
+  has no REST route (`OpenTransport.Session.Rest` answers its path 405 `not-allowed`, OT-SES-800).
 - The pin moves to spec `b0c1f42`, and the case count of `refusals.json` to 365. The move also brings the scenarios of
   spec `e785e9e`: `session.json::anonymous-expiry-from-authenticated` (OT-SES-226, met since #103) is classified in the
   slice and has a step-by-step test; the five `refresh.json` scenarios of OT-SES-262 (`client-unsolicited-refreshed`,

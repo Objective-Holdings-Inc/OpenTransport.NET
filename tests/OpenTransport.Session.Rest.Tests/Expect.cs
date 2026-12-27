@@ -1,4 +1,5 @@
 using System;
+using System.Threading.Tasks;
 
 namespace OpenTransport.Session.Rest.Tests;
 
@@ -29,6 +30,21 @@ internal static class Expect
                 "expected " + typeof(TException).Name + ", got " + ex.GetType().Name,
                 ex
             );
+        }
+
+        throw new InvalidOperationException("expected " + typeof(TException).Name);
+    }
+
+    internal static async Task<TException> ThrowsAsync<TException>(Func<Task> action)
+        where TException : Exception
+    {
+        try
+        {
+            await action().ConfigureAwait(false);
+        }
+        catch (TException thrown)
+        {
+            return thrown;
         }
 
         throw new InvalidOperationException("expected " + typeof(TException).Name);

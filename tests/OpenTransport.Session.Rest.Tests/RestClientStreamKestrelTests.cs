@@ -30,6 +30,7 @@ internal sealed class RestClientStreamKestrelTests
         var streamLimit = exactBody.Length;
 
         var builder = WebApplication.CreateBuilder();
+        builder.Services.AddOpenTransportRest();
         builder.Logging.ClearProviders();
         builder.WebHost.UseKestrel(kestrel =>
         {
@@ -118,6 +119,7 @@ internal sealed class RestClientStreamKestrelTests
     public async Task Http2ExceedingClientStreamLimitReturns413()
     {
         var builder = WebApplication.CreateBuilder();
+        builder.Services.AddOpenTransportRest();
         builder.Logging.ClearProviders();
         builder.WebHost.UseKestrel(kestrel =>
         {
@@ -185,6 +187,7 @@ internal sealed class RestClientStreamKestrelTests
         Array.Fill(overBody, (byte)'u');
 
         var builder = WebApplication.CreateBuilder();
+        builder.Services.AddOpenTransportRest();
         builder.Logging.ClearProviders();
         builder.WebHost.UseKestrel(kestrel =>
         {

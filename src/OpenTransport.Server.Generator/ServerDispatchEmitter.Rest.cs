@@ -11,6 +11,8 @@ internal static partial class ServerDispatchEmitter
 {
     private const string RestNs = "global::OpenTransport.Session.Rest";
     private const string Di = "global::Microsoft.Extensions.DependencyInjection";
+    private const string RestRegistration =
+        RestNs + ".RestServiceCollectionExtensions.AddOpenTransportRest(services);";
 
     private static string RestText(
         CatalogServiceInput service,
@@ -55,7 +57,7 @@ internal static partial class ServerDispatchEmitter
         foreach (var path in notAllowed)
         {
             code.Line(
-                $"{RestNs}.RestEndpointRouteBuilderExtensions.MapOpenTransportNotAllowed(endpoints, {Quote(path)});"
+                $"{RestNs}.RestEndpointRouteBuilderExtensions.MapOpenTransportNotAllowed(endpoints, {Quote(path)}, options);"
             );
         }
 
@@ -105,6 +107,7 @@ internal static partial class ServerDispatchEmitter
             }
         }
 
+        code.Line(RestRegistration);
         code.Line("return services;");
         code.Close();
     }
@@ -135,7 +138,11 @@ internal static partial class ServerDispatchEmitter
                 }
             }
 
-            paths.Add(CatalogPath.Join(service.Pattern, hub.Pattern, "client"));
+            // The catch-all reserves every path below the client channel too (OT-SES-800).
+            paths.Add(
+                CatalogPath.Join(service.Pattern, hub.Pattern, "client")
+                    + "/{**opentransportClientChannel}"
+            );
         }
 
         return paths;

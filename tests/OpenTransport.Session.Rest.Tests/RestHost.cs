@@ -50,6 +50,7 @@ internal sealed class RestHost : IAsyncDisposable
     )
     {
         var builder = WebApplication.CreateBuilder();
+        builder.Services.AddOpenTransportRest();
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         var validator = new RestValidator();
@@ -240,18 +241,16 @@ internal sealed class RestHost : IAsyncDisposable
                 return ValueTask.CompletedTask;
             }
         );
-        Map(
+        MapCounted(
             app,
             options,
+            tracking,
             "GET",
             "v1/public/welcome",
             Op("v1/public/welcome", CallShape.Unary, [], null, []),
-            (invocation, _) =>
-            {
-                invocation.CompleteUnary(Wires.JsonString("welcome"));
-                return ValueTask.CompletedTask;
-            }
+            Wires.JsonString("welcome")
         );
+        MapEntries(app, options, tracking);
         Map(
             app,
             options,
@@ -311,8 +310,83 @@ internal sealed class RestHost : IAsyncDisposable
             .AllowAnonymous();
     }
 
+    // The hub "entries" of session.catalog.json: REST routes that overlap.
+    private static void MapEntries(
+        WebApplication app,
+        RestHostOptions options,
+        TrackingHub tracking
+    )
+    {
+        foreach (
+            var (template, parameter) in new[]
+            {
+                ("v1/entries/{name}/detail", "name"),
+                ("v1/entries/latest", null),
+                ("v1/entries/publish/{part}", "part"),
+                ("v1/entries/{name}", "name"),
+            }
+        )
+        {
+            ParameterSlot[] parameters = parameter is null
+                ? []
+                : [new ParameterSlot(parameter, SlotKind.String)];
+            MapCounted(
+                app,
+                options,
+                tracking,
+                "GET",
+                template,
+                Op(template, CallShape.Unary, parameters, ["member"], []),
+                Wires.JsonString(template)
+            );
+        }
+
+        MapCounted(
+            app,
+            options,
+            tracking,
+            "POST",
+            "v1/entries/publish",
+            Op("v1/entries/publish", CallShape.Unary, [], ["member"], []),
+            Wires.Empty(SessionCodecKind.Json)
+        );
+    }
+
+    // An operation whose calls are counted and whose JSON answer a scenario step can replace.
+    private static void MapCounted(
+        WebApplication app,
+        RestHostOptions options,
+        TrackingHub tracking,
+        string method,
+        string template,
+        OperationDescriptor descriptor,
+        byte[] answer
+    )
+    {
+        tracking.Calls[template] = 0;
+        tracking.Returns[template] = answer;
+        Map(
+            app,
+            options,
+            method,
+            template,
+            descriptor,
+            (invocation, _) =>
+            {
+                tracking.Calls[template]++;
+                invocation.CompleteUnary(tracking.Returns[template]);
+                return ValueTask.CompletedTask;
+            }
+        );
+    }
+
     private static void MapNotAllowed(WebApplication app)
     {
+        app.MapOpenTransportNotAllowed("v1/entries/changed");
+        app.MapOpenTransportNotAllowed("v1/entries/live");
+        app.MapOpenTransportNotAllowed("v1/entries/{name}/tags");
+        app.MapOpenTransportNotAllowed("v1/entries/client/{**opentransportClientChannel}");
+        app.MapOpenTransportNotAllowed("v1/local/client/{**opentransportClientChannel}");
         app.MapOpenTransportNotAllowed("v1/items/chat/{id}");
         app.MapOpenTransportNotAllowed("v1/items/notify");
         app.MapOpenTransportNotAllowed("v1/items/client");
@@ -373,6 +447,10 @@ internal sealed class TrackingHub
     internal string GetText = "first";
     internal bool WatchFailAfterFirst;
     internal CallContext? LastCallContext;
+
+    // Keyed by the composed template of each counted operation.
+    internal readonly Dictionary<string, int> Calls = new(StringComparer.Ordinal);
+    internal readonly Dictionary<string, byte[]> Returns = new(StringComparer.Ordinal);
 }
 
 [SuppressMessage(

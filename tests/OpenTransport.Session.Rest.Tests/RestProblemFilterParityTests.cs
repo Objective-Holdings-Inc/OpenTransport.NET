@@ -47,6 +47,7 @@ internal sealed class RestProblemFilterParityTests
         internal static async Task<FilterHost> StartAsync(int[] problems)
         {
             var builder = WebApplication.CreateBuilder();
+            builder.Services.AddOpenTransportRest();
             builder.WebHost.UseTestServer();
             builder.Logging.ClearProviders();
             var app = builder.Build();
@@ -274,6 +275,7 @@ internal sealed class RestProblemFilterParityTests
     public async Task ValidatorCancellationWithoutAbortBecomes500InternalError()
     {
         var builder = WebApplication.CreateBuilder();
+        builder.Services.AddOpenTransportRest();
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         var app = builder.Build();
