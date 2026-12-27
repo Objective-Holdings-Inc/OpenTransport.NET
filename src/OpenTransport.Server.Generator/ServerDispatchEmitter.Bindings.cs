@@ -418,6 +418,14 @@ internal static partial class ServerDispatchEmitter
         code.Line("options = options.WithRateLimiter(rateLimiter);");
         code.Close();
         code.Close();
+        code.Open("if (options.ExceptionMapper is null)");
+        code.Line(
+            $"var exceptionMapper = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<{S}.IOpenTransportExceptionMapper>(services);"
+        );
+        code.Open("if (exceptionMapper is not null)");
+        code.Line("options = options.WithExceptionMapper(exceptionMapper);");
+        code.Close();
+        code.Close();
         code.Line(
             $"var catalog = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{catalogName}>(services);"
         );
@@ -716,8 +724,9 @@ internal static partial class ServerDispatchEmitter
             $"private static {Sys}.ReadOnlyMemory<byte> Encode({responseType} record, {S}.SessionCodecKind codec)"
         );
         code.Line($"var buffer = new {Buffers}.ArrayBufferWriter<byte>();");
-        code.Open($"if (WriteRecord(codec, buffer, record) != {Ser}.WireReason.None)");
-        code.Line($"throw new {Sys}.InvalidOperationException(\"encode-failed\");");
+        code.Line("var otWriteReason = WriteRecord(codec, buffer, record);");
+        code.Open($"if (otWriteReason != {Ser}.WireReason.None)");
+        code.Line($"throw new {S}.WireEncodeException(otWriteReason);");
         code.Close();
         code.Line("return buffer.WrittenMemory.ToArray();");
         code.Close();

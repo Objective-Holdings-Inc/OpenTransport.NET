@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using OpenTransport.Serialization;
@@ -44,6 +45,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private int _releasing;
     private ISessionBuffer _buffer;
     private IOpenTransportRateLimiter? _rateLimiter;
+    private Func<IOpenTransportExceptionMapper?> _resolveExceptionMapper;
     private int _disposed;
     private long _expiryGeneration;
 
@@ -81,6 +83,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         _options = options;
         _buffer = new LocalSessionBuffer(options.SessionBufferBytes);
         _rateLimiter = options.RateLimiter;
+        var configuredMapper = options.ExceptionMapper;
+        _resolveExceptionMapper = () => configuredMapper;
         _validator = validator;
         _catalog = catalog;
         _handler = handler;
@@ -142,6 +146,170 @@ public sealed partial class SessionServer : IAsyncDisposable
 
             _rateLimiter = rateLimiter;
         }
+    }
+
+    /// <summary>
+    /// Attaches the lookup of an unhandled exception mapper of the hosting binding (for example
+    /// from DI) when <see cref="SessionOptions.ExceptionMapper"/> was left unset. The lookup runs
+    /// for each mapped exception, inside the fail-closed guard. Call before <see cref="Start"/>.
+    /// </summary>
+    internal void UseExceptionMapper(Func<IOpenTransportExceptionMapper?> resolveMapper)
+    {
+        ArgumentNullException.ThrowIfNull(resolveMapper);
+        lock (_gate)
+        {
+            if (_run is not null)
+            {
+                throw new InvalidOperationException(
+                    "The exception mapper is attached before the server starts."
+                );
+            }
+
+            _resolveExceptionMapper = resolveMapper;
+        }
+    }
+
+    // A ProblemException is the handler's own answer and a failed transport write is not a handler
+    // exception: neither is offered to the mapper. peerStream is the call's stream where its
+    // MESSAGE, END and PROBLEM writes can fail. willWriteProblem is false when the call already has its ending: the
+    // exception is then only observed, and a ProblemException is reported as unhandled.
+    private async ValueTask<Problem> MapUnhandledExceptionAsync(
+        OperationDescriptor descriptor,
+        CallContext context,
+        Exception exception,
+        bool transportWriteFault,
+        bool willWriteProblem,
+        IDuplexStream? peerStream,
+        CancellationToken cancellationToken
+    )
+    {
+        if (exception is ProblemException raised)
+        {
+            if (!willWriteProblem)
+            {
+                _options.OnExceptionMapped?.Invoke(
+                    context,
+                    raised,
+                    new ExceptionMappingOutcome(
+                        ProblemCodes.InternalError,
+                        MapperFound: false,
+                        MapperException: null,
+                        ResultCollapsed: false
+                    )
+                );
+                return ProblemCodes.InternalError;
+            }
+
+            return EncodableOrInternal(
+                descriptor.Key,
+                ProblemCodes.FilterHandlerProblem(descriptor, raised.Problem)
+            );
+        }
+
+        ThrowIfEndedByOwner(exception, transportWriteFault, peerStream);
+        if (transportWriteFault)
+        {
+            _options.OnExceptionMapped?.Invoke(
+                context,
+                exception,
+                new ExceptionMappingOutcome(
+                    ProblemCodes.InternalError,
+                    MapperFound: false,
+                    MapperException: null,
+                    ResultCollapsed: false,
+                    TransportWriteFault: true
+                )
+            );
+            return ProblemCodes.InternalError;
+        }
+
+        ExceptionMappingOutcome outcome;
+        try
+        {
+            outcome = await ExceptionMapping
+                .MapWithOutcomeAsync(
+                    _resolveExceptionMapper,
+                    descriptor,
+                    context,
+                    exception,
+                    cancellationToken,
+                    willWriteProblem
+                )
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The mapper gave up on the cancelled token: the host still reports what it was given.
+            ThrowIfEndedByOwner(exception, transportWriteFault, peerStream);
+            _options.OnExceptionMapped?.Invoke(
+                context,
+                exception,
+                new ExceptionMappingOutcome(
+                    ProblemCodes.InternalError,
+                    MapperFound: true,
+                    MapperException: null,
+                    ResultCollapsed: false
+                )
+            );
+            if (willWriteProblem)
+            {
+                throw;
+            }
+
+            return ProblemCodes.InternalError;
+        }
+
+        ThrowIfEndedByOwner(exception, transportWriteFault, peerStream);
+        if (outcome.ShouldReport)
+        {
+            _options.OnExceptionMapped?.Invoke(context, exception, outcome);
+        }
+
+        return willWriteProblem
+            ? EncodableOrInternal(descriptor.Key, outcome.Problem)
+            : outcome.Problem;
+    }
+
+    // A failed END or PROBLEM with which the session itself ends a call's stream: reported, never mapped.
+    private void ReportTransportWriteFault(CallContext context, Exception exception) =>
+        _options.OnExceptionMapped?.Invoke(
+            context,
+            exception,
+            new ExceptionMappingOutcome(
+                ProblemCodes.InternalError,
+                MapperFound: false,
+                MapperException: null,
+                ResultCollapsed: false,
+                TransportWriteFault: true
+            )
+        );
+
+    // A cancellation while the session is ending, or of a write the peer's reset stopped, is no
+    // handler failure: it goes on as the cancellation it is, unmapped and unreported.
+    private void ThrowIfEndedByOwner(
+        Exception exception,
+        bool transportWriteFault,
+        IDuplexStream? peerStream
+    )
+    {
+        if (
+            exception is OperationCanceledException
+            && (IsEnding() || (transportWriteFault && peerStream?.PeerReset is not null))
+        )
+        {
+            ExceptionDispatchInfo.Throw(exception);
+        }
+    }
+
+    private Problem EncodableOrInternal(string operationKey, Problem problem)
+    {
+        var sent = ProblemCodes.EncodeOrInternal(_transport.Codec, problem).Problem;
+        if (ProblemCodes.IsDowngrade(problem, sent))
+        {
+            _options.OnProblemDowngraded?.Invoke(operationKey);
+        }
+
+        return sent;
     }
 
     /// <summary>
@@ -2078,10 +2246,18 @@ public sealed partial class SessionServer : IAsyncDisposable
             }
 
             principal = joinedPrincipal;
+            var reportContext = new CallContext(
+                descriptor.Key,
+                principal,
+                CallContext.FromSession(_transport.Transport),
+                _transport.Codec,
+                _transport.RemoteAddress
+            );
 
             if (_handler is null)
             {
-                await WriteEndOnceAsync(stream, live, cancellationToken).ConfigureAwait(false);
+                await WriteEndOnceAsync(stream, live, cancellationToken, reportContext)
+                    .ConfigureAwait(false);
                 return;
             }
 
@@ -2098,21 +2274,58 @@ public sealed partial class SessionServer : IAsyncDisposable
                 _transport.Transport,
                 bytes => Retain(live, bytes),
                 bytes => ReleaseKept(live, bytes),
-                _transport.RemoteAddress
+                _transport.RemoteAddress,
+                (ex, ctx, writeFault, willWrite, ct) =>
+                    MapUnhandledExceptionAsync(
+                        descriptor,
+                        ctx,
+                        ex,
+                        writeFault,
+                        willWrite && !live.HandlerEnded,
+                        stream,
+                        ct
+                    ),
+                _options.OnProblemDowngraded,
+                () => live.ServerEnded || live.HandlerEnded || live.Stopping
             );
             try
             {
                 await _handler.HandleAsync(call, callLinked.Token).ConfigureAwait(false);
             }
             catch (Exception ex)
-                when (ex is not OperationCanceledException || !callLinked.IsCancellationRequested)
+                when (ex is not OperationCanceledException
+                    || !callLinked.IsCancellationRequested
+                    || (call.IsTransportWriteFault(ex) && live.TerminalWriteAbandoned)
+                )
             {
                 // OT-SES-410: a handler that fails is 500 internal-error, including a cancellation
                 // exception the call token did not cause. A re-judge, deadline, peer reset or session
                 // close that cancelled the call writes nothing here, and the owner writes the one ending
                 // (OT-SES-259, OT-SES-501). A handler that already started its own terminal frame (its
                 // finish failed after it) gets no second one (OT-SES-330, OpenTransport.NET-archive#119). A session
-                // that is closing ends every stream itself and is owed no frame (OT-SES-241).
+                // that is closing ends every stream itself and is owed no frame (OT-SES-241). A terminal write of the
+                // call that missed its deadline cancelled the call itself (OT-SES-944) and is reported here.
+                if (IsEnding() || call.IsPostFrameStopFault(ex))
+                {
+                    return;
+                }
+
+                // A call that already has its ending is still observed, and gets no second one.
+                var mapped = await MapUnhandledExceptionAsync(
+                        descriptor,
+                        reportContext,
+                        ex,
+                        call.IsTransportWriteFault(ex),
+                        willWriteProblem: !(
+                            call.ServerEnded
+                            || live.ServerEnded
+                            || live.HandlerEnded
+                            || live.Stopping
+                        ),
+                        stream,
+                        callLinked.Token
+                    )
+                    .ConfigureAwait(false);
                 if (IsEnding())
                 {
                     return;
@@ -2139,8 +2352,9 @@ public sealed partial class SessionServer : IAsyncDisposable
                     !await WriteProblemOnceAsync(
                             stream,
                             live,
-                            ProblemCodes.InternalError,
-                            cancellationToken
+                            mapped,
+                            cancellationToken,
+                            reportContext: reportContext
                         )
                         .ConfigureAwait(false)
                 )
@@ -2169,12 +2383,14 @@ public sealed partial class SessionServer : IAsyncDisposable
                     || live.MessagesWritten > 0;
                 BeforeIdleTerminalClaim?.Invoke();
                 var claimed = complete
-                    ? await WriteEndOnceAsync(stream, live, cancellationToken).ConfigureAwait(false)
+                    ? await WriteEndOnceAsync(stream, live, cancellationToken, reportContext)
+                        .ConfigureAwait(false)
                     : await WriteProblemOnceAsync(
                             stream,
                             live,
                             ProblemCodes.InternalError,
-                            cancellationToken
+                            cancellationToken,
+                            reportContext: reportContext
                         )
                         .ConfigureAwait(false);
                 if (!claimed)
@@ -2317,22 +2533,31 @@ public sealed partial class SessionServer : IAsyncDisposable
             cancellationToken,
             deadline.Token
         );
+        var wroteProblem = false;
         try
         {
             await WriteStreamProblemCoreAsync(stream, problem, linked.Token).ConfigureAwait(false);
+            wroteProblem = true;
+            // OT-SES-332: a PROBLEM sent before the client's END stops the read.
+            await stream
+                .StopSendingAsync(StreamResetCode.Cancel, linked.Token)
+                .ConfigureAwait(false);
         }
         catch (OperationCanceledException)
             when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
-            await ResetAfterFailedEndingAsync(stream).ConfigureAwait(false);
+            // A PROBLEM that went out with its FIN is the stream's ending: a late stop resets nothing.
+            if (!wroteProblem)
+            {
+                await ResetAfterFailedEndingAsync(stream).ConfigureAwait(false);
+            }
         }
     }
 
     private async Task WriteStreamProblemCoreAsync(
         IDuplexStream stream,
         Problem problem,
-        CancellationToken cancellationToken,
-        bool stopSending = true
+        CancellationToken cancellationToken
     )
     {
         var bytes = FrameBytes.Encode(
@@ -2341,13 +2566,6 @@ public sealed partial class SessionServer : IAsyncDisposable
             (codec, output) => ProtocolCodec.WriteProblem(codec, output, problem)
         );
         await stream.WriteAndFinishAsync(bytes, cancellationToken).ConfigureAwait(false);
-        if (stopSending)
-        {
-            // OT-SES-332: a PROBLEM sent before the client's END stops the read.
-            await stream
-                .StopSendingAsync(StreamResetCode.Cancel, cancellationToken)
-                .ConfigureAwait(false);
-        }
     }
 
     private async ValueTask RefuseAuthenticateAsync()
@@ -3034,6 +3252,17 @@ public sealed partial class SessionServer : IAsyncDisposable
                 // The live stream was disposed first: nothing is left to cancel.
             }
         }
+
+        /// <summary>
+        /// True once a terminal frame written through the gate failed with nobody else to end the stream, so the gate
+        /// reset it (OT-SES-944).
+        /// </summary>
+        internal bool TerminalWriteAbandoned => Volatile.Read(ref _terminalWriteAbandoned);
+
+        private bool _terminalWriteAbandoned;
+
+        internal void MarkTerminalWriteAbandoned() =>
+            Volatile.Write(ref _terminalWriteAbandoned, true);
 
         /// <summary>True when a handler wrote its own <c>END</c> or <c>PROBLEM</c> frame, or finished the stream (OT-SES-334).</summary>
         internal bool HandlerEnded => Volatile.Read(ref _handlerEnded);
@@ -3873,14 +4102,16 @@ public sealed partial class SessionServer : IAsyncDisposable
 
             public ValueTask WriteTerminalAsync(
                 ReadOnlyMemory<byte> frame,
+                Action? frameWritten,
                 CancellationToken cancellationToken
-            ) => WriteTerminalCoreAsync(frame, stopSending: null, cancellationToken);
+            ) => WriteTerminalCoreAsync(frame, stopSending: null, frameWritten, cancellationToken);
 
             public ValueTask WriteProblemTerminalAsync(
                 ReadOnlyMemory<byte> frame,
                 StreamResetCode stopSending,
+                Action? frameWritten,
                 CancellationToken cancellationToken
-            ) => WriteTerminalCoreAsync(frame, stopSending, cancellationToken);
+            ) => WriteTerminalCoreAsync(frame, stopSending, frameWritten, cancellationToken);
 
             // A message that is refused is released before the PROBLEM that answers it is queued (OT-SES-353).
             private void ReleaseReadForProblem(ReadOnlyMemory<byte> frame)
@@ -3894,6 +4125,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             private async ValueTask WriteTerminalCoreAsync(
                 ReadOnlyMemory<byte> frame,
                 StreamResetCode? stopSending,
+                Action? frameWritten,
                 CancellationToken cancellationToken
             )
             {
@@ -3905,6 +4137,7 @@ public sealed partial class SessionServer : IAsyncDisposable
 
                 var held = false;
                 var writing = false;
+                var wroteFrame = false;
                 var refused = false;
                 // OT-SES-944: one deadline for the whole terminal write, counted from now and including the wait for the
                 // writer of the stream. When it passes, the failure below ends the stream with the reset internal-error.
@@ -3926,6 +4159,8 @@ public sealed partial class SessionServer : IAsyncDisposable
                     writing = true;
 
                     await _live.Inner.WriteAndFinishAsync(frame, bounded).ConfigureAwait(false);
+                    wroteFrame = true;
+                    frameWritten?.Invoke();
                     var stopClientAfterTerminal =
                         _live.CompleteTerminalWriteAndTakeDeferredClientStop(
                             hasExplicitStop: stopSending is not null,
@@ -3950,11 +4185,12 @@ public sealed partial class SessionServer : IAsyncDisposable
                         }
                     }
                 }
-                catch (Exception ex) when (!refused && _live.NoOneElseEnds(ex))
+                catch (Exception ex) when (!refused && !wroteFrame && _live.NoOneElseEnds(ex))
                 {
                     // The terminal frame failed, so the stream has no ending: it ends with the reset of OT-SES-259 and
                     // the failure goes on to the caller (see LiveStream.NoOneElseEnds). A reset that fails in turn
                     // replaces the exception: the stream is marked ended before it is sent.
+                    _live.MarkTerminalWriteAbandoned();
                     await _live.AbandonAsync(bounded).ConfigureAwait(false);
                     throw;
                 }

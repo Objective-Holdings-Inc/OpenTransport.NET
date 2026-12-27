@@ -32,17 +32,22 @@ public abstract class NotesRecordHub : global::OpenTransport.Session.IRecordHub
     protected static global::System.ReadOnlyMemory<byte> Encode(Note record, global::OpenTransport.Session.SessionCodecKind codec)
     {
         var buffer = new global::System.Buffers.ArrayBufferWriter<byte>();
+        global::OpenTransport.Serialization.WireReason otWriteReason;
         if (codec == global::OpenTransport.Session.SessionCodecKind.MessagePack)
         {
-            global::OpenTransport.Serialization.Generated.NoteCodec.MessagePack.Write(record, buffer);
+            otWriteReason = global::OpenTransport.Serialization.Generated.NoteCodec.MessagePack.Write(record, buffer);
         }
         else if (codec == global::OpenTransport.Session.SessionCodecKind.Json)
         {
-            global::OpenTransport.Serialization.Generated.NoteCodec.Json.Write(record, buffer);
+            otWriteReason = global::OpenTransport.Serialization.Generated.NoteCodec.Json.Write(record, buffer);
         }
         else
         {
             throw new global::System.InvalidOperationException("unknown-codec");
+        }
+        if (otWriteReason != global::OpenTransport.Serialization.WireReason.None)
+        {
+            throw new global::OpenTransport.Session.WireEncodeException(otWriteReason);
         }
         return buffer.WrittenMemory.ToArray();
     }

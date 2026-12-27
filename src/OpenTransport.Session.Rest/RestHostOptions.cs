@@ -101,4 +101,12 @@ public sealed class RestHostOptions
     /// per-call rate limiting when none is registered.
     /// </summary>
     public IOpenTransportRateLimiter? RateLimiter { get; init; }
+
+    /// <summary>
+    /// Optional transport-neutral mapper invoked on unhandled handler exceptions. When set explicitly, this mapper
+    /// takes precedence over any DI registration. When <see langword="null"/>, <see cref="RestEndpointRuntime"/>
+    /// falls back to an <see cref="IOpenTransportExceptionMapper"/> registered in <c>HttpContext.RequestServices</c>,
+    /// or answers 500 <c>internal-error</c> when none is registered.
+    /// </summary>
+    public IOpenTransportExceptionMapper? ExceptionMapper { get; init; }
 }

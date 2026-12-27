@@ -1,5 +1,6 @@
 using System;
 using System.Net;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -35,11 +36,24 @@ public sealed class OperationCall
         SessionTransportKind transport,
         Func<int, bool> retain,
         Action<int> release,
-        IPAddress? remoteAddress = null
+        IPAddress? remoteAddress = null,
+        Func<
+            Exception,
+            CallContext,
+            bool,
+            bool,
+            CancellationToken,
+            ValueTask<Problem>
+        >? mapUnhandledException = null,
+        Action<string>? problemDowngraded = null,
+        Func<bool>? isEnded = null
     )
     {
         _retain = retain ?? throw new ArgumentNullException(nameof(retain));
         _release = release ?? throw new ArgumentNullException(nameof(release));
+        _mapUnhandledException = mapUnhandledException;
+        _problemDowngraded = problemDowngraded;
+        _isEnded = isEnded;
         Operation = operation;
         Open = open;
         Principal = principal;
@@ -51,6 +65,60 @@ public sealed class OperationCall
 
     private readonly Func<int, bool> _retain;
     private readonly Action<int> _release;
+    private readonly Func<
+        Exception,
+        CallContext,
+        bool,
+        bool,
+        CancellationToken,
+        ValueTask<Problem>
+    >? _mapUnhandledException;
+
+    private readonly Action<string>? _problemDowngraded;
+
+    private readonly Func<bool>? _isEnded;
+
+    private static readonly object WriteFaultMarker = new();
+
+    private static readonly object PostFrameStopFaultMarker = new();
+
+    // Weak keys: a fault the handler swallows is not kept for the rest of the call.
+    private ConditionalWeakTable<Exception, object>? _transportWriteFaults;
+
+    /// <summary>
+    /// True when <paramref name="exception"/> is the failure of one of this call's own <c>MESSAGE</c>, <c>END</c>
+    /// or <c>PROBLEM</c> writes.
+    /// </summary>
+    internal bool IsTransportWriteFault(Exception exception) =>
+        Volatile.Read(ref _transportWriteFaults)?.TryGetValue(exception, out var marker) == true
+        && ReferenceEquals(marker, WriteFaultMarker);
+
+    /// <summary>
+    /// True when <paramref name="exception"/> is a failure of <c>StopSendingAsync</c> after this call's terminal
+    /// <c>END</c> or <c>PROBLEM</c> frame and finish already went out.
+    /// </summary>
+    internal bool IsPostFrameStopFault(Exception exception) =>
+        Volatile.Read(ref _transportWriteFaults)?.TryGetValue(exception, out var marker) == true
+        && ReferenceEquals(marker, PostFrameStopFaultMarker);
+
+    private void RecordTransportWriteFault(Exception exception) =>
+        RecordFaultMarker(exception, WriteFaultMarker);
+
+    private void RecordPostFrameStopFault(Exception exception) =>
+        RecordFaultMarker(exception, PostFrameStopFaultMarker);
+
+    private void RecordFaultMarker(Exception exception, object marker)
+    {
+        var faults = Volatile.Read(ref _transportWriteFaults);
+        if (faults is null)
+        {
+            var created = new ConditionalWeakTable<Exception, object>();
+            faults =
+                Interlocked.CompareExchange(ref _transportWriteFaults, created, null) ?? created;
+        }
+
+        faults.AddOrUpdate(exception, marker);
+    }
 
     /// <summary>
     /// Keeps what is charged for the message the call read last, and charges <paramref name="bytes"/> in all for it until the
@@ -119,14 +187,22 @@ public sealed class OperationCall
     /// <summary>Writes one <c>MESSAGE</c> whose payload is already encoded.</summary>
     /// <param name="payload">The encoded value.</param>
     /// <param name="cancellationToken">Cancels the write.</param>
-    public ValueTask WriteMessageAsync(
+    public async ValueTask WriteMessageAsync(
         ReadOnlyMemory<byte> payload,
         CancellationToken cancellationToken
-    ) =>
-        Stream.WriteAsync(
-            FrameBytes.Encode(new SessionFrame(FrameType.Message, payload)),
-            cancellationToken
-        );
+    )
+    {
+        var frame = FrameBytes.Encode(new SessionFrame(FrameType.Message, payload));
+        try
+        {
+            await Stream.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            RecordTransportWriteFault(ex);
+            throw;
+        }
+    }
 
     /// <summary>Writes <c>END</c> and finishes this direction.</summary>
     /// <param name="cancellationToken">Cancels the write.</param>
@@ -154,10 +230,13 @@ public sealed class OperationCall
     {
         ArgumentNullException.ThrowIfNull(problem);
         // OT-SES-401, OT-SES-412: neither another status nor a local problem leaves a server (OT-SES-410).
-        var encoded = ProblemCodes.EncodeOrInternal(
-            Codec,
-            problem.HasAllowedStatus ? problem : ProblemCodes.InternalError
-        );
+        var allowed = problem.HasAllowedStatus ? problem : ProblemCodes.InternalError;
+        var encoded = ProblemCodes.EncodeOrInternal(Codec, allowed);
+        if (ProblemCodes.IsDowngrade(allowed, encoded.Problem))
+        {
+            _problemDowngraded?.Invoke(Operation.Key);
+        }
+
         problem = encoded.Problem;
         var bytes = FrameBytes.Encode(new SessionFrame(FrameType.Problem, encoded.Payload));
         ServerEnded = true;
@@ -168,8 +247,111 @@ public sealed class OperationCall
             ? StreamResetCode.TooLarge
             : StreamResetCode.Cancel;
         return Stream is ITerminalStream terminal
-            ? terminal.WriteProblemTerminalAsync(bytes, stopSending, cancellationToken)
+            ? WriteProblemCoreAsync(terminal, bytes, stopSending, cancellationToken)
             : WriteTerminalAsync(bytes, cancellationToken);
+    }
+
+    /// <summary>
+    /// Answers an <paramref name="exception"/> the handler let out, and writes the resulting <c>PROBLEM</c> frame when
+    /// the stream has no ending yet. A <see cref="ProblemException"/> is never offered to the mapper: its problem is
+    /// filtered against <see cref="Operation"/> with <see cref="ProblemCodes.FilterHandlerProblem"/>. Any other
+    /// exception is mapped through the host's <see cref="IOpenTransportExceptionMapper"/> (500 <c>internal-error</c>
+    /// without one) and filtered the same way (OT-SES-401, OT-SES-410, OT-SES-411). A failed stop of the client's
+    /// sending (<c>StopSendingAsync</c>) after the terminal <c>END</c> or <c>PROBLEM</c> frame and finish have gone
+    /// out is neither mapped nor reported. The failure of this call's own <c>MESSAGE</c>, <c>END</c>, or
+    /// <c>PROBLEM</c> write is not a handler exception: when the handler does not catch it, it is never offered to the
+    /// mapper, only to the host's log, and it is answered 500 <c>internal-error</c> when the stream can still take an
+    /// ending. A cancellation while the session is ending, or of a write the peer's reset stopped, is rethrown, neither
+    /// mapped nor reported. Any other exception thrown after the ending (written by this call, on its stream or by the
+    /// session, or a peer's reset) is still observed by the mapper and the host's log (a <see cref="ProblemException"/>
+    /// by the log only), and nothing more is written; a mapper that gives up on the cancelled token leaves the original
+    /// exception in the host's log.
+    /// </summary>
+    /// <param name="exception">The unhandled exception thrown by the handler.</param>
+    /// <param name="cancellationToken">Cancels mapping and writing.</param>
+    public async ValueTask WriteUnhandledExceptionAsync(
+        Exception exception,
+        CancellationToken cancellationToken
+    )
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        if (IsPostFrameStopFault(exception))
+        {
+            return;
+        }
+
+        var alreadyEnded = IsCallEnded();
+        Problem problem;
+        if (_mapUnhandledException is not null)
+        {
+            var callContext = new CallContext(
+                Operation.Key,
+                Principal,
+                CallContext.FromSession(Transport),
+                Codec,
+                RemoteAddress
+            );
+            problem = await _mapUnhandledException(
+                    exception,
+                    callContext,
+                    IsTransportWriteFault(exception),
+                    !alreadyEnded,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        else
+        {
+            problem = exception is ProblemException raised
+                ? ProblemCodes.FilterHandlerProblem(Operation, raised.Problem)
+                : ProblemCodes.InternalError;
+        }
+
+        // Read again: the call may have ended while the mapper ran.
+        if (alreadyEnded || IsCallEnded())
+        {
+            return;
+        }
+
+        await WriteProblemAsync(problem, cancellationToken).ConfigureAwait(false);
+    }
+
+    private bool IsCallEnded() =>
+        ServerEnded || (_isEnded?.Invoke() ?? false) || Stream.PeerReset is not null;
+
+    private async ValueTask WriteProblemCoreAsync(
+        ITerminalStream terminal,
+        ReadOnlyMemory<byte> bytes,
+        StreamResetCode stopSending,
+        CancellationToken cancellationToken
+    )
+    {
+        var written = false;
+        try
+        {
+            await terminal
+                .WriteProblemTerminalAsync(
+                    bytes,
+                    stopSending,
+                    () => written = true,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // Once the frame is out, a failure of the stop of the client's sending is no failed write.
+            if (!written)
+            {
+                RecordTransportWriteFault(ex);
+            }
+            else
+            {
+                RecordPostFrameStopFault(ex);
+            }
+
+            throw;
+        }
     }
 
     private async ValueTask WriteTerminalAsync(
@@ -178,12 +360,31 @@ public sealed class OperationCall
     )
     {
         ServerEnded = true;
-        if (Stream is ITerminalStream terminal)
+        var written = false;
+        try
         {
-            await terminal.WriteTerminalAsync(frame, cancellationToken).ConfigureAwait(false);
-            return;
-        }
+            if (Stream is ITerminalStream terminal)
+            {
+                await terminal
+                    .WriteTerminalAsync(frame, () => written = true, cancellationToken)
+                    .ConfigureAwait(false);
+                return;
+            }
 
-        await Stream.WriteAndFinishAsync(frame, cancellationToken).ConfigureAwait(false);
+            await Stream.WriteAndFinishAsync(frame, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            if (!written)
+            {
+                RecordTransportWriteFault(ex);
+            }
+            else
+            {
+                RecordPostFrameStopFault(ex);
+            }
+
+            throw;
+        }
     }
 }

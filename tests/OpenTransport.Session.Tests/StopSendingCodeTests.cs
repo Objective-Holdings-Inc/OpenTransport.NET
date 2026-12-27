@@ -115,12 +115,14 @@ internal sealed class StopSendingCodeTests
 
         public ValueTask WriteTerminalAsync(
             ReadOnlyMemory<byte> frame,
+            Action? frameWritten,
             CancellationToken cancellationToken
         ) => ValueTask.CompletedTask;
 
         public ValueTask WriteProblemTerminalAsync(
             ReadOnlyMemory<byte> frame,
             StreamResetCode stopSending,
+            Action? frameWritten,
             CancellationToken cancellationToken
         )
         {

@@ -1,10 +1,13 @@
 using System;
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -161,6 +164,147 @@ internal sealed class HubRound1Tests
         Expect.That(problem.Status == 500, problem.Status.ToString(CultureInfo.InvariantCulture));
         Expect.That(problem.Title == "internal-error", problem.Title);
         Expect.That(problem.Detail is null, problem.Detail ?? "not-null");
+    }
+
+    [Test]
+    [Arguments("write-end", "End")]
+    [Arguments("peer-reset", "")]
+    [Arguments("stream-reset", "")]
+    [Arguments("stream-end", "End")]
+    [Arguments("incoming-fault", "")]
+    public async Task AProblemThrownAfterTheCallEndedIsReportedAndWritesNothingMore(
+        string ending,
+        string frames
+    )
+    {
+        var loaded = LoadShapes();
+        var dispatcher = Dispatcher(loaded);
+        var fault = new ProblemException(
+            new Problem(null, [], 404, "not-found", "https://example/not-found")
+        );
+        var clientStream = new TaskCompletionSource<IDuplexStream>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var calls = loaded.GetType("Acme.Shapes.Round1Calls")!;
+        calls
+            .GetProperty("Get")!
+            .SetValue(
+                null,
+                new Func<Guid, OperationCall, CancellationToken, Task<object>>(
+                    async (_, operation, token) =>
+                    {
+                        if (ending == "write-end")
+                        {
+                            await operation.WriteEndAsync(token).ConfigureAwait(false);
+                        }
+                        else if (ending == "peer-reset")
+                        {
+                            var peer = await clientStream.Task.ConfigureAwait(false);
+                            await peer.ResetAsync(StreamResetCode.Cancel, CancellationToken.None)
+                                .ConfigureAwait(false);
+                        }
+                        else if (ending == "stream-reset")
+                        {
+                            await operation
+                                .Stream.ResetAsync(StreamResetCode.InternalError, token)
+                                .ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            var end = new ArrayBufferWriter<byte>();
+                            FrameCodec.Write(end, SessionFrame.End);
+                            await operation
+                                .Stream.WriteAsync(end.WrittenMemory, token)
+                                .ConfigureAwait(false);
+                        }
+
+                        throw fault;
+                    }
+                )
+            );
+        calls.GetProperty("ChatFault")!.SetValue(null, fault);
+        var mapperCalls = 0;
+        var reported = new ConcurrentQueue<(Exception Ex, bool WriteFault)>();
+        var written = new ConcurrentQueue<FrameType>();
+        var catalog = new GetCatalog();
+        var pair = new MemoryDuplexPair(SessionTransportKind.WebTransport, SessionCodecKind.Json);
+        var server = new SessionServer(
+            new RecordingSession(pair.Server, written),
+            new SessionOptions
+            {
+                ExceptionMapper = new CountingMapper(() => Interlocked.Increment(ref mapperCalls)),
+                OnExceptionMapped = (_, ex, outcome) =>
+                    reported.Enqueue((ex, outcome.TransportWriteFault)),
+            },
+            new ReaderValidator(),
+            catalog,
+            dispatcher
+        );
+        await using (server.ConfigureAwait(false))
+        {
+            var client = new SessionClient(
+                pair.Client,
+                new SessionClientOptions
+                {
+                    CatalogVersion = catalog.Version,
+                    EnableAutoRefresh = false,
+                },
+                static (_, _) => new ValueTask<string>("reader")
+            );
+            await using (client.ConfigureAwait(false))
+            {
+                var bound = TimeSpan.FromSeconds(5);
+                server.Start();
+                await client
+                    .HandshakeAsync(CancellationToken.None)
+                    .AsTask()
+                    .WaitAsync(bound)
+                    .ConfigureAwait(false);
+                var id = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"u8);
+                var chat = ending == "incoming-fault";
+                var stream = await client
+                    .OpenCallAsync(
+                        new Open(
+                            chat ? GetCatalog.ChatKey : GetCatalog.Key,
+                            [new OpenParameter("id", new SlotValue.UuidValue(id))]
+                        ),
+                        CancellationToken.None
+                    )
+                    .ConfigureAwait(false);
+                // A PROBLEM from the client is no incoming frame of a duplex call: the dispatcher resets the stream.
+                await WriteFrameAsync(
+                        stream,
+                        chat
+                            ? new SessionFrame(FrameType.Problem, "{}"u8.ToArray())
+                            : SessionFrame.End
+                    )
+                    .ConfigureAwait(false);
+                clientStream.TrySetResult(stream);
+
+                using var deadline = new CancellationTokenSource(bound);
+                while (reported.IsEmpty || server.OpenOperations != 0)
+                {
+                    await Task.Yield();
+                    deadline.Token.ThrowIfCancellationRequested();
+                }
+
+                var reports = reported.ToArray();
+                Expect.That(
+                    reports.Length == 1
+                        && ReferenceEquals(reports[0].Ex, fault)
+                        && !reports[0].WriteFault,
+                    string.Join(",", reports.Select(r => r.Ex.GetType().Name))
+                );
+                Expect.That(
+                    Volatile.Read(ref mapperCalls) == 0,
+                    "a ProblemException is never mapped"
+                );
+                Expect.That(
+                    string.Join(",", written) == frames,
+                    $"frames written: {string.Join(",", written)}"
+                );
+            }
+        }
     }
 
     [Test]
@@ -405,6 +549,37 @@ internal sealed class HubRound1Tests
     }
 
     [Test]
+    public void RecordHubEncodeFailureThrowsWireEncodeException()
+    {
+        var files = Workspace.GenerateServices(Shapes, "Acme.Shapes");
+        var (assembly, problems) = S2Compiler.Load(files, Extra);
+        Expect.That(assembly is not null, string.Join("\n", problems.Take(20)));
+        var noteType = assembly!.GetType("Acme.Shapes.Note")!;
+        var note = Activator.CreateInstance(noteType)!;
+        noteType.GetProperty("Text")!.SetValue(note, null);
+        var encode = assembly
+            .GetType("Acme.Shapes.NotesRecordHub")!
+            .GetMethod("Encode", BindingFlags.NonPublic | BindingFlags.Static)!;
+        foreach (var codec in new[] { SessionCodecKind.MessagePack, SessionCodecKind.Json })
+        {
+            Exception? thrown = null;
+            try
+            {
+                _ = encode.Invoke(null, [note, codec]);
+            }
+            catch (TargetInvocationException ex)
+            {
+                thrown = ex.InnerException;
+            }
+
+            Expect.That(
+                thrown is WireEncodeException { Reason: WireReason.NullNotAllowed },
+                $"{codec}: {thrown?.GetType().Name}"
+            );
+        }
+    }
+
+    [Test]
     public async Task ConcurrentAppliesSerializeAndAnInterleavedSnapshotUpdatesTheHandle()
     {
         var files = Workspace.GenerateServices(Shapes, "Acme.Shapes");
@@ -612,6 +787,152 @@ internal sealed class HubRound1Tests
             """
         );
 
+    private sealed class GetCatalog : IOperationCatalog
+    {
+        internal const string Key = "v1/calls/get/{id}";
+        internal const string ChatKey = "v1/calls/chat/{id}";
+
+        public string Version => "1.0";
+
+        public bool TryGet(string key, out OperationDescriptor? operation)
+        {
+            operation = string.Equals(key, Key, StringComparison.Ordinal)
+                ? new OperationDescriptor(
+                    Key,
+                    CallShape.Unary,
+                    [new ParameterSlot("id", SlotKind.Uuid)],
+                    ["reader"],
+                    "v1/calls",
+                    problems: [401, 404]
+                )
+                : null;
+            if (string.Equals(key, ChatKey, StringComparison.Ordinal))
+            {
+                operation = new OperationDescriptor(
+                    ChatKey,
+                    CallShape.Duplex,
+                    [new ParameterSlot("id", SlotKind.Uuid)],
+                    ["reader"],
+                    "v1/calls",
+                    problems: [401, 404]
+                );
+            }
+
+            return operation is not null;
+        }
+    }
+
+    private sealed class ReaderValidator : ICredentialValidator
+    {
+        public ValueTask<CredentialValidation> ValidateAsync(
+            string token,
+            DateTimeOffset now,
+            CancellationToken cancellationToken
+        ) =>
+            new(
+                CredentialValidation.Accept(
+                    new SessionPrincipal("sub", "https://issuer.example", ["reader"], now),
+                    now.AddMinutes(5)
+                )
+            );
+    }
+
+    private sealed class CountingMapper(Action called) : IOpenTransportExceptionMapper
+    {
+        public ValueTask<Problem?> MapAsync(
+            Exception exception,
+            CallContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            called();
+            return new ValueTask<Problem?>((Problem?)null);
+        }
+    }
+
+    private sealed class RecordingStream(IDuplexStream inner, ConcurrentQueue<FrameType> written)
+        : IDuplexStream,
+            IResetObservable
+    {
+        public StreamResetCode? PeerReset => inner.PeerReset;
+
+        [SuppressMessage(
+            "Design",
+            "CA1003:Use generic EventHandler",
+            Justification = "IResetObservable takes the reset code, not EventArgs."
+        )]
+        public event Action<StreamResetCode>? ResetObserved
+        {
+            add => ((IResetObservable)inner).ResetObserved += value;
+            remove => ((IResetObservable)inner).ResetObserved -= value;
+        }
+
+        public ValueTask WriteAsync(ReadOnlyMemory<byte> frame, CancellationToken cancellationToken)
+        {
+            written.Enqueue((FrameType)frame.Span[0]);
+            return inner.WriteAsync(frame, cancellationToken);
+        }
+
+        public ValueTask<ReadOnlyMemory<byte>> ReadAsync(CancellationToken cancellationToken) =>
+            inner.ReadAsync(cancellationToken);
+
+        public ValueTask FinishAsync(CancellationToken cancellationToken) =>
+            inner.FinishAsync(cancellationToken);
+
+        public ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken) =>
+            inner.ResetAsync(code, cancellationToken);
+
+        public ValueTask StopSendingAsync(
+            StreamResetCode code,
+            CancellationToken cancellationToken
+        ) => inner.StopSendingAsync(code, cancellationToken);
+    }
+
+    private sealed class RecordingSession(IDuplexSession inner, ConcurrentQueue<FrameType> written)
+        : IDuplexSession
+    {
+        public SessionTransportKind Transport => inner.Transport;
+
+        public SessionCodecKind Codec => inner.Codec;
+
+        public IDuplexStream Control => inner.Control;
+
+        public ValueTask<IDuplexStream> OpenStreamAsync(CancellationToken cancellationToken) =>
+            inner.OpenStreamAsync(cancellationToken);
+
+        public async IAsyncEnumerable<IDuplexStream> AcceptStreamsAsync(
+            [EnumeratorCancellation] CancellationToken cancellationToken
+        )
+        {
+            await foreach (
+                var stream in inner.AcceptStreamsAsync(cancellationToken).ConfigureAwait(false)
+            )
+            {
+                yield return new RecordingStream(stream, written);
+            }
+        }
+
+        public ValueTask SendDatagramAsync(
+            ReadOnlyMemory<byte> payload,
+            CancellationToken cancellationToken
+        ) => inner.SendDatagramAsync(payload, cancellationToken);
+
+        public event Action<ReadOnlyMemory<byte>>? DatagramReceived
+        {
+            add => inner.DatagramReceived += value;
+            remove => inner.DatagramReceived -= value;
+        }
+
+        public void ObservePeerClose(SessionCloseCode code) => inner.ObservePeerClose(code);
+
+        public ValueTask CloseAsync(SessionCloseCode code, CancellationToken cancellationToken) =>
+            inner.CloseAsync(code, cancellationToken);
+
+        public SessionCloseCode? CloseCode => inner.CloseCode;
+
+        public Task WhenClosed => inner.WhenClosed;
+    }
+
     private const string Extra = """
         namespace Acme.Shapes
         {
@@ -619,14 +940,16 @@ internal sealed class HubRound1Tests
             {
                 public static global::System.Func<global::System.Guid, global::OpenTransport.Session.OperationCall, global::System.Threading.CancellationToken, global::System.Threading.Tasks.Task<object>>? Get { get; set; }
 
-                public override global::System.Threading.Tasks.Task<Note> GetAsync(global::System.Guid id, global::OpenTransport.Session.OperationCall call, global::System.Threading.CancellationToken cancellationToken)
+                public static global::System.Exception? ChatFault { get; set; }
+
+                public override async global::System.Threading.Tasks.Task<Note> GetAsync(global::System.Guid id, global::OpenTransport.Session.OperationCall call, global::System.Threading.CancellationToken cancellationToken)
                 {
                     if (Get is null)
                     {
                         throw new global::System.NotImplementedException();
                     }
 
-                    return Get(id, call, cancellationToken).ContinueWith(static t => (Note)t.Result);
+                    return (Note)await Get(id, call, cancellationToken).ConfigureAwait(false);
                 }
 
                 public override global::System.Threading.Tasks.Task<Note> PutAsync(Note request, global::OpenTransport.Session.OperationCall call, global::System.Threading.CancellationToken cancellationToken) => throw new global::System.NotImplementedException();
@@ -643,6 +966,11 @@ internal sealed class HubRound1Tests
                 {
                     await foreach (var _ in request)
                     {
+                    }
+
+                    if (ChatFault is not null)
+                    {
+                        throw ChatFault;
                     }
 
                     yield break;

@@ -430,6 +430,22 @@ internal sealed class SessionHarness : IAsyncDisposable
         set => _controlGate.OperationResetEntered = value;
     }
 
+    /// <summary>
+    /// The next server <c>StopSendingAsync</c> of an operation stream waits for this task and observes its token.
+    /// </summary>
+    internal TaskCompletionSource? HoldNextStopSending
+    {
+        get => _controlGate.HoldNextStopSending;
+        set => _controlGate.HoldNextStopSending = value;
+    }
+
+    /// <summary>Completes when a held stop of the peer's sending (<see cref="HoldNextStopSending"/>) is reached.</summary>
+    internal TaskCompletionSource? HeldStopSendingEntered
+    {
+        get => _controlGate.HeldStopSendingEntered;
+        set => _controlGate.HeldStopSendingEntered = value;
+    }
+
     /// <summary>The next server operation write throws this exception, as a transport that failed would.</summary>
     internal Exception? FailNextOperationWrite
     {
@@ -480,7 +496,8 @@ internal sealed class SessionHarness : IAsyncDisposable
         int sessionBufferBytes = SessionLimits.SessionBufferedBytes,
         TimeSpan? terminalWriteDeadline = null,
         IOpenTransportAuthorizer? authorizer = null,
-        TimeSpan? rejudgeDeadline = null
+        TimeSpan? rejudgeDeadline = null,
+        Action<CallContext, Exception, ExceptionMappingOutcome>? onExceptionMapped = null
     )
     {
         var harness = Create(
@@ -498,7 +515,8 @@ internal sealed class SessionHarness : IAsyncDisposable
             sessionBufferBytes,
             terminalWriteDeadline,
             authorizer,
-            rejudgeDeadline
+            rejudgeDeadline,
+            onExceptionMapped
         );
         if (buffer is not null)
         {
@@ -524,7 +542,8 @@ internal sealed class SessionHarness : IAsyncDisposable
         int sessionBufferBytes = SessionLimits.SessionBufferedBytes,
         TimeSpan? terminalWriteDeadline = null,
         IOpenTransportAuthorizer? authorizer = null,
-        TimeSpan? rejudgeDeadline = null
+        TimeSpan? rejudgeDeadline = null,
+        Action<CallContext, Exception, ExceptionMappingOutcome>? onExceptionMapped = null
     )
     {
         var time = new ManualTimeProvider(Start);
@@ -550,6 +569,7 @@ internal sealed class SessionHarness : IAsyncDisposable
             TerminalWriteDeadline =
                 terminalWriteDeadline
                 ?? TimeSpan.FromSeconds(SessionLimits.TerminalWriteDeadlineSeconds),
+            OnExceptionMapped = onExceptionMapped,
         };
         var controlGate = new ControlWriteGateSession(duplex.Server);
         SessionServer? server = null;
@@ -803,6 +823,10 @@ internal sealed class ControlWriteGateSession : IDuplexSession
 
     internal Exception? FailNextOperationReset;
 
+    internal TaskCompletionSource? HoldNextStopSending;
+
+    internal TaskCompletionSource? HeldStopSendingEntered;
+
     internal int OperationResetCount;
 
     /// <summary>
@@ -996,14 +1020,30 @@ internal sealed class OperationWriteGateStream : IDuplexStream, IResetObservable
         await _inner.ResetAsync(code, cancellationToken).ConfigureAwait(false);
     }
 
-    public ValueTask StopSendingAsync(StreamResetCode code, CancellationToken cancellationToken)
+    public async ValueTask StopSendingAsync(
+        StreamResetCode code,
+        CancellationToken cancellationToken
+    )
     {
+        TaskCompletionSource? hold;
+        lock (_session.WriteGate)
+        {
+            hold = _session.HoldNextStopSending;
+            _session.HoldNextStopSending = null;
+        }
+
+        if (hold is not null)
+        {
+            _session.HeldStopSendingEntered?.TrySetResult();
+            await hold.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         if (_session.OperationStreamsHonorCancellation)
         {
             cancellationToken.ThrowIfCancellationRequested();
         }
 
-        return _inner.StopSendingAsync(code, cancellationToken);
+        await _inner.StopSendingAsync(code, cancellationToken).ConfigureAwait(false);
     }
 }
 

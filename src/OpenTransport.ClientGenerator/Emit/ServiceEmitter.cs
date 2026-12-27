@@ -739,23 +739,28 @@ internal static partial class ServiceEmitter
     {
         code.Open($"catch ({S}.ProblemException ex)");
         code.Line(
-            "await WriteApplicationProblemAsync(operation, ex.Problem, cancellationToken).ConfigureAwait(false);"
+            "await operation.WriteUnhandledExceptionAsync(ex, cancellationToken).ConfigureAwait(false);"
         );
         code.Close();
-        code.Open($"catch ({Sys}.OperationCanceledException)");
+        code.Open(
+            $"catch ({Sys}.OperationCanceledException) when (cancellationToken.IsCancellationRequested)"
+        );
         code.Line("throw;");
         code.Close();
-        code.Open("catch");
-        code.Line("await WriteUnhandledAsync(operation, cancellationToken).ConfigureAwait(false);");
+        code.Open($"catch ({Sys}.Exception ex)");
+        code.Line(
+            "await operation.WriteUnhandledExceptionAsync(ex, cancellationToken).ConfigureAwait(false);"
+        );
         code.Close();
     }
 
     private static void WriteResponse(CodeBuilder code, string name)
     {
         code.Line($"var payload = new {Buffers}.ArrayBufferWriter<byte>();");
-        code.Open($"if (Write(operation.Codec, payload, {name}) != {Ser}.WireReason.None)");
+        code.Line($"var otWriteReason = Write(operation.Codec, payload, {name});");
+        code.Open($"if (otWriteReason != {Ser}.WireReason.None)");
         code.Line(
-            $"await operation.WriteProblemAsync({S}.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);"
+            $"await operation.WriteUnhandledExceptionAsync(new {S}.WireEncodeException(otWriteReason), cancellationToken).ConfigureAwait(false);"
         );
         code.Line("return;");
         code.Close();
@@ -768,9 +773,10 @@ internal static partial class ServiceEmitter
     private static void WriteItem(CodeBuilder code, string name)
     {
         code.Line($"var payload = new {Buffers}.ArrayBufferWriter<byte>();");
-        code.Open($"if (Write(operation.Codec, payload, {name}) != {Ser}.WireReason.None)");
+        code.Line($"var otWriteReason = Write(operation.Codec, payload, {name});");
+        code.Open($"if (otWriteReason != {Ser}.WireReason.None)");
         code.Line(
-            $"await operation.WriteProblemAsync({S}.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);"
+            $"await operation.WriteUnhandledExceptionAsync(new {S}.WireEncodeException(otWriteReason), cancellationToken).ConfigureAwait(false);"
         );
         code.Line("return;");
         code.Close();
@@ -944,27 +950,6 @@ internal static partial class ServiceEmitter
             code.Close();
             code.Close();
         }
-
-        code.Open(
-            $"private static async {Tasks}.ValueTask WriteApplicationProblemAsync({S}.OperationCall operation, {S}.Problem problem, {Threading}.CancellationToken cancellationToken)"
-        );
-        code.Open("if (operation.ServerEnded)");
-        code.Line("return;");
-        code.Close();
-        code.Line(
-            $"await operation.WriteProblemAsync({S}.ProblemCodes.FilterHandlerProblem(operation.Operation, problem), cancellationToken).ConfigureAwait(false);"
-        );
-        code.Close();
-        code.Open(
-            $"private static async {Tasks}.ValueTask WriteUnhandledAsync({S}.OperationCall operation, {Threading}.CancellationToken cancellationToken)"
-        );
-        code.Open("if (operation.ServerEnded)");
-        code.Line("return;");
-        code.Close();
-        code.Line(
-            $"await operation.WriteProblemAsync({S}.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);"
-        );
-        code.Close();
     }
 
     private static IReadOnlyList<string> TypesOf(IEnumerable<SessionOp> ops)
@@ -1329,14 +1314,18 @@ internal static partial class ServiceEmitter
             $"protected static {Sys}.ReadOnlyMemory<byte> Encode({recordType} record, {S}.SessionCodecKind codec)"
         );
         code.Line($"var buffer = new {Buffers}.ArrayBufferWriter<byte>();");
+        code.Line($"{Ser}.WireReason otWriteReason;");
         code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
-        code.Line($"{Gen}.{record.Type}Codec.MessagePack.Write(record, buffer);");
+        code.Line($"otWriteReason = {Gen}.{record.Type}Codec.MessagePack.Write(record, buffer);");
         code.Close();
         code.Open($"else if (codec == {S}.SessionCodecKind.Json)");
-        code.Line($"{Gen}.{record.Type}Codec.Json.Write(record, buffer);");
+        code.Line($"otWriteReason = {Gen}.{record.Type}Codec.Json.Write(record, buffer);");
         code.Close();
         code.Open("else");
         code.Line($"throw new {Sys}.InvalidOperationException(\"unknown-codec\");");
+        code.Close();
+        code.Open($"if (otWriteReason != {Ser}.WireReason.None)");
+        code.Line($"throw new {S}.WireEncodeException(otWriteReason);");
         code.Close();
         code.Line("return buffer.WrittenMemory.ToArray();");
         code.Close();

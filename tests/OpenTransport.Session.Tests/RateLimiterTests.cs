@@ -611,6 +611,7 @@ internal sealed class RateLimiterTests
         var customAuthorizer = new DenyingAuthorizer();
         var originalLimiter = new ScriptableRateLimiter();
         var replacementLimiter = new ScriptableRateLimiter();
+        var customMapper = new StubExceptionMapper();
         Action<SessionPrincipal> onRefreshed = _ => { };
         var holdAuth = Task.CompletedTask;
 
@@ -632,6 +633,7 @@ internal sealed class RateLimiterTests
             RefreshPolicy = customPolicy,
             Authorizer = customAuthorizer,
             RateLimiter = originalLimiter,
+            ExceptionMapper = customMapper,
             AllowAnonymous = true,
             OnCredentialRefreshed = onRefreshed,
             HoldAuthentication = holdAuth,
@@ -661,6 +663,7 @@ internal sealed class RateLimiterTests
             nameof(SessionOptions.RefreshPolicy),
             nameof(SessionOptions.Authorizer),
             nameof(SessionOptions.RateLimiter),
+            nameof(SessionOptions.ExceptionMapper),
             nameof(SessionOptions.AllowAnonymous),
             nameof(SessionOptions.OnCredentialRefreshed),
             nameof(SessionOptions.HoldAuthentication),
@@ -697,6 +700,15 @@ internal sealed class RateLimiterTests
                 );
             }
         }
+    }
+
+    private sealed class StubExceptionMapper : IOpenTransportExceptionMapper
+    {
+        public ValueTask<Problem?> MapAsync(
+            Exception exception,
+            CallContext context,
+            CancellationToken cancellationToken
+        ) => new((Problem?)null);
     }
 
     private sealed class DenyingAuthorizer : IOpenTransportAuthorizer

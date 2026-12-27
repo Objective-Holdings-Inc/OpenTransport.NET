@@ -93,9 +93,10 @@ public sealed class AccountsDispatcher : global::OpenTransport.Session.IOperatio
             await foreach (var item in global::System.Threading.Tasks.TaskAsyncEnumerableExtensions.ConfigureAwait(_connectorsHub.StreamAsync(Incoming(cancellationToken), operation, cancellationToken), false))
             {
                 var payload = new global::System.Buffers.ArrayBufferWriter<byte>();
-                if (Write(operation.Codec, payload, item) != global::OpenTransport.Serialization.WireReason.None)
+                var otWriteReason = Write(operation.Codec, payload, item);
+                if (otWriteReason != global::OpenTransport.Serialization.WireReason.None)
                 {
-                    await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);
+                    await operation.WriteUnhandledExceptionAsync(new global::OpenTransport.Session.WireEncodeException(otWriteReason), cancellationToken).ConfigureAwait(false);
                     return;
                 }
                 await operation.WriteMessageAsync(payload.WrittenMemory, cancellationToken).ConfigureAwait(false);
@@ -107,15 +108,15 @@ public sealed class AccountsDispatcher : global::OpenTransport.Session.IOperatio
         }
         catch (global::OpenTransport.Session.ProblemException ex)
         {
-            await WriteApplicationProblemAsync(operation, ex.Problem, cancellationToken).ConfigureAwait(false);
+            await operation.WriteUnhandledExceptionAsync(ex, cancellationToken).ConfigureAwait(false);
         }
-        catch (global::System.OperationCanceledException)
+        catch (global::System.OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
-        catch
+        catch (global::System.Exception ex)
         {
-            await WriteUnhandledAsync(operation, cancellationToken).ConfigureAwait(false);
+            await operation.WriteUnhandledExceptionAsync(ex, cancellationToken).ConfigureAwait(false);
         }
     }
     private static long CountValues(global::OpenTransport.Session.SessionCodecKind codec, global::System.ReadOnlySpan<byte> payload) =>
@@ -363,22 +364,6 @@ public sealed class AccountsDispatcher : global::OpenTransport.Session.IOperatio
             }
             payload = frame.Payload.ToArray();
         }
-    }
-    private static async global::System.Threading.Tasks.ValueTask WriteApplicationProblemAsync(global::OpenTransport.Session.OperationCall operation, global::OpenTransport.Session.Problem problem, global::System.Threading.CancellationToken cancellationToken)
-    {
-        if (operation.ServerEnded)
-        {
-            return;
-        }
-        await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.FilterHandlerProblem(operation.Operation, problem), cancellationToken).ConfigureAwait(false);
-    }
-    private static async global::System.Threading.Tasks.ValueTask WriteUnhandledAsync(global::OpenTransport.Session.OperationCall operation, global::System.Threading.CancellationToken cancellationToken)
-    {
-        if (operation.ServerEnded)
-        {
-            return;
-        }
-        await operation.WriteProblemAsync(global::OpenTransport.Session.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);
     }
     private static global::OpenTransport.Serialization.WireReason Write(global::OpenTransport.Session.SessionCodecKind codec, global::System.Buffers.IBufferWriter<byte> output, AccountStreamMessage value)
     {

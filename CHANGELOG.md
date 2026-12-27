@@ -15,7 +15,7 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   it is answered `500 internal-error`.
 - Behavior change: a handler that raises `ProblemCodes.PayloadTooLarge` now stops the client's sending with `cancel`;
   `too-large` is left to the dispatcher's own over-limit refusal.
-- New `RestInvocation.CompleteProtocolProblem` answers generated decode, validation and encode faults without the
+- New `RestInvocation.CompleteProtocolProblem` answers generated decode and validation faults without the
   declared-status filter. `ProblemCodes.IsProtocolTableProblem` gates it (not `FilterHandlerProblem`): only an exact
   row of the section 6.2 table passes. New `RecordApplyResult.InvalidPatch` does the same for a record patch that
   fails wire decoding.
@@ -26,6 +26,56 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 - On REST, an `OperationCanceledException` from a server stream or the credential validator while the request is not
   aborted is answered `500 internal-error`.
 - The Notes sample answers a patch for a note that no longer exists with `Gone`.
+
+### Opt-in `IOpenTransportExceptionMapper` for REST and Session (`OpenTransport.Session`, `OpenTransport.Session.Rest`; #274)
+
+- Add `IOpenTransportExceptionMapper` with fail-closed `Problem` filtering and DI fallback across
+  `RestHostOptions`, `SessionOptions`, `SessionServer` (including record-hub `OpenAsync` and
+  `ApplyAsync`), `WebSocketSessionHost`, and generated `Start*WebTransport` hosts.
+- A `ProblemException` never reaches the mapper on any path, and a cancellation while a session is
+  ending or the peer reset a write is neither mapped nor reported.
+- Behavior change: a `ProblemException` from a manual `IOperationHandler` is answered with its
+  problem (filtered to the declared statuses), not `500 internal-error`.
+- Behavior change: a `ProblemException` from `IRecordHub.OpenAsync` is answered with its declared
+  problem, not `500 internal-error`.
+- Behavior change: a `ProblemException` from `IRecordHub.ApplyAsync` ends the stream with its
+  declared problem, not `500 internal-error`.
+- Behavior change: a `ProblemException` from a request validator on a generated dispatcher's
+  client-stream or duplex path is answered with its declared problem, not `500 internal-error`.
+- An exception thrown after a REST or Session call already has its ending is still observed by the
+  mapper or the log and writes no second ending; a `ProblemException` and an uncaught `OperationCall`
+  write failure are observed by the log only, never the mapper. A failed stop of the client's sending
+  (`StopSendingAsync`) after the terminal `END` or `PROBLEM` frame and finish have gone out is neither mapped nor
+  reported.
+- A failed `PROBLEM` frame write of a REST server stream is logged and the response aborted.
+- A failed credential validation on REST logs only the exception type, so a bearer token carried by
+  the exception is never logged.
+- Failed handler `MESSAGE`, `END`, or `PROBLEM` writes through `OperationCall` that the handler does not catch
+  (including one that misses the terminal write deadline) and failed `END` or `PROBLEM` writes with which the session
+  ends a handled call or a record open are never mapped and are logged on WebSocket as `ResponseWriteFailed`
+  (EventId 5). Queued record and client channel writes, `OPEN` refusals made before a handler or record hub runs, and
+  authorization re-judge `403` writes are not reported through that path.
+- A mapper that gives up on the cancelled token of a call still leaves the original exception in the log.
+- Resolve DI mappers inside the fail-closed guard (on WebSocket a throwing DI factory no longer
+  refuses the upgrade), abort REST server streams instead of mapping transport write failures after
+  response start, and re-check `IsEnding()` / `ServerEnded` after awaiting async exception mapping.
+- Add `WireEncodeException` so server response-encoding failures across REST and Session, record
+  hubs included, are reported to `IOpenTransportExceptionMapper` (always answering 500
+  `internal-error` with `detail: null`), preserve REST client-stream validator exceptions for
+  mapping/logging, and add AOT-safe `[LoggerMessage]` fallback error logging in
+  `OpenTransport.Session.Rest` for pre-handler 500s, missing mappers, throwing mappers, and invalid
+  completions.
+- Built-in `ILogger` reporting applies to the ASP.NET Core hosts (REST and `WebSocketSessionHost`).
+  `WebTransportSessionHost` and direct `SessionServer` hosts observe exceptions through
+  `IOpenTransportExceptionMapper`.
+- Report missing, throwing and unusable (undeclared or reserved result) mappers on Session over
+  WebSocket with `[LoggerMessage]` events, and log unusable mapper results and failed response
+  stream writes on REST. Log, on REST and WebSocket, a problem that could not be encoded or was over
+  64 KiB and was answered 500.
+- Route Session client-stream and duplex validator exceptions through the mapper, keep a REST
+  client-stream validator exception when the handler catches it and throws another, never offer the failure of an
+  `OperationCall` `MESSAGE`, `END`, or `PROBLEM` write that the handler does not catch to the mapper, and answer a
+  credential validator's own timeout with a logged 500 problem.
 
 ### Bounded pre-session retry on `H3_SETTINGS_ERROR` (`OpenTransport.Session.WebTransport`; #262)
 

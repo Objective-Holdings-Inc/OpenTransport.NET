@@ -55,8 +55,13 @@ internal interface ITerminalStream
 {
     /// <summary>Writes one terminal frame and finishes this direction under the stream's write gate.</summary>
     /// <param name="frame">The encoded <c>END</c> or <c>PROBLEM</c>.</param>
+    /// <param name="frameWritten">Called once the frame and the finish are out, before any stop of the peer's sending.</param>
     /// <param name="cancellationToken">Cancels the write.</param>
-    ValueTask WriteTerminalAsync(ReadOnlyMemory<byte> frame, CancellationToken cancellationToken);
+    ValueTask WriteTerminalAsync(
+        ReadOnlyMemory<byte> frame,
+        Action? frameWritten,
+        CancellationToken cancellationToken
+    );
 
     /// <summary>
     /// Writes a terminal <c>PROBLEM</c> and finishes this direction under the stream's write gate, then stops the
@@ -64,10 +69,12 @@ internal interface ITerminalStream
     /// </summary>
     /// <param name="frame">The encoded <c>PROBLEM</c>.</param>
     /// <param name="stopSending">The code of that <c>STOP_SENDING</c>: <c>cancel</c>, or <c>too-large</c> for a 413.</param>
+    /// <param name="frameWritten">Called once the frame and the finish are out, before the stop of the peer's sending.</param>
     /// <param name="cancellationToken">Cancels the write.</param>
     ValueTask WriteProblemTerminalAsync(
         ReadOnlyMemory<byte> frame,
         StreamResetCode stopSending,
+        Action? frameWritten,
         CancellationToken cancellationToken
     );
 }

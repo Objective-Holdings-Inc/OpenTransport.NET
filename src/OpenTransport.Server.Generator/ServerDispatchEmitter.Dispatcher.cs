@@ -407,6 +407,7 @@ internal static partial class ServerDispatchEmitter
             {
                 var requestType = TypeName(op.Operation.Request!);
                 code.Line("var incomingFault = false;");
+                code.Line($"{Sys}.OperationCanceledException? incomingAbort = null;");
                 code.Line("var sawEnd = false;");
                 code.Line($"{Tasks}.Task<{Sys}.ReadOnlyMemory<byte>>? pendingRead = null;");
                 OpenSingleScope(
@@ -464,6 +465,7 @@ internal static partial class ServerDispatchEmitter
             {
                 var requestType = TypeName(op.Operation.Request!);
                 code.Line("var incomingFault = false;");
+                code.Line($"{Sys}.OperationCanceledException? incomingAbort = null;");
                 code.Line("var sawEnd = false;");
                 code.Line($"{Tasks}.Task<{Sys}.ReadOnlyMemory<byte>>? pendingRead = null;");
                 OpenSingleScope(
@@ -769,6 +771,7 @@ internal static partial class ServerDispatchEmitter
             && SymbolEqualityComparer.Default.Equals(v.RequestType, op.Operation.Request)
         );
         code.Line("var incomingFault = false;");
+        code.Line($"{Sys}.OperationCanceledException? incomingAbort = null;");
         code.Line("var sawEnd = false;");
         code.Line($"{Tasks}.Task<{Sys}.ReadOnlyMemory<byte>>? pendingRead = null;");
         EmitStreamIncoming(code, requestType, validatorField?.Name);
@@ -816,7 +819,7 @@ internal static partial class ServerDispatchEmitter
             $"async {Coll}.IAsyncEnumerable<{requestType}> Incoming({CancelAttr} {Threading}.CancellationToken ct)"
         );
         code.Open("if (incomingFault)");
-        code.Line($"throw new {Sys}.OperationCanceledException();");
+        ThrowIncomingAbort(code);
         code.Close();
         code.Open("if (sawEnd)");
         code.Line("yield break;");
@@ -835,7 +838,7 @@ internal static partial class ServerDispatchEmitter
             $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
         );
         code.Close();
-        code.Line($"throw new {Sys}.OperationCanceledException();");
+        ThrowIncomingAbort(code);
         code.Close();
         code.Line(
             $"var reason = {S}.FrameCodec.TryRead(incoming.Span, operation.Transport, {S}.SessionLimits.MessagePayload, out var frame, out var consumed);"
@@ -852,11 +855,11 @@ internal static partial class ServerDispatchEmitter
             $"await operation.Stream.ResetAsync({S}.StreamResetCode.TooLarge, cancellationToken).ConfigureAwait(false);"
         );
         code.Close();
-        code.Line($"throw new {Sys}.OperationCanceledException();");
+        ThrowIncomingAbort(code);
         code.Close();
         code.Open("if (operation.Stream.PeerReset is not null && frame is null)");
         code.Line("incomingFault = true;");
-        code.Line($"throw new {Sys}.OperationCanceledException();");
+        ThrowIncomingAbort(code);
         code.Close();
         code.Open(
             $"if (reason != {S}.FrameReason.None || frame is null || consumed != incoming.Length)"
@@ -865,7 +868,7 @@ internal static partial class ServerDispatchEmitter
         code.Line(
             $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
         );
-        code.Line($"throw new {Sys}.OperationCanceledException();");
+        ThrowIncomingAbort(code);
         code.Close();
         code.Open($"if (frame.Type == {S}.FrameType.End)");
         code.Line("sawEnd = true;");
@@ -876,7 +879,7 @@ internal static partial class ServerDispatchEmitter
         code.Line(
             $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
         );
-        code.Line($"throw new {Sys}.OperationCanceledException();");
+        ThrowIncomingAbort(code);
         code.Close();
         code.Line(
             "var heldCharge = (int)(frame.Payload.Length + 64 * CountValues(operation.Codec, frame.Payload.Span));"
@@ -894,7 +897,7 @@ internal static partial class ServerDispatchEmitter
         code.Line(
             $"await operation.WriteProblemAsync({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode(itemReason)), cancellationToken).ConfigureAwait(false);"
         );
-        code.Line($"throw new {Sys}.OperationCanceledException();");
+        ThrowIncomingAbort(code);
         code.Close();
         if (validatorExpr is not null)
         {
@@ -910,21 +913,26 @@ internal static partial class ServerDispatchEmitter
             );
             code.Line("throw;");
             code.Close();
-            code.Open("catch");
+            code.Open($"catch ({S}.ProblemException ex)");
             code.Line("incomingFault = true;");
-            code.Open("if (!operation.ServerEnded)");
             code.Line(
-                $"await operation.WriteProblemAsync({S}.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);"
+                "await operation.WriteUnhandledExceptionAsync(ex, cancellationToken).ConfigureAwait(false);"
             );
+            ThrowIncomingAbort(code);
             code.Close();
-            code.Line($"throw new {Sys}.OperationCanceledException();");
+            code.Open($"catch ({Sys}.Exception ex)");
+            code.Line("incomingFault = true;");
+            code.Line(
+                "await operation.WriteUnhandledExceptionAsync(ex, cancellationToken).ConfigureAwait(false);"
+            );
+            ThrowIncomingAbort(code);
             code.Close();
             code.Open("if (otValidationErrors is { Count: > 0 })");
             code.Line("incomingFault = true;");
             code.Line(
                 $"await operation.WriteProblemAsync({S}.ProblemCodes.Create(422, \"validation\", errors: otValidationErrors), cancellationToken).ConfigureAwait(false);"
             );
-            code.Line($"throw new {Sys}.OperationCanceledException();");
+            ThrowIncomingAbort(code);
             code.Close();
             code.Close();
         }
@@ -932,6 +940,12 @@ internal static partial class ServerDispatchEmitter
         code.Line("yield return item;");
         code.Close();
         code.Close();
+    }
+
+    private static void ThrowIncomingAbort(CodeWriter code)
+    {
+        code.Line($"incomingAbort ??= new {Sys}.OperationCanceledException();");
+        code.Line("throw incomingAbort;");
     }
 
     private static void DuplexHandle(
@@ -950,6 +964,7 @@ internal static partial class ServerDispatchEmitter
             && SymbolEqualityComparer.Default.Equals(v.RequestType, op.Operation.Request)
         );
         code.Line("var incomingFault = false;");
+        code.Line($"{Sys}.OperationCanceledException? incomingAbort = null;");
         code.Line("var sawEnd = false;");
         code.Line($"{Tasks}.Task<{Sys}.ReadOnlyMemory<byte>>? pendingRead = null;");
         EmitStreamIncoming(code, requestType, validatorField?.Name);
@@ -1085,45 +1100,38 @@ internal static partial class ServerDispatchEmitter
     private static void StubFaults(CodeWriter code, bool hasIncomingFault = false)
     {
         code.Open($"catch ({S}.ProblemException ex)");
-        if (hasIncomingFault)
-        {
-            code.Open("if (incomingFault)");
-            code.Line("return;");
-            code.Close();
-        }
-
         code.Line(
-            "await WriteApplicationProblemAsync(operation, ex.Problem, cancellationToken).ConfigureAwait(false);"
+            "await operation.WriteUnhandledExceptionAsync(ex, cancellationToken).ConfigureAwait(false);"
         );
         code.Close();
-        code.Open($"catch ({Sys}.OperationCanceledException)");
         if (hasIncomingFault)
         {
-            code.Open("if (incomingFault)");
+            code.Open(
+                $"catch ({Sys}.OperationCanceledException ex) when (ReferenceEquals(ex, incomingAbort))"
+            );
             code.Line("return;");
             code.Close();
         }
 
+        code.Open(
+            $"catch ({Sys}.OperationCanceledException) when (cancellationToken.IsCancellationRequested)"
+        );
         code.Line("throw;");
         code.Close();
-        code.Open("catch");
-        if (hasIncomingFault)
-        {
-            code.Open("if (incomingFault)");
-            code.Line("return;");
-            code.Close();
-        }
-
-        code.Line("await WriteUnhandledAsync(operation, cancellationToken).ConfigureAwait(false);");
+        code.Open($"catch ({Sys}.Exception ex)");
+        code.Line(
+            "await operation.WriteUnhandledExceptionAsync(ex, cancellationToken).ConfigureAwait(false);"
+        );
         code.Close();
     }
 
     private static void WriteResponse(CodeWriter code, string name)
     {
         code.Line($"var payload = new {Buffers}.ArrayBufferWriter<byte>();");
-        code.Open($"if (Write(operation.Codec, payload, {name}) != {Ser}.WireReason.None)");
+        code.Line($"var otWriteReason = Write(operation.Codec, payload, {name});");
+        code.Open($"if (otWriteReason != {Ser}.WireReason.None)");
         code.Line(
-            $"await operation.WriteProblemAsync({S}.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);"
+            $"await operation.WriteUnhandledExceptionAsync(new {S}.WireEncodeException(otWriteReason), cancellationToken).ConfigureAwait(false);"
         );
         code.Line("return;");
         code.Close();
@@ -1136,9 +1144,10 @@ internal static partial class ServerDispatchEmitter
     private static void WriteItem(CodeWriter code, string name)
     {
         code.Line($"var payload = new {Buffers}.ArrayBufferWriter<byte>();");
-        code.Open($"if (Write(operation.Codec, payload, {name}) != {Ser}.WireReason.None)");
+        code.Line($"var otWriteReason = Write(operation.Codec, payload, {name});");
+        code.Open($"if (otWriteReason != {Ser}.WireReason.None)");
         code.Line(
-            $"await operation.WriteProblemAsync({S}.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);"
+            $"await operation.WriteUnhandledExceptionAsync(new {S}.WireEncodeException(otWriteReason), cancellationToken).ConfigureAwait(false);"
         );
         code.Line("return;");
         code.Close();

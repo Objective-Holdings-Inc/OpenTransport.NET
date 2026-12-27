@@ -130,6 +130,21 @@ public static class ProblemCodes
             );
     }
 
+    /// <summary>Whether <paramref name="problem"/> is the exact <c>internal-error</c> row of
+    /// section 6.2.</summary>
+    internal static bool IsInternalErrorRow(Problem problem) =>
+        IsProtocolTableProblem(problem)
+        && string.Equals(problem.Type, InternalError.Type, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Whether <see cref="EncodeOrInternal"/> replaced <paramref name="requested"/> with 500
+    /// <c>internal-error</c> because it cannot be encoded or is over the payload limit.
+    /// </summary>
+    internal static bool IsDowngrade(Problem requested, Problem sent) =>
+        ReferenceEquals(sent, InternalError)
+        && !requested.HasReservedType
+        && !IsInternalErrorRow(requested);
+
     // The detail texts of an invalid-data protocol problem: every reason code of the two codecs.
     private static readonly HashSet<string> ReasonCodes = CreateReasonCodes();
 

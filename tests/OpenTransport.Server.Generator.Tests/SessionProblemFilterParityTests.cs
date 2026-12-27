@@ -1,5 +1,6 @@
 using System;
 using System.Reflection;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -141,11 +142,13 @@ internal sealed class SessionProblemFilterParityTests
 
         var dispatcher = run.Files["DemoDispatcher.g.cs"];
         Expect.That(
-            dispatcher.Contains(
-                "ProblemCodes.FilterHandlerProblem(operation.Operation, problem)",
-                StringComparison.Ordinal
+            Regex.IsMatch(
+                dispatcher,
+                @"ProblemException ex\)\s*\{\s*await operation\.WriteUnhandledExceptionAsync\(ex, cancellationToken\)",
+                RegexOptions.None,
+                TimeSpan.FromSeconds(5)
             ),
-            "generated session dispatcher must delegate to ProblemCodes.FilterHandlerProblem"
+            "generated session dispatcher must delegate ProblemException to the call"
         );
 
         var assembly = run.Load();

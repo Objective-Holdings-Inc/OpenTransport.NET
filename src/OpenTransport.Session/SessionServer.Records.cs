@@ -159,6 +159,13 @@ public sealed partial class SessionServer
             return;
         }
 
+        var reportContext = new CallContext(
+            descriptor.Key,
+            joined,
+            CallContext.FromSession(_transport.Transport),
+            _transport.Codec,
+            _transport.RemoteAddress
+        );
         using var callStop = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
             live.CallCts.Token
@@ -174,12 +181,33 @@ public sealed partial class SessionServer
             // The re-judge, a reset or the end of the session cancelled the call, and the one that did owns the ending.
             return;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
             // A cancellation the call token did not cause is the hub's own failure (OT-SES-410). Nothing else
             // writes before hub.OpenAsync returns. The session token bounds the write, so a peer
             // that stopped reading cannot hold the operation slot past the session (OpenTransport.NET-archive#119).
-            await WriteProblemOnceAsync(stream, live, ProblemCodes.InternalError, cancellationToken)
+            var mapped = await MapUnhandledExceptionAsync(
+                    descriptor,
+                    reportContext,
+                    ex,
+                    transportWriteFault: false,
+                    willWriteProblem: true,
+                    peerStream: null,
+                    callStop.Token
+                )
+                .ConfigureAwait(false);
+            if (IsEnding() || live.Stopping || callStop.IsCancellationRequested)
+            {
+                return;
+            }
+
+            await WriteProblemOnceAsync(
+                    stream,
+                    live,
+                    mapped,
+                    cancellationToken,
+                    reportContext: reportContext
+                )
                 .ConfigureAwait(false);
             return;
         }
@@ -195,7 +223,8 @@ public sealed partial class SessionServer
                     stream,
                     live,
                     ProblemCodes.RecordNotFound,
-                    cancellationToken
+                    cancellationToken,
+                    reportContext: reportContext
                 )
                 .ConfigureAwait(false);
             return;
@@ -203,7 +232,13 @@ public sealed partial class SessionServer
 
         if (opened.Kind == RecordOpenKind.Forbidden)
         {
-            await WriteProblemOnceAsync(stream, live, ProblemCodes.Forbidden, cancellationToken)
+            await WriteProblemOnceAsync(
+                    stream,
+                    live,
+                    ProblemCodes.Forbidden,
+                    cancellationToken,
+                    reportContext: reportContext
+                )
                 .ConfigureAwait(false);
             return;
         }
@@ -218,7 +253,13 @@ public sealed partial class SessionServer
                 ReleaseLiveQueueLocked(live);
             }
 
-            await WriteProblemOnceAsync(stream, live, ProblemCodes.InternalError, cancellationToken)
+            await WriteProblemOnceAsync(
+                    stream,
+                    live,
+                    ProblemCodes.InternalError,
+                    cancellationToken,
+                    reportContext: reportContext
+                )
                 .ConfigureAwait(false);
             return;
         }
@@ -227,7 +268,13 @@ public sealed partial class SessionServer
         var payload = opened.Payload.ToArray();
         if (payload.Length == 0)
         {
-            await WriteProblemOnceAsync(stream, live, ProblemCodes.InternalError, cancellationToken)
+            await WriteProblemOnceAsync(
+                    stream,
+                    live,
+                    ProblemCodes.InternalError,
+                    cancellationToken,
+                    reportContext: reportContext
+                )
                 .ConfigureAwait(false);
             return;
         }
@@ -310,7 +357,8 @@ public sealed partial class SessionServer
                         stream,
                         live,
                         ProblemCodes.InternalError,
-                        cancellationToken
+                        cancellationToken,
+                        reportContext: reportContext
                     )
                     .ConfigureAwait(false);
                 return;
@@ -424,7 +472,8 @@ public sealed partial class SessionServer
         LiveStream live,
         Problem problem,
         CancellationToken cancellationToken,
-        bool boundedByRejudge = false
+        bool boundedByRejudge = false,
+        CallContext? reportContext = null
     )
     {
         // The re-judge already stopped this stream, or a deadline already reset it.
@@ -445,6 +494,7 @@ public sealed partial class SessionServer
             token = linked.Token;
         }
 
+        var wroteProblem = false;
         try
         {
             // The claim makes the gate refuse later application writes. A write already in flight
@@ -452,21 +502,39 @@ public sealed partial class SessionServer
             await live.WriteLock.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                await WriteStreamProblemCoreAsync(stream, problem, token, !live.ClientEnded)
-                    .ConfigureAwait(false);
+                await WriteStreamProblemCoreAsync(stream, problem, token).ConfigureAwait(false);
+                wroteProblem = true;
+                if (!live.ClientEnded)
+                {
+                    // OT-SES-332: a PROBLEM sent before the client's END stops the read.
+                    await stream
+                        .StopSendingAsync(StreamResetCode.Cancel, token)
+                        .ConfigureAwait(false);
+                }
             }
             finally
             {
                 live.WriteLock.Release();
             }
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            // A session that is closing owes neither the reset nor the frame (OT-SES-241, OT-SES-944). The token of a
-            // re-judge is cancelled by its own deadline, and then the reset is owed (OT-SES-259).
-            if (boundedByRejudge || !cancellationToken.IsCancellationRequested)
+            // Judged before this side's own reset. A PROBLEM that went out is no failed write.
+            var shouldReport = !wroteProblem && !IsEnding() && stream.PeerReset is null;
+
+            // A PROBLEM that went out with its FIN is the stream's ending: a failure of the stop of the client's sending
+            // after it resets nothing. A session that is closing owes neither the reset nor the frame (OT-SES-241,
+            // OT-SES-944). The token of a re-judge is cancelled by its own deadline, and then the reset is owed
+            // (OT-SES-259).
+            if (!wroteProblem && (boundedByRejudge || !cancellationToken.IsCancellationRequested))
             {
                 await ResetAfterFailedEndingAsync(stream).ConfigureAwait(false);
+            }
+
+            // After the reset: a report that throws does not keep the stream open.
+            if (shouldReport && reportContext is not null)
+            {
+                ReportTransportWriteFault(reportContext, ex);
             }
         }
         finally
@@ -486,10 +554,11 @@ public sealed partial class SessionServer
         "CA1031:Do not catch general exception types",
         Justification = "A write that loses the race to a re-judge or a deadline is observed here and ends the stream with the reset; the exception text is not a wire value."
     )]
-    private static async Task<bool> WriteEndOnceAsync(
+    private async Task<bool> WriteEndOnceAsync(
         IDuplexStream stream,
         LiveStream live,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        CallContext? reportContext = null
     )
     {
         if (!live.TryClaimIdleTerminal())
@@ -520,13 +589,20 @@ public sealed partial class SessionServer
                 live.WriteLock.Release();
             }
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            var shouldReport = !finished && !IsEnding() && stream.PeerReset is null;
+
             // An END that went out with its FIN is the stream's ending: a failure of the stop of the client's sending after
             // it resets nothing. A session that is closing owes neither the reset nor the frame (OT-SES-241, OT-SES-944).
             if (!finished && !cancellationToken.IsCancellationRequested)
             {
                 await ResetAfterFailedEndingAsync(stream).ConfigureAwait(false);
+            }
+
+            if (shouldReport && reportContext is not null)
+            {
+                ReportTransportWriteFault(reportContext, ex);
             }
         }
         finally
@@ -720,15 +796,32 @@ public sealed partial class SessionServer
                     )
                     .ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 ReleaseFrameCharge(patchCharge);
                 return;
             }
-            catch (Exception)
+            catch (Exception ex)
             {
                 ReleaseFrameCharge(patchCharge);
-                OfferStrict(live, [], ends: true, problem: ProblemCodes.InternalError);
+                var callContext = new CallContext(
+                    live.Descriptor.Key,
+                    current,
+                    CallContext.FromSession(_transport.Transport),
+                    _transport.Codec,
+                    _transport.RemoteAddress
+                );
+                var mapped = await MapUnhandledExceptionAsync(
+                        live.Descriptor,
+                        callContext,
+                        ex,
+                        transportWriteFault: false,
+                        willWriteProblem: true,
+                        peerStream: null,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                OfferStrict(live, [], ends: true, problem: mapped);
                 return;
             }
 
@@ -825,13 +918,18 @@ public sealed partial class SessionServer
 
                 if (note.Problem is not null)
                 {
+                    var encoded = ProblemCodes.EncodeOrInternal(_transport.Codec, note.Problem);
+                    if (ProblemCodes.IsDowngrade(note.Problem, encoded.Problem))
+                    {
+                        _options.OnProblemDowngraded?.Invoke(live.Descriptor.Key);
+                    }
+
                     var bytes = FrameBytes.Encode(
-                        new SessionFrame(
-                            FrameType.Problem,
-                            ProblemCodes.EncodeOrInternal(_transport.Codec, note.Problem).Payload
-                        )
+                        new SessionFrame(FrameType.Problem, encoded.Payload)
                     );
-                    await live.Gated.WriteTerminalAsync(bytes, token).ConfigureAwait(false);
+                    await live
+                        .Gated.WriteTerminalAsync(bytes, frameWritten: null, token)
+                        .ConfigureAwait(false);
                     await live
                         .Inner.StopSendingAsync(StreamResetCode.Cancel, CancellationToken.None)
                         .ConfigureAwait(false);
@@ -861,7 +959,11 @@ public sealed partial class SessionServer
                 }
 
                 await live
-                    .Gated.WriteTerminalAsync(FrameBytes.Encode(SessionFrame.End), token)
+                    .Gated.WriteTerminalAsync(
+                        FrameBytes.Encode(SessionFrame.End),
+                        frameWritten: null,
+                        token
+                    )
                     .ConfigureAwait(false);
                 await live
                     .Inner.StopSendingAsync(StreamResetCode.Cancel, CancellationToken.None)

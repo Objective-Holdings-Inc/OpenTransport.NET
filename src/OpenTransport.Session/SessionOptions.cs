@@ -126,10 +126,67 @@ public sealed class SessionOptions
     /// </summary>
     public IOpenTransportRateLimiter? RateLimiter { get; init; }
 
+    /// <summary>
+    /// Optional transport-neutral mapper invoked on unhandled application handler exceptions. When
+    /// set explicitly, this mapper takes precedence over any DI registration. When
+    /// <see langword="null"/>, WebSocket hosts and generated <c>Start*WebTransport</c> hosts fall
+    /// back to an <see cref="IOpenTransportExceptionMapper"/> registered in DI; direct non-DI hosts
+    /// answer 500 <c>internal-error</c>. Built-in <c>ILogger</c> reporting applies to the ASP.NET
+    /// Core hosts (REST and <c>WebSocketSessionHost</c>). <c>WebTransportSessionHost</c> and direct
+    /// <see cref="SessionServer"/> hosts observe exceptions through this mapper.
+    /// </summary>
+    public IOpenTransportExceptionMapper? ExceptionMapper { get; init; }
+
+    /// <summary>
+    /// The host's report hook for an unhandled exception that no mapper answered usably (none is
+    /// configured, the mapper threw or gave up on a cancelled token, or its result collapsed to 500),
+    /// for a failed handler <c>MESSAGE</c>, <c>END</c>, or <c>PROBLEM</c> write through
+    /// <see cref="OperationCall"/> that the handler does not catch (one that misses the terminal write
+    /// deadline included), for a failed <c>END</c> or <c>PROBLEM</c> write with which the session ends
+    /// a handled call or a record open, and for a <see cref="ProblemException"/> thrown after the call
+    /// had its ending. Queued record and client channel writes, <c>OPEN</c> refusals made before a
+    /// handler or record hub runs, and the 403 writes of an authorization re-judge are not reported
+    /// through it. A failed stop of the client's sending (<c>StopSendingAsync</c>) after the terminal
+    /// <c>END</c> or <c>PROBLEM</c> frame and finish have gone out is neither mapped nor reported. It
+    /// runs on the call's execution context, so <c>Activity.Current</c> is the ambient activity of the
+    /// call.
+    /// </summary>
+    internal Action<
+        CallContext,
+        Exception,
+        ExceptionMappingOutcome
+    >? OnExceptionMapped { get; init; }
+
+    /// <summary>
+    /// The host's report hook for a problem of an operation that could not be encoded or was over
+    /// the payload limit and was sent as 500 <c>internal-error</c>. The argument is the operation
+    /// key.
+    /// </summary>
+    internal Action<string>? OnProblemDowngraded { get; init; }
+
     /// <summary>Returns a copy of these options with <see cref="RateLimiter"/> set to <paramref name="rateLimiter"/>.</summary>
     /// <param name="rateLimiter">The per-call rate limiter to attach, or <see langword="null"/> for none.</param>
     /// <returns>A new <see cref="SessionOptions"/> carrying all other option values unchanged.</returns>
     public SessionOptions WithRateLimiter(IOpenTransportRateLimiter? rateLimiter) =>
+        Copy(rateLimiter, ExceptionMapper, OnExceptionMapped, OnProblemDowngraded);
+
+    /// <summary>Returns a copy of these options with <see cref="ExceptionMapper"/> set to <paramref name="exceptionMapper"/>.</summary>
+    /// <param name="exceptionMapper">The unhandled exception mapper to attach, or <see langword="null"/> for none.</param>
+    /// <returns>A new <see cref="SessionOptions"/> carrying all other option values unchanged.</returns>
+    public SessionOptions WithExceptionMapper(IOpenTransportExceptionMapper? exceptionMapper) =>
+        Copy(RateLimiter, exceptionMapper, OnExceptionMapped, OnProblemDowngraded);
+
+    internal SessionOptions WithReports(
+        Action<CallContext, Exception, ExceptionMappingOutcome> onExceptionMapped,
+        Action<string> onProblemDowngraded
+    ) => Copy(RateLimiter, ExceptionMapper, onExceptionMapped, onProblemDowngraded);
+
+    private SessionOptions Copy(
+        IOpenTransportRateLimiter? rateLimiter,
+        IOpenTransportExceptionMapper? exceptionMapper,
+        Action<CallContext, Exception, ExceptionMappingOutcome>? onExceptionMapped,
+        Action<string>? onProblemDowngraded
+    ) =>
         new()
         {
             TimeProvider = TimeProvider,
@@ -148,6 +205,9 @@ public sealed class SessionOptions
             RefreshPolicy = RefreshPolicy,
             Authorizer = Authorizer,
             RateLimiter = rateLimiter,
+            ExceptionMapper = exceptionMapper,
+            OnExceptionMapped = onExceptionMapped,
+            OnProblemDowngraded = onProblemDowngraded,
             AllowAnonymous = AllowAnonymous,
             OnCredentialRefreshed = OnCredentialRefreshed,
             HoldAuthentication = HoldAuthentication,

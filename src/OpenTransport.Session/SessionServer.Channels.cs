@@ -508,14 +508,20 @@ public sealed partial class SessionServer
                     (codec, output) =>
                         ProtocolCodec.WriteProblem(codec, output, ProblemCodes.ClientTooSlow)
                 );
-                await live.Gated.WriteTerminalAsync(problem, token).ConfigureAwait(false);
+                await live
+                    .Gated.WriteTerminalAsync(problem, frameWritten: null, token)
+                    .ConfigureAwait(false);
                 return;
             }
 
             if (hubEnded)
             {
                 await live
-                    .Gated.WriteTerminalAsync(FrameBytes.Encode(SessionFrame.End), token)
+                    .Gated.WriteTerminalAsync(
+                        FrameBytes.Encode(SessionFrame.End),
+                        frameWritten: null,
+                        token
+                    )
                     .ConfigureAwait(false);
                 return;
             }

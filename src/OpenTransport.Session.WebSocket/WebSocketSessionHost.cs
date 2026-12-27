@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Logging;
 using OpenTransport.Session;
 
 namespace OpenTransport.Session.WebSocket;
@@ -312,6 +313,18 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
             ? context.RequestServices?.GetService(typeof(IOpenTransportRateLimiter))
                 as IOpenTransportRateLimiter
             : null;
+        // Looked up when an exception is mapped, inside the fail-closed guard: a throwing DI
+        // factory does not refuse the upgrade. The request, and so its services, lasts as long as
+        // the session.
+        Func<IOpenTransportExceptionMapper?>? diExceptionMapper = null;
+        if (_options.ExceptionMapper is null && context.RequestServices is { } services)
+        {
+            diExceptionMapper = () =>
+                services.GetService(typeof(IOpenTransportExceptionMapper))
+                as IOpenTransportExceptionMapper;
+        }
+
+        var sessionOptions = SessionOptionsFor(context.RequestServices);
         WebSocketWire? wire = await WebSocketWire
             .AcceptAsync(context, protocol)
             .ConfigureAwait(false);
@@ -327,7 +340,9 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
                     codec,
                     SessionTelemetry.HttpVersion(context.Request.Protocol),
                     context.Connection.RemoteIpAddress,
-                    diRateLimiter
+                    sessionOptions,
+                    diRateLimiter,
+                    diExceptionMapper
                 );
                 wire = null;
             }
@@ -386,6 +401,22 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         }
     }
 
+    // The logger factory is a singleton, so the logger outlives the request's service scope.
+    internal SessionOptions SessionOptionsFor(IServiceProvider? services)
+    {
+        if (services?.GetService(typeof(ILoggerFactory)) is not ILoggerFactory factory)
+        {
+            return _options;
+        }
+
+        var logger = factory.CreateLogger(WebSocketLog.Category);
+        return _options.WithReports(
+            (context, exception, outcome) =>
+                WebSocketLog.Report(logger, context, exception, outcome),
+            operationKey => WebSocketLog.ProblemDowngraded(logger, operationKey)
+        );
+    }
+
     /// <summary>Takes a place under the cap, or false when every place is held. No check-then-add race.</summary>
     private bool TryReserveSlot()
     {
@@ -419,7 +450,9 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         SessionCodecKind codec,
         string httpVersion,
         IPAddress? remoteAddress,
-        IOpenTransportRateLimiter? diRateLimiter
+        SessionOptions sessionOptions,
+        IOpenTransportRateLimiter? diRateLimiter,
+        Func<IOpenTransportExceptionMapper?>? diExceptionMapper
     )
     {
         var duplex = WebSocketDuplex.ForServer(
@@ -448,7 +481,7 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
 
             server = new SessionServer(
                 duplex,
-                _options,
+                sessionOptions,
                 _validator,
                 _catalog,
                 scope?.Handler ?? _handler,
@@ -458,6 +491,11 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
             if (diRateLimiter is not null)
             {
                 server.UseRateLimiter(diRateLimiter);
+            }
+
+            if (diExceptionMapper is not null)
+            {
+                server.UseExceptionMapper(diExceptionMapper);
             }
 
             scope?.Attach?.Invoke(server);

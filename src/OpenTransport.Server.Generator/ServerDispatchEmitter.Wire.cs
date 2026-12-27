@@ -791,27 +791,6 @@ internal static partial class ServerDispatchEmitter
         code.Line("payload = frame.Payload.ToArray();");
         code.Close();
         code.Close();
-
-        code.Open(
-            $"private static async {Tasks}.ValueTask WriteApplicationProblemAsync({S}.OperationCall operation, {S}.Problem problem, {Threading}.CancellationToken cancellationToken)"
-        );
-        code.Open("if (operation.ServerEnded)");
-        code.Line("return;");
-        code.Close();
-        code.Line(
-            $"await operation.WriteProblemAsync({S}.ProblemCodes.FilterHandlerProblem(operation.Operation, problem), cancellationToken).ConfigureAwait(false);"
-        );
-        code.Close();
-        code.Open(
-            $"private static async {Tasks}.ValueTask WriteUnhandledAsync({S}.OperationCall operation, {Threading}.CancellationToken cancellationToken)"
-        );
-        code.Open("if (operation.ServerEnded)");
-        code.Line("return;");
-        code.Close();
-        code.Line(
-            $"await operation.WriteProblemAsync({S}.ProblemCodes.InternalError, cancellationToken).ConfigureAwait(false);"
-        );
-        code.Close();
     }
 
     private const string ValueWalk = """

@@ -283,8 +283,9 @@ internal static partial class ServerDispatchEmitter
         );
         code.Open($"await foreach (var item in {AsyncEnum}.ConfigureAwait(items, false))");
         code.Line($"var payload = new {Buffers}.ArrayBufferWriter<byte>();");
-        code.Open($"if (Write(invocation.Codec, payload, item) != {Ser}.WireReason.None)");
-        code.Line($"throw new {S}.ProblemException({S}.ProblemCodes.InternalError);");
+        code.Line("var otWriteReason = Write(invocation.Codec, payload, item);");
+        code.Open($"if (otWriteReason != {Ser}.WireReason.None)");
+        code.Line($"throw new {S}.WireEncodeException(otWriteReason);");
         code.Close();
         code.Line("yield return payload.WrittenMemory.ToArray();");
         code.Close();
@@ -304,11 +305,17 @@ internal static partial class ServerDispatchEmitter
             $"var validator = {Di}.ServiceProviderServiceExtensions.GetService<{S}.IRequestValidator<{requestType}>>(invocation.RequestServices);"
         );
         code.Line("var incomingFault = false;");
+        code.Line($"{Sys}.Exception? otValidatorFault = null;");
         code.Line("var sawEnd = false;");
         code.Open(
             $"async {Coll}.IAsyncEnumerable<{requestType}> Incoming({CancelAttr} {Threading}.CancellationToken ct)"
         );
         code.Open("if (incomingFault)");
+        code.Open("if (otValidatorFault is not null)");
+        code.Line(
+            $"{Sys}.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(otValidatorFault);"
+        );
+        code.Close();
         code.Line($"throw new {S}.ProblemException({S}.ProblemCodes.InternalError);");
         code.Close();
         code.Open(
@@ -336,10 +343,10 @@ internal static partial class ServerDispatchEmitter
         );
         code.Line("throw;");
         code.Close();
-        code.Open("catch");
+        code.Open($"catch ({Sys}.Exception ex)");
         code.Line("incomingFault = true;");
-        code.Line($"invocation.CompleteProtocolProblem({S}.ProblemCodes.InternalError);");
-        code.Line($"throw new {S}.ProblemException({S}.ProblemCodes.InternalError);");
+        code.Line("otValidatorFault ??= ex;");
+        code.Line("throw;");
         code.Close();
         code.Open("if (validationErrors is { Count: > 0 })");
         code.Line("incomingFault = true;");
@@ -358,9 +365,16 @@ internal static partial class ServerDispatchEmitter
             $"var stub = {Di}.ServiceProviderServiceExtensions.GetRequiredService<{stubType}>(invocation.RequestServices);"
         );
         code.Line("var callContext = invocation.Context;");
+        // A validator fault wins over whatever the handler throws after catching it.
+        code.Open("try");
         code.Line(
             $"var response = await stub.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}).ConfigureAwait(false);"
         );
+        code.Open("if (otValidatorFault is not null)");
+        code.Line(
+            $"{Sys}.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(otValidatorFault);"
+        );
+        code.Close();
         code.Open("if (incomingFault)");
         code.Line("return;");
         code.Close();
@@ -369,11 +383,23 @@ internal static partial class ServerDispatchEmitter
             $"await foreach (var _ in {AsyncEnum}.ConfigureAwait(Incoming(cancellationToken), false))"
         );
         code.Close();
+        code.Open("if (otValidatorFault is not null)");
+        code.Line(
+            $"{Sys}.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(otValidatorFault);"
+        );
+        code.Close();
         code.Open("if (incomingFault)");
         code.Line("return;");
         code.Close();
         code.Close();
         RestCompleteUnary(code, "response");
+        code.Close();
+        code.Open("catch when (otValidatorFault is not null)");
+        code.Line(
+            $"{Sys}.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(otValidatorFault);"
+        );
+        code.Line("throw;");
+        code.Close();
     }
 
     private static void RestDecodeRequest(CodeWriter code, ITypeSymbol request)
@@ -411,9 +437,9 @@ internal static partial class ServerDispatchEmitter
     private static void RestCompleteUnary(CodeWriter code, string name)
     {
         code.Line($"var payload = new {Buffers}.ArrayBufferWriter<byte>();");
-        code.Open($"if (Write(invocation.Codec, payload, {name}) != {Ser}.WireReason.None)");
-        code.Line($"invocation.CompleteProtocolProblem({S}.ProblemCodes.InternalError);");
-        code.Line("return;");
+        code.Line($"var otWriteReason = Write(invocation.Codec, payload, {name});");
+        code.Open($"if (otWriteReason != {Ser}.WireReason.None)");
+        code.Line($"throw new {S}.WireEncodeException(otWriteReason);");
         code.Close();
         code.Line("invocation.CompleteUnary(payload.WrittenMemory);");
     }

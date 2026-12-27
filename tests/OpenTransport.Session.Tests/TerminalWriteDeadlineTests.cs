@@ -363,10 +363,11 @@ internal sealed class TerminalWriteDeadlineTests
             var response = operation
                 .WriteMessageAsync(new byte[] { 0xC0 }, cancellationToken)
                 .AsTask();
+            var end = operation.WriteEndAsync(cancellationToken).AsTask();
             EndStarted.TrySetResult();
             try
             {
-                await operation.WriteEndAsync(cancellationToken).ConfigureAwait(false);
+                await end.ConfigureAwait(false);
                 Outcome.TrySetResult(null);
             }
             catch (OperationCanceledException ex)

@@ -95,7 +95,7 @@ public sealed class RestInvocation
     }
 
     /// <summary>
-    /// Answers with a protocol problem from spec/session.md section 6.2 (for generated decode, validation, and encode
+    /// Answers with a protocol problem from spec/session.md section 6.2 (for generated decode and validation
     /// failures). A problem that is not an exact row of the section 6.2 table (type, title, status, <c>errors</c> for
     /// <c>validation</c> only, and a <c>detail</c> only as a reason code of <c>invalid-data</c>) maps to 500
     /// <c>internal-error</c>.
