@@ -134,3 +134,11 @@ are GitHub issues (`issue-tracker.md`). After grilling, `/to-spec` publishes the
 `/to-tickets` creates tickets; title work `#N`. PR review: skills `ot-review-quality` and
 `ot-review-security` (internal; never watch GitHub Actions; never assign `@copilot`, never
 comment `@copilot`). Not a substitute for the coding MUSTS above.
+
+## Asking James questions (James, 2026-12-28)
+
+Always ask properly. Never dump questions into chat, and never write them inline as vague lists. Ask in question-and-answer format, with the full context James needs to make an intelligent decision: what it is about, what you found, the choices, and what each choice means. Use, in this order:
+
+1. The T3 Code MCP question tool, if the session has one.
+2. Otherwise, whatever question tool the agent harness has.
+3. Only if neither exists, standard grill-me questioning.
