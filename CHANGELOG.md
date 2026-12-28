@@ -4,6 +4,18 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### OpenTransport.Quic pin moves to `90d2a90` (msquic 2.6.5, security)
+
+- `build/quic-pin.txt`, the `OpenTransport.Quic` line of `build/release-pins.txt`, and the pin named in
+  `docs/design/session-webtransport.md` move together from `0247355024aacac324dda3c0069151ccfc3a2513` to
+  `90d2a902f4dbaf7e0656ea78ec87eef6151924f1`.
+- **Security (OpenTransport.Quic `#64`):** the packaged msquic moves from 2.6.4 to 2.6.5, which fixes
+  CVE-2026-135352 and CVE-2026-139922 (use-after-free before authentication) and CVE-2026-145708 (out-of-bounds
+  write). Linux uses the system `libmsquic`, which the host keeps current (`docs/adoption.md`).
+- **Behaviour change (Windows):** the packaged file is `opentransport-msquic.dll`, no longer `msquic.dll`;
+  `Scripts/PackAll.cs` stages and checks that name. `System.Net.Quic` in the same process loads its own
+  `msquic.dll`, so it no longer shares the module (and the Always-Retry setting) of this library.
+
 ### Unify handler `ProblemException` filtering (`OpenTransport.Session`, `OpenTransport.Session.Rest`; #260)
 
 - `ProblemCodes.FilterHandlerProblem` filters every handler problem the same way on Session (unary, server-stream,

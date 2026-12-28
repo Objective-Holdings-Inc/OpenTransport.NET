@@ -15,5 +15,6 @@
    `dotnet Scripts/BannedTerms.cs`, also needs `OT_BANNED_TERMS` set. The scan itself is checked by
    `Scripts/banned-packages-selftest.sh`.
 7. Before the first commit in a clone or worktree, run
-   `git config user.email noreply@objective.holdings` (keep your configured name); every commit's
-   author and committer email must be that address.
+   `git config user.email noreply@git.objective.holdings` (keep your configured name); every commit's
+   author and committer email must be that address (CI still accepts `noreply@objective.holdings`,
+   the earlier one).

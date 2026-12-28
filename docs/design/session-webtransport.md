@@ -32,7 +32,7 @@ repo's own build.
 ## Pin
 
 `build/quic-pin.txt` is the one record of the minimum OpenTransport.Quic commit the binding is
-built and tested against. The current pin is `0247355024aacac324dda3c0069151ccfc3a2513`. The
+built and tested against. The current pin is `90d2a902f4dbaf7e0656ea78ec87eef6151924f1`. The
 binding tests run `git merge-base --is-ancestor` of that commit against `HEAD` of the located
 checkout. A checkout behind the pin fails the test. A missing checkout fails the build, and the
 test does not skip.
@@ -143,8 +143,8 @@ pretend those capsules exist.
 
 On Linux the loader asks for `libmsquic.so.2` and then `libmsquic.so`. The project reference
 copies nothing on Linux; a loopback connect that completes is the check that the library was
-found. On Windows and macOS the native project copies `msquic.dll` or `libmsquic.dylib` beside
-project-reference consumers, and that copy rides the existing reference chain.
+found. On Windows and macOS the native project copies `opentransport-msquic.dll` or
+`libmsquic.dylib` beside project-reference consumers, and that copy rides the existing reference chain.
 
 ## Record hubs and client channels
 

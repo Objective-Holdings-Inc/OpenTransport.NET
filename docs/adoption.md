@@ -864,7 +864,7 @@ when the spec checkout is not the sibling `OpenTransport` folder.
 | `OpenTransport.Session.WebTransport` | `WebTransportSessionHost` and `WebTransportSessionConnector` |
 | `OpenTransport.WebTransport` | WebTransport over HTTP/3 (OpenTransport.Quic) |
 | `OpenTransport.Quic` | QUIC binding |
-| `OpenTransport.Quic.Native` | `msquic.dll` for `win-x64` and `win-arm64` |
+| `OpenTransport.Quic.Native` | `opentransport-msquic.dll` for `win-x64` and `win-arm64` |
 
 `OpenTransport.Serialization.Generator.Core` is not a package. It is compiled into the generator.
 
@@ -873,6 +873,12 @@ Linux ships no native asset. The loader tries `libmsquic.so.2` and then `libmsqu
 `OpenTransport.Quic.Native` packs. This machine staged the pinned Windows libraries with
 `dotnet Scripts/FetchNative.cs` and did not stage `osx-arm64`. A loopback on Linux x64 is the
 runtime this repo has run. `win-x64`, `win-arm64`, and `osx-arm64` are untested here.
+
+msquic before 2.6.5, or before 2.5.14 on the 2.5 line, has pre-authentication vulnerabilities
+(CVE-2026-135352, CVE-2026-139922). The package carries 2.6.5. On Linux keeping the system
+`libmsquic` current is the host's job; the library does not check its version for this. A Windows
+deployment that leaves out `opentransport-msquic.dll` falls back to the `msquic.dll` of the .NET
+shared framework. Details: OpenTransport.Quic `README.md`, "Security minimum for msquic".
 
 ### Always-Retry in the QUIC layer
 
@@ -888,14 +894,15 @@ source address never gets a place in the listener's backlog.
   256 hosts. Retry is not a rate limit: each Retry costs a stateless operation, msquic allows about
   1000 a second for each binding, and a spoofed flood at that rate drops the new connections of real
   clients. The replay and the 1000 a second come from msquic's main sources and are not checked
-  against the pinned msquic 2.6.4.
+  against the pinned msquic 2.6.5.
 - **It is process-wide.** The switch sets a parameter of the msquic module of the process, once,
   when the library first opens msquic. It applies to every listener of the library (QUIC and
   WebTransport) and to every other user of the same module: on Linux a Kestrel HTTP/3 listener in
-  the same process loads the same `libmsquic.so.2` and sends a Retry too, and on Windows the module
-  is shared when the application is self-contained or sets `System.Net.Quic.AppLocalMsQuic` to
-  `true` (unverified there). One process cannot have a listener with Retry and another without.
-  Outgoing connections are not affected.
+  the same process loads the same `libmsquic.so.2` and sends a Retry too. On Windows this library
+  loads `opentransport-msquic.dll` and `System.Net.Quic` loads `msquic.dll`, so the module is shared
+  only when the packaged file is missing and this library fell back to the framework's copy
+  (unverified there). One process cannot have a listener of this library with Retry and another
+  without. Outgoing connections are not affected.
 - **The opt-out** is the same switch set to `false` under `configProperties` of the host's
   `runtimeconfig.json`. It is meant for a deployment where the echo of a Retry can reach another
   instance than the first Initial packet (several instances behind a balancer), where clients

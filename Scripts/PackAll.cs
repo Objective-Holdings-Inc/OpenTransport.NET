@@ -172,11 +172,13 @@ foreach (var old in Directory.EnumerateFiles(output, "*.nupkg"))
     File.Delete(old);
 }
 
-var winX64 = Path.Combine(quic, "artifacts", "native", "win-x64", "msquic.dll");
-var winArm64 = Path.Combine(quic, "artifacts", "native", "win-arm64", "msquic.dll");
+var winX64 = Path.Combine(quic, "artifacts", "native", "win-x64", "opentransport-msquic.dll");
+var winArm64 = Path.Combine(quic, "artifacts", "native", "win-arm64", "opentransport-msquic.dll");
 if (!File.Exists(winX64) || !File.Exists(winArm64))
 {
-    Console.WriteLine("Staging Windows msquic.dll with Scripts/FetchNative.cs (no macOS dylib).");
+    Console.WriteLine(
+        "Staging Windows opentransport-msquic.dll with Scripts/FetchNative.cs (no macOS dylib)."
+    );
     if (Run("dotnet", ["Scripts/FetchNative.cs"], quic) != 0)
     {
         Console.Error.WriteLine(
@@ -553,11 +555,11 @@ static bool RequireNativeAssets(string output, string version, StringBuilder evi
     var linux = false;
     foreach (var entry in zip.Entries)
     {
-        if (entry.FullName == "runtimes/win-x64/native/msquic.dll")
+        if (entry.FullName == "runtimes/win-x64/native/opentransport-msquic.dll")
         {
             winX64 = true;
         }
-        else if (entry.FullName == "runtimes/win-arm64/native/msquic.dll")
+        else if (entry.FullName == "runtimes/win-arm64/native/opentransport-msquic.dll")
         {
             winArm64 = true;
         }
@@ -575,7 +577,9 @@ static bool RequireNativeAssets(string output, string version, StringBuilder evi
     evidence.Append(" osx=").Append(osx).Append(" linux=").AppendLine(linux.ToString());
     if (!winX64 || !winArm64)
     {
-        Console.Error.WriteLine("OpenTransport.Quic.Native is missing a Windows msquic.dll.");
+        Console.Error.WriteLine(
+            "OpenTransport.Quic.Native is missing a Windows opentransport-msquic.dll."
+        );
         return false;
     }
 

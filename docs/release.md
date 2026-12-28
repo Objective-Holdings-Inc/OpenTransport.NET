@@ -242,5 +242,5 @@ attestation (it says what was built, even for a package that is later unlisted).
   for the failed run's packages to show on nuget.org (or unlist them) before cutting again.
 - The tests of the script run `dotnet nuget push` against a folder feed only. They do not show that a `.snupkg` goes
   with its package, or what nuget.org answers to a duplicate.
-- The release runs on Linux and packs the Windows `msquic.dll` files from the pin in OpenTransport.Quic; the macOS
-  library is not packed. The script tests run in CI on all three systems.
+- The release runs on Linux and packs the Windows `opentransport-msquic.dll` files from the pin in
+  OpenTransport.Quic; the macOS library is not packed. The script tests run in CI on all three systems.

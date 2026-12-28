@@ -79,9 +79,10 @@ layer lives in `OpenTransport.Quic`.
 
 ## Git identity (before the first commit in any new clone)
 
-Run `git config user.email noreply@objective.holdings` in every clone and worktree you use before
+Run `git config user.email noreply@git.objective.holdings` in every clone and worktree you use before
 your first commit. Keep the configured name. Every commit's author and committer email must be that
-address; CI fails otherwise, and no personal email address belongs in any file.
+address; CI fails otherwise (it still accepts `noreply@objective.holdings`, the earlier address), and no
+personal email address belongs in any file.
 
 ## Commands
 
