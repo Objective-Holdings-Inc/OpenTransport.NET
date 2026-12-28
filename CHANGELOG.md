@@ -4,6 +4,23 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### IPv6 and international host names in the clients (`OpenTransport.Session`, `OpenTransport.WebTransport`; #298)
+
+- An IPv6 literal is bracketed in the `Host` header (`Host: [::1]:8080`). It was sent without brackets, which a server
+  refuses with status 400.
+- A name is connected, and named in TLS, in its IDN form, the form the `Host` header carries. The wildcard check reads
+  that form too, so a spelling such as `\uFF10.0.0.0` is refused. The IPv4-mapped form `::ffff:0.0.0.0` (RFC 4291 section
+  2.5.5.2) is refused as `0.0.0.0` is.
+- Behavior change: `SessionBaseAddress.Resolve`, `WebSocketSessionConnector.ConnectAsync` and
+  `WebTransportSessionConnector.ConnectAsync` (`OpenTransport.Session`, `OpenTransport.Session.WebTransport`) refuse, with
+  `InvalidOperationException`, a host with no IDN form, a wildcard address and an IPv6 zone identifier (RFC 3986 section
+  3.2.2, RFC 9844).
+- Behavior change in `OpenTransport.WebTransport` (from `OpenTransport.Quic`): `WebTransportSession.ConnectAsync` connects
+  to the IDN form of a name and sends it in `:authority`. It refuses, with `ArgumentException`, a host with no IDN form,
+  an IPv6 zone identifier, and the unspecified address as `0.0.0.0`, `::` or `::ffff:0.0.0.0` (RFC 1122 section 3.2.1.3,
+  RFC 4291 section 2.5.2).
+- The `OpenTransport.Quic` pin moves to `99c6c04` for this (`build/quic-pin.txt`, `build/release-pins.txt`).
+
 ### OpenTransport.Quic pin moves to `90d2a90` (msquic 2.6.5, security)
 
 - `build/quic-pin.txt`, the `OpenTransport.Quic` line of `build/release-pins.txt`, and the pin named in

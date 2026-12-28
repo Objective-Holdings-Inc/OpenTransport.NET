@@ -177,6 +177,57 @@ internal sealed class SessionBaseAddressTests
     public void AnAddressWhoseHostIsNotTheOneJudgedLoopbackIsRefused(string text) =>
         Throws(() => SessionBaseAddress.Resolve(null, text, NoEnvironment));
 
+    // RFC 3986 section 3.2.2 has no zone identifier in a host, and RFC 9844 obsoletes the syntax of RFC 6874.
+    [Test]
+    [Arguments("https://[fe80::1%eth0]/m")]
+    [Arguments("https://[fe80::1%3]/m")]
+    [Arguments("wss://[fe80::1%25eth0]/m")]
+    public void AnIPv6ZoneIdentifierIsRefused(string text)
+    {
+        var error = Throws(() => SessionBaseAddress.Resolve(null, text, NoEnvironment));
+        Expect.That(
+            error.Message.Contains("zone identifier", StringComparison.Ordinal),
+            error.Message
+        );
+    }
+
+    // U+FF10 is a full-width zero: the IDN form of the host, which a connector connects to, is 0.0.0.0.
+    [Test]
+    public void AWildcardAddressInAnotherSpellingIsRefused()
+    {
+        var error = Throws(() =>
+            SessionBaseAddress.Resolve(null, "https://\uff10.0.0.0/m", NoEnvironment)
+        );
+        Expect.That(
+            error.Message.Contains("wildcard address", StringComparison.Ordinal),
+            error.Message
+        );
+    }
+
+    // RFC 4291 section 2.5.5.2: the IPv4-mapped form of 0.0.0.0 is that address.
+    [Test]
+    [Arguments("https://[::ffff:0.0.0.0]/m")]
+    [Arguments("wss://[::ffff:0:0]/m")]
+    public void AnIPv4MappedWildcardAddressIsRefused(string text)
+    {
+        var error = Throws(() => SessionBaseAddress.Resolve(null, text, NoEnvironment));
+        Expect.That(
+            error.Message.Contains("wildcard address", StringComparison.Ordinal),
+            error.Message
+        );
+    }
+
+    // U+2100 maps to "a/c" under IDNA, which no host holds, so Uri.IdnHost throws for it.
+    // Uri.IdnHost keeps a host whose label starts with "-" as it is written, so its é is not in an IDN form.
+    [Test]
+    [Arguments("https://a\u2100b.example/m")]
+    [Arguments("https://-\u00e9.example/m")]
+    public void AHostWithNoIdnFormIsRefused(string text)
+    {
+        var error = Throws(() => SessionBaseAddress.Resolve(null, text, NoEnvironment));
+        Expect.That(error.Message.Contains("no IDN form", StringComparison.Ordinal), error.Message);
+    }
+
     [Test]
     public void AnAddressTheConnectorsWouldRefuseIsRefusedAtResolution()
     {

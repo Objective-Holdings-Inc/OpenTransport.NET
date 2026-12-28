@@ -37,7 +37,9 @@ internal sealed class NotesAddressTests
     [Test]
     public void FromListener_RefusesAWildcardBindInsteadOfChoosingAHost()
     {
-        foreach (var wildcard in new[] { IPAddress.Any, IPAddress.IPv6Any })
+        foreach (
+            var wildcard in new[] { IPAddress.Any, IPAddress.IPv6Any, IPAddress.Any.MapToIPv6() }
+        )
         {
             InvalidOperationException? error = null;
             try

@@ -138,6 +138,7 @@ public static class WebSocketSessionConnector
         }
 
         SessionBaseAddress.RefusePlainWsOffLoopback(uri, "The session URL");
+        SessionBaseAddress.RefuseUnconnectableHost(uri, "The session URL");
 
         if (uri.Query.Length > 0)
         {

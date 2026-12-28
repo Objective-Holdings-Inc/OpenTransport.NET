@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Net;
+using System.Text;
 
 namespace OpenTransport.Session;
 
@@ -27,7 +28,8 @@ public static class SessionBaseAddress
     /// <returns>The absolute address as a <see cref="Uri"/>; text is trimmed of surrounding white space first.</returns>
     /// <exception cref="InvalidOperationException">
     /// No address was injected, or the injected one is not an absolute <c>https</c>, <c>wss</c>, or loopback <c>ws</c> URI
-    /// with a host, a port other than 0, and no query, fragment, or user info (OT-SES-005).
+    /// with a host, a port other than 0, and no query, fragment, or user info (OT-SES-005), or its host has no IDN form, an
+    /// IPv6 zone identifier or is a wildcard address.
     /// </exception>
     public static Uri Resolve(
         Uri? address,
@@ -78,6 +80,56 @@ public static class SessionBaseAddress
         }
     }
 
+    /// <summary>
+    /// Refuses a host that no connector connects to, judged on <see cref="Uri.IdnHost"/>, the form a connector connects
+    /// to: a host with no IDN form, an IPv6 zone identifier (the host of a URI holds none: RFC 3986 section 3.2.2, and
+    /// RFC 9844 obsoletes the RFC 6874 syntax that added one) and a wildcard address. Resolution and both connectors
+    /// call it.
+    /// </summary>
+    internal static void RefuseUnconnectableHost(Uri address, string source)
+    {
+        string connected;
+        try
+        {
+            connected = address.IdnHost;
+        }
+        catch (UriFormatException error)
+        {
+            throw new InvalidOperationException($"{source} has a host with no IDN form.", error);
+        }
+
+        // Uri hands back a host it cannot read as a DNS name, such as one whose label starts with "-", as it is written.
+        if (address.HostNameType != UriHostNameType.IPv6 && !Ascii.IsValid(connected))
+        {
+            throw new InvalidOperationException($"{source} has a host with no IDN form.");
+        }
+
+        if (
+            address.HostNameType == UriHostNameType.IPv6
+            && connected.Contains('%', StringComparison.Ordinal)
+        )
+        {
+            throw new InvalidOperationException(
+                $"{source} has an IPv6 zone identifier, which the host of a URI cannot hold (RFC 3986 section 3.2.2, RFC 9844)."
+            );
+        }
+
+        // An IPv4-mapped address is its IPv4 address (RFC 4291 section 2.5.5.2), so ::ffff:0.0.0.0 is 0.0.0.0, which is
+        // not a destination (RFC 1122 section 3.2.1.3).
+        if (
+            IPAddress.TryParse(connected, out var host)
+            && (
+                IPAddress.Any.Equals(host.IsIPv4MappedToIPv6 ? host.MapToIPv4() : host)
+                || IPAddress.IPv6Any.Equals(host)
+            )
+        )
+        {
+            throw new InvalidOperationException(
+                $"{source} names the wildcard address {host}, which a client cannot connect to."
+            );
+        }
+    }
+
     // OT-SES-031: the host is judged as the RFC 3986 grammar reads it from the text of the address, not as Uri
     // normalizes it (Uri turns 127.1, 0x7f.0.0.1 and 2130706433 into 127.0.0.1, and those are names, not addresses).
     // Loopback is an IPv4address of 127.0.0.0/8 (four decimal octets without a leading zero), an IPv6 literal that is
@@ -107,7 +159,8 @@ public static class SessionBaseAddress
 
         if (IsStrictIPv4(host, out var first))
         {
-            // The connector connects to Uri.Host: the host it judged is the host it reaches.
+            // The connector connects to Uri.IdnHost, which is Uri.Host for an IPv4 address: the host it judged is the
+            // host it reaches.
             return first == 127 && string.Equals(address.Host, host, StringComparison.Ordinal);
         }
 
@@ -210,15 +263,7 @@ public static class SessionBaseAddress
             throw new InvalidOperationException($"{source} must not use port 0.");
         }
 
-        if (
-            IPAddress.TryParse(address.DnsSafeHost, out var host)
-            && (IPAddress.Any.Equals(host) || IPAddress.IPv6Any.Equals(host))
-        )
-        {
-            throw new InvalidOperationException(
-                $"{source} names the wildcard address {host}, which a client cannot connect to."
-            );
-        }
+        RefuseUnconnectableHost(address, source);
 
         if (address.Query.Length > 0)
         {

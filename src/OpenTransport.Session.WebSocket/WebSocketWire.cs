@@ -107,15 +107,16 @@ internal sealed class WebSocketWire : IAsyncDisposable
         Stream? raw = null;
         try
         {
+            // A resolver is asked the IDN form of a name; an IPv6 literal is here without its brackets.
             // OT-SES-031: the name localhost is connected at 127.0.0.1 or ::1 and never asked of a resolver.
-            if (string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(uri.IdnHost, "localhost", StringComparison.OrdinalIgnoreCase))
             {
                 await tcp.ConnectAsync(LoopbackAddresses, port, cancellationToken)
                     .ConfigureAwait(false);
             }
             else
             {
-                await tcp.ConnectAsync(uri.Host, port, cancellationToken).ConfigureAwait(false);
+                await tcp.ConnectAsync(uri.IdnHost, port, cancellationToken).ConfigureAwait(false);
             }
 
             raw = tcp.GetStream();
@@ -124,7 +125,8 @@ internal sealed class WebSocketWire : IAsyncDisposable
                 var ssl = new SslStream(raw, leaveInnerStreamOpen: false);
                 raw = ssl;
                 await ssl.AuthenticateAsClientAsync(
-                        new SslClientAuthenticationOptions { TargetHost = uri.Host },
+                        // The name in its IDN form, or the IPv6 literal without its brackets.
+                        new SslClientAuthenticationOptions { TargetHost = uri.IdnHost },
                         cancellationToken
                     )
                     .ConfigureAwait(false);
@@ -224,7 +226,9 @@ internal sealed class WebSocketWire : IAsyncDisposable
         var key = Convert.ToBase64String(RandomNumberGenerator.GetBytes(16));
         var text = new StringBuilder();
         text.Append("GET ").Append(uri.PathAndQuery).Append(" HTTP/1.1\r\n");
-        text.Append("Host: ").Append(uri.IdnHost);
+        // RFC 9110 section 7.2: an IPv6 literal keeps its brackets (Uri.Host); a name is sent in its IDN form.
+        text.Append("Host: ")
+            .Append(uri.HostNameType == UriHostNameType.IPv6 ? uri.Host : uri.IdnHost);
         var defaultPort = string.Equals(uri.Scheme, "wss", StringComparison.OrdinalIgnoreCase)
             ? 443
             : 80;

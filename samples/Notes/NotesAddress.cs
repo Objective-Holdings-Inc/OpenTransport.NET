@@ -32,7 +32,10 @@ internal static class NotesAddress
         }
 
         var address = bound.Address;
-        if (IPAddress.Any.Equals(address) || IPAddress.IPv6Any.Equals(address))
+        if (
+            IPAddress.Any.Equals(address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address)
+            || IPAddress.IPv6Any.Equals(address)
+        )
         {
             throw new InvalidOperationException(
                 $"The listener is bound to the wildcard address {address}, which names no host. Inject the address through {SessionBaseAddress.EnvironmentVariable} or {SessionBaseAddress.ConfigurationKey}."

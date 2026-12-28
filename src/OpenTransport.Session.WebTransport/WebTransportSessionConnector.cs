@@ -222,6 +222,8 @@ public static class WebTransportSessionConnector
             throw new InvalidOperationException("The session URL must be an absolute https URL.");
         }
 
+        SessionBaseAddress.RefuseUnconnectableHost(uri, "The session URL");
+
         if (uri.Query.Length > 0)
         {
             throw new InvalidOperationException(

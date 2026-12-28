@@ -603,15 +603,16 @@ or port. The injection names, coordinated with the proxy project:
 value fails closed. Discovery names (`<session>.local`) belong to the proxy project; this repository consumes
 the injected URI only.
 
-Plain `ws` is for a loopback host only: an IP literal that `IPAddress.IsLoopback` accepts
-(`127.0.0.0/8`, `[::1]`, `[::ffff:127.0.0.1]`) or exactly the name `localhost`, in any case. A remote
+Plain `ws` is for a loopback host only (OT-SES-031): an IPv4 address of `127.0.0.0/8` written as four decimal octets
+without a leading zero, the IPv6 address `::1` or the IPv4-mapped form of such an address, or exactly the name
+`localhost`, in any case. A remote
 host needs `wss` (or `https` for WebTransport): the token travels in `AUTHENTICATE`, and a session
 authenticates inside TLS. `WebSocketSessionConnector.ConnectAsync` applies the same rule as `Resolve`,
 so a `Uri` handed straight to the connector is refused with `InvalidOperationException` before any
 socket is opened; the message names the host class (a remote host), never the host or a credential.
 Every other name fails closed, a trailing-dot `localhost.` included, and so do the deprecated
-IPv4-compatible forms such as `[::127.0.0.1]`. `ws://localhost` is name-based: the host's resolver or
-hosts file decides where it goes, and a hostile resolver is host configuration, outside this rule.
+IPv4-compatible forms such as `[::127.0.0.1]`. The name `localhost` is never asked of a resolver: the
+WebSocket client connects to it only at `127.0.0.1` or `::1`.
 
 `SessionBaseAddress.Resolve(uri, configuredAddress, environment)` in `OpenTransport.Session` applies
 that order for an application host and for a client factory. It takes the `Uri` the caller was given
@@ -624,7 +625,8 @@ that is invalid fails and does not fall through. When none is set it throws `Inv
 naming all three sources. Each of these is refused, and the message names the source that supplied
 it: a value that is not an absolute `https`, `wss` or `ws` URI, a `ws` URI whose host is not a loopback
 address (the token travels in `AUTHENTICATE`, so plain `ws` never leaves the machine), port 0, a
-wildcard host (`0.0.0.0`, `::`), and a query, a fragment or user info (OT-SES-005). That is the union of
+wildcard host (`0.0.0.0`, `::`, `::ffff:0.0.0.0`), a host with no IDN form, an IPv6 zone identifier (the host of a URI holds
+none: RFC 3986 section 3.2.2 and RFC 9844), and a query, a fragment or user info (OT-SES-005). That is the union of
 what the two connectors accept: `WebTransportSessionConnector` takes `https` only and
 `WebSocketSessionConnector` takes `ws` and `wss`. The core library has no configuration dependency:
 read the config key with your own host's configuration and pass the string.
