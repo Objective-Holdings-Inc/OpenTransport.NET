@@ -204,7 +204,10 @@ internal sealed class Rfc6455Client : IAsyncDisposable
 
             if (opcode == 0x8)
             {
-                throw new IOException("The peer closed the WebSocket.");
+                var close = ParseClose(payload);
+                throw new IOException(
+                    $"The peer closed the WebSocket: {close.Code} {close.Reason}"
+                );
             }
         }
     }

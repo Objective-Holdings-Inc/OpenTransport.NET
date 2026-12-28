@@ -786,8 +786,6 @@ public sealed class WebSocketServerSession : IAsyncDisposable
 
     internal int BufferedBytes => _transport.BufferedBytes;
 
-    internal long AcceptedBytes => _transport.AcceptedBytes;
-
     /// <summary>Closes the WebSocket, then disposes the <see cref="SessionServer"/>.</summary>
     public async ValueTask DisposeAsync()
     {

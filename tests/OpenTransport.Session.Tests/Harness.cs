@@ -718,19 +718,36 @@ internal sealed class SessionHarness : IAsyncDisposable
         return frame;
     }
 
+    /// <summary>
+    /// Waits for the peer's reset of <paramref name="stream"/>. The end of the frames is not that reset: a PROBLEM carries
+    /// the end of the server's direction, and the server stops the read in a second step that nothing orders before it.
+    /// </summary>
     internal async Task WaitPeerResetAsync(IDuplexStream stream, StreamResetCode code)
     {
-        while (true)
+        var observable = (IResetObservable)stream;
+        var reset = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Observed(StreamResetCode _) => reset.TrySetResult();
+        observable.ResetObserved += Observed;
+        try
         {
-            var raw = await stream
-                .ReadAsync(CancellationToken.None)
-                .AsTask()
-                .WaitAsync(TimeSpan.FromSeconds(2))
-                .ConfigureAwait(false);
-            if (raw.Length == 0)
+            while (
+                (
+                    await stream
+                        .ReadAsync(CancellationToken.None)
+                        .AsTask()
+                        .WaitAsync(TimeSpan.FromSeconds(2))
+                        .ConfigureAwait(false)
+                ).Length != 0
+            ) { }
+
+            if (stream.PeerReset is null)
             {
-                break;
+                await reset.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
             }
+        }
+        finally
+        {
+            observable.ResetObserved -= Observed;
         }
 
         Expect.That(

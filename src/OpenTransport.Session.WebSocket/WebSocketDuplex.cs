@@ -7,7 +7,6 @@ using System.Net;
 using System.Net.WebSockets;
 using System.Runtime.CompilerServices;
 using System.Threading;
-using System.Threading.Channels;
 using System.Threading.Tasks;
 using OpenTransport.Session;
 using NetWebSocket = System.Net.WebSockets.WebSocket;
@@ -31,7 +30,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
     private readonly TaskCompletionSource _whenClosed = new(
         TaskCreationOptions.RunContinuationsAsynchronously
     );
-    private readonly Channel<IDuplexStream> _operations;
+    private readonly AcceptQueue _operations;
     private readonly Dictionary<ulong, WebSocketMuxStream> _streams = [];
     private readonly WebSocketMuxStream _control;
     private readonly BindingLimits _limits;
@@ -40,6 +39,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
     private readonly Task _receive;
     private ulong _nextOutgoing = 1;
     private ulong _nextIncoming = 1;
+    private bool _closedByPeer;
     private SessionCloseCode? _closeCode;
     private Action? _onClosed;
     private bool _closeSignaled;
@@ -81,14 +81,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             sessionBufferBytes,
             (code, token) => CloseAsync(code, token)
         );
-        _operations = Channel.CreateBounded<IDuplexStream>(
-            new BoundedChannelOptions(SessionLimits.OperationStreams + 2)
-            {
-                FullMode = BoundedChannelFullMode.Wait,
-                SingleReader = true,
-                SingleWriter = true,
-            }
-        );
+        _operations = new AcceptQueue(SessionLimits.OperationStreams + 2);
         _control = new WebSocketMuxStream(this, 0);
         lock (_gate)
         {
@@ -160,8 +153,6 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
 
     internal int BufferedBytes => _limits.Budget.Held;
 
-    internal long AcceptedBytes => _limits.Budget.Accepted;
-
     internal void AttachClosed(Action onClosed)
     {
         bool run;
@@ -223,12 +214,9 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         [EnumeratorCancellation] CancellationToken cancellationToken
     )
     {
-        while (await _operations.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+        while (await _operations.TakeAsync(cancellationToken).ConfigureAwait(false) is { } stream)
         {
-            while (_operations.Reader.TryRead(out var stream))
-            {
-                yield return stream;
-            }
+            yield return stream;
         }
     }
 
@@ -245,7 +233,11 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
     {
         lock (_gate)
         {
-            _closeCode ??= code;
+            if (_closeCode is null)
+            {
+                _closeCode = code;
+                _closedByPeer = true;
+            }
         }
 
         CompleteClosed();
@@ -1087,7 +1079,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
 
             ArrayPool<byte>.Shared.Return(buffer);
             EndStreams();
-            _operations.Writer.TryComplete();
+            _operations.Complete();
         }
     }
 
@@ -1473,6 +1465,13 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
                 .ConfigureAwait(false);
         }
 
+        // OT-SES-930: a RESET of the peer takes its stream out of the accept queue at once, with what it holds, whether it is
+        // the peer's own or the answer to one of ours. The session never sees that stream.
+        if (wellFramed && type == FrameType.Reset)
+        {
+            _operations.Remove(streamId)?.DropUnread();
+        }
+
         // OT-SES-920, OT-SES-923: the frames of an id whose RESET waits for an answer are discarded until the answer or the
         // peer's terminal frame; the session keeps the number alone.
         // One look at both tables: an id is added to the first before its stream leaves the second, so a frame always
@@ -1599,10 +1598,10 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             return false;
         }
 
-        // The receive loop must not wait for the application to accept (OT-SES-930). A full channel,
+        // The receive loop must not wait for the application to accept (OT-SES-930). A full queue,
         // like any other buffer that exceeds its cap, closes the session. After a dispose the close
         // is already set and this call does nothing.
-        if (!_operations.Writer.TryWrite(opened))
+        if (!_operations.TryAdd(streamId, opened))
         {
             await _limits.Close(SessionCloseCode.Overloaded).ConfigureAwait(false);
             return false;
@@ -2027,7 +2026,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         onClosed?.Invoke();
         _whenClosed.TrySetResult();
         EndStreams();
-        _operations.Writer.TryComplete();
+        _operations.Complete();
     }
 
     private void EndStreams()
@@ -2038,9 +2037,25 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             streams = [.. _streams.Values];
         }
 
+        bool keepControl;
+        lock (_gate)
+        {
+            // What the server wrote before its close is still the client's to read (OpenTransport.NET-archive#176): a
+            // REFRESHED or a PROBLEM often has the close right behind it. It stays queued, and charged, until it is read or
+            // this side is disposed.
+            keepControl = !_server && _closedByPeer && Volatile.Read(ref _disposed) == 0;
+        }
+
         foreach (var stream in streams)
         {
-            stream.Abandon();
+            if (keepControl && stream == _control)
+            {
+                stream.EndKeepingUnread();
+            }
+            else
+            {
+                stream.Abandon();
+            }
         }
     }
 
@@ -2713,6 +2728,14 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
 
             // The answer or the terminal frame that OT-SES-920 waits for is read: the id is forgotten.
             _duplex.Forget(this);
+        }
+
+        /// <summary>The peer closed the session: nothing more arrives, and what arrived is still read.</summary>
+        internal void EndKeepingUnread()
+        {
+            _abandoned = true;
+            IsOver = true;
+            Complete();
         }
 
         internal void Abandon()

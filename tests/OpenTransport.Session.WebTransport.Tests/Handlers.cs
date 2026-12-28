@@ -65,26 +65,43 @@ internal sealed class ReadOnceHandler : IOperationHandler
 }
 
 /// <summary>
-/// Writes one large <c>MESSAGE</c> on a long-lived stream and then returns. The write blocks while the peer
-/// does not read, because the frame is larger than the stream window. An abort of that write ends the call.
+/// Writes large <c>MESSAGE</c>s on a long-lived stream until cancelled, to a peer that does not read.
+/// <see cref="Full"/> completes once the stream takes no more: a write of 8 MiB was accepted, which is far more
+/// than the peer's stream window of 64 KiB, and the write after it, <see cref="Blocked"/>, is pending. An abort of
+/// that write ends the call.
 /// </summary>
 internal sealed class UnreadFloodHandler : IOperationHandler
 {
-    private readonly TaskCompletionSource _started = new(
+    private readonly TaskCompletionSource _full = new(
         TaskCreationOptions.RunContinuationsAsynchronously
     );
 
-    internal Task Started => _started.Task;
+    internal Task Full => _full.Task;
+
+    /// <summary>The write that found the stream full. Set before <see cref="Full"/> completes.</summary>
+    internal Task? Blocked { get; private set; }
 
     public async ValueTask HandleAsync(OperationCall operation, CancellationToken cancellationToken)
     {
-        _started.TrySetResult();
-        var blocked = FrameBytes.Encode(
+        var message = FrameBytes.Encode(
             new SessionFrame(FrameType.Message, new byte[8 * 1024 * 1024])
         );
         try
         {
-            await operation.Stream.WriteAsync(blocked, cancellationToken).ConfigureAwait(false);
+            // The transport takes one write of this size into its send buffer and finishes it at once, whatever the
+            // peer reads. What it then holds cannot drain past the peer's window, so the next write stays pending.
+            await operation.Stream.WriteAsync(message, cancellationToken).ConfigureAwait(false);
+            while (true)
+            {
+                var write = operation.Stream.WriteAsync(message, cancellationToken).AsTask();
+                if (!write.IsCompleted && Blocked is null)
+                {
+                    Blocked = write;
+                    _full.TrySetResult();
+                }
+
+                await write.ConfigureAwait(false);
+            }
         }
         catch (OperationCanceledException)
         {

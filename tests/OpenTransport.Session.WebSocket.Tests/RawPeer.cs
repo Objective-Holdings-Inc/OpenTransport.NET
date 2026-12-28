@@ -159,6 +159,16 @@ internal sealed class RawPeer : IAsyncDisposable
         }
     }
 
+    /// <summary>The peer's close frame: nothing more is sent after it.</summary>
+    internal Task CloseAsync(SessionCloseCode code) =>
+        _peer
+            .CloseOutputAsync(
+                WebSocketCloseCodes.ToSocket(code),
+                code.ToReason(),
+                CancellationToken.None
+            )
+            .Bound();
+
     public async ValueTask DisposeAsync()
     {
         await Subject.DisposeAsync().Within("subject dispose").ConfigureAwait(false);

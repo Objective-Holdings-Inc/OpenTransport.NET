@@ -10,7 +10,6 @@ internal sealed class SessionByteBudget : ISessionBuffer
     private readonly int _cap;
     private readonly object _gate = new();
     private int _held;
-    private long _accepted;
 
     internal SessionByteBudget(int cap) => _cap = cap;
 
@@ -40,19 +39,7 @@ internal sealed class SessionByteBudget : ISessionBuffer
             }
 
             _held += bytes;
-            _accepted += bytes;
             return true;
-        }
-    }
-
-    internal long Accepted
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return _accepted;
-            }
         }
     }
 

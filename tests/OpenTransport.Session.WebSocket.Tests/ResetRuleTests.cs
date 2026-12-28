@@ -157,7 +157,9 @@ internal sealed class ResetRuleTests
     {
         var hold = new HoldHandler();
         await using var loop = await Loopback.StartAsync(hold).ConfigureAwait(false);
+        var accepting = loop.AcceptServerAsync();
         await using var raw = await Rfc6455Client.ConnectReadyAsync(loop).ConfigureAwait(false);
+        await using var server = await accepting.Bound().ConfigureAwait(false);
 
         // 1,100 held calls, 50 at a time: the client resets each, the server answers each, and the answers wait for nothing.
         ulong id = 1;
@@ -189,9 +191,16 @@ internal sealed class ResetRuleTests
             id += 50;
         }
 
-        // The held calls end when their streams are reset; the cap of 98 is free again before the next call.
+        // Every call gives its place back when its stream is reset, and the cap of 98 is free again before the next
+        // call. A call that was reset before the server dispatched it has no handler, so fewer than 1,100 may have run.
         await BudgetTests
-            .WaitUntil(() => hold.Ended == 1100, "the 1,100 held calls ended")
+            .WaitUntil(
+                () =>
+                    server.Server.OpenOperations == 0
+                    && server.Server.ReleasingStreams == 0
+                    && hold.Ended == hold.Holds,
+                "the 1,100 reset calls gave their places back and every held call that ran ended"
+            )
             .ConfigureAwait(false);
         await ExpectServedAsync(raw, id).ConfigureAwait(false);
     }
@@ -225,10 +234,11 @@ internal sealed class ResetRuleTests
                 $"call {id} was reset {reset.Value.Frame.ResetCode}"
             );
             ((IDroppableStream)stream).DropUnread();
-            Expect.That(
-                peer.Subject.BufferedBytes == 0,
-                $"{peer.Subject.BufferedBytes} bytes held after call {id}"
-            );
+            // The RESET's charge goes back when its write returns, which the peer's read of it does not wait for. A frame
+            // that is never released keeps this waiting until it fails.
+            await BudgetTests
+                .WaitUntil(() => peer.Subject.BufferedBytes == 0, $"no bytes held after call {id}")
+                .ConfigureAwait(false);
         }
 
         Expect.That(peer.Subject.CloseCode is null, $"closed {peer.Subject.CloseCode}");

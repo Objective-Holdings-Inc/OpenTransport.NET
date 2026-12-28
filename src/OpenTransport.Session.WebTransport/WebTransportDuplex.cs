@@ -202,8 +202,6 @@ internal sealed class WebTransportDuplex : IDuplexSession, ILostConnection, IAsy
 
     internal ISessionBuffer Budget => _limits.Budget;
 
-    internal long AcceptedBytes => _limits.Budget.Accepted;
-
     public SessionTransportKind Transport { get; }
 
     public SessionCodecKind Codec { get; }

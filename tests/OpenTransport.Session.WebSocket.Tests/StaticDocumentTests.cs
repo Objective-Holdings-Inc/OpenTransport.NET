@@ -92,7 +92,7 @@ internal sealed class StaticDocumentTests
     [Test]
     public async Task MapOpenTransportDocumentFileLoadsOnce()
     {
-        var folder = Path.Combine(Path.GetTempPath(), "ot-doc-" + Guid.NewGuid().ToString("N"));
+        var folder = LinkFreeFolder("ot-doc-");
         _ = Directory.CreateDirectory(folder);
         try
         {
@@ -133,10 +133,7 @@ internal sealed class StaticDocumentTests
             return;
         }
 
-        var folder = Path.Combine(
-            Path.GetTempPath(),
-            "ot-doc-link-" + Guid.NewGuid().ToString("N")
-        );
+        var folder = LinkFreeFolder("ot-doc-link-");
         _ = Directory.CreateDirectory(folder);
         try
         {
@@ -172,6 +169,69 @@ internal sealed class StaticDocumentTests
             Directory.Delete(folder, recursive: true);
         }
     }
+
+    [Test]
+    public async Task MapOpenTransportDocumentFileRefusesAFileInALinkedFolder()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var folder = LinkFreeFolder("ot-doc-folder-");
+        _ = Directory.CreateDirectory(Path.Combine(folder, "real"));
+        try
+        {
+            await File.WriteAllTextAsync(
+                    Path.Combine(folder, "real", "catalog.json"),
+                    "{\"format\":\"1.0\"}\n"
+                )
+                .ConfigureAwait(false);
+            var link = Path.Combine(folder, "linked");
+            _ = Directory.CreateSymbolicLink(link, Path.Combine(folder, "real"));
+            await using var app = WebApplication
+                .CreateBuilder(
+                    new WebApplicationOptions
+                    {
+                        ApplicationName = "OpenTransport.Session.WebSocket.Tests",
+                        EnvironmentName = "Development",
+                        ContentRootPath = AppContext.BaseDirectory,
+                    }
+                )
+                .Build();
+            var refused = "";
+            try
+            {
+                _ = app.MapOpenTransportDocumentFile(
+                    "/catalog.json",
+                    Path.Combine(link, "catalog.json")
+                );
+            }
+            catch (ArgumentException ex)
+            {
+                refused = ex.Message;
+            }
+
+            Expect.That(
+                refused.Contains(
+                    "is in a folder that is a symbolic link",
+                    StringComparison.Ordinal
+                ),
+                "a file in a linked folder: " + refused
+            );
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// A new folder name beside the test assembly. The system's temporary folder will not do: on macOS it lies under
+    /// <c>/var</c>, which is a symbolic link, and a document under a linked folder is refused.
+    /// </summary>
+    private static string LinkFreeFolder(string prefix) =>
+        Path.Combine(AppContext.BaseDirectory, prefix + Guid.NewGuid().ToString("N"));
 
     private static string StrongEtag(string json)
     {

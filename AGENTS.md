@@ -90,7 +90,7 @@ personal email address belongs in any file.
 dotnet tool restore
 dotnet csharpier format .
 dotnet build
-dotnet test
+dotnet test --max-parallel-test-modules 1
 dotnet Scripts/BannedTerms.cs
 ```
 

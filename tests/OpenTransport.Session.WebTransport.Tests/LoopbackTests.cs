@@ -275,7 +275,8 @@ internal sealed class LoopbackTests
             .Client.Transport.OpenStreamAsync(CancellationToken.None)
             .Within("open unread stream");
         await stream.WriteAsync(Frames.Board(), CancellationToken.None).Within("open the board");
-        await flood.Started.Within("flood started");
+        await flood.Full.Within("the stream is full");
+        Expect.That(!flood.Blocked!.IsCompleted, "the write to the unread stream did not block");
         loop.Time.Advance(TimeSpan.FromSeconds(10));
         loop.Tokens.Next = "member-demoted";
         var lifetime = await connected
@@ -626,12 +627,12 @@ internal sealed class LoopbackTests
         var armedCount = 0;
         connected.Server.Server.OnOpenDeadlineArmed = () =>
         {
-            if (Interlocked.Increment(ref armedCount) == 5)
+            if (Interlocked.Increment(ref armedCount) == 6)
             {
                 armed.TrySetResult();
             }
         };
-        var streams = new IDuplexStream[5];
+        var streams = new IDuplexStream[6];
         for (var i = 0; i < streams.Length; i++)
         {
             streams[i] = await connected
@@ -643,42 +644,31 @@ internal sealed class LoopbackTests
         await armed.Task.Bound().ConfigureAwait(false);
         var header = ClaimedFrame(FrameType.Message, SessionLimits.MessagePayload);
         var payload = new byte[3 * 1024 * 1024];
-        foreach (var stream in streams)
+        // Six frames of 4 MiB are claimed and 3 MiB of each is sent: more than the session cap of 16 MiB, and no frame can
+        // ever be complete, so nothing is released before the cap is met. The write that meets the close fails.
+        try
         {
-            await stream
-                .WriteAsync(header, CancellationToken.None)
-                .AsTask()
-                .Bound()
-                .ConfigureAwait(false);
-            await stream
-                .WriteAsync(payload, CancellationToken.None)
-                .AsTask()
-                .Bound()
-                .ConfigureAwait(false);
-        }
-
-        await WaitUntilAcceptedAsync(connected.Server, (long)streams.Length * payload.Length)
-            .Bound()
-            .ConfigureAwait(false);
-        using var bound = new CancellationTokenSource(TestBounds.Limit);
-        var chunk = new byte[16 * 1024];
-        while (connected.Client.Transport.CloseCode is null && !bound.IsCancellationRequested)
-        {
-            try
+            foreach (var stream in streams)
             {
-                await streams[0]
-                    .WriteAsync(chunk, bound.Token)
-                    .Within("session cap write")
+                await stream
+                    .WriteAsync(header, CancellationToken.None)
+                    .AsTask()
+                    .Bound()
+                    .ConfigureAwait(false);
+                await stream
+                    .WriteAsync(payload, CancellationToken.None)
+                    .AsTask()
+                    .Bound()
                     .ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
-            catch (WebTransportException)
-            {
-                break;
-            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The session closed under a write.
+        }
+        catch (WebTransportException)
+        {
+            // The session closed under a write.
         }
 
         await WaitForClose(connected.Server.Transport, SessionCloseCode.Overloaded, "server")
@@ -855,25 +845,6 @@ internal sealed class LoopbackTests
     private static async Task<bool> NextSessionAsync(
         IAsyncEnumerator<WebTransportServerSession> sessions
     ) => await sessions.MoveNextAsync().AsTask().Bound().ConfigureAwait(false);
-
-    private static async Task WaitUntilAcceptedAsync(
-        WebTransportServerSession server,
-        long acceptedAtLeast
-    )
-    {
-        using var bound = new CancellationTokenSource(TestBounds.Limit);
-        while (server.AcceptedBytes < acceptedAtLeast)
-        {
-            if (bound.IsCancellationRequested)
-            {
-                throw new TimeoutException(
-                    $"The session had accepted {server.AcceptedBytes} of {acceptedAtLeast} bytes and was holding {server.BufferedBytes}."
-                );
-            }
-
-            await Task.Yield();
-        }
-    }
 
     internal static async Task WaitForSlotsAsync(SessionServer server, int count)
     {

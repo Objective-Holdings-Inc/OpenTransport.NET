@@ -935,8 +935,6 @@ public sealed class WebTransportServerSession : IAsyncDisposable
 
     internal int BufferedBytes => _transport.BufferedBytes;
 
-    internal long AcceptedBytes => _transport.AcceptedBytes;
-
     /// <summary>Tests observe that a started frame armed its 30 s deadline. Production leaves it null.</summary>
     internal Action? FrameDeadlineArmed
     {

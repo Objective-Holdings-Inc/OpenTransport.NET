@@ -112,7 +112,7 @@ There is no unbounded write queue in front of QUIC.
 The accept channel of incoming operation streams holds 100 streams (`OperationStreams` + 2) and
 its writer waits when it is full (OpenTransport.NET-archive#109). That wait is not the stall OT-SES-930 forbids: that rule
 is the WebSocket's, where one receive loop reads every stream and the control stream, so the
-WebSocket closes `overloaded` on a full channel. Here the waiting loop only accepts streams. The
+WebSocket closes `overloaded` on a full queue. Here the waiting loop only accepts streams. The
 control stream is read on its own, and a stream the loop has not accepted waits under QUIC stream
 credit (`MAX_STREAMS`, OT-SES-351), the backpressure the transport provides. The in-memory
 transport waits the same way, in the opener's `OpenStreamAsync`.

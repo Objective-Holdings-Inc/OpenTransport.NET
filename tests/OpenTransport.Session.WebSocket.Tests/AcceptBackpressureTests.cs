@@ -16,7 +16,7 @@ using TUnit.Core;
 namespace OpenTransport.Session.WebSocket.Tests;
 
 /// <summary>
-/// OT-SES-930. A server that does not drain <c>AcceptStreamsAsync</c> fills the accept channel; the
+/// OT-SES-930. A server that does not drain <c>AcceptStreamsAsync</c> fills the accept queue; the
 /// receive loop must not wait on it, so the next <c>OPEN</c> closes the session <c>overloaded</c>.
 /// </summary>
 [NotInParallel("session-websocket")]
@@ -27,7 +27,7 @@ internal sealed class AcceptBackpressureTests
     private const int AcceptCapacity = SessionLimits.OperationStreams + 2;
 
     [Test]
-    public async Task OtSes930_FullAcceptChannelClosesOverloadedAndTheReceiveLoopRuns()
+    public async Task OtSes930_FullAcceptQueueClosesOverloadedAndTheReceiveLoopRuns()
     {
         await using var host = await PausedAcceptHost.StartAsync().ConfigureAwait(false);
         await using var raw = await Rfc6455Client
@@ -44,7 +44,7 @@ internal sealed class AcceptBackpressureTests
                 .ConfigureAwait(false);
         }
 
-        // A control frame behind the last accepted OPEN is read, so the full channel stalls nothing.
+        // A control frame behind the last accepted OPEN is read, so the full queue stalls nothing.
         var hello = Frames.Hello("2.1");
         await raw.SendBinaryAsync(Frames.SocketMessage(0, hello), CancellationToken.None)
             .Bound()
@@ -55,7 +55,7 @@ internal sealed class AcceptBackpressureTests
             .ConfigureAwait(false);
         Expect.That(
             control.Span.SequenceEqual(hello),
-            "the control frame behind a full accept channel was not read"
+            "the control frame behind a full accept queue was not read"
         );
         Expect.That(server.CloseCode is null, $"closed at capacity {server.CloseCode}");
 
@@ -75,6 +75,67 @@ internal sealed class AcceptBackpressureTests
         await LoopbackTests
             .WaitForClose(server, SessionCloseCode.Overloaded, "server")
             .ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task OtSes930_AStreamThePeerResetsLeavesTheAcceptQueueAtOnce()
+    {
+        await using var host = await PausedAcceptHost.StartAsync().ConfigureAwait(false);
+        await using var raw = await Rfc6455Client
+            .ConnectUpgradedAsync(host.Port, Path)
+            .ConfigureAwait(false);
+        var server = await host.Session.Bound().ConfigureAwait(false);
+        var before = server.BufferedBytes;
+
+        // Three times the queue's room, none of it accepted: each OPEN is reset before the next, so one waits at most.
+        const ulong Resets = 3 * AcceptCapacity;
+        for (ulong id = 1; id <= Resets; id++)
+        {
+            await raw.SendBinaryAsync(
+                    Frames.SocketMessage(id, Frames.Get()),
+                    CancellationToken.None
+                )
+                .Bound()
+                .ConfigureAwait(false);
+            await raw.SendBinaryAsync(
+                    Frames.SocketMessage(id, Frames.Reset(StreamResetCode.Cancel)),
+                    CancellationToken.None
+                )
+                .Bound()
+                .ConfigureAwait(false);
+            var answer = await raw.ReceiveBinaryAsync(CancellationToken.None)
+                .Within($"the answer to the reset of stream {id}")
+                .ConfigureAwait(false);
+            Expect.That(
+                answer.Length > 1 && answer[^1] == (byte)StreamResetCode.Cancel,
+                $"stream {id} was not answered with a reset"
+            );
+        }
+
+        Expect.That(server.CloseCode is null, $"closed {server.CloseCode}");
+        Expect.That(
+            server.BufferedBytes == before,
+            $"budget {server.BufferedBytes}, baseline {before}"
+        );
+
+        // What is accepted now is the one stream that was not reset.
+        await raw.SendBinaryAsync(
+                Frames.SocketMessage(Resets + 1, Frames.Get()),
+                CancellationToken.None
+            )
+            .Bound()
+            .ConfigureAwait(false);
+        await using var accepted = server
+            .AcceptStreamsAsync(CancellationToken.None)
+            .GetAsyncEnumerator();
+        Expect.That(
+            await accepted.MoveNextAsync().AsTask().Bound().ConfigureAwait(false),
+            "no stream was accepted"
+        );
+        Expect.That(
+            ((WebSocketDuplex.WebSocketMuxStream)accepted.Current).Id == Resets + 1,
+            "a stream the peer had reset was accepted"
+        );
     }
 
     /// <summary>

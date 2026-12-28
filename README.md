@@ -54,7 +54,7 @@ A `[ClientDefault]` marker (OT-CAT-110) writes `clientDefault` from the member's
 dotnet tool restore
 dotnet csharpier check .
 dotnet build
-dotnet test
+dotnet test --max-parallel-test-modules 1
 ```
 
 Every gate runs in CI and locally. Licence: MIT.
