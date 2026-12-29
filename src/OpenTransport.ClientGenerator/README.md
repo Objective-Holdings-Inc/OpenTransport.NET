@@ -224,3 +224,6 @@ source.
 - **Contributions welcome** under our [Contributor License Agreement](https://github.com/Objective-Holdings-Inc/OpenTransport.NET/blob/main/CLA.md). See [CONTRIBUTING.md](https://github.com/Objective-Holdings-Inc/OpenTransport.NET/blob/main/CONTRIBUTING.md).
 
 This summary is not the license. [LICENSE.md](https://github.com/Objective-Holdings-Inc/OpenTransport.NET/blob/main/LICENSE.md) is the binding text.
+
+Versions published before 2026-12-29 (up to commit `8456708382b5a5109acb736523b5cb148bc617fe`) were released under the MIT License and remain
+under it, for those versions only.

@@ -4,6 +4,11 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Licence metadata of `OpenTransport.ClientGenerator`
+
+- The package declares `LICENSE.md` as its licence, like every other package, in place of `MIT AND Unicode-3.0`. The
+  Unicode License V3 notice stays in `THIRD-PARTY-NOTICES.md`, packed with the package.
+
 ### Cross-assembly endpoint and hub composition (`OpenTransport.Server.Generator`, `OpenTransport.Session`; #263)
 
 - New `[assembly: OpenTransportImport(typeof(Service), typeof(AssemblyMarker))]`: a host composes the endpoints and hubs
