@@ -209,8 +209,7 @@ public sealed class SessionClient : IAsyncDisposable
     /// <c>PROBLEM</c> is read; <see cref="CloseCode"/> is then the server's code.
     /// </para>
     /// <para>
-    /// Cancelling <paramref name="cancellationToken"/>, or a failure of the transport, during the wait for the close
-    /// throws and ends the client session.
+    /// Any exception this method throws ends the client session.
     /// </para>
     /// </remarks>
     public async ValueTask HandshakeAsync(CancellationToken cancellationToken)
@@ -219,84 +218,98 @@ public sealed class SessionClient : IAsyncDisposable
         // No token on Task.Run: a loop always runs, sees the stop itself and runs its own cleanup (OpenTransport.NET-archive#176).
         _loop = Task.Run(() => AcceptPeerStreamsAsync(_runCts.Token), CancellationToken.None);
 
-        var hello = FrameBytes.Encode(
-            FrameType.Hello,
-            _transport.Codec,
-            (codec, output) =>
-                ProtocolCodec.WriteHello(codec, output, new Hello(_options.CatalogVersion))
-        );
-        await WriteControlAsync(hello, cancellationToken).ConfigureAwait(false);
-
-        var token = _tokens is null
-            ? null
-            : await ProvideAsync(_tokens, false, cancellationToken).ConfigureAwait(false);
-        _lastToken = token;
-        var authenticate = FrameBytes.Encode(
-            FrameType.Authenticate,
-            _transport.Codec,
-            (codec, output) =>
-                ProtocolCodec.WriteAuthenticate(codec, output, new Authenticate(token))
-        );
-        await WriteControlAsync(authenticate, cancellationToken).ConfigureAwait(false);
-
-        var serverHello = await ReadControlAsync(cancellationToken).ConfigureAwait(false);
-        if (serverHello is null || serverHello.Type != FrameType.Hello)
+        TimeSpan lifetime;
+        try
         {
-            await FailHandshakeAsync(SessionCloseCode.ProtocolViolation, cancellationToken)
-                .ConfigureAwait(false);
-            return;
-        }
+            var hello = FrameBytes.Encode(
+                FrameType.Hello,
+                _transport.Codec,
+                (codec, output) =>
+                    ProtocolCodec.WriteHello(codec, output, new Hello(_options.CatalogVersion))
+            );
+            await WriteControlAsync(hello, cancellationToken).ConfigureAwait(false);
 
-        var helloReason = ProtocolCodec.ReadHello(
-            _transport.Codec,
-            serverHello.Payload.Span,
-            out var helloValue
-        );
-        if (helloReason != WireReason.None || helloValue is null || !helloValue.IsVersionWellFormed)
-        {
-            await FailHandshakeAsync(SessionCloseCode.ProtocolViolation, cancellationToken)
-                .ConfigureAwait(false);
-            return;
-        }
+            var token = _tokens is null
+                ? null
+                : await ProvideAsync(_tokens, false, cancellationToken).ConfigureAwait(false);
+            _lastToken = token;
+            var authenticate = FrameBytes.Encode(
+                FrameType.Authenticate,
+                _transport.Codec,
+                (codec, output) =>
+                    ProtocolCodec.WriteAuthenticate(codec, output, new Authenticate(token))
+            );
+            await WriteControlAsync(authenticate, cancellationToken).ConfigureAwait(false);
 
-        if (helloValue.Major != CatalogVersion.Major(_options.CatalogVersion))
-        {
-            await FailHandshakeAsync(SessionCloseCode.VersionMismatch, cancellationToken)
-                .ConfigureAwait(false);
-            return;
-        }
+            var serverHello = await ReadControlAsync(cancellationToken).ConfigureAwait(false);
+            if (serverHello is null || serverHello.Type != FrameType.Hello)
+            {
+                await FailHandshakeAsync(SessionCloseCode.ProtocolViolation, cancellationToken)
+                    .ConfigureAwait(false);
+                return;
+            }
 
-        var authenticated = await ReadControlAsync(cancellationToken).ConfigureAwait(false);
-        if (authenticated is { Type: FrameType.Problem })
-        {
-            await ReadRefusedHandshakeAsync(authenticated, cancellationToken).ConfigureAwait(false);
-            return;
-        }
-
-        if (authenticated is null || authenticated.Type != FrameType.Authenticated)
-        {
-            await FailHandshakeAsync(SessionCloseCode.ProtocolViolation, cancellationToken)
-                .ConfigureAwait(false);
-            return;
-        }
-
-        var authReason = ProtocolCodec.ReadAuthenticated(
-            _transport.Codec,
-            authenticated.Payload.Span,
-            out var authenticatedValue
-        );
-        if (
-            authReason != WireReason.None
-            || authenticatedValue is null
-            || !RefreshSchedule.TryLifetime(
-                authenticatedValue.ExpiresInMicroseconds,
-                out var lifetime
+            var helloReason = ProtocolCodec.ReadHello(
+                _transport.Codec,
+                serverHello.Payload.Span,
+                out var helloValue
+            );
+            if (
+                helloReason != WireReason.None
+                || helloValue is null
+                || !helloValue.IsVersionWellFormed
             )
-        )
+            {
+                await FailHandshakeAsync(SessionCloseCode.ProtocolViolation, cancellationToken)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            if (helloValue.Major != CatalogVersion.Major(_options.CatalogVersion))
+            {
+                await FailHandshakeAsync(SessionCloseCode.VersionMismatch, cancellationToken)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            var authenticated = await ReadControlAsync(cancellationToken).ConfigureAwait(false);
+            if (authenticated is { Type: FrameType.Problem })
+            {
+                await ReadRefusedHandshakeAsync(authenticated, cancellationToken)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            if (authenticated is null || authenticated.Type != FrameType.Authenticated)
+            {
+                await FailHandshakeAsync(SessionCloseCode.ProtocolViolation, cancellationToken)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            var authReason = ProtocolCodec.ReadAuthenticated(
+                _transport.Codec,
+                authenticated.Payload.Span,
+                out var authenticatedValue
+            );
+            if (
+                authReason != WireReason.None
+                || authenticatedValue is null
+                || !RefreshSchedule.TryLifetime(
+                    authenticatedValue.ExpiresInMicroseconds,
+                    out lifetime
+                )
+            )
+            {
+                await FailHandshakeAsync(SessionCloseCode.ProtocolViolation, cancellationToken)
+                    .ConfigureAwait(false);
+                return;
+            }
+        }
+        catch
         {
-            await FailHandshakeAsync(SessionCloseCode.ProtocolViolation, cancellationToken)
-                .ConfigureAwait(false);
-            return;
+            await EndHandshakeAsync().ConfigureAwait(false);
+            throw;
         }
 
         // The floor of the first automatic REFRESH counts from the moment AUTHENTICATED was read (OT-SES-265).
@@ -371,8 +384,14 @@ public sealed class SessionClient : IAsyncDisposable
         CancellationToken cancellationToken
     )
     {
-        await CloseAsync(code, cancellationToken).ConfigureAwait(false);
-        await EndHandshakeAsync().ConfigureAwait(false);
+        try
+        {
+            await CloseAsync(code, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            await EndHandshakeAsync().ConfigureAwait(false);
+        }
     }
 
     private async ValueTask EndHandshakeAsync()

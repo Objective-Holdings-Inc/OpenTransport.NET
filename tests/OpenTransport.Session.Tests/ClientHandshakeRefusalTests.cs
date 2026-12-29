@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using TUnit.Core;
@@ -211,6 +212,162 @@ internal sealed class ClientHandshakeRefusalTests
 
         Expect.That(closed is not null, "REFRESH on a failed handshake did not fail closed");
         Expect.That(closed!.CloseCode == code, $"refresh failed with {closed.CloseCode}");
+    }
+
+    [Test]
+    [Arguments("unexpected-end")]
+    [Arguments("malformed-frame")]
+    [Arguments("provider-throws")]
+    [Arguments("control-write-throws")]
+    public async Task FailHandshakeEndsTheSessionEvenWhenCloseThrows(string kind)
+    {
+        var pair = new MemoryDuplexPair();
+        if (kind is "unexpected-end" or "malformed-frame")
+        {
+            // Either an unexpected End frame (FailHandshakeAsync) or a malformed control frame with an unknown
+            // type byte (ReadControlAsync's own close) triggers a close that throws.
+            ReadOnlyMemory<byte> frame =
+                kind == "malformed-frame"
+                    ? new byte[] { 0xff, 0x00 }
+                    : FrameBytes.Encode(SessionFrame.End);
+            await WriteAsync(pair, frame).ConfigureAwait(false);
+        }
+
+        var throwing = new ThrowingCloseSession(
+            pair.Client,
+            throwOnControlWrite: kind == "control-write-throws"
+        );
+        var providerCalls = 0;
+        await using var client = new SessionClient(
+            throwing,
+            new SessionClientOptions
+            {
+                TimeProvider = new ManualTimeProvider(
+                    new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)
+                ),
+                CatalogVersion = new DeskCatalog().Version,
+                EnableAutoRefresh = false,
+            },
+            (_, _) =>
+            {
+                providerCalls++;
+                return kind == "provider-throws"
+                    ? ValueTask.FromException<string>(
+                        new InvalidOperationException("provider failed")
+                    )
+                    : new ValueTask<string>("member");
+            }
+        );
+
+        InvalidOperationException? fault = null;
+        try
+        {
+            await client
+                .HandshakeAsync(CancellationToken.None)
+                .AsTask()
+                .WaitAsync(Wait)
+                .ConfigureAwait(false);
+        }
+        catch (InvalidOperationException ex)
+        {
+            fault = ex;
+        }
+
+        var expectedProviderCalls = kind == "control-write-throws" ? 0 : 1;
+        Expect.That(fault is not null, $"{kind}: handshake did not throw");
+        Expect.That(
+            client.RunToken.IsCancellationRequested,
+            $"{kind}: run token was not cancelled"
+        );
+        Expect.That(
+            providerCalls == expectedProviderCalls,
+            $"{kind}: provider called {providerCalls} times during handshake"
+        );
+
+        // A later refresh must fail immediately without calling the token provider again.
+        SessionClosedException? refreshClosed = null;
+        try
+        {
+            await client
+                .RefreshAuthenticationAsync(CancellationToken.None)
+                .AsTask()
+                .WaitAsync(Wait)
+                .ConfigureAwait(false);
+        }
+        catch (SessionClosedException ex)
+        {
+            refreshClosed = ex;
+        }
+
+        Expect.That(
+            refreshClosed is not null,
+            $"{kind}: refresh did not fail with SessionClosedException"
+        );
+        Expect.That(
+            providerCalls == expectedProviderCalls,
+            $"{kind}: provider was called again after failed handshake ({providerCalls})"
+        );
+    }
+
+    private sealed class ThrowingCloseSession(IDuplexSession inner, bool throwOnControlWrite)
+        : IDuplexSession
+    {
+        private readonly IDuplexStream _control = throwOnControlWrite
+            ? new ThrowingWriteStream(inner.Control)
+            : inner.Control;
+
+        public SessionTransportKind Transport => inner.Transport;
+        public SessionCodecKind Codec => inner.Codec;
+        public IDuplexStream Control => _control;
+        public SessionCloseCode? CloseCode => inner.CloseCode;
+        public Task WhenClosed => inner.WhenClosed;
+
+        public event Action<ReadOnlyMemory<byte>>? DatagramReceived
+        {
+            add => inner.DatagramReceived += value;
+            remove => inner.DatagramReceived -= value;
+        }
+
+        public ValueTask<IDuplexStream> OpenStreamAsync(CancellationToken cancellationToken) =>
+            inner.OpenStreamAsync(cancellationToken);
+
+        public IAsyncEnumerable<IDuplexStream> AcceptStreamsAsync(
+            CancellationToken cancellationToken
+        ) => inner.AcceptStreamsAsync(cancellationToken);
+
+        public ValueTask SendDatagramAsync(
+            ReadOnlyMemory<byte> payload,
+            CancellationToken cancellationToken
+        ) => inner.SendDatagramAsync(payload, cancellationToken);
+
+        public void ObservePeerClose(SessionCloseCode code) => inner.ObservePeerClose(code);
+
+        public ValueTask CloseAsync(SessionCloseCode code, CancellationToken cancellationToken) =>
+            ValueTask.FromException(new InvalidOperationException("close failed"));
+    }
+
+    private sealed class ThrowingWriteStream(IDuplexStream inner) : IDuplexStream
+    {
+        public StreamResetCode? PeerReset => inner.PeerReset;
+
+        public ValueTask WriteAsync(
+            ReadOnlyMemory<byte> frame,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromException(new InvalidOperationException("write failed"));
+
+        public ValueTask<ReadOnlyMemory<byte>> ReadAsync(CancellationToken cancellationToken) =>
+            inner.ReadAsync(cancellationToken);
+
+        public ValueTask FinishAsync(CancellationToken cancellationToken) =>
+            inner.FinishAsync(cancellationToken);
+
+        public ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken) =>
+            inner.ResetAsync(code, cancellationToken);
+
+        public ValueTask StopSendingAsync(
+            StreamResetCode code,
+            CancellationToken cancellationToken
+        ) => inner.StopSendingAsync(code, cancellationToken);
     }
 
     private static async Task HandshakeClosesProtocolViolationAsync(MemoryDuplexPair pair)
