@@ -70,6 +70,10 @@ internal sealed class EmittedTypeNames
                 foreach (var op in hub.Operations)
                 {
                     names.Operation(op);
+                    if (op.Symbol is IMethodSymbol method)
+                    {
+                        names.Type(ServerDispatchEmitter.InvocationTargetType(method));
+                    }
                 }
             }
 

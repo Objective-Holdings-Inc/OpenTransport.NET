@@ -1164,10 +1164,14 @@ internal sealed partial class CrossAssemblyCompositionTests
             namespace Feature.A;
 
             [OpenTransportHub(typeof(Shared.Contracts.DemoService), "orders", "orders")]
-            public sealed partial class OrdersHub
+            public partial class OrdersHub
             {
                 [OpenTransportOperation("Ping", "ping", Transports = OpenTransportTransports.Session)]
                 internal ValueTask<Shared.Contracts.Ack> PingAsync(CancellationToken cancellationToken) =>
+                    throw new NotImplementedException();
+
+                [OpenTransportOperation("Secret", "secret", Transports = OpenTransportTransports.Session)]
+                protected ValueTask<Shared.Contracts.Ack> SecretAsync(CancellationToken cancellationToken) =>
                     throw new NotImplementedException();
 
                 [OpenTransportPush("Changed", "changed")]
@@ -1192,12 +1196,17 @@ internal sealed partial class CrossAssemblyCompositionTests
         AssertHasDiagnostic(
             host,
             "OTSV0002",
+            "'OrdersHub.SecretAsync' is only valid on a public method"
+        );
+        AssertHasDiagnostic(
+            host,
+            "OTSV0002",
             "'OrdersHub.ChangedAsync' is only valid on a public method"
         );
         AssertHasDiagnostic(host, "OTSV0002", "(symbol '");
         AssertHasDiagnostic(host, "OTSV0002", "in assembly 'ImportFeatureA");
         Expect.That(
-            host.DiagnosticIds.Count(id => id == "OTSV0002") == 2,
+            host.DiagnosticIds.Count(id => id == "OTSV0002") == 3,
             string.Join("\n", host.GeneratorDiagnostics)
         );
         AssertNothingGenerated(host);

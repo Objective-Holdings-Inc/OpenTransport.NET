@@ -932,7 +932,11 @@ internal static partial class ServerDispatchEmitter
         code.Close();
         foreach (var push in hub.Operations.Where(o => o.Shape == "push" && OnSession(o)))
         {
-            if (push.Symbol is not IMethodSymbol method || !method.IsPartialDefinition)
+            if (
+                push.Symbol is not IMethodSymbol method
+                || !method.IsPartialDefinition
+                || !SymbolEqualityComparer.Default.Equals(method.ContainingType, hubType)
+            )
             {
                 continue;
             }

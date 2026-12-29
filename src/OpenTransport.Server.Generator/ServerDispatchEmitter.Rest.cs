@@ -281,8 +281,9 @@ internal static partial class ServerDispatchEmitter
             $"var stub = {Di}.ServiceProviderServiceExtensions.GetRequiredService<{stubType}>(invocation.RequestServices);"
         );
         code.Line($"var callContext = invocation.Context;");
+        var callReceiver = InvokeReceiver("stub", method, op.Hub?.Symbol as INamedTypeSymbol);
         code.Line(
-            $"var response = await stub.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}).ConfigureAwait(false);"
+            $"var response = await {callReceiver}.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}).ConfigureAwait(false);"
         );
         RestCompleteUnary(code, "response");
     }
@@ -306,8 +307,9 @@ internal static partial class ServerDispatchEmitter
             $"var stub = {Di}.ServiceProviderServiceExtensions.GetRequiredService<{stubType}>(invocation.RequestServices);"
         );
         code.Line("var callContext = invocation.Context;");
+        var callReceiver = InvokeReceiver("stub", method, op.Hub?.Symbol as INamedTypeSymbol);
         code.Line(
-            $"var items = stub.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)});"
+            $"var items = {callReceiver}.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)});"
         );
         code.Line($"invocation.CompleteServerStream(Encode_{op.Constant}(invocation, items));");
         code.Close();
@@ -399,9 +401,10 @@ internal static partial class ServerDispatchEmitter
         );
         code.Line("var callContext = invocation.Context;");
         // A validator fault wins over whatever the handler throws after catching it.
+        var callReceiver = InvokeReceiver("stub", method, op.Hub?.Symbol as INamedTypeSymbol);
         code.Open("try");
         code.Line(
-            $"var response = await stub.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}).ConfigureAwait(false);"
+            $"var response = await {callReceiver}.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}).ConfigureAwait(false);"
         );
         code.Open("if (otValidatorFault is not null)");
         code.Line(

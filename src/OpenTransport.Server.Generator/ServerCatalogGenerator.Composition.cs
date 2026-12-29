@@ -595,25 +595,54 @@ public sealed partial class ServerCatalogGenerator
         CancellationToken cancellationToken
     )
     {
+        var externalTypes = new List<INamedTypeSymbol>();
+        var seenExternal = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        foreach (var hub in DistinctSorted(hubs))
+        {
+            for (
+                INamedTypeSymbol? current = hub;
+                current is not null && current.SpecialType != SpecialType.System_Object;
+                current = current.BaseType
+            )
+            {
+                var def = current.OriginalDefinition;
+                if (
+                    !SymbolEqualityComparer.Default.Equals(
+                        def.ContainingAssembly,
+                        compilation.Assembly
+                    ) && seenExternal.Add(def)
+                )
+                {
+                    externalTypes.Add(def);
+                }
+            }
+        }
+
+        if (externalTypes.Count == 0)
+        {
+            return;
+        }
+
         var probe = compilation.WithOptions(
             ((CSharpCompilationOptions)compilation.Options).WithMetadataImportOptions(
                 MetadataImportOptions.All
             )
         );
-        foreach (var hub in DistinctSorted(hubs))
+        foreach (var external in DistinctSorted(externalTypes))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var reference =
-                compilation.GetMetadataReference(hub.ContainingAssembly)
+                compilation.GetMetadataReference(external.ContainingAssembly)
                 ?? throw new InvalidOperationException(
-                    "no reference for " + hub.ContainingAssembly.Identity.GetDisplayName()
+                    "no reference for " + external.ContainingAssembly.Identity.GetDisplayName()
                 );
             var assembly =
                 probe.GetAssemblyOrModuleSymbol(reference) as IAssemblySymbol
                 ?? throw new InvalidOperationException("no assembly " + reference.Display);
             var type =
-                assembly.GetTypeByMetadataName(MetadataName(hub))
-                ?? throw new InvalidOperationException("no type " + MetadataName(hub));
+                assembly.GetTypeByMetadataName(MetadataName(external))
+                ?? throw new InvalidOperationException("no type " + MetadataName(external));
+
             foreach (
                 var method in AuthoredMethods(type)
                     .Where(m => m.DeclaredAccessibility != Accessibility.Public)
@@ -709,9 +738,9 @@ public sealed partial class ServerCatalogGenerator
                         + type.ToDisplayString()
                         + "' ("
                         + hub.Id
-                        + ") derives from the push hub '"
+                        + ") derives from the push hub or partial push base '"
                         + pushBase.ToDisplayString()
-                        + "'; inherited hub pushes are not supported, so declare the hub without that base class"
+                        + "'; inheriting from a push hub or a base class with partial pushes is not supported"
                 );
             }
         }
@@ -759,18 +788,29 @@ public sealed partial class ServerCatalogGenerator
         }
     }
 
-    // A base class that declares pushes gets IOpenTransportPushHub only when its own assembly's generator runs, so the
-    // attribute is read as well as the interface.
+    // A base class that is itself a push hub (marked [OpenTransportHub] with pushes or IOpenTransportPushHub),
+    // declares a partial [OpenTransportPush] method, or implements IOpenTransportPushHub while the derived hub
+    // declares its own partial [OpenTransportPush] method cannot be inherited cleanly.
     private static INamedTypeSymbol? PushHubBase(INamedTypeSymbol type)
     {
+        var derivedHasPartialPush = AuthoredMethods(type)
+            .Any(m =>
+                FindAttribute(m, PUSH_ATTR) is not null
+                && (m.IsPartialDefinition || m.PartialDefinitionPart is not null)
+            );
         for (var current = type.BaseType; current is not null; current = current.BaseType)
         {
+            var basePushMethods = AuthoredMethods(current)
+                .Where(m => FindAttribute(m, PUSH_ATTR) is not null)
+                .ToList();
+            var baseIsHub = FindAttribute(current, HUB_ATTR) is not null;
+            var baseImplementsPushHub = ServerDispatchEmitter.ImplementsPushHub(current);
             if (
-                ServerDispatchEmitter.ImplementsPushHub(current)
-                || current
-                    .GetMembers()
-                    .OfType<IMethodSymbol>()
-                    .Any(m => FindAttribute(m, PUSH_ATTR) is not null)
+                (baseIsHub && (baseImplementsPushHub || basePushMethods.Count > 0))
+                || basePushMethods.Any(static m =>
+                    m.IsPartialDefinition || m.PartialDefinitionPart is not null
+                )
+                || (baseImplementsPushHub && derivedHasPartialPush)
             )
             {
                 return current;

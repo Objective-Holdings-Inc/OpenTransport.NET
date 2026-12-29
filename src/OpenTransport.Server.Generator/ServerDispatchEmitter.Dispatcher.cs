@@ -214,7 +214,8 @@ internal static partial class ServerDispatchEmitter
             return;
         }
 
-        var stub = "_" + hubNames.Of((INamedTypeSymbol)op.Hub.Symbol!);
+        var hubType = (INamedTypeSymbol)op.Hub.Symbol!;
+        var stub = InvokeReceiver("_" + hubNames.Of(hubType), method, hubType);
         code.Open(
             $"private async {Tasks}.ValueTask Handle{op.Constant}Async({S}.OperationCall operation, {Threading}.CancellationToken cancellationToken)"
         );

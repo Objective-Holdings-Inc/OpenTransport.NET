@@ -4,6 +4,20 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Hub inheritance of `[OpenTransportOperation]` and `[OpenTransportPush]` (`OpenTransport.Server.Generator`; #276)
+
+- Concrete `[OpenTransportHub]` classes now inherit public `[OpenTransportOperation]` and non-partial
+  `[OpenTransportPush]` methods from abstract or concrete non-hub base classes, including multi-level and
+  cross-assembly hierarchies.
+- Respects C# `virtual`/`override`/`new` semantics: an `override` inherits the base method's attribute, a `new` method
+  hides the base method, and generated dispatchers invoke through the declaring base type so unattributed overloads or
+  `internal new` members on a derived hub cannot hijack dispatch.
+- Refuses inheriting operations through another `[OpenTransportHub]` base class (`OTSV0002`, preventing base hub
+  `Roles` from being dropped), conflicting attributes on an override chain (`OTSV0002`), non-public attributed base
+  methods (`OTSV0002`), and partial `[OpenTransportPush]` base methods (`OTSV0008`).
+- New warning `OTSV0010`: an `[OpenTransportOperation]` or `[OpenTransportPush]` on a non-hub base class that no hub
+  in the compilation derives from.
+
 ### Security review of the document budget and the banned-terms scan (`OpenTransport.OpenApi`, `Scripts/BannedTerms.cs`)
 
 - Fixed: `emit-openapi` charges the closed-type ids, the generic arguments and their references, the schema keys, the

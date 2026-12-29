@@ -66,6 +66,14 @@ internal static class OtsvDiagnostics
         DiagnosticSeverity.Warning
     );
 
+    /// <summary>An operation or push attribute sits on a non-hub base class that no hub in this compilation derives from.</summary>
+    internal static readonly DiagnosticDescriptor UninheritedHubMember = Create(
+        "OTSV0010",
+        "An OpenTransport operation or push on a non-hub base class is not inherited by any hub in this compilation",
+        "uninherited-hub-member: {0}",
+        DiagnosticSeverity.Warning
+    );
+
     internal static IReadOnlyList<DiagnosticDescriptor> All => _all;
 
     private static DiagnosticDescriptor Create(

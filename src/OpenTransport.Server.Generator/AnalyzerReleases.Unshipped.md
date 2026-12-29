@@ -49,3 +49,4 @@ OTSV0006 | OpenTransport.Server | Error | duplicate-import
 OTSV0007 | OpenTransport.Server | Error | ambiguous-type-name
 OTSV0008 | OpenTransport.Server | Error | unbound-push-hub
 OTSV0009 | OpenTransport.Server | Warning | unimported-assembly
+OTSV0010 | OpenTransport.Server | Warning | uninherited-hub-member

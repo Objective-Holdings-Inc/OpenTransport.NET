@@ -804,6 +804,46 @@ internal static partial class ServerDispatchEmitter
     private static INamedTypeSymbol HandlerTypeOf(SessionOp op) =>
         op.Hub?.Symbol as INamedTypeSymbol ?? ((IMethodSymbol)op.Operation.Symbol!).ContainingType;
 
+    // Calls through the type that first declared the method (stopping before a covariant return-type change),
+    // so an unattributed overload or internal `new` member on a derived hub cannot hijack dispatch while
+    // virtual dispatch still reaches overrides.
+    internal static INamedTypeSymbol InvocationTargetType(IMethodSymbol method)
+    {
+        var target = method;
+        for (
+            var overridden = method.OverriddenMethod;
+            overridden is not null;
+            overridden = overridden.OverriddenMethod
+        )
+        {
+            if (!SymbolEqualityComparer.Default.Equals(overridden.ReturnType, method.ReturnType))
+            {
+                break;
+            }
+
+            target = overridden;
+        }
+
+        return target.ContainingType;
+    }
+
+    private static string InvokeReceiver(
+        string receiver,
+        IMethodSymbol method,
+        INamedTypeSymbol? hubType
+    )
+    {
+        if (hubType is null)
+        {
+            return receiver;
+        }
+
+        var targetType = InvocationTargetType(method);
+        return SymbolEqualityComparer.Default.Equals(targetType, hubType)
+            ? receiver
+            : $"(({TypeName(targetType)}){receiver})";
+    }
+
     internal static bool IsPartialType(INamedTypeSymbol type, Compilation compilation)
     {
         if (!SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, compilation.Assembly))

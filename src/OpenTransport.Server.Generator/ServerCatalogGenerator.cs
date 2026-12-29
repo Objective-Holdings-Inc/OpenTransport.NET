@@ -233,10 +233,12 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
 
         var imports = ReadImports(compilation, diagnostics, cancellationToken);
         var referenced = ReadReferenced(imports, local, diagnostics, cancellationToken);
-        if (imports.Count > 0)
-        {
-            ReportHiddenMethods(compilation, referenced.Hubs, diagnostics, cancellationToken);
-        }
+        ReportHiddenMethods(
+            compilation,
+            local.Hubs.Concat(referenced.Hubs),
+            diagnostics,
+            cancellationToken
+        );
 
         var composedTypes = new HashSet<INamedTypeSymbol>(
             local.Services.Concat(imports.Select(i => i.Service)),
@@ -257,13 +259,13 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
         );
         CheckPushHubs(compilation, composed, contributors, diagnostics);
 
-        if (diagnostics.Count > 0)
+        foreach (var diagnostic in diagnostics)
         {
-            foreach (var diagnostic in diagnostics)
-            {
-                output.ReportDiagnostic(diagnostic);
-            }
+            output.ReportDiagnostic(diagnostic);
+        }
 
+        if (diagnostics.Any(static d => d.Severity == DiagnosticSeverity.Error))
+        {
             return;
         }
 
@@ -768,6 +770,19 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
             }
         }
 
+        var derivedBaseTypes = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        foreach (var hubBuilder in hubMap.Values)
+        {
+            for (
+                var baseType = hubBuilder.Symbol.BaseType;
+                baseType is not null && baseType.SpecialType != SpecialType.System_Object;
+                baseType = baseType.BaseType
+            )
+            {
+                derivedBaseTypes.Add(baseType.OriginalDefinition);
+            }
+        }
+
         var pushSet = new HashSet<IMethodSymbol>(pushMethods, SymbolEqualityComparer.Default);
         foreach (var method in operationMethods)
         {
@@ -802,21 +817,39 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
                 continue;
             }
 
-            var inHub = hubMap.TryGetValue(container, out var hubBuilder);
-            if (!inHub)
+            var inHub = hubMap.ContainsKey(container);
+            if (inHub)
             {
-                var detail = serviceMap.ContainsKey(container)
-                    ? "[OpenTransportOperation] on '"
+                continue;
+            }
+
+            if (serviceMap.ContainsKey(container))
+            {
+                Add(
+                    diagnostics,
+                    OtsvDiagnostics.InvalidAttribute,
+                    method,
+                    "[OpenTransportOperation] on '"
                         + container.Name
                         + "."
                         + method.Name
                         + "' is only valid on a class marked with [OpenTransportHub]; declare single service operations as classes marked with [OpenTransportEndpoint] with a public HandleAsync method"
-                    : "[OpenTransportOperation] on '"
+                );
+                continue;
+            }
+
+            if (!IsPotentialHubBase(container))
+            {
+                Add(
+                    diagnostics,
+                    OtsvDiagnostics.InvalidAttribute,
+                    method,
+                    "[OpenTransportOperation] on '"
                         + container.Name
                         + "."
                         + method.Name
-                        + "' must be declared on a class marked with [OpenTransportHub]";
-                Add(diagnostics, OtsvDiagnostics.InvalidAttribute, method, detail);
+                        + "' must be declared on a class marked with [OpenTransportHub]"
+                );
                 continue;
             }
 
@@ -835,20 +868,18 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
                 continue;
             }
 
-            var op = BuildOperation(
-                method,
-                hubBuilder!.Owner.Pattern,
-                hubBuilder.Pattern,
-                taskOfT,
-                valueTaskOfT,
-                asyncEnumOfT,
-                cancellationTokenType,
-                callContextType,
-                diagnostics
-            );
-            if (op is not null)
+            if (!derivedBaseTypes.Contains(container.OriginalDefinition))
             {
-                hubBuilder.Operations.Add(op);
+                Add(
+                    diagnostics,
+                    OtsvDiagnostics.UninheritedHubMember,
+                    method,
+                    "[OpenTransportOperation] on '"
+                        + container.Name
+                        + "."
+                        + method.Name
+                        + "' is on a non-hub class with no derived [OpenTransportHub] in this compilation; add [OpenTransportHub] or suppress OTSV0010 if this is a shared base library"
+                );
             }
         }
 
@@ -875,10 +906,48 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
                 continue;
             }
 
-            var inHub = hubMap.TryGetValue(container, out var hubBuilder);
-            ServiceBuilder? serviceBuilder = null;
-            var inService = !inHub && serviceMap.TryGetValue(container, out serviceBuilder);
-            if (!inHub && !inService)
+            if (hubMap.ContainsKey(container))
+            {
+                continue;
+            }
+
+            if (serviceMap.TryGetValue(container, out var serviceBuilder))
+            {
+                if (method.DeclaredAccessibility != Accessibility.Public)
+                {
+                    Add(
+                        diagnostics,
+                        OtsvDiagnostics.InvalidAttribute,
+                        method,
+                        "[OpenTransportPush] on '"
+                            + container.Name
+                            + "."
+                            + method.Name
+                            + "' is only valid on a public method"
+                    );
+                    continue;
+                }
+
+                var push = BuildPush(
+                    method,
+                    FindAttribute(method, PUSH_ATTR),
+                    serviceBuilder.Pattern,
+                    hubPattern: null,
+                    valueTaskOfT,
+                    clientPushResultType,
+                    cancellationTokenType,
+                    diagnostics
+                );
+                if (push is not null)
+                {
+                    // Let CatalogServiceRules report push-outside-hub (OTS0038).
+                    serviceBuilder.Operations.Add(push);
+                }
+
+                continue;
+            }
+
+            if (!IsPotentialHubBase(container))
             {
                 Add(
                     diagnostics,
@@ -908,27 +977,36 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
                 continue;
             }
 
-            var push = BuildPush(
-                method,
-                inHub ? hubBuilder!.Owner.Pattern : serviceBuilder!.Pattern,
-                inHub ? hubBuilder!.Pattern : null,
+            if (!derivedBaseTypes.Contains(container.OriginalDefinition))
+            {
+                Add(
+                    diagnostics,
+                    OtsvDiagnostics.UninheritedHubMember,
+                    method,
+                    "[OpenTransportPush] on '"
+                        + container.Name
+                        + "."
+                        + method.Name
+                        + "' is on a non-hub class with no derived [OpenTransportHub] in this compilation; add [OpenTransportHub] or suppress OTSV0010 if this is a shared base library"
+                );
+            }
+        }
+
+        var reportedExternalBoth = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        foreach (var hubBuilder in hubMap.Values)
+        {
+            CollectHubMembers(
+                compilation,
+                hubBuilder,
+                taskOfT,
                 valueTaskOfT,
-                clientPushResultType,
+                asyncEnumOfT,
                 cancellationTokenType,
+                callContextType,
+                clientPushResultType,
+                reportedExternalBoth,
                 diagnostics
             );
-            if (push is not null)
-            {
-                if (inHub)
-                {
-                    hubBuilder!.Operations.Add(push);
-                }
-                else
-                {
-                    // Let CatalogServiceRules report push-outside-hub (OTS0038).
-                    serviceBuilder!.Operations.Add(push);
-                }
-            }
         }
 
         return (
@@ -1018,6 +1096,7 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
 
     private static CatalogOperationInput? BuildOperation(
         IMethodSymbol method,
+        AttributeData? attr,
         string? servicePattern,
         string? hubPattern,
         INamedTypeSymbol? taskOfT,
@@ -1029,7 +1108,6 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
     )
     {
         var label = "'" + method.ContainingType.Name + "." + method.Name + "'";
-        var attr = FindAttribute(method, OPERATION_ATTR);
         if (attr is null || attr.ConstructorArguments.Length < 2)
         {
             Add(
@@ -1205,6 +1283,7 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
 
     private static CatalogOperationInput? BuildPush(
         IMethodSymbol method,
+        AttributeData? attr,
         string? servicePattern,
         string? hubPattern,
         INamedTypeSymbol? valueTaskOfT,
@@ -1225,7 +1304,6 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
             return null;
         }
 
-        var attr = FindAttribute(method, PUSH_ATTR);
         if (attr is null || attr.ConstructorArguments.Length < 2)
         {
             Add(
@@ -1958,6 +2036,294 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
             );
     }
 
+    private static INamedTypeSymbol? FindBaseHub(INamedTypeSymbol hubType)
+    {
+        for (
+            var current = hubType.BaseType;
+            current is not null && current.SpecialType != SpecialType.System_Object;
+            current = current.BaseType
+        )
+        {
+            if (FindAttribute(current, HUB_ATTR) is not null)
+            {
+                return current;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool IsPotentialHubBase(INamedTypeSymbol type)
+    {
+        if (type.TypeKind != TypeKind.Class || type.IsSealed || type.IsStatic)
+        {
+            return false;
+        }
+
+        for (
+            INamedTypeSymbol? current = type;
+            current is not null;
+            current = current.ContainingType
+        )
+        {
+            if (current.DeclaredAccessibility != Accessibility.Public)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static void CollectHubMembers(
+        Compilation compilation,
+        HubBuilder hubBuilder,
+        INamedTypeSymbol? taskOfT,
+        INamedTypeSymbol? valueTaskOfT,
+        INamedTypeSymbol? asyncEnumOfT,
+        INamedTypeSymbol? cancellationTokenType,
+        INamedTypeSymbol? callContextType,
+        INamedTypeSymbol? clientPushResultType,
+        HashSet<IMethodSymbol> reportedExternalBoth,
+        List<Diagnostic> diagnostics
+    )
+    {
+        var hubType = hubBuilder.Symbol;
+        var hubIsLocal = SymbolEqualityComparer.Default.Equals(
+            hubType.ContainingAssembly,
+            compilation.Assembly
+        );
+        var overridden = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        var seenSignatures = new HashSet<string>(StringComparer.Ordinal);
+        var reportedNonPublic = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+
+        for (
+            INamedTypeSymbol? current = hubType;
+            current is not null && current.SpecialType != SpecialType.System_Object;
+            current = current.BaseType
+        )
+        {
+            var methods = AuthoredMethods(current)
+                .OrderBy(
+                    static m => m.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat),
+                    StringComparer.Ordinal
+                )
+                .ToList();
+
+            foreach (var method in methods)
+            {
+                if (overridden.Contains(method))
+                {
+                    continue;
+                }
+
+                if (method.DeclaredAccessibility != Accessibility.Public)
+                {
+                    if (
+                        hubIsLocal
+                        && SymbolEqualityComparer.Default.Equals(current, hubType)
+                        && reportedNonPublic.Add(method)
+                    )
+                    {
+                        var hasOp = FindAttribute(method, OPERATION_ATTR) is not null;
+                        var hasPush = FindAttribute(method, PUSH_ATTR) is not null;
+                        if (hasOp && !hasPush)
+                        {
+                            Add(
+                                diagnostics,
+                                OtsvDiagnostics.InvalidAttribute,
+                                method,
+                                "[OpenTransportOperation] on '"
+                                    + current.Name
+                                    + "."
+                                    + method.Name
+                                    + "' is only valid on a public method"
+                            );
+                        }
+                        else if (hasPush && !hasOp)
+                        {
+                            Add(
+                                diagnostics,
+                                OtsvDiagnostics.InvalidAttribute,
+                                method,
+                                "[OpenTransportPush] on '"
+                                    + current.Name
+                                    + "."
+                                    + method.Name
+                                    + "' is only valid on a public method"
+                            );
+                        }
+                    }
+
+                    continue;
+                }
+
+                IMethodSymbol? attributedMethod = null;
+                AttributeData? opAttr = null;
+                AttributeData? pushAttr = null;
+                var conflict = false;
+                var bothOnSame = false;
+                for (
+                    IMethodSymbol? cursor = method;
+                    cursor is not null;
+                    cursor = cursor.OverriddenMethod
+                )
+                {
+                    if (!SymbolEqualityComparer.Default.Equals(cursor, method))
+                    {
+                        overridden.Add(cursor);
+                    }
+
+                    var cOp = FindAttribute(cursor, OPERATION_ATTR);
+                    var cPush = FindAttribute(cursor, PUSH_ATTR);
+                    if (cOp is not null && cPush is not null)
+                    {
+                        bothOnSame = true;
+                        if (
+                            !SymbolEqualityComparer.Default.Equals(cursor.ContainingType, hubType)
+                            && !cursor.Locations.Any(static l => l.IsInSource)
+                            && reportedExternalBoth.Add(cursor.OriginalDefinition)
+                        )
+                        {
+                            Add(
+                                diagnostics,
+                                OtsvDiagnostics.InvalidAttribute,
+                                cursor,
+                                "method '"
+                                    + cursor.ContainingType.Name
+                                    + "."
+                                    + cursor.Name
+                                    + "' cannot carry both [OpenTransportOperation] and [OpenTransportPush]"
+                            );
+                        }
+
+                        continue;
+                    }
+
+                    if (cOp is null && cPush is null)
+                    {
+                        continue;
+                    }
+
+                    if (attributedMethod is not null)
+                    {
+                        conflict = true;
+                        Add(
+                            diagnostics,
+                            OtsvDiagnostics.InvalidAttribute,
+                            method,
+                            "method '"
+                                + hubType.Name
+                                + "."
+                                + method.Name
+                                + "' has conflicting [OpenTransportOperation] or [OpenTransportPush] attributes on its override chain (declared on both '"
+                                + attributedMethod.ContainingType.Name
+                                + "' and '"
+                                + cursor.ContainingType.Name
+                                + "')"
+                        );
+                        break;
+                    }
+
+                    attributedMethod = cursor;
+                    opAttr = cOp;
+                    pushAttr = cPush;
+                }
+
+                var signatureKey = MethodSignatureKey(method);
+                if (!seenSignatures.Add(signatureKey))
+                {
+                    continue;
+                }
+
+                if (bothOnSame || conflict || attributedMethod is null)
+                {
+                    continue;
+                }
+
+                if (opAttr is not null)
+                {
+                    if (
+                        !SymbolEqualityComparer.Default.Equals(
+                            attributedMethod.ContainingType,
+                            hubType
+                        ) && FindBaseHub(hubType) is { } baseHub
+                    )
+                    {
+                        Add(
+                            diagnostics,
+                            OtsvDiagnostics.InvalidAttribute,
+                            hubType,
+                            "hub '"
+                                + hubType.Name
+                                + "' cannot inherit [OpenTransportOperation] '"
+                                + attributedMethod.ContainingType.Name
+                                + "."
+                                + attributedMethod.Name
+                                + "' through base hub '"
+                                + baseHub.Name
+                                + "'; move shared operations to a non-hub base class so hub-level Roles are not dropped"
+                        );
+                        continue;
+                    }
+
+                    var op = BuildOperation(
+                        method,
+                        opAttr,
+                        hubBuilder.Owner.Pattern,
+                        hubBuilder.Pattern,
+                        taskOfT,
+                        valueTaskOfT,
+                        asyncEnumOfT,
+                        cancellationTokenType,
+                        callContextType,
+                        diagnostics
+                    );
+                    if (op is not null)
+                    {
+                        hubBuilder.Operations.Add(op);
+                    }
+                }
+                else if (pushAttr is not null)
+                {
+                    var push = BuildPush(
+                        method,
+                        pushAttr,
+                        hubBuilder.Owner.Pattern,
+                        hubBuilder.Pattern,
+                        valueTaskOfT,
+                        clientPushResultType,
+                        cancellationTokenType,
+                        diagnostics
+                    );
+                    if (push is not null)
+                    {
+                        hubBuilder.Operations.Add(push);
+                    }
+                }
+            }
+        }
+    }
+
+    private static string MethodSignatureKey(IMethodSymbol method)
+    {
+        var parameters = string.Join(
+            ",",
+            method.Parameters.Select(static p =>
+                p.RefKind.ToString()
+                + ":"
+                + p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
+            )
+        );
+        return (method.IsStatic ? "S:" : "I:")
+            + method.Name
+            + "`"
+            + method.Arity.ToString(CultureInfo.InvariantCulture)
+            + "("
+            + parameters
+            + ")";
+    }
+
     private sealed class HubBuilder(
         ServiceBuilder owner,
         string id,
@@ -1972,11 +2338,13 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
 
         internal string Pattern { get; } = pattern;
 
+        internal INamedTypeSymbol Symbol { get; } = symbol;
+
         internal CatalogRecordHubInput? Record { get; set; }
 
         internal List<CatalogOperationInput> Operations { get; } = [];
 
         internal CatalogHubInput Build() =>
-            new(id, Pattern, Operations, security, Record, description, obsolete, symbol);
+            new(id, Pattern, Operations, security, Record, description, obsolete, Symbol);
     }
 }
