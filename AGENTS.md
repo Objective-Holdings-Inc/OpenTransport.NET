@@ -136,6 +136,8 @@ are GitHub issues (`issue-tracker.md`). After grilling, `/to-spec` publishes the
 `ot-review-security` (internal; never watch GitHub Actions; never assign `@copilot`, never
 comment `@copilot`). Not a substitute for the coding MUSTS above.
 
+Closed-loop live test & fix session (no PR/review until done): `/realtime-test` (`.agents/skills/realtime-test/SKILL.md`).
+
 ## Asking James questions (James, 2026-12-28)
 
 Always ask properly. Never dump questions into chat, and never write them inline as vague lists. Ask in question-and-answer format, with the full context James needs to make an intelligent decision: what it is about, what you found, the choices, and what each choice means. Use, in this order:
