@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
 // Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 
 namespace OpenTransport.Serialization;
@@ -237,6 +238,160 @@ public ref partial struct MessagePackReader
 
         EndContainer();
         value = JsonNode.FromOrderedMembers(members);
+        return WireReason.None;
+    }
+
+    /// <summary>
+    /// Consumes one complete MessagePack wire value of any kind without building a tree, enforcing shortest-form
+    /// headers (including <c>ext8</c>/<c>ext16</c>/<c>ext32</c>), <c>0xc1</c> rejection, UTF-8 strings, bounds and the
+    /// container depth ceiling (<see cref="WireLimits.MAX_DEPTH"/>).
+    /// </summary>
+    internal WireReason SkipValue()
+    {
+        if (_position == _input.Length)
+        {
+            return WireReason.UnderRead;
+        }
+
+        var marker = _input[_position];
+        if (marker is <= 0x7f or >= 0xe0 or NIL or FALSE or TRUE)
+        {
+            _position++;
+            return WireReason.None;
+        }
+
+        switch (marker)
+        {
+            case NEVER_USED:
+                return WireReason.Syntax;
+            case >= 0x80 and <= 0x8f:
+            case 0xde:
+            case 0xdf:
+            {
+                var reason = ReadMapHeader(out var count);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                for (var i = 0; i < count; i++)
+                {
+                    reason = SkipValue();
+                    if (reason != WireReason.None)
+                    {
+                        return reason;
+                    }
+
+                    reason = SkipValue();
+                    if (reason != WireReason.None)
+                    {
+                        return reason;
+                    }
+                }
+
+                EndContainer();
+                return WireReason.None;
+            }
+            case >= 0x90 and <= 0x9f:
+            case 0xdc:
+            case 0xdd:
+            {
+                var reason = ReadArrayHeader(out var count);
+                if (reason != WireReason.None)
+                {
+                    return reason;
+                }
+
+                for (var i = 0; i < count; i++)
+                {
+                    reason = SkipValue();
+                    if (reason != WireReason.None)
+                    {
+                        return reason;
+                    }
+                }
+
+                EndContainer();
+                return WireReason.None;
+            }
+            case >= 0xa0 and <= 0xbf:
+            case 0xd9:
+            case 0xda:
+            case 0xdb:
+                return ReadStringPayload(out _);
+            case 0xc4:
+            case 0xc5:
+            case 0xc6:
+                return ReadBytes(out _);
+            case 0xc7:
+                return SkipExt(width: 1);
+            case 0xc8:
+                return SkipExt(width: 2);
+            case 0xc9:
+                return SkipExt(width: 4);
+            case FLOAT32:
+                if (Remaining < 5)
+                {
+                    return WireReason.UnderRead;
+                }
+
+                _position += 5;
+                return WireReason.None;
+            case FLOAT64:
+                if (Remaining < 9)
+                {
+                    return WireReason.UnderRead;
+                }
+
+                _position += 9;
+                return WireReason.None;
+            case >= 0xd4 and <= 0xd8:
+            {
+                var total = 2 + (1 << (marker - 0xd4));
+                if (Remaining < total)
+                {
+                    return WireReason.UnderRead;
+                }
+
+                _position += total;
+                return WireReason.None;
+            }
+            default:
+                return ReadIntegerToken(out _, out _);
+        }
+    }
+
+    private WireReason SkipExt(int width)
+    {
+        var headerLength = 1 + width + 1; // marker + length + ext type
+        var rest = _input[_position..];
+        if (rest.Length < headerLength)
+        {
+            return WireReason.UnderRead;
+        }
+
+        var length = width switch
+        {
+            1 => (uint)rest[1],
+            2 => BinaryPrimitives.ReadUInt16BigEndian(rest[1..]),
+            _ => BinaryPrimitives.ReadUInt32BigEndian(rest[1..]),
+        };
+        if (
+            (width == 1 && length is 1 or 2 or 4 or 8 or 16)
+            || (width == 2 && length <= byte.MaxValue)
+            || (width == 4 && length <= ushort.MaxValue)
+        )
+        {
+            return WireReason.NonShortest;
+        }
+
+        _position += headerLength;
+        if (length > (uint)Remaining)
+        {
+            return WireReason.UnderRead;
+        }
+
+        _position += (int)length;
         return WireReason.None;
     }
 }

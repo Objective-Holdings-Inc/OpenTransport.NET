@@ -601,7 +601,12 @@ public ref partial struct JsonReader
     /// A member name (<paramref name="isName"/>) may hold no escape at all: the first well-formed escape of one is
     /// <c>escaped-name</c> (OT-WIRE-023), whatever it decodes to and whatever follows it.
     /// </summary>
-    private WireReason ReadStringToken(out ReadOnlySpan<byte> raw, out bool escaped, bool isName)
+    private WireReason ReadStringToken(
+        out ReadOnlySpan<byte> raw,
+        out bool escaped,
+        bool isName,
+        bool allowNonCanonicalEscapes = false
+    )
     {
         raw = default;
         escaped = false;
@@ -645,7 +650,10 @@ public ref partial struct JsonReader
                     return WireReason.EscapedName;
                 }
 
-                if (reason != WireReason.None)
+                if (
+                    reason != WireReason.None
+                    && !(allowNonCanonicalEscapes && reason == WireReason.NonCanonicalText)
+                )
                 {
                     return reason;
                 }
@@ -695,6 +703,7 @@ public ref partial struct JsonReader
                 length = 2;
                 return WireReason.None;
             case (byte)'/':
+                length = 2;
                 return WireReason.NonCanonicalText;
             case (byte)'u':
                 var digits = _input[(index + 2)..];
@@ -711,6 +720,7 @@ public ref partial struct JsonReader
                     }
                 }
 
+                length = 6;
                 // Canonical: \u00 and two lowercase hex digits, a control character that has no short escape.
                 var value = (HexValue(digits[2]) << 4) | HexValue(digits[3]);
                 var lowercase = digits[3] is not (>= (byte)'A' and <= (byte)'F');
@@ -725,7 +735,6 @@ public ref partial struct JsonReader
                     return WireReason.NonCanonicalText;
                 }
 
-                length = 6;
                 return WireReason.None;
             default:
                 return WireReason.Syntax;

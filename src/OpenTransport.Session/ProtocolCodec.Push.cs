@@ -78,8 +78,9 @@ public static partial class ProtocolCodec
     }
 
     /// <summary>
-    /// Reads a <c>PUSH</c>. The value bytes are the encoded response, consumed with the JSON-tree reader so a
-    /// value past the depth ceiling is <see cref="WireReason.Depth"/> (OT-SES-611, OT-SES-613).
+    /// Reads a <c>PUSH</c>. The value bytes are the encoded response, measured with a bounded structural walk on the
+    /// session codec so typed wire values are kept intact for the response reader while enforcing the depth ceiling,
+    /// shortest-form headers and envelope bounds (OT-SES-611, OT-SES-613).
     /// </summary>
     /// <param name="codec">The session codec.</param>
     /// <param name="payload">The frame payload.</param>
@@ -108,7 +109,7 @@ public static partial class ProtocolCodec
             }
 
             var start = reader.Position;
-            reason = reader.ReadJsonValue(out _);
+            reason = reader.SkipValue();
             if (reason != WireReason.None)
             {
                 return reason;
@@ -152,7 +153,7 @@ public static partial class ProtocolCodec
         }
 
         var jsonStart = json.Position;
-        begin = json.ReadJsonValue(out _);
+        begin = json.SkipValue();
         if (begin != WireReason.None)
         {
             return begin;

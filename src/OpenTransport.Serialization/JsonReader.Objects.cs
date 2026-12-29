@@ -406,4 +406,114 @@ public ref partial struct JsonReader
         _position++;
         return WireReason.None;
     }
+
+    /// <summary>
+    /// Consumes one complete RFC 8259 JSON value without whitespace or <c>json</c>-kind number/key-order limits,
+    /// enforcing well-formed strings/escapes/UTF-8, valid number grammar, bounds and the container depth ceiling
+    /// (<see cref="WireLimits.MAX_DEPTH"/>).
+    /// </summary>
+    internal WireReason SkipValue()
+    {
+        if (_position == _input.Length)
+        {
+            return WireReason.UnderRead;
+        }
+
+        switch (_input[_position])
+        {
+            case (byte)'n':
+                return ReadNullable(out _);
+            case (byte)'t' or (byte)'f':
+                return ReadBoolean(out _);
+            case (byte)'"':
+                return ReadStringToken(out _, out _, isName: false, allowNonCanonicalEscapes: true);
+            case (byte)'-' or (>= (byte)'0' and <= (byte)'9'):
+            {
+                var reason = ReadNumber(out var token);
+                return reason == WireReason.None
+                    ? JsonNumberToken.Scan(token, int.MaxValue, out _)
+                    : reason;
+            }
+            case (byte)'[':
+                return SkipJsonArray();
+            case (byte)'{':
+                return SkipJsonObject();
+            default:
+                return WireReason.Syntax;
+        }
+    }
+
+    private WireReason SkipJsonArray()
+    {
+        var reason = ReadContainerStart((byte)'[', (byte)']', out var hasItems);
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        while (hasItems)
+        {
+            reason = SkipValue();
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+
+            reason = ReadContainerNext((byte)']', out hasItems);
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+        }
+
+        return WireReason.None;
+    }
+
+    private WireReason SkipJsonObject()
+    {
+        var reason = ReadContainerStart((byte)'{', (byte)'}', out var hasEntries);
+        if (reason != WireReason.None)
+        {
+            return reason;
+        }
+
+        while (hasEntries)
+        {
+            if (_position == _input.Length)
+            {
+                return WireReason.UnderRead;
+            }
+
+            if (_input[_position] != (byte)'"')
+            {
+                return WireReason.Syntax;
+            }
+
+            reason = ReadStringToken(out _, out _, isName: false, allowNonCanonicalEscapes: true);
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+
+            reason = ReadColon();
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+
+            reason = SkipValue();
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+
+            reason = ReadContainerNext((byte)'}', out hasEntries);
+            if (reason != WireReason.None)
+            {
+                return reason;
+            }
+        }
+
+        return WireReason.None;
+    }
 }
