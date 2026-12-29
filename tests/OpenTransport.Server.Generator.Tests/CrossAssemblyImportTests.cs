@@ -305,14 +305,28 @@ internal sealed partial class CrossAssemblyCompositionTests
             .ToLibrary();
 
         AssertUnimported(Executable(contracts.Reference, feature.Reference, composing.Reference));
-        AssertUnimported(
-            Executable(
-                contracts.Reference,
-                feature.Reference,
-                other.Reference,
-                composing.Reference
-            ),
-            ("ImportFeatureB", "Shared.Contracts.DemoService")
+        var partial = Executable(
+            contracts.Reference,
+            feature.Reference,
+            other.Reference,
+            composing.Reference
+        );
+        AssertUnimported(partial, ("ImportFeatureB", "Shared.Contracts.DemoService"));
+        var partialMessage = partial
+            .GeneratorDiagnostics[0]
+            .GetMessage(CultureInfo.InvariantCulture);
+        Expect.That(
+            partialMessage.Contains(
+                "is already composed by 'ImportLibrary, ",
+                StringComparison.Ordinal
+            )
+                && partialMessage.Contains("in that library", StringComparison.Ordinal)
+                && partialMessage.Contains(
+                    "[assembly: OpenTransportImport(typeof(Shared.Contracts.DemoService), typeof(Feature.B.PongEndpoint))]",
+                    StringComparison.Ordinal
+                )
+                && !partialMessage.Contains("to compose them add", StringComparison.Ordinal),
+            partialMessage
         );
 
         // A library that declares the service composes its own endpoints without an import.
@@ -323,6 +337,82 @@ internal sealed partial class CrossAssemblyCompositionTests
             )
             .ToLibrary();
         AssertUnimported(Executable(owning.Reference));
+
+        // When an unimported assembly references the library that already composes the service,
+        // neither library nor host can take an import: the composer's own endpoints must move out.
+        var childOfOwning = Library(
+            "namespace Feature.Child;\n" + Endpoint("ChildEndpoint", "Child", "child"),
+            "ImportChild",
+            owning
+        );
+        var circular = Executable(owning.Reference, childOfOwning.Reference);
+        AssertUnimported(circular, ("ImportChild", "Shared.Contracts.DemoService"));
+        var circularMessage = circular
+            .GeneratorDiagnostics[0]
+            .GetMessage(CultureInfo.InvariantCulture);
+        Expect.That(
+            circularMessage.Contains(
+                "is already composed by 'ImportContracts, ",
+                StringComparison.Ordinal
+            )
+                && circularMessage.Contains(
+                    "move the endpoints and hubs of 'ImportContracts, ",
+                    StringComparison.Ordinal
+                )
+                && circularMessage.Contains(
+                    "to an assembly that does not declare the service so that only the host composes",
+                    StringComparison.Ordinal
+                )
+                && !circularMessage.Contains("OpenTransportImport", StringComparison.Ordinal),
+            circularMessage
+        );
+
+        // When the composing library does not declare the service (only imports Feature.A) and
+        // Feature.C references it, advise removing its imports and importing from the host.
+        var importOnlyLib = ServerHarness
+            .GenerateCatalog(
+                IMPORT_DEMO_FROM_FEATURE
+                    + "namespace Lib.ImportOnly;\npublic sealed class Marker { }\n",
+                extraReferences: [contracts.Reference, feature.Reference],
+                assemblyName: "ImportOnlyLib"
+            )
+            .ToLibrary();
+        var featureC = Library(
+            "namespace Feature.C;\npublic sealed class UsesLib { public Lib.ImportOnly.Marker? Marker; }\n"
+                + Endpoint("CEndpoint", "FromC", "from-c"),
+            "ImportFeatureC",
+            contracts,
+            importOnlyLib
+        );
+        var circularImportOnly = Executable(
+            contracts.Reference,
+            feature.Reference,
+            importOnlyLib.Reference,
+            featureC.Reference
+        );
+        AssertUnimported(circularImportOnly, ("ImportFeatureC", "Shared.Contracts.DemoService"));
+        var circularImportOnlyMessage = circularImportOnly
+            .GeneratorDiagnostics[0]
+            .GetMessage(CultureInfo.InvariantCulture);
+        Expect.That(
+            circularImportOnlyMessage.Contains(
+                "is already composed by 'ImportOnlyLib, ",
+                StringComparison.Ordinal
+            )
+                && circularImportOnlyMessage.Contains(
+                    "remove its imports of the service, move any endpoints and hubs of 'ImportOnlyLib, ",
+                    StringComparison.Ordinal
+                )
+                && circularImportOnlyMessage.Contains(
+                    "and import from the host",
+                    StringComparison.Ordinal
+                )
+                && !circularImportOnlyMessage.Contains(
+                    "OpenTransportImport",
+                    StringComparison.Ordinal
+                ),
+            circularImportOnlyMessage
+        );
     }
 
     [Test]
@@ -359,6 +449,53 @@ internal sealed partial class CrossAssemblyCompositionTests
             Expect.That(
                 !unnameable.Contains("typeof(", StringComparison.Ordinal)
                     && unnameable.Contains("no import is suggested", StringComparison.Ordinal),
+                unnameable
+            );
+        }
+
+        // Same when a referenced library already composes the service: name the composer, still suggest no import.
+        var composerFeature = Library(
+            "namespace Feature.Other;\n" + Endpoint("OtherEndpoint", "Other", "other"),
+            "ImportOther",
+            contracts
+        );
+        var composer = ServerHarness
+            .GenerateCatalog(
+                "[assembly: OpenTransportImport(typeof(Shared.Contracts.DemoService), typeof(Feature.Other.OtherEndpoint))]\nnamespace Lib.App;\n",
+                extraReferences: [contracts.Reference, composerFeature.Reference],
+                assemblyName: "ImportComposer"
+            )
+            .ToLibrary();
+        foreach (
+            var unnameable in new[]
+            {
+                Message(
+                    Executable(
+                        contracts.Reference,
+                        composerFeature.Reference,
+                        composer.Reference,
+                        allHidden.Reference
+                    )
+                ),
+                Message(
+                    Executable(
+                        contracts.Reference,
+                        composerFeature.Reference,
+                        composer.Reference,
+                        mixed.Aliased("aliased")
+                    )
+                ),
+            }
+        )
+        {
+            Expect.That(
+                unnameable.Contains(
+                    "is already composed by 'ImportComposer, ",
+                    StringComparison.Ordinal
+                )
+                    && unnameable.Contains("no import is suggested", StringComparison.Ordinal)
+                    && !unnameable.Contains("typeof(", StringComparison.Ordinal)
+                    && !unnameable.Contains("add the import", StringComparison.Ordinal),
                 unnameable
             );
         }

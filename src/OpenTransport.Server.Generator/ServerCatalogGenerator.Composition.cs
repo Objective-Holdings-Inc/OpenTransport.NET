@@ -194,14 +194,67 @@ public sealed partial class ServerCatalogGenerator
                     )
             )
             {
-                var advice =
-                    pair.Value is { } marker && CanName(compilation, pair.Key)
-                        ? "to compose them add [assembly: OpenTransportImport(typeof("
+                var composer = FindComposer(assemblies, pair.Key);
+                string advice;
+                if (composer is not null)
+                {
+                    if (ReferencesAssembly(assembly, composer))
+                    {
+                        var composerName = composer.Identity.GetDisplayName();
+                        advice = SymbolEqualityComparer.Default.Equals(
+                            pair.Key.ContainingAssembly,
+                            composer
+                        )
+                            ? "service '"
+                                + pair.Key.ToDisplayString()
+                                + "' is already composed by '"
+                                + composerName
+                                + "', which this assembly references; move the endpoints and hubs of '"
+                                + composerName
+                                + "' to an assembly that does not declare the service so that only the host composes"
+                            : "service '"
+                                + pair.Key.ToDisplayString()
+                                + "' is already composed by '"
+                                + composerName
+                                + "', which this assembly references; remove its imports of the service, move any endpoints and hubs of '"
+                                + composerName
+                                + "' out if it has them, and import from the host";
+                    }
+                    else if (pair.Value is { } marker && CanName(compilation, pair.Key))
+                    {
+                        advice =
+                            "service '"
+                            + pair.Key.ToDisplayString()
+                            + "' is already composed by '"
+                            + composer.Identity.GetDisplayName()
+                            + "'; add [assembly: OpenTransportImport(typeof("
                             + pair.Key.ToDisplayString()
                             + "), typeof("
                             + marker.ToDisplayString()
-                            + "))]"
-                        : "this project cannot name both the service and a public endpoint or hub of it, so no import is suggested";
+                            + "))] in that library";
+                    }
+                    else
+                    {
+                        advice =
+                            "service '"
+                            + pair.Key.ToDisplayString()
+                            + "' is already composed by '"
+                            + composer.Identity.GetDisplayName()
+                            + "'; this project cannot name both the service and a public endpoint or hub of it, so no import is suggested";
+                    }
+                }
+                else
+                {
+                    advice =
+                        pair.Value is { } marker && CanName(compilation, pair.Key)
+                            ? "to compose them add [assembly: OpenTransportImport(typeof("
+                                + pair.Key.ToDisplayString()
+                                + "), typeof("
+                                + marker.ToDisplayString()
+                                + "))]"
+                            : "this project cannot name both the service and a public endpoint or hub of it, so no import is suggested";
+                }
+
                 messages.Add(
                     "assembly '"
                         + assembly.Identity.GetDisplayName()
@@ -214,6 +267,56 @@ public sealed partial class ServerCatalogGenerator
         }
 
         return messages.ToImmutable();
+    }
+
+    // True when 'from' references 'target' directly or transitively, so 'target' cannot import 'from'.
+    private static bool ReferencesAssembly(IAssemblySymbol from, IAssemblySymbol target)
+    {
+        var seen = new HashSet<IAssemblySymbol>(SymbolEqualityComparer.Default) { from };
+        var queue = new Queue<IAssemblySymbol>();
+        queue.Enqueue(from);
+        while (queue.Count > 0)
+        {
+            var current = queue.Dequeue();
+            foreach (var module in current.Modules)
+            {
+                foreach (var referenced in module.ReferencedAssemblySymbols)
+                {
+                    if (SymbolEqualityComparer.Default.Equals(referenced, target))
+                    {
+                        return true;
+                    }
+
+                    if (seen.Add(referenced))
+                    {
+                        queue.Enqueue(referenced);
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    // A referenced assembly that already holds the generated classes for a service, if any.
+    private static IAssemblySymbol? FindComposer(
+        IReadOnlyList<IAssemblySymbol> assemblies,
+        INamedTypeSymbol service
+    )
+    {
+        if (
+            FindAttribute(service, SERVICE_ATTR)
+                is not { ConstructorArguments.Length: > 0 } declared
+            || declared.ConstructorArguments[0].Value is not string id
+        )
+        {
+            return null;
+        }
+
+        var name = ServerDispatchEmitter.MetadataPrefix(service) + CatalogPath.Pascal(id);
+        return assemblies.FirstOrDefault(a =>
+            Declares(a, name + "Catalog") || Declares(a, name + "Rest")
+        );
     }
 
     // A referenced assembly composes a service when it holds the classes generated for it: from its own endpoints and
