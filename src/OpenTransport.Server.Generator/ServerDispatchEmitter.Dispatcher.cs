@@ -183,7 +183,7 @@ internal static partial class ServerDispatchEmitter
         }
 
         FrameHelpers(code);
-        WireHelpers(code, TypesOf(dispatchable));
+        WireHelpers(code, TypesOf(dispatchable), service.SharedNames);
         code.Close();
         return code.ToString();
     }

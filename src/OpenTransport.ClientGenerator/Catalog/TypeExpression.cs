@@ -347,7 +347,10 @@ internal static class TypeExpressions
         private TypeExpr? ParseLevel()
         {
             var start = Position;
-            while (Position < text.Length && char.IsAsciiLetterOrDigit(text[Position]))
+            while (
+                Position < text.Length
+                && (char.IsAsciiLetterOrDigit(text[Position]) || text[Position] == '.')
+            )
             {
                 Position++;
             }
@@ -399,6 +402,18 @@ internal static class TypeExpressions
 
         private TypeExpr? Build(string name, List<TypeExpr> arguments)
         {
+            // A name with a dot is a qualified name of format 1.1: segments that each begin with a capital (OT-CAT-097).
+            if (
+                name.Contains('.', StringComparison.Ordinal)
+                && name.Split('.').Any(s => s.Length == 0 || !char.IsAsciiLetterUpper(s[0]))
+            )
+            {
+                return Fail(
+                    "invalid-type-expression",
+                    $"'{name}' is not segments joined by dots, each beginning with a capital letter (OT-CAT-097)"
+                );
+            }
+
             switch (name)
             {
                 case "list":

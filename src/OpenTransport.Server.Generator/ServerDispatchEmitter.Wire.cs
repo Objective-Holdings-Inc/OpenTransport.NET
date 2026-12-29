@@ -39,25 +39,35 @@ internal static partial class ServerDispatchEmitter
         return list;
     }
 
-    private static void WireHelpers(CodeWriter code, IReadOnlyList<ITypeSymbol> types)
+    private static void WireHelpers(
+        CodeWriter code,
+        IReadOnlyList<ITypeSymbol> types,
+        ICollection<string> shared
+    )
     {
         foreach (var type in types)
         {
-            WriteReadPair(code, type, TypeName(type));
+            WriteReadPair(code, type, TypeName(type), shared);
         }
     }
 
-    private static void WriteReadPair(CodeWriter code, ITypeSymbol type, string csharp)
+    private static void WriteReadPair(
+        CodeWriter code,
+        ITypeSymbol type,
+        string csharp,
+        ICollection<string> shared
+    )
     {
-        WriteCodecWrite(code, "Write", type, csharp);
-        WriteCodecRead(code, "Read", type, csharp);
+        WriteCodecWrite(code, "Write", type, csharp, shared);
+        WriteCodecRead(code, "Read", type, csharp, shared);
     }
 
     private static void WriteCodecWrite(
         CodeWriter code,
         string name,
         ITypeSymbol type,
-        string csharp
+        string csharp,
+        ICollection<string> shared
     )
     {
         code.Open(
@@ -109,7 +119,7 @@ internal static partial class ServerDispatchEmitter
             }
             else
             {
-                var codecName = CodecClassName(type);
+                var codecName = CodecClassName(type, shared);
                 code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
                 code.Line($"return {Gen}.{codecName}.MessagePack.Write(value, output);");
                 code.Close();
@@ -131,7 +141,8 @@ internal static partial class ServerDispatchEmitter
         CodeWriter code,
         string name,
         ITypeSymbol type,
-        string csharp
+        string csharp,
+        ICollection<string> shared
     )
     {
         code.Open(
@@ -176,7 +187,7 @@ internal static partial class ServerDispatchEmitter
         }
         else
         {
-            var codecName = CodecClassName(type);
+            var codecName = CodecClassName(type, shared);
             var isNullableOut = csharp.EndsWith("?", StringComparison.Ordinal);
             code.Line("value = default!;");
             code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
@@ -194,27 +205,35 @@ internal static partial class ServerDispatchEmitter
     private static bool IsByteArray(ITypeSymbol type) =>
         type is IArrayTypeSymbol { Rank: 1, ElementType.SpecialType: SpecialType.System_Byte };
 
-    private static string CodecClassName(ITypeSymbol type)
+    private static string CodecClassName(ITypeSymbol type, ICollection<string> shared)
     {
         if (type is INamedTypeSymbol named && named.IsGenericType && !named.IsUnboundGenericType)
         {
-            return TypeId(named.OriginalDefinition)
+            return TypeId(named.OriginalDefinition, shared)
                 + "Of"
-                + string.Join("And", named.TypeArguments.Select(MangleCodecArgument))
+                + string.Join(
+                    "And",
+                    named.TypeArguments.Select(a => MangleCodecArgument(a, shared))
+                )
                 + "Codec";
         }
 
-        return TypeId(type) + "Codec";
+        return TypeId(type, shared) + "Codec";
     }
 
-    private static string TypeId(ITypeSymbol type)
+    private static string TypeId(ITypeSymbol type, ICollection<string> shared)
     {
+        if (type is INamedTypeSymbol named && TypeWalker.ScalarKind(named) is null)
+        {
+            return TypeWalker.Stem(named, shared);
+        }
+
         var name = type.Name;
         var tick = name.IndexOf('`');
         return tick >= 0 ? name.Substring(0, tick) : name;
     }
 
-    private static string MangleCodecArgument(ITypeSymbol type)
+    private static string MangleCodecArgument(ITypeSymbol type, ICollection<string> shared)
     {
         if (type.SpecialType == SpecialType.System_String)
         {
@@ -231,14 +250,14 @@ internal static partial class ServerDispatchEmitter
 
             if (named.IsGenericType && !named.IsUnboundGenericType)
             {
-                var codec = CodecClassName(named);
+                var codec = CodecClassName(named, shared);
                 return codec.EndsWith("Codec", StringComparison.Ordinal)
                     ? codec.Substring(0, codec.Length - "Codec".Length)
                     : codec;
             }
         }
 
-        return TypeId(type);
+        return TypeId(type, shared);
     }
 
     private static void NamedRead(

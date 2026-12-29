@@ -36,6 +36,7 @@ internal sealed partial class TypeRules
     private readonly Dictionary<string, EnumDecl> _enums = new(StringComparer.Ordinal);
     private readonly Dictionary<string, UnionDecl> _unions = new(StringComparer.Ordinal);
     private readonly HashSet<string> _declared = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _declaredSimple = new(StringComparer.Ordinal);
     private readonly HashSet<string> _unionBases = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _caseOwner = new(StringComparer.Ordinal);
 
@@ -46,11 +47,14 @@ internal sealed partial class TypeRules
         _findings = findings;
     }
 
+    /// <summary>Whether the catalog is of format 1.1 (OT-CAT-097).</summary>
+    public bool Namespaced => _model.Namespaced;
+
     /// <summary>The object entry named <paramref name="name"/>, or null.</summary>
     public ObjectDecl? FindObject(string name) => _objects.GetValueOrDefault(name);
 
-    /// <summary>The names of the declared types.</summary>
-    public IReadOnlySet<string> DeclaredNames => _declared;
+    /// <summary>The names of the declared types, without their namespaces.</summary>
+    public IReadOnlySet<string> DeclaredSimpleNames => _declaredSimple;
 
     /// <summary>The case types of the union <paramref name="union"/>; empty when it names no union.</summary>
     public IEnumerable<string> CaseTypes(string union) =>
@@ -112,16 +116,18 @@ internal sealed partial class TypeRules
                 return;
             }
 
-            if (!folded.TryAdd(name.ToLowerInvariant(), name))
+            var simple = TypeNames.Simple(name);
+            var scoped = TypeNames.Namespace(name) + " " + simple.ToLowerInvariant();
+            if (!folded.TryAdd(scoped, name))
             {
                 Report(
                     "name-case-collision",
                     path + "/name",
-                    $"the type name '{name}' differs from '{folded[name.ToLowerInvariant()]}' only in case: both would be one file or one identifier in generated code (OT-CAT-010)"
+                    $"the type name '{name}' differs from '{folded[scoped]}' only in case: both would be one file or one identifier in generated code (OT-CAT-010)"
                 );
             }
 
-            if (ReservedNames.DartBuiltInTypeNames.Contains(name))
+            if (ReservedNames.DartBuiltInTypeNames.Contains(simple))
             {
                 Report(
                     "reserved-word",
@@ -131,9 +137,9 @@ internal sealed partial class TypeRules
             }
 
             if (
-                ReservedNames.CoreTypeNames.Contains(name)
-                || name == ReservedNames.CLOSED_USE_ROOTS
-                || ReservedNames.DeviceNames.Contains(name.ToUpperInvariant())
+                ReservedNames.CoreTypeNames.Contains(simple)
+                || simple == ReservedNames.CLOSED_USE_ROOTS
+                || ReservedNames.DeviceNames.Contains(simple.ToUpperInvariant())
             )
             {
                 Report(
@@ -144,6 +150,7 @@ internal sealed partial class TypeRules
             }
 
             _declared.Add(name);
+            _declaredSimple.Add(simple);
         }
 
         foreach (var o in _model.Objects)
@@ -166,6 +173,145 @@ internal sealed partial class TypeRules
                 _unionBases.Add(u.Name);
             }
         }
+
+        if (_model.Namespaced)
+        {
+            CheckNamespaces();
+        }
+    }
+
+    /// <summary>
+    /// The namespaces and namespace prefixes of types, found without regard to case (OT-CAT-097). Flat dictionaries keyed
+    /// by parent id and segment keep memory linear in the text of the namespaces, matching the reference check's
+    /// <c>NamespaceTrie</c>.
+    /// </summary>
+    private sealed class NamespaceTrie
+    {
+        private const int ROOT = 0;
+
+        private readonly Dictionary<(int Parent, string Segment), int> _folded = new(
+            new FoldedSegment()
+        );
+
+        private readonly Dictionary<(int Parent, string Segment), int> _exact = [];
+        private readonly List<(int Spelling, string Source, int Length)> _nodes = [];
+        private readonly HashSet<int> _clashing = [];
+
+        public (string Prefix, string First)? Add(string space)
+        {
+            (string Prefix, string First)? clash = null;
+            var folded = ROOT;
+            var exact = ROOT;
+            var start = 0;
+            while (true)
+            {
+                var dot = space.IndexOf('.', start);
+                var end = dot < 0 ? space.Length : dot;
+                var segment = space[start..end];
+                if (!_exact.TryGetValue((exact, segment), out var spelling))
+                {
+                    spelling = _exact.Count + 1;
+                    _exact.Add((exact, segment), spelling);
+                }
+
+                if (_folded.TryGetValue((folded, segment), out var node))
+                {
+                    var (firstSpelling, firstSource, firstLength) = _nodes[node - 1];
+                    if (firstSpelling != spelling && _clashing.Add(spelling))
+                    {
+                        clash ??= (space[..end], firstSource[..firstLength]);
+                    }
+                }
+                else
+                {
+                    _nodes.Add((spelling, space, end));
+                    node = _nodes.Count;
+                    _folded.Add((folded, segment), node);
+                }
+
+                if (dot < 0)
+                {
+                    return clash;
+                }
+
+                folded = node;
+                exact = spelling;
+                start = dot + 1;
+            }
+        }
+
+        public bool Contains(string name)
+        {
+            var node = ROOT;
+            var start = 0;
+            while (true)
+            {
+                var dot = name.IndexOf('.', start);
+                var end = dot < 0 ? name.Length : dot;
+                if (!_folded.TryGetValue((node, name[start..end]), out node))
+                {
+                    return false;
+                }
+
+                if (dot < 0)
+                {
+                    return true;
+                }
+
+                start = dot + 1;
+            }
+        }
+
+        private sealed class FoldedSegment : IEqualityComparer<(int Parent, string Segment)>
+        {
+            public bool Equals((int Parent, string Segment) x, (int Parent, string Segment) y) =>
+                x.Parent == y.Parent
+                && string.Equals(x.Segment, y.Segment, StringComparison.OrdinalIgnoreCase);
+
+            public int GetHashCode((int Parent, string Segment) obj) =>
+                HashCode.Combine(
+                    obj.Parent,
+                    StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Segment)
+                );
+        }
+    }
+
+    /// <summary>
+    /// OT-CAT-097, over the entries in document order: two namespaces or prefixes of namespaces that differ only in case
+    /// (each spelling once, an entry once, at its shortest clashing prefix), and a type that is also a namespace.
+    /// </summary>
+    private void CheckNamespaces()
+    {
+        var entries = _model
+            .Objects.Select(o => (o.Index, o.Name))
+            .Concat(_model.Enums.Select(e => (e.Index, e.Name)))
+            .Concat(_model.Unions.Select(u => (u.Index, u.Name)))
+            .OrderBy(e => e.Index)
+            .ToList();
+        var trie = new NamespaceTrie();
+        foreach (var (index, name) in entries)
+        {
+            if (trie.Add(TypeNames.Namespace(name)) is { } clash)
+            {
+                Report(
+                    "name-case-collision",
+                    "/types/" + Ordinal(index) + "/namespace",
+                    $"the namespace '{clash.Prefix}' differs from '{clash.First}' only in case (OT-CAT-097)"
+                );
+            }
+        }
+
+        foreach (var (index, name) in entries)
+        {
+            if (trie.Contains(name))
+            {
+                Report(
+                    "generated-name-collision",
+                    "/types/" + Ordinal(index) + "/name",
+                    $"'{name}' is a type and also a namespace of the catalog, ignoring case (OT-CAT-097)"
+                );
+            }
+        }
     }
 
     /// <summary>A union is the abstract base of its cases (OT-CAT-040): its own members are the first level of every case.</summary>
@@ -176,7 +322,7 @@ internal sealed partial class TypeRules
     {
         var path = "/types/" + Ordinal(o.Index);
         var parameters = new HashSet<string>(o.Parameters, StringComparer.Ordinal);
-        foreach (var parameter in o.Parameters.Where(_declared.Contains))
+        foreach (var parameter in o.Parameters.Where(_declaredSimple.Contains))
         {
             Report(
                 "parameter-shadows-type",
@@ -489,7 +635,7 @@ internal sealed partial class TypeRules
                 );
             }
 
-            if (ReservedNames.DartReservedWords.Contains(m.Name))
+            if (!_model.Namespaced && ReservedNames.DartReservedWords.Contains(m.Name))
             {
                 Report(
                     "reserved-word",
@@ -497,7 +643,7 @@ internal sealed partial class TypeRules
                     $"'{o.Name}.{m.Name}' is a reserved word of Dart, which has no escape (C# writes @{m.Name}) (OT-CAT-093)"
                 );
             }
-            else if (ReservedNames.DartCoreTypeIdentifiers.Contains(m.Name))
+            else if (!_model.Namespaced && ReservedNames.DartCoreTypeIdentifiers.Contains(m.Name))
             {
                 Report(
                     "reserved-word",
@@ -521,7 +667,7 @@ internal sealed partial class TypeRules
                     $"'{o.Name}.{m.Name}' is a member that C# or Dart defines on every object: a generated member of that name would not compile (OT-CAT-092)"
                 );
             }
-            else if (m.Name == Lowered(o.Name))
+            else if (m.Name == Lowered(TypeNames.Simple(o.Name)))
             {
                 Report(
                     "member-named-as-its-type",
@@ -724,7 +870,9 @@ internal sealed partial class TypeRules
                     $"'{e.Name}' declares the member '{m.Name}' twice"
                 );
             }
-            else if (ReservedNames.DartReservedWords.Contains(Lowered(m.Name)))
+            else if (
+                !_model.Namespaced && ReservedNames.DartReservedWords.Contains(Lowered(m.Name))
+            )
             {
                 Report(
                     "reserved-word",
@@ -732,7 +880,10 @@ internal sealed partial class TypeRules
                     $"'{e.Name}.{m.Name}' is, with its first letter lowered, a reserved word of Dart (OT-CAT-093)"
                 );
             }
-            else if (ReservedNames.DartCoreTypeIdentifiers.Contains(Lowered(m.Name)))
+            else if (
+                !_model.Namespaced
+                && ReservedNames.DartCoreTypeIdentifiers.Contains(Lowered(m.Name))
+            )
             {
                 Report(
                     "reserved-word",
@@ -740,7 +891,10 @@ internal sealed partial class TypeRules
                     $"'{e.Name}.{m.Name}' is, with its first letter lowered, the name of a core type of Dart, which a constant of that name hides inside the enum (OT-CAT-093)"
                 );
             }
-            else if (ReservedNames.ReservedEnumMemberNames.Contains(Lowered(m.Name)))
+            else if (
+                !_model.Namespaced
+                && ReservedNames.ReservedEnumMemberNames.Contains(Lowered(m.Name))
+            )
             {
                 Report(
                     "reserved-member-name",
@@ -831,7 +985,7 @@ internal sealed partial class TypeRules
                 );
             }
 
-            if (c.Id != Lowered(c.Type))
+            if (c.Id != Lowered(TypeNames.Simple(c.Type)))
             {
                 Report(
                     "case-id-not-type-name",

@@ -4,9 +4,10 @@
 namespace OpenTransport.ClientGenerator.Emit;
 
 /// <summary>
-/// The most characters one run may generate. The emitter charges every type as it writes it and stops writing the moment the
-/// budget is spent, so a hostile catalog (a type per list nested 64 deep) is refused after the first tens of megabytes, not
-/// after all of it is in memory.
+/// The most characters one run may generate, including output folder paths and a fixed charge per distinct folder
+/// (<see cref="OutputFolder.FOLDER_BUDGET_COST"/>). The emitter charges every type and distinct folder and stops the moment
+/// the budget is spent, so a hostile catalog (deeply nested types or millions of distinct namespaces) is refused before it
+/// fills memory or the disk.
 /// </summary>
 internal sealed class SizeBudget(long limit)
 {
@@ -14,6 +15,9 @@ internal sealed class SizeBudget(long limit)
 
     /// <summary>The limit in characters.</summary>
     public long Limit { get; } = limit;
+
+    /// <summary>The amount charged so far.</summary>
+    public long Used => _used;
 
     /// <summary>True once what was written, and what is pending, is more than the limit.</summary>
     public bool Exceeded(int pending) => _used + pending > Limit;

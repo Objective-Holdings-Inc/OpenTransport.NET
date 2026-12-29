@@ -239,6 +239,9 @@ public sealed class CatalogServiceInput
     /// <summary>The service identifier.</summary>
     public string Id { get; }
 
+    /// <summary>The types whose codec class names carry their namespace, known once the types are walked.</summary>
+    internal ICollection<string> SharedNames { get; set; } = [];
+
     /// <summary>Optional path prefix for every operation of the service.</summary>
     public string? Pattern { get; }
 

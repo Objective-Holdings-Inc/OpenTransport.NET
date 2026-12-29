@@ -32,6 +32,263 @@ internal static class DtoEmitter
     private const string DATA_MEMBER = "global::System.Runtime.Serialization.DataMember";
     private const string KNOWN_TYPE = "global::System.Runtime.Serialization.KnownType";
 
+    private static readonly HashSet<string> _emittedLibraryTypes = new(StringComparer.Ordinal)
+    {
+        "OpenTransport.Serialization.Binary128",
+        "OpenTransport.Serialization.ClientDefault",
+        "OpenTransport.Serialization.ClientDefaultAttribute",
+        "OpenTransport.Serialization.Generated",
+        "OpenTransport.Serialization.Generated.WireRoots",
+        "OpenTransport.Serialization.Generated.WireRootsAttribute",
+        "OpenTransport.Serialization.JsonNode",
+        "OpenTransport.Serialization.JsonReader",
+        "OpenTransport.Serialization.JsonWriter",
+        "OpenTransport.Serialization.MessagePackReader",
+        "OpenTransport.Serialization.MessagePackWriter",
+        "OpenTransport.Serialization.WireReason",
+        "OpenTransport.Serialization.WireReasonExtensions",
+        "OpenTransport.Session.CallShape",
+        "OpenTransport.Session.ClientPushResult",
+        "OpenTransport.Session.FrameCodec",
+        "OpenTransport.Session.FrameReason",
+        "OpenTransport.Session.FrameType",
+        "OpenTransport.Session.IDuplexStream",
+        "OpenTransport.Session.IOperationCatalog",
+        "OpenTransport.Session.IOperationHandler",
+        "OpenTransport.Session.IRecordHub",
+        "OpenTransport.Session.Open",
+        "OpenTransport.Session.OpenParameter",
+        "OpenTransport.Session.OperationCall",
+        "OpenTransport.Session.OperationDescriptor",
+        "OpenTransport.Session.ParameterSlot",
+        "OpenTransport.Session.ProblemCodes",
+        "OpenTransport.Session.ProblemException",
+        "OpenTransport.Session.ProtocolCodec",
+        "OpenTransport.Session.RecordApplyResult",
+        "OpenTransport.Session.RecordOpenResult",
+        "OpenTransport.Session.RemoteProblemException",
+        "OpenTransport.Session.SessionClient",
+        "OpenTransport.Session.SessionClientChannel",
+        "OpenTransport.Session.SessionClosedException",
+        "OpenTransport.Session.SessionCodecKind",
+        "OpenTransport.Session.SessionFrame",
+        "OpenTransport.Session.SessionLimits",
+        "OpenTransport.Session.SessionPrincipal",
+        "OpenTransport.Session.SessionServer",
+        "OpenTransport.Session.SessionTransportKind",
+        "OpenTransport.Session.SlotKind",
+        "OpenTransport.Session.SlotValue",
+        "OpenTransport.Session.StreamResetCode",
+        "OpenTransport.Session.StreamResetCodeExtensions",
+        "OpenTransport.Session.WireEncodeException",
+        "System.ArgumentNullException",
+        "System.Buffers.ArrayBufferWriter",
+        "System.Buffers.IBufferWriter",
+        "System.Collections.Generic.Dictionary",
+        "System.Collections.Generic.EqualityComparer",
+        "System.Collections.Generic.HashSet",
+        "System.Collections.Generic.IAsyncEnumerable",
+        "System.Collections.Generic.IReadOnlyDictionary",
+        "System.Collections.Generic.IReadOnlyList",
+        "System.Collections.Generic.List",
+        "System.Collections.ObjectModel.ReadOnlyCollection",
+        "System.Collections.ObjectModel.ReadOnlyDictionary",
+        "System.ComponentModel.Description",
+        "System.ComponentModel.DescriptionAttribute",
+        "System.DateOnly",
+        "System.DateTimeOffset",
+        "System.Exception",
+        "System.Flags",
+        "System.FlagsAttribute",
+        "System.Guid",
+        "System.Half",
+        "System.HashCode",
+        "System.IAsyncDisposable",
+        "System.Int128",
+        "System.InvalidOperationException",
+        "System.MemoryExtensions",
+        "System.Numerics.Decimal128",
+        "System.Numerics.Decimal32",
+        "System.Numerics.Decimal64",
+        "System.Object",
+        "System.Obsolete",
+        "System.ObsoleteAttribute",
+        "System.OperationCanceledException",
+        "System.ReadOnlyMemory",
+        "System.ReadOnlySpan",
+        "System.Runtime.CompilerServices.EnumeratorCancellation",
+        "System.Runtime.CompilerServices.EnumeratorCancellationAttribute",
+        "System.Runtime.ExceptionServices.ExceptionDispatchInfo",
+        "System.Runtime.Serialization.DataContract",
+        "System.Runtime.Serialization.DataContractAttribute",
+        "System.Runtime.Serialization.DataMember",
+        "System.Runtime.Serialization.DataMemberAttribute",
+        "System.Runtime.Serialization.KnownType",
+        "System.Runtime.Serialization.KnownTypeAttribute",
+        "System.StringComparer",
+        "System.Text.Encoding",
+        "System.Threading.CancellationToken",
+        "System.Threading.CancellationTokenSource",
+        "System.Threading.SemaphoreSlim",
+        "System.Threading.Tasks.Task",
+        "System.Threading.Tasks.TaskAsyncEnumerableExtensions",
+        "System.Threading.Tasks.TaskCompletionSource",
+        "System.Threading.Tasks.TaskCreationOptions",
+        "System.Threading.Tasks.ValueTask",
+        "System.Threading.Volatile",
+        "System.TimeOnly",
+        "System.TimeSpan",
+        "System.UInt128",
+        "System.Uri",
+    };
+
+    internal static IReadOnlySet<string> EmittedLibraryTypes => _emittedLibraryTypes;
+
+    /// <summary>
+    /// Refuses qualified catalog types that collide with library types or their namespace prefixes, with the configured
+    /// output namespace or its prefixes, or with generated class names; and refuses catalog namespace prefixes that
+    /// collide with library types or generated class names (not the configured output namespace itself, which may hold
+    /// catalog namespaces). Uses span alternate lookups so no catalog prefix strings are retained.
+    /// </summary>
+    public static IReadOnlyList<Finding> NameFindings(
+        CatalogModel model,
+        string configNamespace,
+        ServicesMode services = ServicesMode.Generate,
+        string? typesNamespace = null
+    )
+    {
+        if (!model.Namespaced)
+        {
+            return [];
+        }
+
+        var reserved = new HashSet<string>(_emittedLibraryTypes, StringComparer.Ordinal);
+        var reservedPrefixes = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var lib in _emittedLibraryTypes)
+        {
+            for (var dot = lib.IndexOf('.'); dot >= 0; dot = lib.IndexOf('.', dot + 1))
+            {
+                reservedPrefixes.Add(lib[..dot]);
+            }
+        }
+
+        var configPrefixes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            configNamespace,
+        };
+        for (
+            var dot = configNamespace.IndexOf('.');
+            dot >= 0;
+            dot = configNamespace.IndexOf('.', dot + 1)
+        )
+        {
+            configPrefixes.Add(configNamespace[..dot]);
+        }
+
+        var generated = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (AllClosedUses(model).Count > 0)
+        {
+            generated.Add(configNamespace + "." + CLOSED_USE_ROOTS);
+        }
+
+        if (typesNamespace is not null)
+        {
+            generated.Add(configNamespace + "." + ExistingTypeChecks.NAME);
+        }
+
+        if (services != ServicesMode.Ignored)
+        {
+            foreach (var generatedName in ServiceEmitter.GeneratedTypeNames(model, configNamespace))
+            {
+                generated.Add(generatedName);
+            }
+        }
+
+        var reservedLookup = reserved.GetAlternateLookup<ReadOnlySpan<char>>();
+        var generatedLookup = generated.GetAlternateLookup<ReadOnlySpan<char>>();
+        var findings = new List<Finding>();
+        var allTypes = model
+            .Objects.Select(o => (o.Index, o.Name))
+            .Concat(model.Enums.Select(e => (e.Index, e.Name)))
+            .Concat(model.Unions.Select(u => (u.Index, u.Name)))
+            .OrderBy(t => t.Index)
+            .ToList();
+        foreach (var (index, name) in allTypes)
+        {
+            var path = $"/types/{index.ToString(CultureInfo.InvariantCulture)}/name";
+            var span = name.AsSpan();
+            if (reservedLookup.Contains(span) || reservedPrefixes.Contains(name))
+            {
+                findings.Add(
+                    new Finding(
+                        "OTG0013",
+                        path,
+                        $"'{name}' collides with a library type or namespace referenced by generated code"
+                    )
+                );
+            }
+
+            if (configPrefixes.Contains(name))
+            {
+                findings.Add(
+                    new Finding(
+                        "OTG0013",
+                        path,
+                        $"'{name}' collides with the configured output namespace '{configNamespace}' or a prefix of it"
+                    )
+                );
+            }
+
+            if (generatedLookup.Contains(span))
+            {
+                findings.Add(
+                    new Finding("OTG0013", path, $"'{name}' collides with a generated type")
+                );
+            }
+
+            var ns = TypeNames.Namespace(name).AsSpan();
+            var start = 0;
+            while (start <= ns.Length)
+            {
+                var dot = ns[start..].IndexOf('.');
+                var end = dot < 0 ? ns.Length : start + dot;
+                var prefix = ns[..end];
+                if (reservedLookup.Contains(prefix))
+                {
+                    findings.Add(
+                        new Finding(
+                            "OTG0013",
+                            $"/types/{index.ToString(CultureInfo.InvariantCulture)}/namespace",
+                            $"namespace prefix '{prefix.ToString()}' collides with a library type referenced by generated code"
+                        )
+                    );
+                    break;
+                }
+
+                if (generatedLookup.Contains(prefix))
+                {
+                    findings.Add(
+                        new Finding(
+                            "OTG0013",
+                            $"/types/{index.ToString(CultureInfo.InvariantCulture)}/namespace",
+                            $"namespace prefix '{prefix.ToString()}' collides with a generated type"
+                        )
+                    );
+                    break;
+                }
+
+                if (dot < 0)
+                {
+                    break;
+                }
+
+                start = end + 1;
+            }
+        }
+
+        return findings;
+    }
+
     /// <summary>
     /// The files of the output, ascending by name. When the output would be more than <paramref name="budget"/> allows,
     /// writing stops at once and the result is empty (<see cref="SizeBudget.IsSpent"/>).
@@ -44,12 +301,18 @@ internal static class DtoEmitter
     {
         var access = config.PublicTypes ? "public" : "internal";
         var enums = model.Enums.ToDictionary(e => e.Name, StringComparer.Ordinal);
-        var entries = new List<(string Name, string Text)>();
+        // Name is the file name without its extension: the catalog types of format 1.1 are under the path of their
+        // namespace, everything else is in the root of the output folder, in the namespace of the config.
+        var entries = new List<(string Name, string Namespace, string Text)>();
+        (string, string, string) Type(string name, string text) =>
+            model.Namespaced
+                ? (name.Replace('.', '/'), TypeNames.Namespace(name), text)
+                : (name, config.Namespace, text);
         if (config.TypesNamespace is null)
         {
             foreach (var o in model.Objects)
             {
-                entries.Add((o.Name, ObjectText(o, access, budget, enums)));
+                entries.Add(Type(o.Name, ObjectText(o, access, budget, enums)));
                 if (!budget.Charge(entries[^1].Text.Length))
                 {
                     return [];
@@ -58,7 +321,7 @@ internal static class DtoEmitter
 
             foreach (var u in model.Unions)
             {
-                entries.Add((u.Name, UnionText(u, access, budget, enums)));
+                entries.Add(Type(u.Name, UnionText(u, access, budget, enums)));
                 if (!budget.Charge(entries[^1].Text.Length))
                 {
                     return [];
@@ -67,7 +330,11 @@ internal static class DtoEmitter
 
             foreach (var e in model.Enums)
             {
-                entries.Add((e.Name, EnumText(e, access)));
+                entries.Add(Type(e.Name, EnumText(e, access)));
+                if (!budget.Charge(entries[^1].Text.Length))
+                {
+                    return [];
+                }
             }
         }
         else
@@ -75,7 +342,7 @@ internal static class DtoEmitter
             model = model.ForExistingTypes(config.TypesNamespace);
             if (ExistingTypeChecks.Text(model, budget) is { } checks)
             {
-                entries.Add((ExistingTypeChecks.NAME, checks));
+                entries.Add((ExistingTypeChecks.NAME, config.Namespace, checks));
                 if (!budget.Charge(checks.Length))
                 {
                     return [];
@@ -85,7 +352,7 @@ internal static class DtoEmitter
 
         foreach (var entry in ServiceEmitter.Entries(model, config))
         {
-            entries.Add(entry);
+            entries.Add((entry.Name, config.Namespace, entry.Text));
             if (!budget.Charge(entry.Text.Length))
             {
                 return [];
@@ -97,11 +364,36 @@ internal static class DtoEmitter
         var files = new List<GeneratedFile>();
         if (config.Layout == Layout.PerNamespace)
         {
-            files.Add(
-                new GeneratedFile(
-                    config.Namespace + ".g.cs",
-                    File(config.Namespace, servicesNotValidated, entries.Select(e => e.Text))
-                )
+            // one file per namespace: the config's own at the root, those of the catalog under their paths
+            var catalogNamespaces = new HashSet<string>(StringComparer.Ordinal);
+            var byNamespace = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            foreach (var entry in entries)
+            {
+                if (entry.Name.Contains('/', StringComparison.Ordinal))
+                {
+                    catalogNamespaces.Add(entry.Namespace);
+                }
+
+                if (!byNamespace.TryGetValue(entry.Namespace, out var texts))
+                {
+                    texts = [];
+                    byNamespace[entry.Namespace] = texts;
+                }
+
+                texts.Add(entry.Text);
+            }
+
+            if (!model.Namespaced)
+            {
+                _ = byNamespace.TryAdd(config.Namespace, []);
+            }
+
+            files.AddRange(
+                byNamespace.Select(pair => new GeneratedFile(
+                    (catalogNamespaces.Contains(pair.Key) ? pair.Key.Replace('.', '/') : pair.Key)
+                        + ".g.cs",
+                    File(pair.Key, servicesNotValidated, pair.Value)
+                ))
             );
         }
         else
@@ -109,51 +401,136 @@ internal static class DtoEmitter
             files.AddRange(
                 entries.Select(e => new GeneratedFile(
                     e.Name + ".g.cs",
-                    File(config.Namespace, servicesNotValidated, [e.Text])
+                    File(e.Namespace, servicesNotValidated, [e.Text])
                 ))
             );
         }
 
-        if (model.ClosedUses.Count > 0)
+        files.Sort((x, y) => string.CompareOrdinal(x.Name, y.Name));
+
+        var closedUses = AllClosedUses(model);
+        if (closedUses.Count > 0)
         {
+            var rootsText = ClosedUseRoots(closedUses, model.TypesNamespace, budget);
+            if (rootsText is null)
+            {
+                return [];
+            }
+
             files.Add(
                 new GeneratedFile(
                     CLOSED_USE_ROOTS + ".g.cs",
-                    File(
-                        config.Namespace,
-                        servicesNotValidated,
-                        [ClosedUseRoots(model.ClosedUses, model.TypesNamespace)]
-                    )
+                    File(config.Namespace, servicesNotValidated, [rootsText])
                 )
             );
             files.Sort((x, y) => string.CompareOrdinal(x.Name, y.Name));
         }
 
+        var folders = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var file in files)
+        {
+            for (var slash = file.Name.IndexOf('/'); slash > 0; )
+            {
+                var folder = file.Name[..slash];
+                if (
+                    folders.Add(folder)
+                    && !budget.Charge(OutputFolder.FOLDER_BUDGET_COST + folder.Length)
+                )
+                {
+                    return [];
+                }
+
+                var next = file.Name.IndexOf('/', slash + 1);
+                if (next < 0)
+                {
+                    break;
+                }
+
+                slash = next;
+            }
+        }
+
         return files;
     }
 
+    private static IReadOnlyList<string> AllClosedUses(CatalogModel model)
+    {
+        var uses = new SortedSet<string>(model.ClosedUses, StringComparer.Ordinal);
+        var pending = new Stack<TypeExpr>();
+        foreach (var text in model.ServiceExpressions)
+        {
+            if (TypeExpressions.TryParse(text, out _) is { } parsed)
+            {
+                pending.Push(parsed);
+            }
+        }
+
+        while (pending.Count > 0)
+        {
+            switch (pending.Pop())
+            {
+                case ListExpr list:
+                    pending.Push(list.Item);
+                    break;
+                case MapExpr map:
+                    pending.Push(map.Value);
+                    break;
+                case NullableExpr nullable:
+                    pending.Push(nullable.Inner);
+                    break;
+                case NamedExpr { Args.Count: > 0 } named:
+                    uses.Add(named.Text);
+                    break;
+            }
+        }
+
+        return [.. uses];
+    }
+
     /// <summary>
-    /// The roots of the closed generic uses a catalog lists (<c>closedUses</c>, OT-CAT-004): the serialization generator
-    /// writes a codec for the type of every parameter of a method marked <c>WireRoots</c>, so a use that no member of the
-    /// catalog names still gets its codec. The members, parents and uses that closing a template leads to need no root: the
-    /// generator finds them from the members.
+    /// The roots of the closed generic uses a catalog lists (<c>closedUses</c>, OT-CAT-004) or names in validated service
+    /// operations (formats 1.0 and 1.1): the serialization generator writes a codec for the type of every parameter of a
+    /// method marked <c>WireRoots</c>, so a use that no member of the catalog names still gets its codec. The members,
+    /// parents and uses that closing a template leads to need no root: the generator finds them from the members.
     /// </summary>
-    private static string ClosedUseRoots(IReadOnlyList<string> uses, string? typesNamespace)
+    private static string? ClosedUseRoots(
+        IReadOnlyList<string> uses,
+        string? typesNamespace,
+        SizeBudget budget
+    )
     {
         var code = new CodeBuilder();
         code.Line(
-            "/// <summary>The closed generic uses that the catalog lists in <c>closedUses</c> (OT-CAT-004).</summary>"
+            "/// <summary>The closed generic uses listed in <c>closedUses</c> or named by validated service operations (OT-CAT-004, formats 1.0 and 1.1).</summary>"
         );
         code.Open($"internal abstract class {CLOSED_USE_ROOTS}");
         code.Line("/// <summary>Its parameters are the roots: each one gets a codec.</summary>");
         code.Line("[global::OpenTransport.Serialization.Generated.WireRoots]");
-        var parameters = uses.Select(
-            (use, i) =>
-                $"{CSharpTypes.Map(TypeExpressions.TryParse(use, out _)!, typesNamespace)} use{i.ToString(CultureInfo.InvariantCulture)}"
-        );
+        var parameters = new List<string>(uses.Count);
+        var parameterChars = 0;
+        for (var i = 0; i < uses.Count; i++)
+        {
+            var parameter =
+                $"{CSharpTypes.Map(TypeExpressions.TryParse(uses[i], out _)!, typesNamespace)} use{i.ToString(CultureInfo.InvariantCulture)}";
+            var charge = parameter.Length + (i > 0 ? 2 : 0);
+            if (!budget.Charge(charge))
+            {
+                return null;
+            }
+
+            parameterChars += charge;
+            parameters.Add(parameter);
+        }
+
         code.Line($"internal abstract void Roots({string.Join(", ", parameters)});");
         code.Close();
-        return code.ToString();
+        var text = code.ToString();
+        if (!budget.Charge(text.Length - parameterChars))
+        {
+            return null;
+        }
+
+        return text;
     }
 
     private static string File(string ns, bool servicesNotValidated, IEnumerable<string> texts)
@@ -199,12 +576,12 @@ internal static class DtoEmitter
         var parent = o.Parent is null
             ? string.Empty
             : " : " + CSharpTypes.Map(TypeExpressions.TryParse(o.Parent, out _)!);
-        var header = $"{access} {modifiers} record {TypeName(o)}{parent}";
+        var header = $"{access} {modifiers} record {TypeName(o, TypeNames.Simple(o.Name))}{parent}";
         Record(
             code,
             header,
             o.Members,
-            TypeName(o),
+            TypeName(o, CSharpTypes.Qualify(o.Name, null)),
             !o.Abstract,
             o.Parent is not null,
             budget,
@@ -225,14 +602,14 @@ internal static class DtoEmitter
         code.Line(DATA_CONTRACT);
         foreach (var c in u.Cases)
         {
-            code.Line($"[{KNOWN_TYPE}(typeof({c.Type}))]");
+            code.Line($"[{KNOWN_TYPE}(typeof({CSharpTypes.Qualify(c.Type, null)}))]");
         }
 
         Record(
             code,
-            $"{access} abstract partial record {u.Name}",
+            $"{access} abstract partial record {TypeNames.Simple(u.Name)}",
             u.Members,
-            u.Name,
+            CSharpTypes.Qualify(u.Name, null),
             false,
             false,
             budget,
@@ -241,8 +618,8 @@ internal static class DtoEmitter
         return code.ToString();
     }
 
-    private static string TypeName(ObjectDecl o) =>
-        o.Parameters.Count == 0 ? o.Name : $"{o.Name}<{string.Join(", ", o.Parameters)}>";
+    private static string TypeName(ObjectDecl o, string name) =>
+        o.Parameters.Count == 0 ? name : $"{name}<{string.Join(", ", o.Parameters)}>";
 
     /// <summary>The record: its members in position order, and the equality that compares collections by their items.</summary>
     private static void Record(
@@ -396,7 +773,7 @@ internal static class DtoEmitter
             code.Line("[global::System.Flags]");
         }
 
-        code.Open($"{access} enum {e.Name} : {EnumUnderlying(e.Underlying)}");
+        code.Open($"{access} enum {TypeNames.Simple(e.Name)} : {EnumUnderlying(e.Underlying)}");
         for (var i = 0; i < e.Members.Count; i++)
         {
             var m = e.Members[i];
@@ -476,7 +853,7 @@ internal static class DtoEmitter
             {
                 if (member.Value == value.Integer)
                 {
-                    return named.Name + "." + Property(member.Name);
+                    return CSharpTypes.Qualify(named.Name, null) + "." + Property(member.Name);
                 }
             }
         }

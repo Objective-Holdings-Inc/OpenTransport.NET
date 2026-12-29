@@ -845,10 +845,11 @@ edit named in the point.
 ### S7-Q13. Closed uses are given to the serialization generator as roots (round 3)
 
 - **Question.** `closedUses` (OT-CAT-004) lists closed generic uses that no member names; S2 finds closed uses from members only.
-- **Decision.** When a catalog has `closedUses`, the generator writes `ClosedUseRoots.g.cs`: an internal abstract class with one
-  method marked `[WireRoots]` whose parameters have the closed uses as types, so S2 writes a codec for each (and for the uses that
-  closing it leads to). Members, parents and the uses closing leads to need no root. The type name `ClosedUseRoots` is reserved
-  for the generator (`reserved-type-name`). Uses named only by services are not generated in this phase (services are S7b).
+- **Decision.** When a catalog has `closedUses` or validated service operations that name closed generic uses (formats 1.0 and
+  1.1), the generator writes `ClosedUseRoots.g.cs`: an internal abstract class with one method marked `[WireRoots]` whose
+  parameters have the closed uses as types, so S2 writes a codec for each (and for the uses that closing it leads to). Members,
+  parents and the uses closing leads to need no root. The type name `ClosedUseRoots` is reserved for the generator
+  (`reserved-type-name`). Ignored services (`--services ignored`) do not root service expressions.
 
 ## S2b: choices the spec and the brief leave open (the catalog writer)
 

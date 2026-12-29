@@ -130,6 +130,52 @@ internal static partial class ServiceEmitter
         }
     }
 
+    /// <summary>
+    /// Full names of the service and hub classes emitted for <paramref name="model"/> under
+    /// <paramref name="configNamespace"/>, using the same conditions as <see cref="Entries"/>.
+    /// </summary>
+    public static IEnumerable<string> GeneratedTypeNames(CatalogModel model, string configNamespace)
+    {
+        foreach (var service in model.Services.OrderBy(s => s.Id, StringComparer.Ordinal))
+        {
+            var sessionOps = SessionOperations(service, model).ToList();
+            if (sessionOps.Count == 0)
+            {
+                continue;
+            }
+
+            var serviceName = ServiceModel.Pascal(service.Id);
+            yield return configNamespace + "." + serviceName + "Catalog";
+            yield return configNamespace + "." + serviceName + "Dispatcher";
+            yield return configNamespace + "." + serviceName + "Bindings";
+
+            var dispatchable = sessionOps
+                .Where(o => o.Operation.Shape != "push" && !o.IsRecordOpen)
+                .ToList();
+            if (dispatchable.Any(o => o.Hub is null))
+            {
+                yield return configNamespace + "." + serviceName + "Service";
+                yield return configNamespace + "." + serviceName + "Client";
+            }
+
+            foreach (var hub in service.Hubs.OrderBy(h => h.Id, StringComparer.Ordinal))
+            {
+                var hubName = ServiceModel.Pascal(hub.Id);
+                if (dispatchable.Any(o => o.Hub == hub))
+                {
+                    yield return configNamespace + "." + hubName + "Hub";
+                }
+
+                yield return configNamespace + "." + hubName + "HubClient";
+                if (hub.Record is not null)
+                {
+                    yield return configNamespace + "." + hubName + "RecordHub";
+                    yield return configNamespace + "." + hubName + "RecordHandle";
+                }
+            }
+        }
+    }
+
     private sealed record SessionOp(
         OperationDecl Operation,
         HubDecl? Hub,
@@ -1025,35 +1071,44 @@ internal static partial class ServiceEmitter
                 continue;
             }
 
-            WriteReadPair(code, type, csharp);
+            WriteReadPair(model, code, type, csharp);
         }
     }
 
-    private static void WriteReadPair(CodeBuilder code, string expression, string csharp)
+    private static void WriteReadPair(
+        CatalogModel model,
+        CodeBuilder code,
+        string expression,
+        string csharp
+    )
     {
         var parsed = TypeExpressions.TryParse(expression, out _)!;
         code.Open(
             $"private static {Ser}.WireReason Write({S}.SessionCodecKind codec, {Buffers}.IBufferWriter<byte> output, {csharp} value)"
         );
-        WriteBody(code, parsed);
+        WriteBody(model, code, parsed);
         code.Close();
         code.Open(
             $"private static {Ser}.WireReason Read({S}.SessionCodecKind codec, {Sys}.ReadOnlySpan<byte> input, out {csharp} value)"
         );
-        ReadBody(code, parsed, csharp);
+        ReadBody(model, code, parsed, csharp);
         code.Close();
     }
 
-    private static void WriteBody(CodeBuilder code, TypeExpr parsed)
+    private static void WriteBody(CatalogModel model, CodeBuilder code, TypeExpr parsed)
     {
         switch (parsed)
         {
             case NamedExpr named:
                 code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
-                code.Line($"return {Gen}.{named.Name}Codec.MessagePack.Write(value, output);");
+                code.Line(
+                    $"return {Gen}.{model.CodecStem(named.Name)}Codec.MessagePack.Write(value, output);"
+                );
                 code.Close();
                 code.Open($"if (codec == {S}.SessionCodecKind.Json)");
-                code.Line($"return {Gen}.{named.Name}Codec.Json.Write(value, output);");
+                code.Line(
+                    $"return {Gen}.{model.CodecStem(named.Name)}Codec.Json.Write(value, output);"
+                );
                 code.Close();
                 code.Line($"return {Ser}.WireReason.WrongType;");
                 break;
@@ -1095,17 +1150,22 @@ internal static partial class ServiceEmitter
         code.Line($"return {Ser}.WireReason.WrongType;");
     }
 
-    private static void ReadBody(CodeBuilder code, TypeExpr parsed, string csharp)
+    private static void ReadBody(
+        CatalogModel model,
+        CodeBuilder code,
+        TypeExpr parsed,
+        string csharp
+    )
     {
         switch (parsed)
         {
             case NamedExpr named:
                 code.Line("value = default!;");
                 code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
-                NamedRead(code, csharp, named.Name);
+                NamedRead(code, csharp, model.CodecStem(named.Name));
                 code.Close();
                 code.Open($"if (codec == {S}.SessionCodecKind.Json)");
-                NamedRead(code, csharp, named.Name, json: true);
+                NamedRead(code, csharp, model.CodecStem(named.Name), json: true);
                 code.Close();
                 code.Line($"return {Ser}.WireReason.WrongType;");
                 break;
@@ -1358,10 +1418,14 @@ internal static partial class ServiceEmitter
         code.Line($"var buffer = new {Buffers}.ArrayBufferWriter<byte>();");
         code.Line($"{Ser}.WireReason otWriteReason;");
         code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
-        code.Line($"otWriteReason = {Gen}.{record.Type}Codec.MessagePack.Write(record, buffer);");
+        code.Line(
+            $"otWriteReason = {Gen}.{model.CodecStem(record.Type)}Codec.MessagePack.Write(record, buffer);"
+        );
         code.Close();
         code.Open($"else if (codec == {S}.SessionCodecKind.Json)");
-        code.Line($"otWriteReason = {Gen}.{record.Type}Codec.Json.Write(record, buffer);");
+        code.Line(
+            $"otWriteReason = {Gen}.{model.CodecStem(record.Type)}Codec.Json.Write(record, buffer);"
+        );
         code.Close();
         code.Open("else");
         code.Line($"throw new {Sys}.InvalidOperationException(\"unknown-codec\");");
@@ -1375,10 +1439,14 @@ internal static partial class ServiceEmitter
             $"private static {Ser}.WireReason ReadPatch({S}.SessionCodecKind codec, {Sys}.ReadOnlySpan<byte> input, out {patchType}? value)"
         );
         code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
-        code.Line($"return {Gen}.{record.Patch}Codec.MessagePack.Read(input, out value);");
+        code.Line(
+            $"return {Gen}.{model.CodecStem(record.Patch)}Codec.MessagePack.Read(input, out value);"
+        );
         code.Close();
         code.Open($"if (codec == {S}.SessionCodecKind.Json)");
-        code.Line($"return {Gen}.{record.Patch}Codec.Json.Read(input, out value);");
+        code.Line(
+            $"return {Gen}.{model.CodecStem(record.Patch)}Codec.Json.Read(input, out value);"
+        );
         code.Close();
         code.Line("value = default;");
         code.Line($"return {Ser}.WireReason.WrongType;");
@@ -1839,7 +1907,7 @@ internal static partial class ServiceEmitter
         {
             code.Line($"/// <summary>Reads one <c>{push.Name}</c> push.</summary>");
             code.Open(
-                $"public async {Tasks}.Task<{CSharpType(model, push.Response)}> Read{Ident(push.Name)}Async({S}.SessionClientChannel channel, {Threading}.CancellationToken cancellationToken)"
+                $"public async {Tasks}.Task<{CSharpType(model, push.Response)}> Read{push.Name}Async({S}.SessionClientChannel channel, {Threading}.CancellationToken cancellationToken)"
             );
             code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(channel);");
             code.Line(
@@ -1935,10 +2003,12 @@ internal static partial class ServiceEmitter
             $"private static {Ser}.WireReason ReadRecord({S}.SessionCodecKind codec, {Sys}.ReadOnlySpan<byte> input, out {recordType}? value)"
         );
         code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
-        code.Line($"return {Gen}.{record.Type}Codec.MessagePack.Read(input, out value);");
+        code.Line(
+            $"return {Gen}.{model.CodecStem(record.Type)}Codec.MessagePack.Read(input, out value);"
+        );
         code.Close();
         code.Open($"if (codec == {S}.SessionCodecKind.Json)");
-        code.Line($"return {Gen}.{record.Type}Codec.Json.Read(input, out value);");
+        code.Line($"return {Gen}.{model.CodecStem(record.Type)}Codec.Json.Read(input, out value);");
         code.Close();
         code.Line("value = default;");
         code.Line($"return {Ser}.WireReason.WrongType;");
@@ -1947,10 +2017,12 @@ internal static partial class ServiceEmitter
             $"private static {Ser}.WireReason WritePatch({S}.SessionCodecKind codec, {Buffers}.IBufferWriter<byte> output, {patchType} value)"
         );
         code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
-        code.Line($"return {Gen}.{record.Patch}Codec.MessagePack.Write(value, output);");
+        code.Line(
+            $"return {Gen}.{model.CodecStem(record.Patch)}Codec.MessagePack.Write(value, output);"
+        );
         code.Close();
         code.Open($"if (codec == {S}.SessionCodecKind.Json)");
-        code.Line($"return {Gen}.{record.Patch}Codec.Json.Write(value, output);");
+        code.Line($"return {Gen}.{model.CodecStem(record.Patch)}Codec.Json.Write(value, output);");
         code.Close();
         code.Line($"return {Ser}.WireReason.WrongType;");
         code.Close();
@@ -2302,9 +2374,11 @@ internal static partial class ServiceEmitter
         return CSharpTypes.Map(parsed, model.TypesNamespace);
     }
 
+    /// <summary>A keyword, and <c>await</c>, which an async method does not read as a name, are written with <c>@</c>.</summary>
     private static string Ident(string name) =>
         ReservedNames.CSharpKeywords.Contains(name)
         || ReservedNames.CSharpInternalKeywords.Contains(name)
+        || name == "await"
             ? "@" + name
             : name;
 

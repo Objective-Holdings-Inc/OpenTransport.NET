@@ -402,10 +402,10 @@ its DTOs in a Contracts project of its own writes the stubs only: pass the names
 dotnet tool run opentransport-gen generate --catalog catalog.json --output obj/stubs --namespace Acme.Links --types-namespace Acme.Links.Contracts
 ```
 
-The config file key is `typesNamespace`. Each type of the catalog must be a top-level type of that namespace, named as in the
-catalog, public (or visible through `InternalsVisibleTo`) and written the way the serialization generator reads a contract type
+The config file key is `typesNamespace`. Each type of a 1.0 catalog must be a top-level type of that namespace, and each type of a
+1.1 catalog a top-level type of its catalog `namespace`, named as in the catalog, public (or visible through `InternalsVisibleTo`) and written the way the serialization generator reads a contract type
 (sealed `record`, `[DataContract]`, `[DataMember]` init properties). The tool writes no type; the stubs name each one
-`global::Acme.Links.Contracts.<Name>`.
+`global::Acme.Links.Contracts.<Name>` (1.0) or `global::<catalog namespace>.<Name>` (1.1).
 
 ```xml
 <!-- the project that holds the stubs: Host.csproj -->

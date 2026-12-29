@@ -191,6 +191,7 @@ internal sealed class PackageTests
             using System.Text;
             using OpenTransport.Serialization;
             using OpenTransport.Serialization.Generated;
+            using Consumer.Contracts;
 
             var buffer = new ArrayBufferWriter<byte>();
             var reason = HelloCodec.Json.Write(new Hello { Name = "world", Count = 2 }, buffer);
@@ -198,14 +199,17 @@ internal sealed class PackageTests
             Console.WriteLine(OpenTransportCatalog.Json.Split('\n')[2]);
             return reason == WireReason.None ? 0 : 1;
 
-            [DataContract]
-            internal sealed record Hello
+            namespace Consumer.Contracts
             {
-                [DataMember]
-                public required string Name { get; init; }
+                [DataContract]
+                internal sealed record Hello
+                {
+                    [DataMember]
+                    public required string Name { get; init; }
 
-                [DataMember]
-                public required int Count { get; init; }
+                    [DataMember]
+                    public required int Count { get; init; }
+                }
             }
             """
         );

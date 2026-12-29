@@ -1,8 +1,9 @@
 {
-  "format": "1.0",
+  "format": "1.1",
   "info": { "title": "AotSmoke contracts", "version": "1.0" },
   "types": [
     {
+      "namespace": "OpenTransport.AotSmoke.Dtos.Security",
       "name": "Access",
       "entry": "enum",
       "underlying": "uint8",
@@ -14,6 +15,7 @@
       ]
     },
     {
+      "namespace": "OpenTransport.AotSmoke.Dtos",
       "name": "Batch",
       "entry": "object",
       "parameters": ["T"],
@@ -23,31 +25,35 @@
       ]
     },
     {
+      "namespace": "OpenTransport.AotSmoke.Dtos",
       "name": "Comment",
       "entry": "object",
-      "parent": "Reaction",
+      "parent": "OpenTransport.AotSmoke.Dtos.Reaction",
       "members": [{ "name": "text", "type": "string", "position": 1 }]
     },
     {
+      "namespace": "OpenTransport.AotSmoke.Dtos",
       "name": "Like",
       "entry": "object",
-      "parent": "Reaction",
+      "parent": "OpenTransport.AotSmoke.Dtos.Reaction",
       "members": [{ "name": "weight", "type": "int32", "position": 1 }]
     },
     {
+      "namespace": "OpenTransport.AotSmoke.Dtos",
       "name": "Mail",
       "entry": "object",
       "members": [
         { "name": "attachments", "type": "map<uuid,bytes>", "position": 1 },
         { "name": "body", "type": "nullable<string>", "position": 2 },
         { "name": "id", "type": "uuid", "order": 0, "position": 0 },
-        { "name": "priority", "type": "Priority", "position": 3 },
+        { "name": "priority", "type": "OpenTransport.AotSmoke.Dtos.Priority", "position": 3 },
         { "name": "recipients", "type": "list<string>", "position": 4 },
         { "name": "sent", "type": "datetime", "position": 5 },
-        { "name": "stats", "type": "Batch<decimal128>", "position": 6 }
+        { "name": "stats", "type": "OpenTransport.AotSmoke.Dtos.Batch<decimal128>", "position": 6 }
       ]
     },
     {
+      "namespace": "OpenTransport.AotSmoke.Dtos",
       "name": "Priority",
       "entry": "enum",
       "underlying": "int8",
@@ -58,12 +64,13 @@
       ]
     },
     {
+      "namespace": "OpenTransport.AotSmoke.Dtos",
       "name": "Reaction",
       "entry": "union",
       "members": [{ "name": "author", "type": "uuid", "position": 0 }],
       "cases": [
-        { "id": "comment", "type": "Comment", "tag": 0 },
-        { "id": "like", "type": "Like", "tag": 1 }
+        { "id": "comment", "type": "OpenTransport.AotSmoke.Dtos.Comment", "tag": 0 },
+        { "id": "like", "type": "OpenTransport.AotSmoke.Dtos.Like", "tag": 1 }
       ]
     }
   ],

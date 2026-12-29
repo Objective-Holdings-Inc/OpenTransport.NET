@@ -19,7 +19,7 @@ internal static class CatalogProbe
         check(
             "catalog head",
             json.StartsWith(
-                "{\n  \"format\": \"1.0\",\n  \"info\": { \"title\": \"AotSmoke\", \"version\": \"7.1\" },\n  \"types\": [\n",
+                "{\n  \"format\": \"1.1\",\n  \"info\": { \"title\": \"AotSmoke\", \"version\": \"7.1\" },\n  \"types\": [\n",
                 StringComparison.Ordinal
             )
         );
@@ -35,7 +35,10 @@ internal static class CatalogProbe
         );
         check(
             "catalog lists the closed use no member names",
-            json.Contains("\"closedUses\": [\n    \"Pager<int32>\"\n  ]", StringComparison.Ordinal)
+            json.Contains(
+                "\"closedUses\": [\n    \"OpenTransport.AotSmoke.Pager<int32>\"\n  ]",
+                StringComparison.Ordinal
+            )
         );
     }
 }

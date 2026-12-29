@@ -95,7 +95,8 @@ internal static class ExistingTypeChecks
             var type = CSharpTypes.Qualify(e.Name, ns);
             var underlying = DtoEmitter.EnumUnderlying(e.Underlying);
             code.Line();
-            code.Open($"internal static void Check_{e.Name}()");
+            var check = Identifier(e.Name);
+            code.Open($"internal static void Check_{check}()");
             // An enum is its integer on the wire: the underlying type fixes the width and the sign (enum minus enum is
             // that type), and each value below is a constant that is a compile error (division by constant zero, CS0020)
             // unless the member has the value of the catalog.
@@ -106,13 +107,13 @@ internal static class ExistingTypeChecks
             // error (division by constant zero) when that is not what the catalog says. The name cannot be the name of a member's
             // constant, Check_<Enum>_<Member>, whatever the members are called.
             code.Line(
-                $"private const int CheckFlags_{e.Name} = 1 / (global::OpenTransport.Serialization.Generated.{e.Name}Codec.IsFlags == {(e.Flags ? "true" : "false")} ? 1 : 0);"
+                $"private const int CheckFlags_{check} = 1 / (global::OpenTransport.Serialization.Generated.{model.CodecStem(e.Name)}Codec.IsFlags == {(e.Flags ? "true" : "false")} ? 1 : 0);"
             );
             foreach (var m in e.Members)
             {
                 var value = m.Value.ToString(CultureInfo.InvariantCulture);
                 code.Line(
-                    $"private const int Check_{e.Name}_{DtoEmitter.Property(m.Name)} = 1 / ({type}.{DtoEmitter.Property(m.Name)} == ({type})({underlying}){value} ? 1 : 0);"
+                    $"private const int Check_{check}_{DtoEmitter.Property(m.Name)} = 1 / ({type}.{DtoEmitter.Property(m.Name)} == ({type})({underlying}){value} ? 1 : 0);"
                 );
             }
         }
@@ -137,6 +138,9 @@ internal static class ExistingTypeChecks
         return code.ToString();
     }
 
+    /// <summary>A type name as part of a method name; no name of a catalog holds an underscore (OT-CAT-010).</summary>
+    private static string Identifier(string name) => name.Replace('.', '_');
+
     private static void Members(
         CodeBuilder code,
         string name,
@@ -151,7 +155,9 @@ internal static class ExistingTypeChecks
         }
 
         code.Line();
-        code.Open($"internal static void Check_{name}({CSharpTypes.Qualify(name, ns)} value)");
+        code.Open(
+            $"internal static void Check_{Identifier(name)}({CSharpTypes.Qualify(name, ns)} value)"
+        );
         if (parent is not null)
         {
             code.Line(

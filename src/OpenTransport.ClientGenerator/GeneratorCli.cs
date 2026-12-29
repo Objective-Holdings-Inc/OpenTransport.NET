@@ -568,6 +568,18 @@ internal static class GeneratorCli
             }
         }
 
+        var nameFindings = DtoEmitter.NameFindings(
+            result.Model,
+            config.Namespace,
+            config.Services,
+            config.TypesNamespace
+        );
+        if (nameFindings.Count > 0)
+        {
+            Report(error, catalogName, nameFindings);
+            return REFUSED;
+        }
+
         var budget = new SizeBudget(OutputFolder.MAX_OUTPUT_CHARACTERS);
         var files = DtoEmitter.Emit(result.Model, config, budget);
         if (budget.IsSpent)
@@ -575,7 +587,7 @@ internal static class GeneratorCli
             return Fail(
                 error,
                 OutputFolder.TOO_LARGE_CODE,
-                $"output-too-large: the output would be more than {OutputFolder.MAX_OUTPUT_CHARACTERS} characters; writing stopped there",
+                $"output-too-large: the output (including output folder paths and per-folder cost) would exceed {OutputFolder.MAX_OUTPUT_CHARACTERS} characters; writing stopped there",
                 REFUSED
             );
         }

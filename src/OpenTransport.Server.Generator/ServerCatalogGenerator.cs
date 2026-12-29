@@ -327,7 +327,14 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
             output.AddSource(source.HintName, source.Text);
         }
 
-        ServerDispatchEmitter.Generate(output, compilation, composed, contributors, catalog);
+        ServerDispatchEmitter.Generate(
+            output,
+            compilation,
+            composed,
+            contributors,
+            catalog,
+            result.SharedNames
+        );
     }
 
     private static (string, Location, string) Identity(Diagnostic diagnostic) =>

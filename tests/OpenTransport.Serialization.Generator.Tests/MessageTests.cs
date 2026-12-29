@@ -104,7 +104,7 @@ internal sealed class MessageTests
         ["OTS0013|interface"] =
             "no-slot: 'IDisposable' at A.X has no wire kind; use a sealed [DataContract] record",
         ["OTS0014|two types named alike"] =
-            "duplicate-type-name: 'Two.Dup' and 'One.Dup' are both named 'Dup'; a type id is its simple name",
+            "duplicate-type-name: 'One.Holder.Dup' and 'One.Dup' are both named 'One.Dup'; a type id is its namespace and name",
         ["OTS0015|record that is not sealed"] =
             "not-sealed: contract record 'A' must be sealed; only an abstract union base is not",
         ["OTS0016|same order in a level"] =

@@ -141,11 +141,11 @@ internal sealed class CatalogProofTests
                 Written([("defaults.cs", CatalogSamples.CLIENT_DEFAULTS)], "Client defaults", "1.0")
             )!
             .AsObject();
-        var fixture = System
-            .Text.Json.Nodes.JsonNode.Parse(
-                Workspace.Text(Workspace.SpecCatalog("client-defaults"))
-            )!
-            .AsObject();
+        var fixtureText = CatalogCompare.InNamespace(
+            Workspace.Text(Workspace.SpecCatalog("client-defaults")),
+            "Acme.Defaults"
+        );
+        var fixture = System.Text.Json.Nodes.JsonNode.Parse(fixtureText)!.AsObject();
         written["services"] = fixture["services"]!.DeepClone();
         var spliced = written.ToJsonString();
         var (exit, output) = CatalogCheckTool.Check(spliced);
@@ -169,7 +169,11 @@ internal sealed class CatalogProofTests
         var written = Written(types, "Client defaults", "1.0");
         var expected = Workspace.Text(Workspace.SpecCatalog("client-defaults"));
         var difference = CatalogCompare.Difference(
-            CatalogCompare.Canonical(expected, withoutText: true, withoutServices: true),
+            CatalogCompare.Canonical(
+                CatalogCompare.InNamespace(expected, "Acme.Contracts"),
+                withoutText: true,
+                withoutServices: true
+            ),
             CatalogCompare.Canonical(written, withoutText: true, withoutServices: true)
         );
         Expect.That(difference is null, difference ?? string.Empty);
@@ -180,7 +184,11 @@ internal sealed class CatalogProofTests
     {
         var expected = Workspace.Text(Workspace.SpecCatalog("objects"));
         var difference = CatalogCompare.Difference(
-            CatalogCompare.Canonical(expected, withoutText: true, withoutServices: false),
+            CatalogCompare.Canonical(
+                CatalogCompare.InNamespace(expected, "OpenTransport.Serialization.Tests.Contracts"),
+                withoutText: true,
+                withoutServices: false
+            ),
             CatalogCompare.Canonical(ObjectsMirror(), withoutText: true, withoutServices: false)
         );
         Expect.That(difference is null, difference ?? string.Empty);
@@ -201,7 +209,11 @@ internal sealed class CatalogProofTests
         var written = Written(types, title, version);
         var expected = Workspace.Text(Workspace.SpecCatalog(name));
         var difference = CatalogCompare.Difference(
-            CatalogCompare.Canonical(expected, withoutText: true, withoutServices: true),
+            CatalogCompare.Canonical(
+                CatalogCompare.InNamespace(expected, "Acme.Contracts"),
+                withoutText: true,
+                withoutServices: true
+            ),
             CatalogCompare.Canonical(written, withoutText: true, withoutServices: true)
         );
         Expect.That(difference is null, difference ?? string.Empty);

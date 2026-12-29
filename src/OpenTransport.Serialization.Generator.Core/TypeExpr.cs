@@ -233,11 +233,29 @@ internal static class TypeExpressions
                     isString || isUuid ? null : key.ToDisplayString()
                 );
             default:
-                return new NamedExpr(
-                    type.OriginalDefinition.Name,
-                    [.. type.TypeArguments.Select(From)]
-                );
+                return new NamedExpr(QualifiedName(type), [.. type.TypeArguments.Select(From)]);
         }
+    }
+
+    /// <summary>
+    /// The qualified name of a declared type (OT-CAT-097): its C# namespace (built from unescaped segment names), a dot and
+    /// its name; the bare name in the global namespace.
+    /// </summary>
+    internal static string QualifiedName(INamedTypeSymbol type)
+    {
+        var definition = type.OriginalDefinition;
+        if (definition.ContainingNamespace is not { IsGlobalNamespace: false } containing)
+        {
+            return definition.Name;
+        }
+
+        var segments = new Stack<string>();
+        for (var ns = containing; ns is { IsGlobalNamespace: false }; ns = ns.ContainingNamespace)
+        {
+            segments.Push(ns.Name);
+        }
+
+        return string.Join(".", segments) + "." + definition.Name;
     }
 
     /// <summary>Whether a type parameter of <paramref name="parameters"/> occurs in <paramref name="expression"/>.</summary>

@@ -44,9 +44,9 @@ internal sealed record NamedExpr(string Name, IReadOnlyList<TypeExpr> Args) : Ty
 /// <summary>The grammar of <c>catalog.md</c> section 5, for a catalog that already passed CatalogCheck.</summary>
 internal static class TypeExpressions
 {
-    public static TypeExpr Parse(string text)
+    public static TypeExpr Parse(string text, bool namespaced = false)
     {
-        var parser = new Parser(text);
+        var parser = new Parser(text, namespaced);
         var expression = parser.ParseExpression();
         if (parser.TooDeep)
         {
@@ -67,6 +67,37 @@ internal static class TypeExpressions
         }
 
         return expression;
+    }
+
+    private static bool IsValidNameToken(string name, bool namespaced)
+    {
+        if (!namespaced)
+        {
+            return true;
+        }
+
+        if (!name.Contains('.', StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        foreach (var segment in name.Split('.'))
+        {
+            if (segment.Length == 0 || !char.IsAsciiLetterUpper(segment[0]))
+            {
+                return false;
+            }
+
+            for (var i = 1; i < segment.Length; i++)
+            {
+                if (!char.IsAsciiLetterOrDigit(segment[i]))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -140,7 +171,7 @@ internal static class TypeExpressions
             _ => expression,
         };
 
-    private sealed class Parser(string text)
+    private sealed class Parser(string text, bool namespaced)
     {
         public int Position { get; private set; }
 
@@ -174,13 +205,19 @@ internal static class TypeExpressions
         private TypeExpr? ParseLevel()
         {
             var start = Position;
-            while (Position < text.Length && char.IsAsciiLetterOrDigit(text[Position]))
+            while (
+                Position < text.Length
+                && (
+                    char.IsAsciiLetterOrDigit(text[Position])
+                    || (namespaced && text[Position] == '.')
+                )
+            )
             {
                 Position++;
             }
 
             var name = text[start..Position];
-            if (name.Length == 0)
+            if (name.Length == 0 || !IsValidNameToken(name, namespaced))
             {
                 return null;
             }

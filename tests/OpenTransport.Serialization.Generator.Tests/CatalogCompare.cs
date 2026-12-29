@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using StjNode = System.Text.Json.Nodes.JsonNode;
 
 namespace OpenTransport.Serialization.Generator.Tests;
@@ -33,6 +34,87 @@ internal static class CatalogCompare
         }
 
         return Order(document, withoutText)!.ToJsonString();
+    }
+
+    /// <summary>
+    /// The format 1.1 form of a format 1.0 catalog whose contract types are all in the namespace <paramref name="ns"/>:
+    /// what the writer says for the C# types of that catalog (OT-CAT-097).
+    /// </summary>
+    internal static string InNamespace(string catalog, string ns)
+    {
+        var document = (JsonObject)StjNode.Parse(catalog)!;
+        var types = document["types"]!.AsArray();
+        var declared = types.Select(t => (string)t!["name"]!).ToHashSet(StringComparer.Ordinal);
+        string Qualified(StjNode expression) =>
+            Regex.Replace(
+                (string)expression!,
+                "[A-Za-z0-9]+",
+                m => declared.Contains(m.Value) ? ns + "." + m.Value : m.Value
+            );
+        void Rewrite(JsonObject owner, string key)
+        {
+            if (owner[key] is { } value)
+            {
+                owner[key] = Qualified(value);
+            }
+        }
+
+        void RewriteOperations(StjNode? owner)
+        {
+            foreach (var operation in owner?["operations"]?.AsArray() ?? [])
+            {
+                Rewrite(operation!.AsObject(), "request");
+                Rewrite(operation.AsObject(), "response");
+                foreach (var parameter in operation["parameters"]?.AsArray() ?? [])
+                {
+                    Rewrite(parameter!.AsObject(), "type");
+                }
+            }
+        }
+
+        document["format"] = "1.1";
+        foreach (var type in types.Select(t => t!.AsObject()))
+        {
+            type["namespace"] = ns;
+            Rewrite(type, "parent");
+            if ((string)type["entry"]! != "enum")
+            {
+                foreach (var member in type["members"]?.AsArray() ?? [])
+                {
+                    Rewrite(member!.AsObject(), "type");
+                }
+            }
+
+            foreach (var @case in type["cases"]?.AsArray() ?? [])
+            {
+                Rewrite(@case!.AsObject(), "type");
+            }
+        }
+
+        foreach (var service in document["services"]?.AsArray() ?? [])
+        {
+            RewriteOperations(service);
+            foreach (var hub in service!["hubs"]?.AsArray() ?? [])
+            {
+                RewriteOperations(hub);
+                if (hub!["record"] is JsonObject record)
+                {
+                    Rewrite(record, "type");
+                    Rewrite(record, "patch");
+                }
+            }
+        }
+
+        if (document["closedUses"] is JsonArray uses)
+        {
+            document["closedUses"] = new JsonArray([
+                .. uses.Select(u => Qualified(u!))
+                    .Order(StringComparer.Ordinal)
+                    .Select(u => (StjNode?)JsonValue.Create(u)),
+            ]);
+        }
+
+        return document.ToJsonString();
     }
 
     /// <summary>The first difference of two canonical texts as a short message, or <see langword="null"/> when they are equal.</summary>

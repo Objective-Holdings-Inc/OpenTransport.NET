@@ -321,7 +321,11 @@ internal sealed class HardeningTests
                 {
                     "../victim/Other.g.cs",
                     absolute,
-                    "sub/X.g.cs",
+                    "sub/../../victim/Other.g.cs",
+                    "sub/../X.g.cs",
+                    "s.b/X.g.cs",
+                    "sub//X.g.cs",
+                    "sub/.g.cs",
                     "..\\\\victim\\\\Other.g.cs",
                     "X.txt",
                     "..",

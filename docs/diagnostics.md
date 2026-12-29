@@ -113,12 +113,12 @@ public DateTime At { get; init; }
 
 ## OTS0014
 
-`duplicate-type-name`. Two contract types of one walk have the same simple name; a type id is its simple name.
+`duplicate-type-name`. Two contract types of one walk have the same namespace and name; a type id is its namespace and name.
 
 Fix: Rename one of them.
 
 ```csharp
-namespace One { record Dup } namespace Two { record Dup }
+namespace One; class Outer { public record Dup; } record Dup;
 ```
 
 ## OTS0015
@@ -288,18 +288,19 @@ Fix: Set both properties in the project file.
 
 ## OTS0030
 
-`catalog-name`. A name the format refuses (OT-CAT-010, 091 to 094). The message starts with one of `invalid-type-name` (a type name
-outside `^[A-Z][A-Za-z0-9]*$`), `reserved-type-name` (a type named `Guid`, `Duration`, `List`, ...: the list is OT-CAT-091),
-`name-case-collision` (two type names, or two enum constants, that differ only in ASCII case), `reserved-word` (a type `Function`; a
-member or an enum constant whose lowered wire name is a reserved word of Dart such as `class`, `in`, `default`, or the lower-case
-core type `int`, `double`, `bool`, `num`, `dynamic`), `reserved-member-name` (a member that C# or Dart defines on every object, such
-as `HashCode`, `ToString`, `RuntimeType`; an enum constant `Name`, `Index`, `Values`), `member-named-as-its-type` (a member `foo` in
-`Foo`), `member-named-as-type-parameter` (a member `t` in `Box<T>`), `parameter-shadows-type` (a type parameter named like a
-contract type), `reserved-type-parameter-name` (a type parameter named `String`, `List`, ...) `invalid-name` (a type parameter
-that is not `^[A-Z][A-Za-z0-9]*$`, or an enum constant with an underscore) and `duplicate-type-name` (two types with one simple name
-that S2 does not claim, such as two abstract bases `A.Base` and `B.Base`). Two names that the format accepts but the C# contract-type
-generator refuses are refused here too, as `reserved-type-name`, so the loop through that tool never breaks: `ClosedUseRoots` and
-the Windows device names (`CON`, `AUX`, `NUL`, `COMn`, `LPTn`, compared after upper-casing: `Aux` counts).
+`catalog-name`. A name the format refuses (OT-CAT-010, 091 to 097). The message starts with one of `invalid-type-name` (a type name
+outside `^[A-Z][A-Za-z0-9]*$`), `invalid-name` (a namespace segment outside that pattern, the global namespace included; a type
+parameter that is not `^[A-Z][A-Za-z0-9]*$`; an enum constant with an underscore), `reserved-type-name` (a type named `Guid`,
+`Duration`, `List`, ...: the list is OT-CAT-091), `name-case-collision` (two type names of one namespace, two namespaces or
+prefixes of namespaces, or two enum constants, that differ only in ASCII case), `generated-name-collision` (a type named, ignoring
+case, like a namespace or a prefix of one), `reserved-word` (a type `Function`; the other reserved words of Dart are accepted, the
+Dart generator escapes them, OT-CAT-098), `reserved-member-name` (a member that C# or Dart defines on every object, such as
+`HashCode`, `ToString`, `RuntimeType`), `member-named-as-its-type` (a member `foo` in `Foo`), `member-named-as-type-parameter` (a
+member `t` in `Box<T>`), `parameter-shadows-type` (a type parameter named like a contract type), `reserved-type-parameter-name` (a
+type parameter named `String`, `List`, ...) and `duplicate-type-name` (two types with one namespace and name, whatever their
+arity). Two names that the format accepts but the C# contract-type generator refuses are refused here too, as
+`reserved-type-name`, so the loop through that tool never breaks: `ClosedUseRoots` and the Windows device names (`CON`, `AUX`,
+`NUL`, `COMn`, `LPTn`, compared after upper-casing: `Aux` counts).
 
 Fix: Rename the type, the member, the constant or the type parameter; the message names it.
 
@@ -529,11 +530,17 @@ Fix: Report it with the catalog and the command line; the log has the stack.
 
 ### OTG0007
 
-`output-too-large`. The generated text of one run is more than 64 Mi characters. The emitter counts what it writes and stops at
-the limit, so memory stays bounded (a catalog of 300 types of lists nested 64 deep peaks at about 190 MiB). With a type nesting
-of at most 64 (OT-CAT-053) only a hostile catalog gets there.
+`output-too-large`. The budget for one run is 64 Mi characters. The emitter counts the generated text it writes (including
+`ClosedUseRoots.g.cs`) and, in format 1.1, both the relative path length and a fixed 256-character charge for every distinct
+output folder it would create, stopping the moment the limit is spent so memory and directory count stay bounded (a catalog of
+300 types of lists nested 64 deep peaks at about 190 MiB; at 256 per folder, a run creates at most 262,144 directories even
+with single-letter segments, keeping worst-case inode usage around 1 GiB at 4 KiB per directory while leaving realistic
+catalogs unaffected). With a type nesting of at most 64 (OT-CAT-053) only a hostile catalog gets there. Format 1.0 catalogs
+create no namespace folders, so folder charging does not affect them; a format 1.0 catalog with `closedUses` or validated
+service-named closed generics now charges `ClosedUseRoots.g.cs` against the budget. A format 1.1 catalog with extreme
+namespace depth or breadth is refused too.
 
-Fix: Split the catalog.
+Fix: Split the catalog or shorten the namespaces.
 
 ### OTG0008
 
@@ -588,11 +595,21 @@ Fix: Rename the operation, hub, or parameter.
 
 ### OTG0014
 
-`unsupported-format` or `invalid-catalog`. `opentransport-gen emit-openapi` refused the catalog: it is not format 1.0, or it is not JSON the OpenAPI emitter can read. Nothing is written. Exit code 1. The check `generate` runs comes first: a catalog it refuses is reported with its own finding codes, not with OTG0014.
+`unsupported-format` or `invalid-catalog`. `opentransport-gen emit-openapi` refused the catalog: it is not format 1.0 or 1.1, or it is not JSON the OpenAPI emitter can read. Nothing is written. Exit code 1. The check `generate` runs comes first: a catalog it refuses is reported with its own finding codes, not with OTG0014.
 
-Fix: Emit from a catalog the serialization generator wrote (format 1.0).
+Fix: Emit from a catalog the serialization generator wrote (format 1.0 or 1.1).
 
-OTG0009 also covers a catalog or OpenAPI output path that resolves outside the project directory (`escapes the project directory`) when `OpenTransportCatalogOutput` or `OpenTransportOpenApiOutput` is set, or when `emit-openapi --project` is given. The MSBuild check matches `DocumentPath.Inside` (trailing separators on the project root are trimmed; Windows comparison is ordinal-ignore-case).
+OTG0009 also covers:
+
+- a catalog or OpenAPI output path that resolves outside the project directory (`escapes the project directory`) when `OpenTransportCatalogOutput` or `OpenTransportOpenApiOutput` is set, or when `emit-openapi --project` is given (matching `DocumentPath.Inside`);
+- a file in the output folder that differs from the generated bytes and does not carry this generator's marker line (move the hand-written file out of the output folder, or pick an empty output folder);
+- a namespace folder that holds another run's `.opentransport-generated.json` manifest (give each generated namespace its own folder);
+- a path segment that is a Windows reserved device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`) or longer than 255 UTF-8 bytes (rename the namespace segment or type in the catalog);
+- two output file names that are equal ignoring ASCII case (rename one namespace or type so they stay distinct on case-insensitive file systems).
+
+### OTG0013 (format 1.1 name collisions)
+
+`OTG0013` refuses a qualified catalog type or namespace prefix that collides with a library type (or a type colliding with a library namespace prefix) referenced by emitted code (such as `System.HashCode`, `System.StringComparer`, `System.Threading`, or `OpenTransport.Session.SessionClient`), a qualified catalog type that collides with the configured output namespace or one of its prefixes (catalog namespaces themselves may equal or nest below it), or a catalog type or namespace prefix that collides with a generated class actually emitted for this run (`<Namespace>.<Service>Catalog`, `<Namespace>.<Service>Dispatcher`, `<Namespace>.<Service>Bindings`, `<Namespace>.<Service>Service`, `<Namespace>.<Service>Client`, `<Namespace>.<Hub>Hub`, `<Namespace>.<Hub>HubClient`, `<Namespace>.<Hub>RecordHub`, `<Namespace>.<Hub>RecordHandle`, `ClosedUseRoots`, or `ExistingTypeChecks`). Fix: rename the colliding type/namespace or choose a different `--namespace`.
 
 ### services-not-validated (catalog code, no OTG id)
 

@@ -20,12 +20,16 @@ internal sealed class CatalogLoopTests
             Path.Combine(SpecLocator.Find(), "conformance", "catalog", "objects.catalog.json")
         );
         var difference = CatalogCompare.Difference(
-            CatalogCompare.Canonical(expected, withoutText: true, withoutServices: false),
+            CatalogCompare.Canonical(
+                CatalogCompare.InNamespace(expected, "OpenTransport.Serialization.Tests.Contracts"),
+                withoutText: true,
+                withoutServices: false
+            ),
             CatalogCompare.Canonical(written, withoutText: true, withoutServices: false)
         );
         Expect.That(difference is null, difference ?? string.Empty);
         Expect.That(
-            written.StartsWith("{\n  \"format\": \"1.0\"", StringComparison.Ordinal),
+            written.StartsWith("{\n  \"format\": \"1.1\"", StringComparison.Ordinal),
             "the file is not the writer's text"
         );
     }

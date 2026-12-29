@@ -8,7 +8,7 @@ using System.Text.Json.Nodes;
 namespace OpenTransport.OpenApi;
 
 /// <summary>
-/// Writes an OpenAPI 3.2 document from a catalog of format 1.0. The bytes are deterministic: ordinal
+/// Writes an OpenAPI 3.2 document from a catalog of format 1.0 or 1.1. The bytes are deterministic: ordinal
 /// keys, indent 2, <c>\n</c>, UTF-8 without a BOM.
 /// </summary>
 public static class OpenApiEmitter

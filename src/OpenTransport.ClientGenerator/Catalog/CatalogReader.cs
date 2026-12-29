@@ -21,7 +21,7 @@ internal sealed record CatalogResult(CatalogModel? Model, IReadOnlyList<Finding>
 internal static class CatalogReader
 {
     private const string SUPPORTED_MAJOR = "1";
-    private const int SUPPORTED_MINOR = 0;
+    private const int SUPPORTED_MINOR = 1;
 
     /// <summary>Reads <paramref name="utf8"/>; the model is null exactly when there is a finding.</summary>
     public static CatalogResult Read(
@@ -42,7 +42,7 @@ internal static class CatalogReader
         // The text rules come first: a string with no text cannot be read by any other rule.
         if (TextRules.Check(document!, findings))
         {
-            findings.AddRange(CatalogShape.Validate(document!));
+            findings.AddRange(CatalogShape.Validate(document!, IsNamespaced(document!)));
         }
 
         if (findings.Count > 0)
@@ -94,6 +94,21 @@ internal static class CatalogReader
             []
         );
     }
+
+    /// <summary>
+    /// Whether the types have a namespace: false for format 1.0, true for 1.1. Null for any other text, which is refused
+    /// at <c>/format</c> alone, so nothing that differs between the two formats is judged.
+    /// </summary>
+    private static bool? IsNamespaced(JsonValue document) =>
+        document.Kind == JsonValueKind.Object
+        && document.Get("format") is { Kind: JsonValueKind.String } format
+            ? format.Text switch
+            {
+                "1.0" => false,
+                "1.1" => true,
+                _ => null,
+            }
+            : null;
 
     private static bool IsSupported(string version)
     {

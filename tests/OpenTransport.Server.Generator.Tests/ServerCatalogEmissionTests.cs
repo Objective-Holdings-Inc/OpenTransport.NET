@@ -265,20 +265,20 @@ internal sealed class ServerCatalogEmissionTests
         Expect.That(hubs.GetArrayLength() == 2, "hub count " + hubs.GetArrayLength());
         Expect.That(hubs[0].GetProperty("id").GetString() == "docs", "first hub id");
         Expect.That(
-            hubs[0].GetProperty("record").GetProperty("type").GetString() == "DocRecord",
+            hubs[0].GetProperty("record").GetProperty("type").GetString() == "Demo.DocRecord",
             "docs record type"
         );
         Expect.That(
-            hubs[0].GetProperty("record").GetProperty("patch").GetString() == "DocPatch",
+            hubs[0].GetProperty("record").GetProperty("patch").GetString() == "Demo.DocPatch",
             "docs patch type"
         );
         Expect.That(hubs[1].GetProperty("id").GetString() == "notes", "second hub id");
         Expect.That(
-            hubs[1].GetProperty("record").GetProperty("type").GetString() == "Note",
+            hubs[1].GetProperty("record").GetProperty("type").GetString() == "Demo.Note",
             "notes record type"
         );
         Expect.That(
-            hubs[1].GetProperty("record").GetProperty("patch").GetString() == "NotePatch",
+            hubs[1].GetProperty("record").GetProperty("patch").GetString() == "Demo.NotePatch",
             "notes patch type"
         );
     }
@@ -348,7 +348,10 @@ internal sealed class ServerCatalogEmissionTests
             .Select(e => e.GetString())
             .ToArray();
         Expect.That(closedUses.Length == 1, "closedUses count " + closedUses.Length);
-        Expect.That(closedUses[0] == "Page<int32>", "closedUses[0] " + closedUses[0]);
+        Expect.That(
+            closedUses[0] == "External.Contracts.Page<int32>",
+            "closedUses[0] " + closedUses[0]
+        );
     }
 
     [Test]
@@ -403,5 +406,37 @@ internal sealed class ServerCatalogEmissionTests
         var json2 = run2.ReadCatalogJson();
         Expect.That(json1 == json2, "catalog JSON must be declaration-order independent");
         ServerHarness.ValidateCatalogAndOpenApi(json1);
+    }
+
+    [Test]
+    public void AwaitPathParameterCompilesOnServerDispatch()
+    {
+        const string source = """
+            namespace AwaitTest;
+
+            [DataContract]
+            public sealed record Reply
+            {
+                [DataMember]
+                public required string Value { get; init; }
+            }
+
+            [OpenTransportService("words", "v1", "words/session")]
+            public sealed class WordsService { }
+
+            [OpenTransportEndpoint(typeof(WordsService), "Echo", "echo/{await}", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest | OpenTransportTransports.Session)]
+            public sealed class EchoEndpoint
+            {
+                public Task<Reply> HandleAsync(string @await, CancellationToken cancellationToken) =>
+                    Task.FromResult(new Reply { Value = @await });
+            }
+            """;
+
+        var run = ServerHarness.GenerateCatalog(source);
+        Expect.That(
+            run.GeneratorDiagnostics.Length == 0,
+            string.Join("\n", run.GeneratorDiagnostics)
+        );
+        Expect.That(run.CompileProblems.Count == 0, string.Join("\n", run.CompileProblems));
     }
 }

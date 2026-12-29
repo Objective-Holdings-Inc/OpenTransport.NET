@@ -1,6 +1,6 @@
 # OpenTransport.OpenApi
 
-Turns an OpenTransport catalog (format 1.0) into an OpenAPI 3.2 JSON document. The mapping is
+Turns an OpenTransport catalog (format 1.0 or 1.1) into an OpenAPI 3.2 JSON document. The mapping is
 `docs/design/openapi.md`. Native AOT and trim clean, no reflection, deterministic bytes.
 
 ```csharp

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Objective Holdings Inc.
 // SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
 // Source-available, not open source. Use is subject to LICENSE.md in the repository root.
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
@@ -82,9 +83,11 @@ internal sealed class CatalogModel
         IReadOnlyList<ObjectDecl> objects,
         IReadOnlyList<EnumDecl> enums,
         IReadOnlyList<UnionDecl> unions,
+        bool namespaced,
         string? typesNamespace = null
     )
     {
+        Namespaced = namespaced;
         Title = title;
         Version = version;
         ServicesNotValidated = servicesNotValidated;
@@ -95,6 +98,108 @@ internal sealed class CatalogModel
         Enums = enums;
         Unions = unions;
         TypesNamespace = typesNamespace;
+    }
+
+    /// <summary>
+    /// True for format 1.1, whose types are identified by namespace and name: every <c>Name</c> of a declaration is then
+    /// the qualified name (OT-CAT-097).
+    /// </summary>
+    public bool Namespaced { get; }
+
+    private HashSet<string>? _sharedSimpleNames;
+
+    /// <summary>
+    /// The start of the codec class name of a declared type, as the serialization generator writes it: the simple name, or
+    /// the namespace and name joined by <c>_</c> when a type of another namespace has the simple name too.
+    /// </summary>
+    public string CodecStem(string name)
+    {
+        _sharedSimpleNames ??= SharedSimpleNames();
+        var simple = TypeNames.Simple(name);
+        return _sharedSimpleNames.Contains(simple) ? name.Replace('.', '_') : simple;
+    }
+
+    /// <summary>
+    /// The simple names that two types with a codec have: enums, unions, the concrete objects, and the templates that a
+    /// member, a parent, an abstract non-generic base, a service expression or a closed use closes (a template nothing closes
+    /// has no codec).
+    /// </summary>
+    private HashSet<string> SharedSimpleNames()
+    {
+        var templates = Objects
+            .Where(o => o.Parameters.Count > 0)
+            .ToDictionary(o => o.Name, StringComparer.Ordinal);
+        var abstractBases = Objects
+            .Where(o => o.Abstract && o.Parameters.Count == 0)
+            .ToDictionary(o => o.Name, StringComparer.Ordinal);
+        var pending = new Stack<TypeExpr>();
+
+        void Read(IEnumerable<string?> expressions)
+        {
+            foreach (var text in expressions.OfType<string>())
+            {
+                pending.Push(TypeExpressions.TryParse(text, out _)!);
+            }
+        }
+
+        var concrete = Objects.Where(o => !o.Abstract && o.Parameters.Count == 0).ToList();
+        Read(concrete.SelectMany(o => o.Members.Select(m => m.Type).Append(o.Parent)));
+        Read(Unions.SelectMany(u => u.Members.Select(m => m.Type)));
+        Read(ServiceExpressions);
+        Read(ClosedUses);
+        var closed = new HashSet<string>(StringComparer.Ordinal);
+        var visitedBases = new HashSet<string>(StringComparer.Ordinal);
+        while (pending.Count > 0)
+        {
+            switch (pending.Pop())
+            {
+                case ListExpr list:
+                    pending.Push(list.Item);
+                    break;
+                case MapExpr map:
+                    pending.Push(map.Value);
+                    break;
+                case NullableExpr nullable:
+                    pending.Push(nullable.Inner);
+                    break;
+                case NamedExpr named:
+                    foreach (var argument in named.Args)
+                    {
+                        pending.Push(argument);
+                    }
+
+                    if (
+                        templates.TryGetValue(named.Name, out var template)
+                        && closed.Add(named.Name)
+                    )
+                    {
+                        Read(template.Members.Select(m => m.Type).Append(template.Parent));
+                    }
+                    else if (
+                        abstractBases.TryGetValue(named.Name, out var baseObj)
+                        && visitedBases.Add(named.Name)
+                    )
+                    {
+                        Read(baseObj.Members.Select(m => m.Type).Append(baseObj.Parent));
+                    }
+
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        return new HashSet<string>(
+            concrete
+                .Select(o => o.Name)
+                .Concat(closed)
+                .Concat(Unions.Select(u => u.Name))
+                .Concat(Enums.Select(e => e.Name))
+                .GroupBy(TypeNames.Simple, StringComparer.Ordinal)
+                .Where(g => g.Count() > 1)
+                .Select(g => g.Key),
+            StringComparer.Ordinal
+        );
     }
 
     /// <summary><c>info.title</c>: free text, checked like every other.</summary>
@@ -143,6 +248,7 @@ internal sealed class CatalogModel
             Objects,
             Enums,
             Unions,
+            Namespaced,
             typesNamespace
         );
 
@@ -156,10 +262,11 @@ internal sealed class CatalogModel
                 true,
                 [],
                 ClosedUses,
-                ServiceExpressions,
+                [],
                 Objects,
                 Enums,
-                Unions
+                Unions,
+                Namespaced
             );
 
     /// <summary>Reads the type entries of a document that passed <see cref="CatalogShape"/>.</summary>
@@ -172,7 +279,9 @@ internal sealed class CatalogModel
         for (var i = 0; i < types.Count; i++)
         {
             var entry = types[i];
-            var name = entry.Get("name")!.Text;
+            var name = entry.Get("namespace") is { } ns
+                ? ns.Text + "." + entry.Get("name")!.Text
+                : entry.Get("name")!.Text;
             var description = entry.Get("description")?.Text;
             var obsolete = entry.Get("obsolete")?.Text;
             switch (entry.Get("entry")!.Text)
@@ -254,7 +363,8 @@ internal sealed class CatalogModel
             ServiceTypes(catalog),
             objects,
             enums,
-            unions
+            unions,
+            catalog.Get("format")!.Text != "1.0"
         );
     }
 

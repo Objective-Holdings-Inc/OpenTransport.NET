@@ -46,8 +46,7 @@ internal static class CSharpTypes
     };
 
     /// <summary>
-    /// The C# spelling of <paramref name="expression"/>. A catalog type is written as its bare name, in the namespace of the
-    /// generated file, or, when the types already exist, as <c>global::&lt;typesNamespace&gt;.&lt;Name&gt;</c>.
+    /// The C# spelling of <paramref name="expression"/>. A catalog type is written as <see cref="Qualify"/> says.
     /// </summary>
     public static string Map(TypeExpr expression, string? typesNamespace = null) =>
         expression switch
@@ -64,9 +63,15 @@ internal static class CSharpTypes
             _ => throw new ArgumentOutOfRangeException(nameof(expression)),
         };
 
-    /// <summary>The name of a catalog type as the generated code writes it: qualified when the types already exist.</summary>
+    /// <summary>
+    /// The name of a catalog type as the generated code writes it. A qualified name of format 1.1 is written
+    /// <c>global::</c> qualified, always, so no namespace segment shadows it (OT-CAT-097); a name of format 1.0 is
+    /// qualified when the types already exist. A type parameter is its own name.
+    /// </summary>
     public static string Qualify(string name, string? typesNamespace) =>
-        typesNamespace is null ? name : $"global::{typesNamespace}.{name}";
+        name.Contains('.', StringComparison.Ordinal) ? "global::" + name
+        : typesNamespace is null ? name
+        : $"global::{typesNamespace}.{name}";
 
     /// <summary>The expression without its outermost <c>nullable</c>.</summary>
     public static TypeExpr WithoutNullable(TypeExpr expression) =>

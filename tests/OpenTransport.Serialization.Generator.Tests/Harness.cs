@@ -120,6 +120,10 @@ internal static class Harness
     /// <summary>The usings that <see cref="Generate"/> puts in front of a source.</summary>
     internal static string Prelude => PRELUDE;
 
+    /// <summary>Contract sources for a catalog: <see cref="CatalogDiagnosticCases.InNamespace"/> with the usual usings.</summary>
+    internal static string Contracts(string source) =>
+        CatalogDiagnosticCases.InNamespace(PRELUDE, source);
+
     /// <summary>Runs the generator over <paramref name="source"/> exactly as given.</summary>
     internal static Run GenerateRaw(
         string source,

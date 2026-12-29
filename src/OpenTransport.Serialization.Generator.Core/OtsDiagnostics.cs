@@ -86,11 +86,11 @@ public static class OtsDiagnostics
         "no-slot: '{0}' at {1} has no wire kind; {2}"
     );
 
-    /// <summary>Two contract types with one simple name.</summary>
+    /// <summary>Two contract types with one namespace and name.</summary>
     public static readonly DiagnosticDescriptor DuplicateTypeName = Create(
         "OTS0014",
         "Two contract types have the same name",
-        "duplicate-type-name: '{0}' and '{1}' are both named '{2}'; a type id is its simple name"
+        "duplicate-type-name: '{0}' and '{1}' are both named '{2}'; a type id is its namespace and name"
     );
 
     /// <summary>A contract record that is not sealed.</summary>

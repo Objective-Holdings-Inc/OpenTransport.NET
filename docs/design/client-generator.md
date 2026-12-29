@@ -6,7 +6,7 @@ has landed; REST helpers stay later.
 
 ## What it does
 
-`opentransport-gen` reads one **catalog** (`spec/catalog.md`, format 1.0) and writes **immutable C# contract types**: one
+`opentransport-gen` reads one **catalog** (`spec/catalog.md`, formats 1.0 and 1.1) and writes **immutable C# contract types**: one
 sealed record per object, an abstract record per union and per abstract base, an enum per enum and flags type, with the
 contract attributes the S2 generator reads. The codecs are not written here: the consumer references the S2 package
 `OpenTransport.Serialization.Generator`, which writes the strict JSON and MessagePack codecs of those types at build time.
@@ -70,8 +70,8 @@ The reader implements every rule of the format that concerns types and the shape
 template makes a member too deep), no collection as a type argument (054), no `nullable` of a bare type parameter (055),
 `closedUses` (004), the reserved names of 091 to 094. `refusals.json` (327 cases) is the test: every case is refused with
 exactly its findings on the default path.
-`closedUses` are given to the serialization generator as roots (`ClosedUseRoots.g.cs`, S7-Q13), because it finds closed uses from
-members only. The output folder is hardened against what a merged manifest or a hostile folder can do: an entry that is not a plain
+`closedUses` and closed generic uses named by validated service operations (formats 1.0 and 1.1) are given to the serialization
+generator as roots (`ClosedUseRoots.g.cs`, S7-Q13), because it finds closed uses from members only. The output folder is hardened against what a merged manifest or a hostile folder can do: an entry that is not a plain
 file name refuses the run, nothing is opened that is not a regular file, and the emitter stops at the size budget instead of
 building a whole hostile output in memory.
 
@@ -246,7 +246,8 @@ opentransport-gen generate --catalog catalog.json --output Generated --namespace
 ```
 
 The tool then writes the catalog, dispatcher, binding, hub stubs and clients (all in `--namespace`), `ClosedUseRoots.g.cs` when
-the catalog lists `closedUses`, and one more file, `ExistingTypeChecks.g.cs`. It writes no record, union base or enum. Every
+the catalog lists `closedUses` or validated service operations name closed generic uses (formats 1.0 and 1.1), and one more
+file, `ExistingTypeChecks.g.cs`. It writes no record, union base or enum. Every
 type is written `global::Acme.Links.Contracts.<Name>`, so nothing in the stubs' namespace can capture it. A catalog with
 `services` ignored has nothing left to write, so `--types-namespace` with `--services ignored` is a usage error (exit 2). The
 visibility of the written files stays `--visibility`; the existing types must be accessible from the project that holds the
@@ -328,12 +329,15 @@ Objective-Holdings-Inc/OpenTransport.NET#114.
 
 ### Names
 
-A catalog name is the simple name of the C# type: the serialization generator writes `type.Name` into the catalog and refuses
-two contract types of one simple name (`OTS0014`), and no namespace is in the catalog. `typesNamespace` is one namespace for
-all types, so each catalog type must be a **top-level** type of it, an enum like any other. A member name is the catalog name
-with its first letter raised (`label` is `Label`), as the generator writes it. A type in another namespace, or nested in
-another type, fails with `CS0234`; supporting several namespaces would need a map from names to namespaces, which is not built
-(an open need, not a speculative option).
+In format 1.0 a catalog name is the simple name of the C# type and `typesNamespace` is one namespace for all types, so each
+catalog type must be a **top-level** type of it, an enum like any other. In format 1.1 each entry has a `namespace`
+(OT-CAT-097): a type is its qualified name, every reference is written `global::<namespace>.<Name>`, and the value of
+`typesNamespace` is not used to name a type. A member name is the catalog name with its first letter raised (`label` is
+`Label`), as the generator writes it. A type in another namespace, or nested in another type, fails with `CS0234`.
+
+The codec class of a type is `<Name>Codec`; when two types of one walk have one simple name, each is `<Namespace>_<Name>Codec`
+with the dots written `_`. The tool computes this from the catalog, so a further contract type of the same simple name
+that only the compiled project holds changes the class name and the stubs do not compile.
 
 ## Diagnostics of the generator
 
@@ -352,7 +356,7 @@ and the test that compiles both fixture catalogs with S2 guards it.
 ```
 
 then `dotnet opentransport-gen generate` before the build (or an `Exec` target, as the E2E projects do) and compile
-`Contracts/*.g.cs`. The codecs are `<Type>Codec.Json` and `<Type>Codec.MessagePack` in
+`Contracts/**/*.g.cs`. The codecs are `<Type>Codec.Json` and `<Type>Codec.MessagePack` in
 `OpenTransport.Serialization.Generated`.
 
 ## Proof

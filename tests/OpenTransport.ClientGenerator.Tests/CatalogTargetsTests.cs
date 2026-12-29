@@ -151,7 +151,7 @@ internal sealed class CatalogTargetsTests
             Expect.That(
                 File.ReadAllText(output)
                     .StartsWith(
-                        "{\n  \"format\": \"1.0\",\n  \"info\": { \"title\": \"Probe\"",
+                        "{\n  \"format\": \"1.1\",\n  \"info\": { \"title\": \"Probe\"",
                         StringComparison.Ordinal
                     ),
                 "not the catalog"

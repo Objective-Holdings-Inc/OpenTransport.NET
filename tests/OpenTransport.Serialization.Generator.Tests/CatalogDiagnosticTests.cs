@@ -34,7 +34,12 @@ internal sealed class CatalogDiagnosticTests
         var failures = new List<string>();
         foreach (var (id, name, source, expected) in CatalogDiagnosticCases.All())
         {
-            var actual = Messages(Harness.GenerateCatalog(source));
+            var actual = Messages(
+                Harness.GenerateRaw(
+                    Harness.Contracts(source),
+                    buildProperties: Harness.CatalogProperties()
+                )
+            );
             if (!actual.SequenceEqual(expected))
             {
                 failures.Add(
@@ -52,7 +57,10 @@ internal sealed class CatalogDiagnosticTests
         var failures = new List<string>();
         foreach (var (id, name, source, _) in CatalogDiagnosticCases.All())
         {
-            var run = Harness.GenerateCatalog(source);
+            var run = Harness.GenerateRaw(
+                Harness.Contracts(source),
+                buildProperties: Harness.CatalogProperties()
+            );
             if (
                 run.Files.Keys.Any(f =>
                     f.EndsWith("Codec.g.cs", StringComparison.Ordinal)
@@ -138,7 +146,7 @@ internal sealed class CatalogDiagnosticTests
         };
         foreach (var (name, properties, message) in cases)
         {
-            var run = Harness.GenerateRaw(Harness.Prelude + contract, buildProperties: properties);
+            var run = Harness.GenerateRaw(Harness.Contracts(contract), buildProperties: properties);
             var actual = Messages(run);
             Expect.That(
                 actual.SequenceEqual(["OTS0029|" + message]),
@@ -155,9 +163,9 @@ internal sealed class CatalogDiagnosticTests
     public void WithoutTheOptionThereIsNoCatalogAndNothingChangesForAConsumerOfS2()
     {
         // a contract the catalog format refuses (a member named class) still gets its codecs when no catalog is wanted
-        var source =
-            Harness.Prelude
-            + "[DataContract] public sealed record A { [DataMember] public required int Class { get; init; } }";
+        var source = Harness.Contracts(
+            "[DataContract] public sealed record A { [DataMember] public required int Class { get; init; } }"
+        );
         var run = Harness.GenerateRaw(source);
         Expect.That(run.GeneratorDiagnostics.Length == 0, string.Join("\n", Messages(run)));
         Expect.That(run.Files.ContainsKey("ACodec.g.cs"), "no codec");
@@ -204,6 +212,7 @@ internal sealed class CatalogDiagnosticTests
         // the control of every case above: the same kinds of names and shapes, written so that the format accepts them
         var run = Harness.GenerateCatalog(
             """
+            namespace Cases;
             [DataContract] public sealed record Item { [DataMember] public required int X { get; init; } }
             [DataContract] public sealed record Page<TItem> { [DataMember] public required TItem Value { get; init; } }
             [DataContract] public sealed record Node<T> { [DataMember] public Node<T>? Next { get; init; } [DataMember] public required T Value { get; init; } }

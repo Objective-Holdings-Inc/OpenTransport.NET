@@ -18,7 +18,7 @@ C# contract types --S2b--> catalog.json --S7--> C# contract types --S2--> codecs
 
 A server project publishes its catalog the way the old product writer did, and every generator in any language reads it.
 The writer decides no wire form. It takes the facts the S2 walk already holds (kinds, wire names, orders, ranks, case ids,
-enum values) and writes them in the format of `spec/catalog.md` (format 1.0).
+enum values) and writes them in the format of `spec/catalog.md` (format 1.1: every entry has the `namespace` of its C# type).
 
 ## Where it lives
 
@@ -44,7 +44,7 @@ analyzers (RS1035; Core's own rule is "no file or process access"). So:
    {
        internal const string Json = """
    {
-     "format": "1.0",
+     "format": "1.1",
    ...
    """;
    }
@@ -143,10 +143,10 @@ write one catalog and the test can run it on the spec fixtures.
 
 ## What the document holds
 
-- `format: "1.0"`, `info{title, version}` from the options, `types`, `services: []`, `closedUses` when not empty.
+- `format: "1.1"`, `info{title, version}` from the options, `types`, `services: []`, `closedUses` when not empty.
   **Services, hubs and operations are out of scope** (S6, OpenEndpoints): the catalog the writer emits has no service. A
   merge adds them.
-- **Types** sorted ascending by the UTF-8 bytes of the name (ordinal), as the format recommends; members in position order,
+- **Types** sorted ascending by the UTF-8 bytes of the namespace and then of the name (ordinal), as the format recommends; members in position order,
   one per line; cases in tag order.
 - **Object**: `name`, `entry`, `abstract` (only `true`), `parent`, `parameters`, `members`. A member is `name` (the wire name:
   the C# name with its first letter lowered), `type`, `order` (only when the `[DataMember(Order = n)]` says so), `position`.
@@ -174,7 +174,7 @@ message starts with the code of `spec/catalog.md` section 12, so one id covers a
 | Id | Family | Codes of the format |
 | --- | --- | --- |
 | OTS0029 | `catalog-info` | the options are missing or malformed |
-| OTS0030 | `catalog-name` | `invalid-type-name`, `reserved-type-name`, `reserved-type-parameter-name`, `name-case-collision`, `parameter-shadows-type`, `reserved-member-name`, `reserved-word`, `member-named-as-its-type`, `member-named-as-type-parameter`, `invalid-name` (an enum member), `duplicate-type-name` (two types with one simple name, an abstract base of another namespace included), and the two names that only the C# contract-type generator refuses (`ClosedUseRoots` and the Windows device names, S2b-Q6) as `reserved-type-name` |
+| OTS0030 | `catalog-name` | `invalid-type-name`, `reserved-type-name`, `reserved-type-parameter-name`, `name-case-collision`, `parameter-shadows-type`, `reserved-member-name`, `reserved-word`, `member-named-as-its-type`, `member-named-as-type-parameter`, `invalid-name` (an enum member), `duplicate-type-name` (two types with one namespace and name), `invalid-name` (a namespace), `generated-name-collision` (a type named like a namespace), and the two names that only the C# contract-type generator refuses (`ClosedUseRoots` and the Windows device names, S2b-Q6) as `reserved-type-name` |
 | OTS0031 | `catalog-enum` | `duplicate-enum-value`, `flags-negative-value`, an enum with no member (`schema`) |
 | OTS0032 | `invalid-text` | OT-CAT-011 on a description, and on a string `clientDefault` (one line, 256 UTF-16 code units, no TAB) |
 | OTS0033 | `catalog-generic` | `generic-argument-is-collection`, `nullable-type-parameter`, `type-nesting-too-deep`, `non-regular-generic`, `generic-instantiation-limit`, an expression longer than 4,096 characters (`schema`), more than 1,024 closed uses (`schema`), `invalid-map-key` (a key that is not `string` or `System.Guid`; a type parameter is refused as a key even when every closure gives a Guid, because the template is written once), `invalid-type-expression` (a type with no expression), and a type nested in a generic type (`schema`: the closed use `Outer<int>.Inner` would be written as `Inner` and lose `T`) |

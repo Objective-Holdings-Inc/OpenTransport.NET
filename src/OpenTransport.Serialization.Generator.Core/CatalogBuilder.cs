@@ -52,7 +52,7 @@ internal static class CatalogBuilder
                     : null;
                 document.Types.Add(
                     new CatalogObject(
-                        definition.Name,
+                        TypeExpressions.QualifiedName(definition),
                         definition,
                         Describe(definition),
                         [.. definition.TypeParameters.Select(p => p.Name)],
@@ -315,17 +315,23 @@ internal static class CatalogBuilder
         }
 
         return new CatalogUnion(
-            union.Id,
+            TypeExpressions.QualifiedName(symbol),
             symbol,
             Describe(symbol.OriginalDefinition),
             MembersOf(walker, first, level),
-            [.. union.Cases.Select(c => new CatalogCase(c.Id, c.Contract.Id, c.Tag))]
+            [
+                .. union.Cases.Select(c => new CatalogCase(
+                    c.Id,
+                    TypeExpressions.QualifiedName(c.Contract.Symbol),
+                    c.Tag
+                )),
+            ]
         );
     }
 
     private static CatalogEnum BuildEnum(WireEnumeration enumeration) =>
         new(
-            enumeration.Id,
+            TypeExpressions.QualifiedName(enumeration.Symbol),
             enumeration.Symbol,
             Describe(enumeration.Symbol),
             enumeration.Underlying.SlotName(),

@@ -1,48 +1,53 @@
 {
-  "format": "1.0",
+  "format": "1.1",
   "info": { "title": "Sink", "version": "2.1" },
   "types": [
     {
+      "namespace": "Acme.Sink",
       "name": "Audited",
       "entry": "object",
       "abstract": true,
-      "parent": "Event",
+      "parent": "Acme.Sink.Event",
       "members": [
         { "name": "by", "type": "string", "position": 2 }
       ]
     },
     {
+      "namespace": "Acme.Sink",
       "name": "Box",
       "entry": "object",
       "members": [
-        { "name": "chain", "type": "Chain<Level8>", "position": 0 },
-        { "name": "last", "type": "nullable<Event>", "position": 1 },
-        { "name": "maybeValue", "type": "nullable<Page<Everything>>", "position": 2 },
-        { "name": "numbers", "type": "Page<int32>", "position": 3 },
-        { "name": "pairs", "type": "list<Pair<string,nullable<int32>>>", "position": 4 },
-        { "name": "rights", "type": "Page<Rights>", "position": 5 },
-        { "name": "shapes", "type": "map<Shape>", "position": 6 }
+        { "name": "chain", "type": "Acme.Sink.Chain<Acme.Sink.Level8>", "position": 0 },
+        { "name": "last", "type": "nullable<Acme.Sink.Event>", "position": 1 },
+        { "name": "maybeValue", "type": "nullable<Acme.Sink.Page<Acme.Sink.Everything>>", "position": 2 },
+        { "name": "numbers", "type": "Acme.Sink.Page<int32>", "position": 3 },
+        { "name": "pairs", "type": "list<Acme.Sink.Pair<string,nullable<int32>>>", "position": 4 },
+        { "name": "rights", "type": "Acme.Sink.Page<Acme.Sink.Rights>", "position": 5 },
+        { "name": "shapes", "type": "map<Acme.Sink.Shape>", "position": 6 }
       ]
     },
     {
+      "namespace": "Acme.Sink",
       "name": "Chain",
       "entry": "object",
       "parameters": ["T"],
       "members": [
-        { "name": "next", "type": "nullable<Chain<T>>", "position": 0 },
+        { "name": "next", "type": "nullable<Acme.Sink.Chain<T>>", "position": 0 },
         { "name": "value", "type": "T", "position": 1 }
       ]
     },
     {
+      "namespace": "Acme.Sink",
       "name": "Circle",
       "entry": "object",
-      "parent": "Shape",
+      "parent": "Acme.Sink.Shape",
       "members": [
         { "name": "label", "type": "nullable<string>", "position": 0 },
         { "name": "radius", "type": "int32", "position": 1 }
       ]
     },
     {
+      "namespace": "Acme.Sink",
       "name": "Code16",
       "entry": "enum",
       "underlying": "uint16",
@@ -52,6 +57,7 @@
       ]
     },
     {
+      "namespace": "Acme.Sink",
       "name": "Code32",
       "entry": "enum",
       "underlying": "uint32",
@@ -61,6 +67,7 @@
       ]
     },
     {
+      "namespace": "Acme.Sink",
       "name": "Code64",
       "entry": "enum",
       "underlying": "uint64",
@@ -71,6 +78,7 @@
       ]
     },
     {
+      "namespace": "Acme.Sink",
       "name": "Code8",
       "entry": "enum",
       "underlying": "uint8",
@@ -80,6 +88,7 @@
       ]
     },
     {
+      "namespace": "Acme.Sink",
       "name": "Containers",
       "entry": "object",
       "description": "First line.\nSecond line\twith a tab and \"\"\"three quotes\"\"\".",
@@ -94,6 +103,7 @@
       ]
     },
     {
+      "namespace": "Acme.Sink",
       "name": "Envelope",
       "entry": "object",
       "abstract": true,
@@ -103,6 +113,7 @@
       ]
     },
     {
+      "namespace": "Acme.Sink",
       "name": "Event",
       "entry": "union",
       "description": "Something that happened.",
@@ -111,12 +122,13 @@
         { "name": "at", "type": "datetime", "position": 1 }
       ],
       "cases": [
-        { "id": "noted", "type": "Noted", "tag": 0 },
-        { "id": "started", "type": "Started", "tag": 1 },
-        { "id": "stopped", "type": "Stopped", "tag": 2 }
+        { "id": "noted", "type": "Acme.Sink.Noted", "tag": 0 },
+        { "id": "started", "type": "Acme.Sink.Started", "tag": 1 },
+        { "id": "stopped", "type": "Acme.Sink.Stopped", "tag": 2 }
       ]
     },
     {
+      "namespace": "Acme.Sink",
       "name": "Everything",
       "entry": "object",
       "description": "Every kind of the slot table: <b>27</b> of them, \"quoted\" & escaped.",
@@ -154,14 +166,16 @@
       ]
     },
     {
+      "namespace": "Acme.Sink",
       "name": "Letter",
       "entry": "object",
-      "parent": "Envelope<string>",
+      "parent": "Acme.Sink.Envelope<string>",
       "members": [
         { "name": "subject", "type": "string", "position": 1 }
       ]
     },
     {
+      "namespace": "Acme.Sink",
       "name": "Level16",
       "entry": "enum",
       "underlying": "int16",
@@ -171,6 +185,7 @@
       ]
     },
     {
+      "namespace": "Acme.Sink",
       "name": "Level32",
       "entry": "enum",
       "underlying": "int32",
@@ -180,6 +195,7 @@
       ]
     },
     {
+      "namespace": "Acme.Sink",
       "name": "Level64",
       "entry": "enum",
       "underlying": "int64",
@@ -189,6 +205,7 @@
       ]
     },
     {
+      "namespace": "Acme.Sink",
       "name": "Level8",
       "entry": "enum",
       "underlying": "int8",
@@ -199,14 +216,16 @@
       ]
     },
     {
+      "namespace": "Acme.Sink",
       "name": "Noted",
       "entry": "object",
-      "parent": "Audited",
+      "parent": "Acme.Sink.Audited",
       "members": [
         { "name": "text", "type": "string", "position": 3 }
       ]
     },
     {
+      "namespace": "Acme.Sink",
       "name": "Page",
       "entry": "object",
       "description": "One page of T.",
@@ -218,6 +237,7 @@
       ]
     },
     {
+      "namespace": "Acme.Sink",
       "name": "Pair",
       "entry": "object",
       "parameters": ["K", "V"],
@@ -227,6 +247,7 @@
       ]
     },
     {
+      "namespace": "Acme.Sink",
       "name": "Rights",
       "entry": "enum",
       "description": "What a user may do.",
@@ -240,33 +261,37 @@
       ]
     },
     {
+      "namespace": "Acme.Sink",
       "name": "Shape",
       "entry": "union",
       "cases": [
-        { "id": "circle", "type": "Circle", "tag": 0 },
-        { "id": "square", "type": "Square", "tag": 1 }
+        { "id": "circle", "type": "Acme.Sink.Circle", "tag": 0 },
+        { "id": "square", "type": "Acme.Sink.Square", "tag": 1 }
       ]
     },
     {
+      "namespace": "Acme.Sink",
       "name": "Square",
       "entry": "object",
-      "parent": "Shape",
+      "parent": "Acme.Sink.Shape",
       "members": [
         { "name": "side", "type": "int32", "position": 0 }
       ]
     },
     {
+      "namespace": "Acme.Sink",
       "name": "Started",
       "entry": "object",
-      "parent": "Event",
+      "parent": "Acme.Sink.Event",
       "members": [
         { "name": "plan", "type": "string", "position": 2 }
       ]
     },
     {
+      "namespace": "Acme.Sink",
       "name": "Stopped",
       "entry": "object",
-      "parent": "Event",
+      "parent": "Acme.Sink.Event",
       "members": [
         { "name": "reason", "type": "nullable<string>", "position": 2 }
       ]
@@ -274,7 +299,7 @@
   ],
   "services": [],
   "closedUses": [
-    "Chain<string>",
-    "Pair<string,uuid>"
+    "Acme.Sink.Chain<string>",
+    "Acme.Sink.Pair<string,uuid>"
   ]
 }

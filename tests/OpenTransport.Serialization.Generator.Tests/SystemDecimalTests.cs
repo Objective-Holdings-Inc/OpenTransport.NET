@@ -60,7 +60,7 @@ internal sealed class SystemDecimalTests
     [Test]
     public void TheCatalogSlotOfADecimalIsDecimal128()
     {
-        var run = Harness.GenerateCatalog(CONTRACTS);
+        var run = Harness.GenerateCatalog("namespace Cases;\n" + CONTRACTS);
         Expect.That(run.GeneratorDiagnostics.Length == 0, string.Join("\n", run.OtsIds));
         var catalog = CatalogWriterTests.Extract(run);
         var money = Section(catalog, "\"Money\"", "\"Money128\"");

@@ -111,31 +111,31 @@ internal sealed class ClientDefaultSourceTests
         var parameterText = parameter.ToString(System.Globalization.CultureInfo.InvariantCulture);
         return new()
         {
-            ["a.cs"] =
-                Harness.Prelude
-                + $$"""
-                    [DataContract]
-                    internal sealed partial record A
-                    {
-                        [DataMember, ClientDefault]
-                        public required int X { get; init; } = {{propertyText}};
-                    }
-                    """,
-            ["b.cs"] =
-                Harness.Prelude
-                + $$"""
-                    internal sealed partial record A
-                    {
-                        public A(int X = {{parameterText}}) { }
-                    }
-                    """,
+            ["a.cs"] = Harness.Contracts(
+                $$"""
+                [DataContract]
+                internal sealed partial record A
+                {
+                    [DataMember, ClientDefault]
+                    public required int X { get; init; } = {{propertyText}};
+                }
+                """
+            ),
+            ["b.cs"] = Harness.Contracts(
+                $$"""
+                internal sealed partial record A
+                {
+                    public A(int X = {{parameterText}}) { }
+                }
+                """
+            ),
         };
     }
 
     private static string Written(string source)
     {
         var run = Harness.GenerateRaw(
-            Harness.Prelude + source,
+            Harness.Contracts(source),
             buildProperties: Harness.CatalogProperties()
         );
         Expect.That(

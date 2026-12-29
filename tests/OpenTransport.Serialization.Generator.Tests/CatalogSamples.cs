@@ -293,7 +293,8 @@ internal static class CatalogSamples
     {
         const string USINGS =
             "using System;\nusing System.Collections.Generic;\nusing System.Runtime.Serialization;\nusing OpenTransport.Serialization;\n";
-        (string, string) Sample(string name, string body) => (name, USINGS + body);
+        (string, string) Sample(string name, string body) =>
+            (name, CatalogDiagnosticCases.InNamespace(USINGS, body));
         yield return Sample(
             "a template with a parameter that no member uses",
             """

@@ -61,7 +61,11 @@ internal sealed class CatalogWriterTests
             Path.Combine(SpecLocator.Find(), "conformance", "catalog", "objects.catalog.json")
         );
         var difference = CatalogCompare.Difference(
-            CatalogCompare.Canonical(expected, withoutText: true, withoutServices: false),
+            CatalogCompare.Canonical(
+                CatalogCompare.InNamespace(expected, "OpenTransport.Serialization.Tests.Contracts"),
+                withoutText: true,
+                withoutServices: false
+            ),
             CatalogCompare.Canonical(FixtureCatalog(), withoutText: true, withoutServices: false)
         );
         Expect.That(difference is null, difference ?? string.Empty);
@@ -114,7 +118,7 @@ internal sealed class CatalogWriterTests
         );
         var text = Extract(run);
         Expect.That(
-            text.StartsWith("{\n  \"format\": \"1.0\",\n", StringComparison.Ordinal),
+            text.StartsWith("{\n  \"format\": \"1.1\",\n", StringComparison.Ordinal),
             "the head"
         );
         Expect.That(text.EndsWith("\n}\n", StringComparison.Ordinal), "ends in one line feed");
@@ -137,7 +141,7 @@ internal sealed class CatalogWriterTests
     {
         using var catalog = JsonDocument.Parse(Sink());
         var root = catalog.RootElement;
-        Expect.That(root.GetProperty("format").GetString() == "1.0", "format");
+        Expect.That(root.GetProperty("format").GetString() == "1.1", "format");
         Expect.That(root.GetProperty("info").GetProperty("title").GetString() == "Sink", "title");
         Expect.That(
             root.GetProperty("info").GetProperty("version").GetString() == "2.1",
@@ -164,7 +168,7 @@ internal sealed class CatalogWriterTests
             root.GetProperty("closedUses")
                 .EnumerateArray()
                 .Select(u => u.GetString())
-                .SequenceEqual(["Chain<string>", "Pair<string,uuid>"]),
+                .SequenceEqual(["Acme.Sink.Chain<string>", "Acme.Sink.Pair<string,uuid>"]),
             "closedUses"
         );
         // a union: its own members first, the cases by the rank of their ids, an abstract level between
@@ -181,7 +185,11 @@ internal sealed class CatalogWriterTests
                     + ":"
                     + c.GetProperty("tag").GetInt32()
                 )
-                .SequenceEqual(["noted:Noted:0", "started:Started:1", "stopped:Stopped:2"]),
+                .SequenceEqual([
+                    "noted:Acme.Sink.Noted:0",
+                    "started:Acme.Sink.Started:1",
+                    "stopped:Acme.Sink.Stopped:2",
+                ]),
             "the cases of Event"
         );
         Expect.That(
@@ -200,7 +208,7 @@ internal sealed class CatalogWriterTests
         );
         Expect.That(
             types["Audited"].GetProperty("abstract").GetBoolean()
-                && types["Audited"].GetProperty("parent").GetString() == "Event",
+                && types["Audited"].GetProperty("parent").GetString() == "Acme.Sink.Event",
             "Audited is an abstract level below the union"
         );
         Expect.That(
@@ -208,7 +216,7 @@ internal sealed class CatalogWriterTests
             "by follows the union's level"
         );
         Expect.That(
-            types["Noted"].GetProperty("parent").GetString() == "Audited"
+            types["Noted"].GetProperty("parent").GetString() == "Acme.Sink.Audited"
                 && types["Noted"].GetProperty("members")[0].GetProperty("position").GetInt32() == 3,
             "Noted below Audited"
         );
@@ -234,7 +242,7 @@ internal sealed class CatalogWriterTests
             "Envelope<T> is abstract"
         );
         Expect.That(
-            types["Letter"].GetProperty("parent").GetString() == "Envelope<string>",
+            types["Letter"].GetProperty("parent").GetString() == "Acme.Sink.Envelope<string>",
             "the parent is a closed use"
         );
         Expect.That(
@@ -243,7 +251,7 @@ internal sealed class CatalogWriterTests
         );
         Expect.That(
             types["Chain"].GetProperty("members")[0].GetProperty("type").GetString()
-                == "nullable<Chain<T>>",
+                == "nullable<Acme.Sink.Chain<T>>",
             "regular recursion"
         );
         // enums: the underlying kind is always written, 64-bit values exactly, flags only on [Flags]
@@ -307,7 +315,11 @@ internal sealed class CatalogWriterTests
             )
         );
         var difference = CatalogCompare.Difference(
-            CatalogCompare.Canonical(expected, withoutText: true, withoutServices: true),
+            CatalogCompare.Canonical(
+                CatalogCompare.InNamespace(expected, "Acme.Defaults"),
+                withoutText: true,
+                withoutServices: true
+            ),
             CatalogCompare.Canonical(
                 ClientDefaultsCatalog(),
                 withoutText: true,
@@ -351,8 +363,9 @@ internal sealed class CatalogWriterTests
     {
         using var catalog = JsonDocument.Parse(
             Written(
-                Harness.Prelude
-                    + "[DataContract] public sealed record A { [DataMember] public required int X { get; init; } = 7; }",
+                Harness.Contracts(
+                    "[DataContract] public sealed record A { [DataMember] public required int X { get; init; } = 7; }"
+                ),
                 "T",
                 "1.0"
             )
@@ -369,8 +382,8 @@ internal sealed class CatalogWriterTests
     {
         using var catalog = JsonDocument.Parse(
             Written(
-                Harness.Prelude
-                    + """
+                Harness.Contracts(
+                    """
                     using System.Numerics;
                     [DataContract] public sealed record Width
                     {
@@ -386,7 +399,8 @@ internal sealed class CatalogWriterTests
                         [DataMember, ClientDefault] public required UInt128 U128 { get; init; } = 0;
                         [DataMember, ClientDefault] public bool? Flag { get; init; } = true;
                     }
-                    """,
+                    """
+                ),
                 "T",
                 "1.0"
             )
@@ -420,15 +434,18 @@ internal sealed class CatalogWriterTests
             Path.Combine(SpecLocator.Find(), "conformance", "catalog", "minimal.catalog.json")
         );
         Expect.That(
-            CatalogCompare.Canonical(expected, withoutText: true, withoutServices: false)
-                == CatalogCompare.Canonical(text, withoutText: true, withoutServices: false),
+            CatalogCompare.Canonical(
+                CatalogCompare.InNamespace(expected, "N"),
+                withoutText: true,
+                withoutServices: false
+            ) == CatalogCompare.Canonical(text, withoutText: true, withoutServices: false),
             text
         );
     }
 
     private static string ClosedUsesOf(string contracts)
     {
-        using var catalog = JsonDocument.Parse(Written(Harness.Prelude + contracts, "T", "1.0"));
+        using var catalog = JsonDocument.Parse(Written(Harness.Contracts(contracts), "T", "1.0"));
         return catalog.RootElement.TryGetProperty("closedUses", out var uses)
             ? string.Join(" ", uses.EnumerateArray().Select(u => u.GetString()))
             : "(none)";
@@ -450,7 +467,10 @@ internal sealed class CatalogWriterTests
     [Test]
     public void ARootThatNothingNamesIsAClosedUse()
     {
-        Expect.That(ClosedUsesOf(TEMPLATES + Roots("Page<int> a")) == "Page<int32>", "a root");
+        Expect.That(
+            ClosedUsesOf(TEMPLATES + Roots("Page<int> a")) == "Cases.Page<int32>",
+            "a root"
+        );
     }
 
     [Test]
@@ -471,7 +491,7 @@ internal sealed class CatalogWriterTests
             "[DataContract] public sealed record Holder { [DataMember] public required Outer<int> O { get; init; } }";
         Expect.That(
             ClosedUsesOf(TEMPLATES + holder + Roots("Page<int> a, Page<string> b"))
-                == "Page<string>",
+                == "Cases.Page<string>",
             "Outer<int> reaches Page<int> and not Page<string>"
         );
     }
@@ -481,7 +501,7 @@ internal sealed class CatalogWriterTests
     {
         Expect.That(
             ClosedUsesOf(TEMPLATES + Roots("Page<Pair<int, string>> a"))
-                == "Page<Pair<int32,string>>",
+                == "Cases.Page<Cases.Pair<int32,string>>",
             "the argument is held by the use that has it"
         );
     }
@@ -490,7 +510,7 @@ internal sealed class CatalogWriterTests
     public void OfTwoRootsThatReachEachOtherTheLaterOneIsDropped()
     {
         Expect.That(
-            ClosedUsesOf(TEMPLATES + Roots("Pong<int> b, Ping<int> a")) == "Ping<int32>",
+            ClosedUsesOf(TEMPLATES + Roots("Pong<int> b, Ping<int> a")) == "Cases.Ping<int32>",
             "Ping<int32> sorts before Pong<int32>"
         );
     }
@@ -499,7 +519,7 @@ internal sealed class CatalogWriterTests
     public void ARootThatIsAListOfAClosedUseGivesTheClosedUseAndNotTheList()
     {
         Expect.That(
-            ClosedUsesOf(TEMPLATES + Roots("IReadOnlyList<Page<int>> a")) == "Page<int32>",
+            ClosedUsesOf(TEMPLATES + Roots("IReadOnlyList<Page<int>> a")) == "Cases.Page<int32>",
             "the list is no closed use"
         );
     }
@@ -510,7 +530,7 @@ internal sealed class CatalogWriterTests
         Expect.That(
             ClosedUsesOf(
                 TEMPLATES + Roots("Page<string> c, Page<int> b, Pair<int, int> a, Page<bool> d")
-            ) == "Page<boolean> Page<int32> Page<string> Pair<int32,int32>",
+            ) == "Cases.Page<boolean> Cases.Page<int32> Cases.Page<string> Cases.Pair<int32,int32>",
             "ascending, the uses spelled as the catalog spells them"
         );
     }
@@ -518,7 +538,7 @@ internal sealed class CatalogWriterTests
     [Test]
     public void AGenericThatNothingClosesIsNotACatalogType()
     {
-        using var catalog = JsonDocument.Parse(Written(Harness.Prelude + TEMPLATES, "T", "1.0"));
+        using var catalog = JsonDocument.Parse(Written(Harness.Contracts(TEMPLATES), "T", "1.0"));
         Expect.That(
             catalog.RootElement.GetProperty("types").GetArrayLength() == 0,
             "an open generic has no codec and so no catalog type"

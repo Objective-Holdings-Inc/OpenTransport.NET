@@ -57,7 +57,7 @@ internal sealed class TargetsTests
                 text
             );
             Expect.That(
-                text.Contains("\"Thing\"", System.StringComparison.Ordinal),
+                text.Contains("\"Probe.Thing\"", System.StringComparison.Ordinal),
                 "schema Thing"
             );
         }

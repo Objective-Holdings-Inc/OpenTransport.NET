@@ -37,7 +37,8 @@ internal static partial class ServerDispatchEmitter
         Compilation compilation,
         IReadOnlyList<CatalogServiceInput> services,
         IReadOnlyList<CatalogServiceInput> contributors,
-        CatalogInfo? catalog
+        CatalogInfo? catalog,
+        ICollection<string> sharedNames
     )
     {
         var version = string.IsNullOrEmpty(catalog?.Version) ? "1.0" : catalog!.Version!;
@@ -50,6 +51,7 @@ internal static partial class ServerDispatchEmitter
         foreach (var service in services.OrderBy(s => s.Id, StringComparer.Ordinal))
         {
             output.CancellationToken.ThrowIfCancellationRequested();
+            service.SharedNames = sharedNames;
             foreach (
                 var (hint, text) in ServiceFiles(
                     compilation,
@@ -71,6 +73,7 @@ internal static partial class ServerDispatchEmitter
         {
             output.CancellationToken.ThrowIfCancellationRequested();
             var service = contributors.First(s => s.Hubs.Contains(hub));
+            service.SharedNames = sharedNames;
             var helperName = pushHelpers[hubType];
             var ns = NamespaceOf(hubType);
             output.AddSource(
@@ -297,7 +300,18 @@ internal static partial class ServerDispatchEmitter
             recordAdapters.Add(new RecordAdapter(hub, hubType, iface, adapterName, open.Constant));
             yield return (
                 adapterName + ".g.cs",
-                Wrap(ns, RecordHubText(catalogName, adapterName, access, hub, iface, open.Constant))
+                Wrap(
+                    ns,
+                    RecordHubText(
+                        catalogName,
+                        adapterName,
+                        access,
+                        hub,
+                        iface,
+                        open.Constant,
+                        service.SharedNames
+                    )
+                )
             );
         }
 
@@ -704,6 +718,7 @@ internal static partial class ServerDispatchEmitter
     {
         "abstract",
         "as",
+        "await",
         "base",
         "bool",
         "break",

@@ -519,18 +519,6 @@ internal sealed partial class CatalogRules
                         + " clashes with a member defined on every C# or Dart object (OT-CAT-092)"
                 );
             }
-            else if (
-                CatalogNames.DartReservedWords.Contains(lowered)
-                || CatalogNames.DartCoreTypeIdentifiers.Contains(lowered)
-            )
-            {
-                Fault(
-                    OtsDiagnostics.CatalogName,
-                    op.Symbol,
-                    "reserved-word",
-                    opLabel + " is a reserved word or core type identifier of Dart (OT-CAT-093)"
-                );
-            }
             else if (op.Name == clientName)
             {
                 Fault(
@@ -928,22 +916,6 @@ internal sealed partial class CatalogRules
                         + " does not match ^[a-z][A-Za-z0-9]*$ (OT-CAT-010)"
                 );
             }
-            else if (
-                CatalogNames.DartReservedWords.Contains(param.Name)
-                || CatalogNames.DartCoreTypeIdentifiers.Contains(param.Name)
-            )
-            {
-                Fault(
-                    OtsDiagnostics.CatalogName,
-                    at,
-                    "reserved-word",
-                    "path parameter '"
-                        + param.Name
-                        + "' of "
-                        + opLabel
-                        + " is a reserved word or core type identifier of Dart (OT-CAT-093)"
-                );
-            }
             else if (ReservedParameterNames.Contains(param.Name))
             {
                 Fault(
@@ -1320,7 +1292,7 @@ internal sealed partial class CatalogRules
         var seen = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var type in _document.Types)
         {
-            var key = type.Name.ToUpperInvariant();
+            var key = type.SimpleName.ToUpperInvariant();
             if (!seen.ContainsKey(key))
             {
                 seen[key] = "the type '" + type.Name + "'";

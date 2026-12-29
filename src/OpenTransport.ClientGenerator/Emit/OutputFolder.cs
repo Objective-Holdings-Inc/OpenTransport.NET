@@ -41,8 +41,18 @@ internal static class OutputFolder
     /// <summary>The code of output above the size limit.</summary>
     public const string TOO_LARGE_CODE = "OTG0007";
 
-    /// <summary>The most text one run writes: with the nesting limit of the catalog, only a hostile catalog comes near.</summary>
+    /// <summary>
+    /// The most characters one run writes and charges for distinct output folders: with the nesting limit of the catalog
+    /// and <see cref="FOLDER_BUDGET_COST"/>, only a hostile catalog comes near.
+    /// </summary>
     public const long MAX_OUTPUT_CHARACTERS = 64L * 1024 * 1024;
+
+    /// <summary>
+    /// Fixed budget charge per distinct output folder created in format 1.1, in addition to its relative path length.
+    /// At 256 per folder, a 64 Mi budget caps one run at 262,144 directories (even with short single-letter segments)
+    /// while leaving realistic catalogs unaffected.
+    /// </summary>
+    public const int FOLDER_BUDGET_COST = 256;
 
     private static readonly UTF8Encoding _utf8 = new(encoderShouldEmitUTF8Identifier: false);
 
@@ -123,7 +133,7 @@ internal static class OutputFolder
                     null,
                     [
                         Unsafe(
-                            $"{MANIFEST} lists {string.Join(", ", foreign.Select(n => "'" + n + "'"))}, which is not a plain <Name>.g.cs file name of this folder; the manifest was edited, so nothing is removed or written"
+                            $"{MANIFEST} lists {string.Join(", ", foreign.Select(n => "'" + n + "'"))}, which is not a <Name>.g.cs file of this folder or of a namespace folder below it; the manifest was edited, so nothing is removed or written"
                         ),
                     ]
                 );
@@ -134,12 +144,37 @@ internal static class OutputFolder
 
         var write = new List<GeneratedFile>();
         var unchanged = 0;
+        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var previousFolded = new HashSet<string>(previous, StringComparer.OrdinalIgnoreCase);
+        var previousOrdinal = new HashSet<string>(previous, StringComparer.Ordinal);
+        var lastFolder = string.Empty;
+        string? lastFolderFault = null;
         foreach (var file in all)
         {
+            if (!seenNames.Add(file.Name))
+            {
+                findings.Add(
+                    Unsafe($"{file.Name} collides with another output file ignoring case")
+                );
+                continue;
+            }
+
+            if (SegmentFault(file.Name) is { } segmentFault)
+            {
+                findings.Add(Unsafe(segmentFault));
+                continue;
+            }
+
             var path = Path.GetFullPath(Path.Combine(root, file.Name));
             if (!path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal))
             {
                 findings.Add(Unsafe($"{file.Name} would be written outside the output folder"));
+                continue;
+            }
+
+            if (FolderFault(root, file.Name, ref lastFolder, ref lastFolderFault) is { } fault)
+            {
+                findings.Add(Unsafe(fault));
                 continue;
             }
 
@@ -151,9 +186,20 @@ internal static class OutputFolder
                         Unsafe($"{file.Name} in the output folder is {why}; it is not opened")
                     );
                 }
-                else if (File.ReadAllBytes(path).AsSpan().SequenceEqual(Bytes(file.Text)))
+                else if (
+                    File.ReadAllBytes(path).AsSpan().SequenceEqual(Bytes(file.Text))
+                    && !(previousFolded.Contains(file.Name) && !previousOrdinal.Contains(file.Name))
+                )
                 {
                     unchanged++;
+                }
+                else if (file.Name != MANIFEST && !IsOurs(path))
+                {
+                    findings.Add(
+                        Unsafe(
+                            $"{file.Name} in the output folder was not written by this generator; it is not overwritten"
+                        )
+                    );
                 }
                 else
                 {
@@ -167,28 +213,161 @@ internal static class OutputFolder
         }
 
         var current = all.Select(f => f.Name).ToHashSet(StringComparer.Ordinal);
+        var removeFolder = string.Empty;
+        string? removeFolderFault = null;
         var remove = previous
-            .Where(name => !current.Contains(name) && IsOurs(Path.Combine(root, name)))
             .Order(StringComparer.Ordinal)
+            .Where(name =>
+                !current.Contains(name)
+                && FolderFault(root, name, ref removeFolder, ref removeFolderFault) is null
+                && IsOurs(Path.Combine(root, name))
+            )
             .ToList();
         return findings.Count > 0
             ? (null, CatalogShape.Sort(findings))
             : (new OutputPlan(write, unchanged, remove), []);
     }
 
-    /// <summary>Writes what the plan says: the changed files, then the removals.</summary>
+    /// <summary>Writes what the plan says: removals first (for case-only renames on case-insensitive file systems), then writes.</summary>
     public static void Apply(string folder, OutputPlan plan)
     {
         _ = Directory.CreateDirectory(folder);
-        foreach (var file in plan.ToWrite)
-        {
-            File.WriteAllBytes(Path.Combine(folder, file.Name), Bytes(file.Text));
-        }
-
         foreach (var name in plan.ToRemove)
         {
             File.Delete(Path.Combine(folder, name));
+            RemoveEmptyFolders(folder, name);
         }
+
+        foreach (var file in plan.ToWrite)
+        {
+            var path = Path.Combine(folder, file.Name);
+            _ = Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllBytes(path, Bytes(file.Text));
+        }
+    }
+
+    /// <summary>Refuses a path segment that is a Windows device name or exceeds 255 UTF-8 bytes.</summary>
+    private static string? SegmentFault(string name)
+    {
+        foreach (var segment in name.Split('/'))
+        {
+            if (Encoding.UTF8.GetByteCount(segment) > 255)
+            {
+                return $"{name} has a path segment longer than 255 UTF-8 bytes";
+            }
+
+            var dot = segment.IndexOf('.', StringComparison.Ordinal);
+            var stem = dot < 0 ? segment : segment[..dot];
+            if (ReservedNames.DeviceNames.Contains(stem.ToUpperInvariant()))
+            {
+                return $"{name} uses reserved device name '{stem}'";
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The namespace folders of a removed file that are now empty, the deepest first.</summary>
+    private static void RemoveEmptyFolders(string folder, string name)
+    {
+        for (var at = name.LastIndexOf('/'); at > 0; at = name.LastIndexOf('/', at - 1))
+        {
+            var directory = Path.Combine(folder, name[..at]);
+            if (
+                !Directory.Exists(directory)
+                || Directory.EnumerateFileSystemEntries(directory).Any()
+            )
+            {
+                return;
+            }
+
+            Directory.Delete(directory);
+        }
+    }
+
+    /// <summary>
+    /// Why the namespace folders of <paramref name="name"/> cannot be used: a link, a file, or another run's manifest
+    /// stands where one is. Entries arrive sorted, so only the shared prefix with the previous file's folder chain needs
+    /// no re-stat (O(1) memory).
+    /// </summary>
+    private static string? FolderFault(
+        string root,
+        string name,
+        ref string lastFolder,
+        ref string? lastFault
+    )
+    {
+        var slash = name.LastIndexOf('/');
+        if (slash <= 0)
+        {
+            return null;
+        }
+
+        var folder = name[..slash];
+        if (string.Equals(folder, lastFolder, StringComparison.Ordinal))
+        {
+            return lastFault;
+        }
+
+        var start = 0;
+        if (lastFault is null && lastFolder.Length > 0)
+        {
+            var shared = 0;
+            var limit = Math.Min(lastFolder.Length, folder.Length);
+            while (shared < limit && lastFolder[shared] == folder[shared])
+            {
+                shared++;
+            }
+
+            if (shared == lastFolder.Length && (shared == folder.Length || folder[shared] == '/'))
+            {
+                start = shared + 1;
+            }
+            else if (shared > 0)
+            {
+                var prevSlash = folder.LastIndexOf('/', shared - 1);
+                start = prevSlash >= 0 ? prevSlash + 1 : 0;
+            }
+        }
+
+        string? fault = null;
+        for (var pos = start; pos <= folder.Length; )
+        {
+            var next = folder.IndexOf('/', pos);
+            var end = next < 0 ? folder.Length : next;
+            var relative = folder[..end];
+            var path = Path.Combine(root, relative);
+            if (new DirectoryInfo(path).LinkTarget is not null)
+            {
+                fault =
+                    $"{relative} in the output folder is a symbolic link; it is not written through";
+                break;
+            }
+
+            if (File.Exists(path))
+            {
+                fault = $"{relative} in the output folder is a file, where a namespace folder goes";
+                break;
+            }
+
+            if (File.Exists(Path.Combine(path, MANIFEST)))
+            {
+                fault =
+                    $"{relative} in the output folder contains another run's {MANIFEST}; it is not written into";
+                break;
+            }
+
+            if (next < 0)
+            {
+                break;
+            }
+
+            pos = next + 1;
+        }
+
+        lastFolder = folder;
+        lastFault = fault;
+        return fault;
     }
 
     private static Finding Unsafe(string message) =>
@@ -212,19 +391,21 @@ internal static class OutputFolder
     }
 
     /// <summary>
-    /// A name the manifest may list: a plain file name that ends in <c>.g.cs</c>, with no separator, no <c>..</c>, no drive and
-    /// no character a file name cannot hold. A manifest is a file in a repository that people and merges edit, so an entry
-    /// is never trusted to be a path.
+    /// A name the manifest may list: a file that ends in <c>.g.cs</c>, in the output folder or below folders named as the
+    /// segments of a namespace (letters and digits), separated by <c>/</c>: no <c>..</c>, no <c>\</c>, no drive, no root
+    /// and no character a file name cannot hold. A manifest is a file in a repository that people and merges edit, so an
+    /// entry is never trusted to be a path.
     /// </summary>
-    private static bool IsFileNameOfThisFolder(string name) =>
-        name.EndsWith(".g.cs", StringComparison.Ordinal)
-        && name.Length > ".g.cs".Length
-        && name != "."
-        && name != ".."
-        && name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0
-        && name.IndexOfAny(['/', '\\', ':']) < 0
-        && !Path.IsPathRooted(name)
-        && Path.GetFileName(name) == name;
+    private static bool IsFileNameOfThisFolder(string name)
+    {
+        var segments = name.Split('/');
+        var file = segments[^1];
+        return segments[..^1].All(s => s.Length > 0 && s.All(char.IsAsciiLetterOrDigit))
+            && file.EndsWith(".g.cs", StringComparison.Ordinal)
+            && file.Length > ".g.cs".Length
+            && file.IndexOfAny(Path.GetInvalidFileNameChars()) < 0
+            && file.IndexOfAny(['\\', ':']) < 0;
+    }
 
     /// <summary>
     /// True for a regular file this generator can read without opening anything special: it is no link, no directory, and

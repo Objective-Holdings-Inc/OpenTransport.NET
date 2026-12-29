@@ -264,7 +264,7 @@ internal static partial class ServerDispatchEmitter
             .Hubs.SelectMany(h => h.Operations.Where(o => o.Shape == "push" && OnSession(o)))
             .Select(o => o.Response)
             .ToList();
-        WireHelpers(code, DistinctTypes(pushTypes));
+        WireHelpers(code, DistinctTypes(pushTypes), service.SharedNames);
         code.Close();
         return code.ToString();
     }
@@ -828,7 +828,8 @@ internal static partial class ServerDispatchEmitter
         );
         WireHelpers(
             code,
-            DistinctTypes(hub.Operations.Where(o => o.Shape == "push").Select(o => o.Response))
+            DistinctTypes(hub.Operations.Where(o => o.Shape == "push").Select(o => o.Response)),
+            service.SharedNames
         );
         code.Close();
         return code.ToString();
@@ -924,7 +925,8 @@ internal static partial class ServerDispatchEmitter
         string access,
         CatalogHubInput hub,
         INamedTypeSymbol handlerInterface,
-        string openConstant
+        string openConstant,
+        ICollection<string> shared
     )
     {
         var requestType = TypeName(handlerInterface.TypeArguments[0]);
@@ -1009,7 +1011,8 @@ internal static partial class ServerDispatchEmitter
             hub.Record!.RecordType,
             hub.Record.PatchType,
             responseType,
-            requestType
+            requestType,
+            shared
         );
         code.Close();
         return code.ToString();
@@ -1022,10 +1025,11 @@ internal static partial class ServerDispatchEmitter
         ITypeSymbol writeType,
         ITypeSymbol readType,
         string writeCSharp,
-        string readCSharp
+        string readCSharp,
+        ICollection<string> shared
     )
     {
-        WriteCodecWrite(code, writeName, writeType, writeCSharp);
-        WriteCodecRead(code, readName, readType, readCSharp + "?");
+        WriteCodecWrite(code, writeName, writeType, writeCSharp, shared);
+        WriteCodecRead(code, readName, readType, readCSharp + "?", shared);
     }
 }

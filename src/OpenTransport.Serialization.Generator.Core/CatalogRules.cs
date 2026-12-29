@@ -20,6 +20,7 @@ internal sealed partial class CatalogRules
     private const int MAX_NESTING = 64;
     private const int MAX_EXPRESSION_LENGTH = 4096;
     private const int MAX_CLOSED_USES = 1024;
+    private const int MAX_NAMESPACE_LENGTH = 256;
 
     private readonly CatalogDocument _document;
     private readonly List<Diagnostic> _faults;
@@ -206,10 +207,17 @@ internal sealed partial class CatalogRules
 
     private void CheckNames()
     {
+        var declared = new HashSet<string>(StringComparer.Ordinal);
         var folded = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var type in _document.Types.OrderBy(t => t.Name, StringComparer.Ordinal))
+        var namespaces = new Dictionary<string, string>(StringComparer.Ordinal);
+        var clashing = new HashSet<string>(StringComparer.Ordinal);
+        var types = _document
+            .Types.OrderBy(t => t.Namespace, StringComparer.Ordinal)
+            .ThenBy(t => t.SimpleName, StringComparer.Ordinal)
+            .ToList();
+        foreach (var type in types)
         {
-            var name = type.Name;
+            var name = type.SimpleName;
             if (!IsTypeName(name))
             {
                 Fault(
@@ -223,23 +231,25 @@ internal sealed partial class CatalogRules
                 continue;
             }
 
-            if (!folded.ContainsKey(name.ToUpperInvariant()))
-            {
-                folded[name.ToUpperInvariant()] = name;
-            }
-            else if (folded[name.ToUpperInvariant()] == name)
+            CheckNamespace(type, namespaces, clashing);
+
+            var scoped = type.Namespace + " " + name.ToUpperInvariant();
+            if (!declared.Add(type.Name))
             {
                 Fault(
                     OtsDiagnostics.CatalogName,
                     type.Symbol,
                     "duplicate-type-name",
                     "type name '"
-                        + name
-                        + "' is declared twice (OT-CAT-010): two contract types, or two closures of one, have the simple name '"
-                        + name
-                        + "'; a catalog type is named by its simple name, so rename one of them"
+                        + type.Name
+                        + "' is declared twice (OT-CAT-097): a name is declared once in a namespace, whatever its type parameters; rename one of the types"
                 );
                 continue;
+            }
+
+            if (!folded.TryGetValue(scoped, out var first))
+            {
+                folded[scoped] = name;
             }
             else
             {
@@ -250,8 +260,20 @@ internal sealed partial class CatalogRules
                     "type name '"
                         + name
                         + "' differs from '"
-                        + folded[name.ToUpperInvariant()]
+                        + first
                         + "' only in case: both would be one file or one identifier in generated code (OT-CAT-010)"
+                );
+            }
+
+            if (PrefixesOfNamespaces(types).Contains(type.Name.ToUpperInvariant()))
+            {
+                Fault(
+                    OtsDiagnostics.CatalogName,
+                    type.Symbol,
+                    "generated-name-collision",
+                    "'"
+                        + type.Name
+                        + "' is a type and also a namespace of the catalog, ignoring case (OT-CAT-097); rename one of them"
                 );
             }
 
@@ -307,15 +329,107 @@ internal sealed partial class CatalogRules
             {
                 case CatalogObject o:
                     CheckParameters(o);
-                    CheckMemberNames(o.Name, o.Parameters, o.Members);
+                    CheckMemberNames(o.SimpleName, o.Parameters, o.Members);
                     break;
                 case CatalogUnion u:
-                    CheckMemberNames(u.Name, [], u.Members);
+                    CheckMemberNames(u.SimpleName, [], u.Members);
                     break;
                 default:
                     break;
             }
         }
+    }
+
+    /// <summary>
+    /// The namespace of a type (OT-CAT-097): present, well formed, at most 256 characters, and spelled with the case of
+    /// every other use of it or of a prefix of it.
+    /// </summary>
+    private void CheckNamespace(
+        CatalogType type,
+        Dictionary<string, string> spellings,
+        HashSet<string> clashing
+    )
+    {
+        var ns = type.Namespace;
+        var segments = ns.Split('.');
+        if (!segments.All(IsTypeName))
+        {
+            Fault(
+                OtsDiagnostics.CatalogName,
+                type.Symbol,
+                "invalid-name",
+                ns.Length == 0
+                    ? "'"
+                        + type.Name
+                        + "' is in the global namespace, and a catalog type needs a namespace (OT-CAT-097)"
+                    : "namespace '"
+                        + ns
+                        + "' of '"
+                        + type.SimpleName
+                        + "' is not segments ^[A-Z][A-Za-z0-9]*$ joined by dots (OT-CAT-097)"
+            );
+            return;
+        }
+
+        if (ns.Length > MAX_NAMESPACE_LENGTH)
+        {
+            Fault(
+                OtsDiagnostics.CatalogName,
+                type.Symbol,
+                "schema",
+                "namespace '" + ns + "' is longer than 256 characters (OT-CAT-097)"
+            );
+            return;
+        }
+
+        for (var count = 1; count <= segments.Length; count++)
+        {
+            var prefix = string.Join(".", segments, 0, count);
+            var key = prefix.ToUpperInvariant();
+            if (!spellings.TryGetValue(key, out var first))
+            {
+                spellings[key] = prefix;
+            }
+            else if (first != prefix)
+            {
+                if (clashing.Add(prefix))
+                {
+                    Fault(
+                        OtsDiagnostics.CatalogName,
+                        type.Symbol,
+                        "name-case-collision",
+                        "namespace '"
+                            + prefix
+                            + "' differs from '"
+                            + first
+                            + "' only in case (OT-CAT-097)"
+                    );
+                }
+
+                return;
+            }
+        }
+    }
+
+    private HashSet<string>? _namespacePrefixes;
+
+    /// <summary>Every namespace of the catalog and every prefix of one, in capitals.</summary>
+    private HashSet<string> PrefixesOfNamespaces(List<CatalogType> types)
+    {
+        if (_namespacePrefixes is null)
+        {
+            _namespacePrefixes = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var type in types)
+            {
+                var prefix = type.Namespace.ToUpperInvariant();
+                while (prefix.Length > 0 && _namespacePrefixes.Add(prefix))
+                {
+                    prefix = prefix.Substring(0, Math.Max(0, prefix.LastIndexOf('.')));
+                }
+            }
+        }
+
+        return _namespacePrefixes;
     }
 
     private void CheckParameters(CatalogObject type)
@@ -337,11 +451,7 @@ internal sealed partial class CatalogRules
                 continue;
             }
 
-            if (
-                _objects.ContainsKey(parameter)
-                || _unions.ContainsKey(parameter)
-                || _enums.Contains(parameter)
-            )
+            if (_document.Types.Any(t => t.SimpleName == parameter))
             {
                 Fault(
                     OtsDiagnostics.CatalogName,
@@ -385,27 +495,7 @@ internal sealed partial class CatalogRules
             var name = member.Name;
             var at = member.Symbol;
             var label = "'" + owner + "." + member.Symbol.Name + "' (wire name '" + name + "')";
-            if (CatalogNames.DartReservedWords.Contains(name))
-            {
-                Fault(
-                    OtsDiagnostics.CatalogName,
-                    at,
-                    "reserved-word",
-                    label
-                        + " is a reserved word of Dart, which has no escape (OT-CAT-093); rename the member"
-                );
-            }
-            else if (CatalogNames.DartCoreTypeIdentifiers.Contains(name))
-            {
-                Fault(
-                    OtsDiagnostics.CatalogName,
-                    at,
-                    "reserved-word",
-                    label
-                        + " has the name of a core type of Dart, which a field of that name hides inside its class (OT-CAT-093); rename the member"
-                );
-            }
-            else if (parameters.Any(p => Lowered(p) == name))
+            if (parameters.Any(p => Lowered(p) == name))
             {
                 Fault(
                     OtsDiagnostics.CatalogName,
@@ -473,36 +563,6 @@ internal sealed partial class CatalogRules
                         "invalid-name",
                         label
                             + " does not match ^[A-Za-z][A-Za-z0-9]*$ (OT-CAT-010); rename the constant"
-                    );
-                }
-                else if (CatalogNames.DartReservedWords.Contains(member.Name))
-                {
-                    Fault(
-                        OtsDiagnostics.CatalogName,
-                        member.Symbol,
-                        "reserved-word",
-                        label
-                            + " is, with its first letter lowered, a reserved word of Dart (OT-CAT-093); rename the constant"
-                    );
-                }
-                else if (CatalogNames.DartCoreTypeIdentifiers.Contains(member.Name))
-                {
-                    Fault(
-                        OtsDiagnostics.CatalogName,
-                        member.Symbol,
-                        "reserved-word",
-                        label
-                            + " is, with its first letter lowered, the name of a core type of Dart (OT-CAT-093); rename the constant"
-                    );
-                }
-                else if (CatalogNames.ReservedEnumMemberNames.Contains(member.Name))
-                {
-                    Fault(
-                        OtsDiagnostics.CatalogName,
-                        member.Symbol,
-                        "reserved-member-name",
-                        label
-                            + " is a member that a Dart enum defines itself (OT-CAT-092); rename the constant"
                     );
                 }
                 else if (folded.ContainsKey(member.Name.ToUpperInvariant()))

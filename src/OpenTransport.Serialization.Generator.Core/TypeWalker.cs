@@ -1030,7 +1030,8 @@ internal sealed class TypeWalker
     private bool ClaimName(INamedTypeSymbol type)
     {
         var original = type.OriginalDefinition;
-        if (_typeNames.TryGetValue(original.Name, out var other))
+        var name = TypeExpressions.QualifiedName(original);
+        if (_typeNames.TryGetValue(name, out var other))
         {
             if (SymbolEqualityComparer.Default.Equals(other, original))
             {
@@ -1042,12 +1043,12 @@ internal sealed class TypeWalker
                 type,
                 original.ToDisplayString(),
                 other.ToDisplayString(),
-                original.Name
+                name
             );
             return false;
         }
 
-        _typeNames[original.Name] = original;
+        _typeNames[name] = original;
         return true;
     }
 
@@ -1201,8 +1202,85 @@ internal sealed class TypeWalker
     /// <summary>The readable name of the codec class of an object: the type id, then <c>Of</c> and the arguments for a closed generic. Two types can still share it; <see cref="NameResolver"/> keeps them apart.</summary>
     internal static string BaseName(WireObject @object) =>
         @object.Arguments.Count == 0
-            ? @object.Id + "Codec"
-            : @object.Id + "Of" + string.Join("And", @object.Arguments.Select(Mangle)) + "Codec";
+            ? @object.Stem + "Codec"
+            : @object.Stem + "Of" + string.Join("And", @object.Arguments.Select(Mangle)) + "Codec";
+
+    /// <summary>
+    /// Renames the codec classes of the types that share their simple name with a type of another namespace (OT-CAT-097): the
+    /// name then carries the namespace, so it is the same whatever else is compiled beside the two types and code that is
+    /// generated before the compilation can write it. Returns the qualified names of those types.
+    /// </summary>
+    internal HashSet<string> QualifySharedNames()
+    {
+        var shared = new HashSet<string>(
+            _objectList
+                .Select(o => o.Symbol.OriginalDefinition)
+                .Concat(_unionList.Select(u => u.Symbol.OriginalDefinition))
+                .Concat(_enumList.Select(e => e.Symbol.OriginalDefinition))
+                .Select(s => (s.Name, Qualified: TypeExpressions.QualifiedName(s)))
+                .Distinct()
+                .GroupBy(s => s.Name, StringComparer.Ordinal)
+                .Where(g => g.Count() > 1)
+                .SelectMany(g => g.Select(s => s.Qualified)),
+            StringComparer.Ordinal
+        );
+        if (shared.Count == 0)
+        {
+            return shared;
+        }
+
+        foreach (var union in _unionList)
+        {
+            union.Stem = Stem(union.Symbol, shared);
+            union.CodecName = union.Stem + "Codec";
+        }
+
+        foreach (var enumeration in _enumList)
+        {
+            enumeration.Stem = Stem(enumeration.Symbol, shared);
+            enumeration.CodecName = enumeration.Stem + "Codec";
+        }
+
+        foreach (var @object in _objectList)
+        {
+            @object.Stem = Stem(@object.Symbol, shared);
+        }
+
+        // a closed generic is named from its arguments, so those are named first
+        var named = new HashSet<WireObject>();
+        void Name(WireObject @object)
+        {
+            if (named.Add(@object))
+            {
+                foreach (var argument in @object.Arguments)
+                {
+                    for (var node = argument; node is not null; node = node.Item)
+                    {
+                        if (node.Contract is { } contract)
+                        {
+                            Name(contract);
+                        }
+                    }
+                }
+
+                @object.CodecName = BaseName(@object);
+            }
+        }
+
+        foreach (var @object in _objectList)
+        {
+            Name(@object);
+        }
+
+        return shared;
+    }
+
+    /// <summary>The start of the codec class name of a declared type: its name, with its namespace when the name is shared.</summary>
+    internal static string Stem(INamedTypeSymbol type, ICollection<string> shared)
+    {
+        var name = TypeExpressions.QualifiedName(type);
+        return shared.Contains(name) ? name.Replace('.', '_') : type.OriginalDefinition.Name;
+    }
 
     private static string Trim(string codecName) =>
         codecName.Substring(0, codecName.Length - "Codec".Length);

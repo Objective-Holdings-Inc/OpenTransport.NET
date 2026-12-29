@@ -51,12 +51,18 @@ internal sealed partial class CatalogShape
 
     private readonly List<Finding> _findings = [];
 
-    private CatalogShape() { }
+    /// <summary>OT-CAT-097: the most characters of a namespace.</summary>
+    private const int MAX_NAMESPACE_LENGTH = 256;
+
+    /// <summary>True for format 1.1, false for 1.0, null for a format text that is neither.</summary>
+    private readonly bool? _namespaced;
+
+    private CatalogShape(bool? namespaced) => _namespaced = namespaced;
 
     /// <summary>The faults of the document against the schema, sorted by pointer, then code; empty when it conforms.</summary>
-    public static IReadOnlyList<Finding> Validate(JsonValue document)
+    public static IReadOnlyList<Finding> Validate(JsonValue document, bool? namespaced)
     {
-        var shape = new CatalogShape();
+        var shape = new CatalogShape(namespaced);
         shape.Document(document);
         return Sort(shape._findings);
     }
@@ -77,6 +83,12 @@ internal sealed partial class CatalogShape
 
     [GeneratedRegex(@"^[A-Z][A-Za-z0-9]*\z", RegexOptions.CultureInvariant)]
     private static partial Regex UpperName();
+
+    [GeneratedRegex(@"^[A-Z][A-Za-z0-9]*(\.[A-Z][A-Za-z0-9]*)*\z", RegexOptions.CultureInvariant)]
+    private static partial Regex DottedName();
+
+    [GeneratedRegex(@"^[A-Za-z0-9<>,.]+\z", RegexOptions.CultureInvariant)]
+    private static partial Regex QualifiedExpressionCharacters();
 
     [GeneratedRegex(@"^[a-z][A-Za-z0-9]*\z", RegexOptions.CultureInvariant)]
     private static partial Regex LowerName();
@@ -208,7 +220,7 @@ internal sealed partial class CatalogShape
 
     private void ObjectEntry(JsonValue entry)
     {
-        if (!Closed(entry, ["name", "entry", "members"], out var keys))
+        if (!Closed(entry, Required(["name", "entry", "members"]), out var keys))
         {
             return;
         }
@@ -224,6 +236,9 @@ internal sealed partial class CatalogShape
                         "invalid-type-name",
                         "a type name ^[A-Z][A-Za-z0-9]*$"
                     );
+                    break;
+                case "namespace" when _namespaced != false:
+                    Namespace(value);
                     break;
                 case "entry":
                     break;
@@ -252,6 +267,26 @@ internal sealed partial class CatalogShape
             }
         }
     }
+
+    private string[] Required(string[] keys) => _namespaced == true ? [.. keys, "namespace"] : keys;
+
+    private void Namespace(JsonValue value)
+    {
+        Pattern(value, DottedName(), INVALID_NAME, "a namespace of segments ^[A-Z][A-Za-z0-9]*$");
+        if (value.Kind == JsonValueKind.String && value.Text.Length > MAX_NAMESPACE_LENGTH)
+        {
+            Add(SCHEMA, value.Path, "a namespace is at most 256 characters (OT-CAT-097)");
+        }
+    }
+
+    /// <summary>A place that holds the name of a declared type: qualified in format 1.1 (OT-CAT-097).</summary>
+    private void TypeReference(JsonValue value) =>
+        Pattern(
+            value,
+            _namespaced != false ? DottedName() : UpperName(),
+            "invalid-type-name",
+            "a type name"
+        );
 
     private void ParameterName(JsonValue value) =>
         Pattern(value, UpperName(), INVALID_NAME, "a type parameter ^[A-Z][A-Za-z0-9]*$");
@@ -298,7 +333,7 @@ internal sealed partial class CatalogShape
 
     private void EnumEntry(JsonValue entry)
     {
-        if (!Closed(entry, ["name", "entry", "underlying", "members"], out var keys))
+        if (!Closed(entry, Required(["name", "entry", "underlying", "members"]), out var keys))
         {
             return;
         }
@@ -314,6 +349,9 @@ internal sealed partial class CatalogShape
                         "invalid-type-name",
                         "a type name ^[A-Z][A-Za-z0-9]*$"
                     );
+                    break;
+                case "namespace" when _namespaced != false:
+                    Namespace(value);
                     break;
                 case "entry":
                     break;
@@ -378,7 +416,7 @@ internal sealed partial class CatalogShape
 
     private void UnionEntry(JsonValue entry)
     {
-        if (!Closed(entry, ["name", "entry", "cases"], out var keys))
+        if (!Closed(entry, Required(["name", "entry", "cases"]), out var keys))
         {
             return;
         }
@@ -394,6 +432,9 @@ internal sealed partial class CatalogShape
                         "invalid-type-name",
                         "a type name ^[A-Z][A-Za-z0-9]*$"
                     );
+                    break;
+                case "namespace" when _namespaced != false:
+                    Namespace(value);
                     break;
                 case "entry":
                     break;
@@ -428,12 +469,7 @@ internal sealed partial class CatalogShape
                     Pattern(value, LowerName(), "invalid-case-id", "a case id ^[a-z][A-Za-z0-9]*$");
                     break;
                 case "type":
-                    Pattern(
-                        value,
-                        UpperName(),
-                        "invalid-type-name",
-                        "a type name ^[A-Z][A-Za-z0-9]*$"
-                    );
+                    TypeReference(value);
                     break;
                 case "tag":
                     Integer(value, 0, SCHEMA, "union-tag");
@@ -576,7 +612,7 @@ internal sealed partial class CatalogShape
         {
             if (name is "type" or "patch")
             {
-                Pattern(value, UpperName(), "invalid-type-name", "a type name ^[A-Z][A-Za-z0-9]*$");
+                TypeReference(value);
             }
             else
             {
@@ -738,12 +774,16 @@ internal sealed partial class CatalogShape
         {
             Add(SCHEMA, value.Path, "a type expression is at most 4096 characters (OT-CAT-052)");
         }
-        else if (!ExpressionCharacters().IsMatch(value.Text))
+        else if (
+            !(
+                _namespaced != false ? QualifiedExpressionCharacters() : ExpressionCharacters()
+            ).IsMatch(value.Text)
+        )
         {
             Add(
                 SCHEMA,
                 value.Path,
-                "a type expression holds only letters, digits, '<', '>' and ',' (OT-CAT-050)"
+                "a type expression holds only letters, digits, '<', '>', ',' and in format 1.1 '.' (OT-CAT-050)"
             );
         }
     }

@@ -73,7 +73,7 @@ internal static partial class ServerDispatchEmitter
             WriteRestInvoker(code, op, callContext, cancellationToken);
         }
 
-        WireHelpers(code, TypesOf(restOps));
+        WireHelpers(code, TypesOf(restOps), service.SharedNames);
         code.Close();
         return code.ToString();
     }

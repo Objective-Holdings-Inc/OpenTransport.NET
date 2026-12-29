@@ -294,9 +294,7 @@ internal sealed class SchemaBuilder
         var union = ancestors.Select(a => a.Type).FirstOrDefault(t => t.Entry == "union");
         if (union is not null && union.Cases.Any(c => c.Type == type.Name))
         {
-            var id =
-                union.Cases.FirstOrDefault(c => c.Type == type.Name)?.Id
-                ?? char.ToLowerInvariant(type.Name[0]) + type.Name[1..];
+            var id = union.Cases.First(c => c.Type == type.Name).Id;
             properties["$type"] = Nodes.Obj(
                 ("type", JsonValue.Create("string")),
                 ("const", JsonValue.Create(id))

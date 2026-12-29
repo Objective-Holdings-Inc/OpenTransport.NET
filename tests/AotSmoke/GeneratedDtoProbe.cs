@@ -8,6 +8,7 @@ using System.Globalization;
 using System.Numerics;
 using System.Text;
 using OpenTransport.AotSmoke.Dtos;
+using OpenTransport.AotSmoke.Dtos.Security;
 using OpenTransport.Serialization;
 using OpenTransport.Serialization.Generated;
 

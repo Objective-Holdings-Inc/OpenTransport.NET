@@ -268,7 +268,7 @@ internal sealed class DiagnosticTests
             "two types named alike",
             """
             namespace One { [DataContract] public sealed record Dup { [DataMember] public required int X { get; init; } } }
-            namespace Two { [DataContract] public sealed record Dup { [DataMember] public required int X { get; init; } } }
+            namespace One { public static class Holder { [DataContract] public sealed record Dup { [DataMember] public required int X { get; init; } } } }
             """
         );
         yield return (

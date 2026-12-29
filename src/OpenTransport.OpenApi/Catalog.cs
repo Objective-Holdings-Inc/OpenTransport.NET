@@ -70,27 +70,29 @@ internal sealed class Catalog
     private static Catalog Read(JsonObject root)
     {
         var format = root["format"]?.GetValue<string>();
-        if (format != "1.0")
+        if (format is not ("1.0" or "1.1"))
         {
             throw new OpenApiException(
                 "unsupported-format",
-                "unsupported-format: OpenAPI emission writes catalog format 1.0, not '"
+                "unsupported-format: OpenAPI emission reads catalog formats 1.0 and 1.1, not '"
                     + (format ?? "")
                     + "'"
             );
         }
 
+        var namespaced = format == "1.1";
+
         var info = root["info"] as JsonObject ?? [];
         var types = new List<CatalogType>();
         foreach (var entry in Array(root["types"]))
         {
-            types.Add(ReadType(Entry(entry, "a type")));
+            types.Add(ReadType(Entry(entry, "a type"), namespaced));
         }
 
         var services = new List<CatalogService>();
         foreach (var entry in Array(root["services"]))
         {
-            services.Add(ReadService(Entry(entry, "a service")));
+            services.Add(ReadService(Entry(entry, "a service"), namespaced));
         }
 
         var closed = new List<TypeExpr>();
@@ -100,7 +102,7 @@ internal sealed class Catalog
                 entry is JsonValue v && v.TryGetValue<string>(out var closedUse)
                     ? closedUse
                     : throw new OpenApiException("invalid-catalog", "a closed use is not a string");
-            closed.Add(TypeExpressions.Parse(text));
+            closed.Add(TypeExpressions.Parse(text, namespaced));
         }
 
         var byName = new Dictionary<string, CatalogType>(StringComparer.Ordinal);
@@ -115,15 +117,121 @@ internal sealed class Catalog
             }
         }
 
-        return new Catalog
+        return CheckReferences(
+            new Catalog
+            {
+                Title = info["title"]?.GetValue<string>() ?? "",
+                Version = info["version"]?.GetValue<string>() ?? "",
+                Types = types,
+                Services = services,
+                ClosedUses = closed,
+                ByName = byName,
+            },
+            namespaced
+        );
+    }
+
+    private static Catalog CheckReferences(Catalog catalog, bool namespaced)
+    {
+        if (!namespaced)
         {
-            Title = info["title"]?.GetValue<string>() ?? "",
-            Version = info["version"]?.GetValue<string>() ?? "",
-            Types = types,
-            Services = services,
-            ClosedUses = closed,
-            ByName = byName,
-        };
+            return catalog;
+        }
+
+        void CheckExpr(TypeExpr? expr, HashSet<string> parameters)
+        {
+            if (expr is null)
+            {
+                return;
+            }
+
+            switch (expr)
+            {
+                case NamedExpr named:
+                    if (!catalog.ByName.ContainsKey(named.Name) && !parameters.Contains(named.Name))
+                    {
+                        throw new OpenApiException(
+                            "invalid-catalog",
+                            $"unknown-type: '{named.Name}' is neither a declared type nor a type parameter (OT-CAT-097)"
+                        );
+                    }
+
+                    foreach (var arg in named.Args)
+                    {
+                        CheckExpr(arg, parameters);
+                    }
+
+                    break;
+                case ListExpr list:
+                    CheckExpr(list.Item, parameters);
+                    break;
+                case MapExpr map:
+                    CheckExpr(map.Value, parameters);
+                    break;
+                case NullableExpr nullable:
+                    CheckExpr(nullable.Inner, parameters);
+                    break;
+            }
+        }
+
+        var empty = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var type in catalog.Types)
+        {
+            var parameters =
+                type.Parameters.Count == 0
+                    ? empty
+                    : new HashSet<string>(type.Parameters, StringComparer.Ordinal);
+            CheckExpr(type.Parent, parameters);
+            foreach (var member in type.Members)
+            {
+                CheckExpr(member.Type, parameters);
+            }
+
+            foreach (var kase in type.Cases)
+            {
+                if (!catalog.ByName.ContainsKey(kase.Type))
+                {
+                    throw new OpenApiException(
+                        "invalid-catalog",
+                        $"unknown-type: union case type '{kase.Type}' is not declared (OT-CAT-097)"
+                    );
+                }
+            }
+        }
+
+        foreach (var closedUse in catalog.ClosedUses)
+        {
+            CheckExpr(closedUse, empty);
+        }
+
+        foreach (var service in catalog.Services)
+        {
+            foreach (var op in service.Operations)
+            {
+                CheckOperationExprs(op);
+            }
+
+            foreach (var hub in service.Hubs)
+            {
+                foreach (var op in hub.Operations)
+                {
+                    CheckOperationExprs(op);
+                }
+            }
+        }
+
+        void CheckOperationExprs(CatalogOperation op)
+        {
+            foreach (var parameter in op.Parameters)
+            {
+                CheckExpr(parameter.Type, empty);
+            }
+
+            CheckExpr(op.Request, empty);
+            CheckExpr(op.Response, empty);
+        }
+
+        return catalog;
     }
 
     // A key this reader needs: missing, null or not a string is a refused catalog, never a NullReferenceException. The
@@ -141,7 +249,44 @@ internal sealed class Catalog
         node as JsonObject
         ?? throw new OpenApiException("invalid-catalog", what + " is not an object");
 
-    private static CatalogType ReadType(JsonObject o)
+    /// <summary>
+    /// The name that identifies a type entry: in format 1.1 its namespace, a dot and its name (OT-CAT-097); in format 1.0,
+    /// which has no <c>namespace</c>, its name.
+    /// </summary>
+    private static string TypeIdentity(JsonObject o, bool namespaced)
+    {
+        var name = Required(o, "name");
+        if (!IsTypeName(name))
+        {
+            throw new OpenApiException(
+                "invalid-catalog",
+                $"invalid-type-name: '{name}' does not match ^[A-Z][A-Za-z0-9]*$"
+            );
+        }
+
+        if (!namespaced)
+        {
+            return o.ContainsKey("namespace")
+                ? throw new OpenApiException(
+                    "invalid-catalog",
+                    "schema: a type of a format 1.0 catalog has no namespace"
+                )
+                : name;
+        }
+
+        var ns = Required(o, "namespace");
+        if (ns.Length > 256 || !IsTypeReference(ns, namespaced: true))
+        {
+            throw new OpenApiException(
+                "invalid-catalog",
+                $"invalid-name: namespace '{ns}' must match ^[A-Z][A-Za-z0-9]*(\\.[A-Z][A-Za-z0-9]*)*$ and be at most 256 characters (OT-CAT-097)"
+            );
+        }
+
+        return ns + "." + name;
+    }
+
+    private static CatalogType ReadType(JsonObject o, bool namespaced)
     {
         var entry = Required(o, "entry");
         var members = new List<CatalogMember>();
@@ -149,7 +294,7 @@ internal sealed class Catalog
         var cases = new List<CatalogCase>();
         if (entry is "object" or "union")
         {
-            members = ReadMembers(o);
+            members = ReadMembers(o, namespaced);
         }
         else if (entry == "enum")
         {
@@ -177,11 +322,19 @@ internal sealed class Catalog
             foreach (var c in Array(o["cases"]))
             {
                 var kase = Entry(c, "a union case");
+                var caseType = Required(kase, "type");
+                if (!IsTypeReference(caseType, namespaced))
+                {
+                    throw new OpenApiException(
+                        "invalid-catalog",
+                        $"invalid-type-name: union case type '{caseType}' is not valid"
+                    );
+                }
 
                 cases.Add(
                     new CatalogCase(
                         Required(kase, "id"),
-                        Required(kase, "type"),
+                        caseType,
                         kase["tag"]?.GetValue<int>() ?? cases.Count
                     )
                 );
@@ -199,12 +352,12 @@ internal sealed class Catalog
 
         return new CatalogType
         {
-            Name = Required(o, "name"),
+            Name = TypeIdentity(o, namespaced),
             Entry = entry,
             Description = o["description"]?.GetValue<string>(),
             Abstract = o["abstract"]?.GetValue<bool>() ?? false,
             Parent = o["parent"] is JsonValue parent
-                ? TypeExpressions.Parse(parent.GetValue<string>())
+                ? TypeExpressions.Parse(parent.GetValue<string>(), namespaced)
                 : null,
             Underlying = o["underlying"]?.GetValue<string>(),
             Flags = o["flags"]?.GetValue<bool>() ?? false,
@@ -216,7 +369,7 @@ internal sealed class Catalog
         };
     }
 
-    private static CatalogService ReadService(JsonObject o)
+    private static CatalogService ReadService(JsonObject o, bool namespaced)
     {
         IReadOnlyList<string> serviceRoles = TryReadSecurity(
             o,
@@ -230,15 +383,15 @@ internal sealed class Catalog
         foreach (var h in Array(o["hubs"]))
         {
             var hub = Entry(h, "a hub");
-            var read = ReadHub(hub, serviceRoles);
-            CheckAnonymous(read.Operations, IsRecordHub(hub));
+            var read = ReadHub(hub, serviceRoles, namespaced);
+            CheckAnonymous(read.Operations, IsRecordHub(hub, namespaced));
             hubs.Add(read);
         }
 
         var operations = new List<CatalogOperation>();
         foreach (var op in Array(o["operations"]))
         {
-            operations.Add(ReadOperation(Entry(op, "an operation"), serviceRoles));
+            operations.Add(ReadOperation(Entry(op, "an operation"), serviceRoles, namespaced));
         }
 
         CheckAnonymous(operations, recordHub: false);
@@ -254,7 +407,11 @@ internal sealed class Catalog
         };
     }
 
-    private static CatalogHub ReadHub(JsonObject o, IReadOnlyList<string> serviceRoles)
+    private static CatalogHub ReadHub(
+        JsonObject o,
+        IReadOnlyList<string> serviceRoles,
+        bool namespaced
+    )
     {
         // The effective roles are the hub's own, even when empty, else the service's (catalog.md 8.2).
         IReadOnlyList<string> hubRoles = TryReadSecurity(
@@ -268,7 +425,7 @@ internal sealed class Catalog
         var operations = new List<CatalogOperation>();
         foreach (var op in Array(o["operations"]))
         {
-            operations.Add(ReadOperation(Entry(op, "an operation"), hubRoles));
+            operations.Add(ReadOperation(Entry(op, "an operation"), hubRoles, namespaced));
         }
 
         return new CatalogHub
@@ -283,7 +440,8 @@ internal sealed class Catalog
 
     private static CatalogOperation ReadOperation(
         JsonObject o,
-        IReadOnlyList<string> inheritedRoles
+        IReadOnlyList<string> inheritedRoles,
+        bool namespaced
     )
     {
         var parameters = new List<CatalogParameter>();
@@ -294,7 +452,7 @@ internal sealed class Catalog
             parameters.Add(
                 new CatalogParameter(
                     Required(param, "name"),
-                    TypeExpressions.Parse(Required(param, "type")),
+                    TypeExpressions.Parse(Required(param, "type"), namespaced),
                     param["description"]?.GetValue<string>()
                 )
             );
@@ -330,8 +488,8 @@ internal sealed class Catalog
             Method = transports.Contains("rest") ? Required(o, "method") : null,
             Transports = transports,
             Parameters = parameters,
-            Request = request is null ? null : TypeExpressions.Parse(request),
-            Response = TypeExpressions.Parse(Required(o, "response")),
+            Request = request is null ? null : TypeExpressions.Parse(request, namespaced),
+            Response = TypeExpressions.Parse(Required(o, "response"), namespaced),
             Problems = problems,
             Summary = o["summary"]?.GetValue<string>(),
             Description = o["description"]?.GetValue<string>(),
@@ -365,7 +523,7 @@ internal sealed class Catalog
         }
     }
 
-    private static List<CatalogMember> ReadMembers(JsonObject o)
+    private static List<CatalogMember> ReadMembers(JsonObject o, bool namespaced)
     {
         var members = new List<CatalogMember>();
         foreach (var m in Array(o["members"]))
@@ -374,7 +532,7 @@ internal sealed class Catalog
             members.Add(
                 new CatalogMember(
                     Required(member, "name"),
-                    TypeExpressions.Parse(Required(member, "type")),
+                    TypeExpressions.Parse(Required(member, "type"), namespaced),
                     member["position"]?.GetValue<int>() ?? members.Count,
                     member["description"]?.GetValue<string>(),
                     member["obsolete"]?.GetValue<string>(),
@@ -475,7 +633,7 @@ internal sealed class Catalog
     }
 
     /// <summary>A hub with a <c>record</c> key is a record hub; the key holds exactly a <c>type</c> and a <c>patch</c> name.</summary>
-    private static bool IsRecordHub(JsonObject hub)
+    private static bool IsRecordHub(JsonObject hub, bool namespaced)
     {
         if (!hub.TryGetPropertyValue("record", out var record))
         {
@@ -486,10 +644,10 @@ internal sealed class Catalog
             record is not JsonObject { Count: 2 } keys
             || keys["type"] is not JsonValue type
             || !type.TryGetValue<string>(out var typeName)
-            || !IsTypeName(typeName)
+            || !IsTypeReference(typeName, namespaced)
             || keys["patch"] is not JsonValue patch
             || !patch.TryGetValue<string>(out var patchName)
-            || !IsTypeName(patchName)
+            || !IsTypeReference(patchName, namespaced)
         )
         {
             throw Malformed(
@@ -506,6 +664,10 @@ internal sealed class Catalog
         text.Length > 0
         && IsAsciiLetter(text[0])
         && text.All(c => IsAsciiLetter(c) || c is >= '0' and <= '9' or '.' or '_' or '-');
+
+    /// <summary>The name of a declared type: qualified in format 1.1 (OT-CAT-097).</summary>
+    private static bool IsTypeReference(string text, bool namespaced) =>
+        namespaced ? text.Split('.').All(IsTypeName) : IsTypeName(text);
 
     /// <summary>A type name: ASCII, <c>^[A-Z][A-Za-z0-9]*$</c>.</summary>
     private static bool IsTypeName(string text) =>

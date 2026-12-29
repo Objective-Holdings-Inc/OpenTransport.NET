@@ -34,7 +34,10 @@ internal sealed class CatalogRefusalTests
 
         foreach (var (id, name, source, _) in CatalogDiagnosticCases.All())
         {
-            yield return (id + " " + name, [("refused.cs", PRELUDE + source)]);
+            yield return (
+                id + " " + name,
+                [("refused.cs", CatalogDiagnosticCases.InNamespace(PRELUDE, source))]
+            );
         }
     }
 

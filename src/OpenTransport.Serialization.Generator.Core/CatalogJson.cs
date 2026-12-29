@@ -10,14 +10,15 @@ using System.Text;
 namespace OpenTransport.Serialization.Generator;
 
 /// <summary>
-/// Writes the catalog text. The text is a function of the document alone: types ascending by the UTF-8 bytes of the name,
+/// Writes the catalog text. The text is a function of the document alone: types ascending by the UTF-8 bytes of the namespace and then
+/// of the name,
 /// members in position order, two-space indentation, one member, case or enum member per line, <c>\n</c> line ends and a
 /// final line feed. No timestamp, no path, no version of a tool.
 /// </summary>
 internal static class CatalogJson
 {
     /// <summary>The catalog format this writer implements.</summary>
-    internal const string FORMAT = "1.0";
+    internal const string FORMAT = "1.1";
 
     internal static string Write(CatalogDocument document)
     {
@@ -28,8 +29,10 @@ internal static class CatalogJson
             .Append(", \"version\": ")
             .Append(Quote(document.Version))
             .Append(" },\n");
+        var utf8 = Comparer<string>.Create(MemberOrdering.CompareUtf8);
         var types = document
-            .Types.OrderBy(t => t.Name, Comparer<string>.Create(MemberOrdering.CompareUtf8))
+            .Types.OrderBy(t => t.Namespace, utf8)
+            .ThenBy(t => t.SimpleName, utf8)
             .ToList();
         if (types.Count == 0)
         {
@@ -83,7 +86,8 @@ internal static class CatalogJson
 
     private static void WriteType(StringBuilder json, CatalogType type)
     {
-        json.Append("    {\n      \"name\": ").Append(Quote(type.Name)).Append(",\n");
+        json.Append("    {\n      \"namespace\": ").Append(Quote(type.Namespace)).Append(",\n");
+        json.Append("      \"name\": ").Append(Quote(type.SimpleName)).Append(",\n");
         switch (type)
         {
             case CatalogObject o:

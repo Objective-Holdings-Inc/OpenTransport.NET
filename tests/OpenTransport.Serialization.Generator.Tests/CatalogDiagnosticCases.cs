@@ -13,6 +13,20 @@ internal static class CatalogDiagnosticCases
 {
     private const string USINGS = "using System.ComponentModel;\n";
 
+    /// <summary>
+    /// <paramref name="source"/> behind <paramref name="usings"/>. A catalog type needs a namespace (OT-CAT-097), so a source
+    /// that declares none is put in one; the usings end in a blank line, which the declaration takes, so line numbers stay.
+    /// </summary>
+    internal static string InNamespace(string usings, string source) =>
+        usings.TrimEnd('\n')
+        + "\n"
+        + (
+            source.Contains("namespace ", System.StringComparison.Ordinal)
+                ? "\n"
+                : "namespace Cases;\n"
+        )
+        + source;
+
     /// <summary>The case: an id, a name, the contract source and every diagnostic it must raise, as <c>OTS####|message</c>, in order.</summary>
     internal static IEnumerable<(string Id, string Name, string Source, string[] Expected)> All()
     {
@@ -53,22 +67,6 @@ internal static class CatalogDiagnosticCases
         );
         yield return (
             "OTS0030",
-            "reserved-word as a member",
-            "[DataContract] public sealed record A { [DataMember] public required int Class { get; init; } }",
-            [
-                "OTS0030|reserved-word: 'A.Class' (wire name 'class') is a reserved word of Dart, which has no escape (OT-CAT-093); rename the member",
-            ]
-        );
-        yield return (
-            "OTS0030",
-            "reserved-word as a core type of Dart",
-            "[DataContract] public sealed record A { [DataMember] public required int Int { get; init; } }",
-            [
-                "OTS0030|reserved-word: 'A.Int' (wire name 'int') has the name of a core type of Dart, which a field of that name hides inside its class (OT-CAT-093); rename the member",
-            ]
-        );
-        yield return (
-            "OTS0030",
             "reserved-member-name",
             "[DataContract] public sealed record A { [DataMember] public required int HashCode { get; init; } }",
             [
@@ -103,7 +101,7 @@ internal static class CatalogDiagnosticCases
             [DataContract] public sealed record Holder { [DataMember] public required Page<int> P { get; init; } }
             """,
             [
-                "OTS0030|parameter-shadows-type: type parameter 'Item' of 'Page' has the name of a declared type (OT-CAT-010); name it T, TValue or similar",
+                "OTS0030|parameter-shadows-type: type parameter 'Item' of 'Cases.Page' has the name of a declared type (OT-CAT-010); name it T, TValue or similar",
             ]
         );
         yield return (
@@ -114,7 +112,7 @@ internal static class CatalogDiagnosticCases
             [DataContract] public sealed record Holder { [DataMember] public required Page<int> P { get; init; } }
             """,
             [
-                "OTS0030|reserved-type-parameter-name: type parameter 'String' of 'Page' has the name of a type that generated code uses unqualified (OT-CAT-094)",
+                "OTS0030|reserved-type-parameter-name: type parameter 'String' of 'Cases.Page' has the name of a type that generated code uses unqualified (OT-CAT-094)",
             ]
         );
         yield return (
@@ -125,7 +123,7 @@ internal static class CatalogDiagnosticCases
             [DataContract] public sealed record Holder { [DataMember] public required Page<int> P { get; init; } }
             """,
             [
-                "OTS0030|invalid-name: type parameter 't' of 'Page' does not match ^[A-Z][A-Za-z0-9]*$ (OT-CAT-010)",
+                "OTS0030|invalid-name: type parameter 't' of 'Cases.Page' does not match ^[A-Z][A-Za-z0-9]*$ (OT-CAT-010)",
             ]
         );
         yield return (
@@ -133,31 +131,7 @@ internal static class CatalogDiagnosticCases
             "invalid-name of an enum member",
             "[DataContract] public enum E { [EnumMember] Not_Set = 0 }",
             [
-                "OTS0030|invalid-name: 'E.Not_Set' does not match ^[A-Za-z][A-Za-z0-9]*$ (OT-CAT-010); rename the constant",
-            ]
-        );
-        yield return (
-            "OTS0030",
-            "reserved-word as an enum member",
-            "[DataContract] public enum E { [EnumMember] Default = 0 }",
-            [
-                "OTS0030|reserved-word: 'E.Default' is, with its first letter lowered, a reserved word of Dart (OT-CAT-093); rename the constant",
-            ]
-        );
-        yield return (
-            "OTS0030",
-            "reserved-word as an enum member of a core type of Dart",
-            "[DataContract] public enum E { [EnumMember] Int = 0 }",
-            [
-                "OTS0030|reserved-word: 'E.Int' is, with its first letter lowered, the name of a core type of Dart (OT-CAT-093); rename the constant",
-            ]
-        );
-        yield return (
-            "OTS0030",
-            "reserved-member-name of an enum",
-            "[DataContract] public enum E { [EnumMember] Name = 0 }",
-            [
-                "OTS0030|reserved-member-name: 'E.Name' is a member that a Dart enum defines itself (OT-CAT-092); rename the constant",
+                "OTS0030|invalid-name: 'Cases.E.Not_Set' does not match ^[A-Za-z][A-Za-z0-9]*$ (OT-CAT-010); rename the constant",
             ]
         );
         yield return (
@@ -165,7 +139,7 @@ internal static class CatalogDiagnosticCases
             "name-case-collision of enum members",
             "[DataContract] public enum E { [EnumMember] Red = 0, [EnumMember] RED = 1 }",
             [
-                "OTS0030|name-case-collision: 'E.RED' differs from 'Red' only in case: both would be one identifier in generated code (OT-CAT-010)",
+                "OTS0030|name-case-collision: 'Cases.E.RED' differs from 'Red' only in case: both would be one identifier in generated code (OT-CAT-010)",
             ]
         );
         yield return (
@@ -173,7 +147,7 @@ internal static class CatalogDiagnosticCases
             "duplicate-enum-value",
             "[DataContract] public enum E { [EnumMember] A = 1, [EnumMember] B = 1 }",
             [
-                "OTS0031|duplicate-enum-value: 'E.B' has the value 1 of 'E.A'; an alias is a second name for one value",
+                "OTS0031|duplicate-enum-value: 'Cases.E.B' has the value 1 of 'Cases.E.A'; an alias is a second name for one value",
             ]
         );
         yield return (
@@ -181,14 +155,14 @@ internal static class CatalogDiagnosticCases
             "flags-negative-value",
             "[DataContract] [System.Flags] public enum F { [EnumMember] Neg = -1 }",
             [
-                "OTS0031|flags-negative-value: 'F.Neg' = -1 is negative: a flags value is a set of bits",
+                "OTS0031|flags-negative-value: 'Cases.F.Neg' = -1 is negative: a flags value is a set of bits",
             ]
         );
         yield return (
             "OTS0031",
             "an enum with no member",
             "[DataContract] public enum E { }",
-            ["OTS0031|schema: enum 'E' has no member; an enum entry needs at least one"]
+            ["OTS0031|schema: enum 'Cases.E' has no member; an enum entry needs at least one"]
         );
         yield return (
             "OTS0032",
@@ -196,7 +170,7 @@ internal static class CatalogDiagnosticCases
             USINGS
                 + "[DataContract] [Description(\"a\\u200Bb\")] public sealed record A { [DataMember] public required int X { get; init; } }",
             [
-                "OTS0032|invalid-text: the [Description] of 'A' has U+200B at index 1, a format character (invisible or bidirectional control) (OT-CAT-011)",
+                "OTS0032|invalid-text: the [Description] of 'Cases.A' has U+200B at index 1, a format character (invisible or bidirectional control) (OT-CAT-011)",
             ]
         );
         yield return (
@@ -205,7 +179,7 @@ internal static class CatalogDiagnosticCases
             USINGS
                 + "[DataContract] public sealed record A { [Description(\"\")] [DataMember] public required int X { get; init; } }",
             [
-                "OTS0032|invalid-text: the [Description] of 'A.X' is empty: a description is a non-empty string",
+                "OTS0032|invalid-text: the [Description] of 'Cases.A.X' is empty: a description is a non-empty string",
             ]
         );
         yield return (
@@ -213,7 +187,7 @@ internal static class CatalogDiagnosticCases
             "a description of a carriage return",
             USINGS + "[DataContract] public enum E { [EnumMember] [Description(\"a\\rb\")] A = 0 }",
             [
-                "OTS0032|invalid-text: the [Description] of 'E.A' has U+000D at index 1, a control character (OT-CAT-011)",
+                "OTS0032|invalid-text: the [Description] of 'Cases.E.A' has U+000D at index 1, a control character (OT-CAT-011)",
             ]
         );
         yield return (
@@ -224,7 +198,7 @@ internal static class CatalogDiagnosticCases
                 + new string('x', 4097)
                 + "\")] public sealed record A { [DataMember] public required int X { get; init; } }",
             [
-                "OTS0032|invalid-text: the [Description] of 'A' is 4097 UTF-16 code units long and the limit is 4096 (OT-CAT-011)",
+                "OTS0032|invalid-text: the [Description] of 'Cases.A' is 4097 UTF-16 code units long and the limit is 4096 (OT-CAT-011)",
             ]
         );
         // the review's inputs, verbatim (S2b round 1, B1 and B2)
@@ -291,7 +265,7 @@ internal static class CatalogDiagnosticCases
             [DataContract] public sealed record Holder { [DataMember] public required Bag<Guid, int> Bag { get; init; } }
             """,
             [
-                "OTS0033|invalid-map-key: map key 'TKey' in the type of 'Bag.Items' is not a string or a uuid; a type parameter is refused as a key too, because a template is written once (OT-CAT-051, OT-WIRE-514); use a string or System.Guid key, or wrap the map in a contract type",
+                "OTS0033|invalid-map-key: map key 'TKey' in the type of 'Cases.Bag.Items' is not a string or a uuid; a type parameter is refused as a key too, because a template is written once (OT-CAT-051, OT-WIRE-514); use a string or System.Guid key, or wrap the map in a contract type",
             ]
         );
         yield return (
@@ -302,7 +276,7 @@ internal static class CatalogDiagnosticCases
             [DataContract] public sealed record Holder { [DataMember] public required Bag<string, int> Bag { get; init; } }
             """,
             [
-                "OTS0033|invalid-map-key: map key 'TKey' in the type of 'Bag.Items' is not a string or a uuid; a type parameter is refused as a key too, because a template is written once (OT-CAT-051, OT-WIRE-514); use a string or System.Guid key, or wrap the map in a contract type",
+                "OTS0033|invalid-map-key: map key 'TKey' in the type of 'Cases.Bag.Items' is not a string or a uuid; a type parameter is refused as a key too, because a template is written once (OT-CAT-051, OT-WIRE-514); use a string or System.Guid key, or wrap the map in a contract type",
             ]
         );
         yield return (
@@ -325,11 +299,11 @@ internal static class CatalogDiagnosticCases
             "OTS0030",
             "N8 two abstract bases with one name",
             """
-            namespace A { [DataContract] public abstract record Base { [DataMember] public required int X { get; init; } } [DataContract] public sealed record One : Base { [DataMember] public required int Y { get; init; } } }
-            namespace B { [DataContract] public abstract record Base { [DataMember] public required int X { get; init; } } [DataContract] public sealed record Two : Base { [DataMember] public required int Y { get; init; } } }
+            namespace A { public static class Holder { [DataContract] public abstract record Base { [DataMember] public required int X { get; init; } } [DataContract] public sealed record One : Base { [DataMember] public required int Y { get; init; } } } }
+            namespace A { [DataContract] public abstract record Base { [DataMember] public required int X { get; init; } } [DataContract] public sealed record Two : Base { [DataMember] public required int Y { get; init; } } }
             """,
             [
-                "OTS0030|duplicate-type-name: type name 'Base' is declared twice (OT-CAT-010): two contract types, or two closures of one, have the simple name 'Base'; a catalog type is named by its simple name, so rename one of them",
+                "OTS0030|duplicate-type-name: type name 'A.Base' is declared twice (OT-CAT-097): a name is declared once in a namespace, whatever its type parameters; rename one of the types",
             ]
         );
         yield return (
@@ -340,7 +314,7 @@ internal static class CatalogDiagnosticCases
             [DataContract] public sealed record A { [DataMember] public required Page<IReadOnlyList<int>> P { get; init; } }
             """,
             [
-                "OTS0033|generic-argument-is-collection: 'list<int32>' in the type of 'A.P' is a collection and cannot be an argument of 'Page': a generated DTO owns and freezes its collections, which it cannot do for a member typed by a type parameter; wrap the collection in a contract type (OT-CAT-054)",
+                "OTS0033|generic-argument-is-collection: 'list<int32>' in the type of 'Cases.A.P' is a collection and cannot be an argument of 'Cases.Page': a generated DTO owns and freezes its collections, which it cannot do for a member typed by a type parameter; wrap the collection in a contract type (OT-CAT-054)",
             ]
         );
         yield return (
@@ -351,7 +325,7 @@ internal static class CatalogDiagnosticCases
             [DataContract] public sealed record A { [DataMember] public required Box<int> B { get; init; } }
             """,
             [
-                "OTS0033|nullable-type-parameter: the type of 'Box.Maybe' makes the type parameter 'T' nullable; in C# 'T?' on an unconstrained type parameter is no Nullable<T>, so the argument itself must say it is nullable, as in Box<int?> (OT-CAT-055)",
+                "OTS0033|nullable-type-parameter: the type of 'Cases.Box.Maybe' makes the type parameter 'T' nullable; in C# 'T?' on an unconstrained type parameter is no Nullable<T>, so the argument itself must say it is nullable, as in Box<int?> (OT-CAT-055)",
             ]
         );
         yield return (
@@ -363,7 +337,7 @@ internal static class CatalogDiagnosticCases
                 + new string('>', 65)
                 + " X { get; init; } }",
             [
-                "OTS0033|type-nesting-too-deep: the type of 'A.X' nests 65 levels and the most is 64, the depth limit of a value (OT-CAT-053)",
+                "OTS0033|type-nesting-too-deep: the type of 'Cases.A.X' nests 65 levels and the most is 64, the depth limit of a value (OT-CAT-053)",
             ]
         );
         yield return (
@@ -374,7 +348,7 @@ internal static class CatalogDiagnosticCases
             [DataContract] public sealed record A { [DataMember] public required Node<string> N { get; init; } }
             """,
             [
-                "OTS0033|non-regular-generic: 'Node' names 'Node<int32>' on a path back to itself with arguments other than its own parameters <T>: closing it would never end (OT-CAT-022)",
+                "OTS0033|non-regular-generic: 'Cases.Node' names 'Cases.Node<int32>' on a path back to itself with arguments other than its own parameters <T>: closing it would never end (OT-CAT-022)",
             ]
         );
         yield return (
@@ -382,7 +356,7 @@ internal static class CatalogDiagnosticCases
             "generic-instantiation-limit",
             FanSource(513),
             [
-                "OTS0033|generic-instantiation-limit: closing 'Fan<int32>' leads to more than 512 closed types or an expression of more than 1024 parts (OT-CAT-022)",
+                "OTS0033|generic-instantiation-limit: closing 'Cases.Fan<int32>' leads to more than 512 closed types or an expression of more than 1024 parts (OT-CAT-022)",
             ]
         );
         yield return (
@@ -440,7 +414,7 @@ internal static class CatalogDiagnosticCases
             [DataContract] public sealed record Bad { [DataMember] public required Box<Bad> B { get; init; } }
             """,
             [
-                "OTS0035|uninhabitable-type: 'Bad' has no finite value: its required members lead back to itself; make one of them nullable or a list",
+                "OTS0035|uninhabitable-type: 'Cases.Bad' has no finite value: its required members lead back to itself; make one of them nullable or a list",
             ]
         );
         yield return (
@@ -451,8 +425,8 @@ internal static class CatalogDiagnosticCases
             [DataContract] public sealed record C : U { [DataMember] public required U Next { get; init; } }
             """,
             [
-                "OTS0035|uninhabitable-type: 'C' has no finite value: its required members lead back to itself; make one of them nullable or a list",
-                "OTS0035|uninhabitable-type: 'U' has no finite value: none of its cases has one",
+                "OTS0035|uninhabitable-type: 'Cases.C' has no finite value: its required members lead back to itself; make one of them nullable or a list",
+                "OTS0035|uninhabitable-type: 'Cases.U' has no finite value: none of its cases has one",
             ]
         );
         yield return (
@@ -460,7 +434,7 @@ internal static class CatalogDiagnosticCases
             "uninhabitable-type",
             "[DataContract] public sealed record A { [DataMember] public required A Self { get; init; } }",
             [
-                "OTS0035|uninhabitable-type: 'A' has no finite value: its required members lead back to itself; make one of them nullable or a list",
+                "OTS0035|uninhabitable-type: 'Cases.A' has no finite value: its required members lead back to itself; make one of them nullable or a list",
             ]
         );
         yield return (
@@ -468,7 +442,7 @@ internal static class CatalogDiagnosticCases
             "client-default-missing",
             "[DataContract] public sealed record A { [DataMember, ClientDefault] public required int X { get; init; } }",
             [
-                "OTS0036|client-default-missing: 'A.X' is marked with [ClientDefault] and has no constant default (OT-CAT-110)",
+                "OTS0036|client-default-missing: 'Cases.A.X' is marked with [ClientDefault] and has no constant default (OT-CAT-110)",
             ]
         );
         yield return (
@@ -476,7 +450,7 @@ internal static class CatalogDiagnosticCases
             "client-default-not-constant",
             "[DataContract] public sealed record A { [DataMember, ClientDefault] public required int X { get; init; } = Environment.ProcessorCount; }",
             [
-                "OTS0036|client-default-not-constant: 'A.X' clientDefault is not a compile-time constant of the slot (OT-CAT-110)",
+                "OTS0036|client-default-not-constant: 'Cases.A.X' clientDefault is not a compile-time constant of the slot (OT-CAT-110)",
             ]
         );
         yield return (
@@ -518,7 +492,7 @@ internal static class CatalogDiagnosticCases
             [DataContract] public sealed record Holder { [DataMember, ClientDefault] public required F X { get; init; } = F.None; }
             """,
             [
-                "OTS0036|client-default-ineligible: 'Holder.X' is not a slot a client default can carry: clientDefault is a boolean, an integer, a plain enum integer, a string, or null of one of those, and not a flags member (OT-CAT-110)",
+                "OTS0036|client-default-ineligible: 'Cases.Holder.X' is not a slot a client default can carry: clientDefault is a boolean, an integer, a plain enum integer, a string, or null of one of those, and not a flags member (OT-CAT-110)",
             ]
         );
         yield return (
@@ -526,7 +500,7 @@ internal static class CatalogDiagnosticCases
             "client-default-ineligible.list",
             "[DataContract] public sealed record A { [DataMember, ClientDefault] public required IReadOnlyList<int> X { get; init; } }",
             [
-                "OTS0036|client-default-ineligible: 'A.X' is not a slot a client default can carry: clientDefault is a boolean, an integer, a plain enum integer, a string, or null of one of those, and not a flags member (OT-CAT-110)",
+                "OTS0036|client-default-ineligible: 'Cases.A.X' is not a slot a client default can carry: clientDefault is a boolean, an integer, a plain enum integer, a string, or null of one of those, and not a flags member (OT-CAT-110)",
             ]
         );
         yield return (
@@ -537,7 +511,7 @@ internal static class CatalogDiagnosticCases
             [DataContract] public sealed record A { [DataMember, ClientDefault] public required Inner Y { get; init; } }
             """,
             [
-                "OTS0036|client-default-ineligible: 'A.Y' is not a slot a client default can carry: clientDefault is a boolean, an integer, a plain enum integer, a string, or null of one of those, and not a flags member (OT-CAT-110)",
+                "OTS0036|client-default-ineligible: 'Cases.A.Y' is not a slot a client default can carry: clientDefault is a boolean, an integer, a plain enum integer, a string, or null of one of those, and not a flags member (OT-CAT-110)",
             ]
         );
         yield return (
@@ -545,7 +519,7 @@ internal static class CatalogDiagnosticCases
             "client-default-ineligible.uuid",
             "[DataContract] public sealed record A { [DataMember, ClientDefault] public required Guid X { get; init; } }",
             [
-                "OTS0036|client-default-ineligible: 'A.X' is not a slot a client default can carry: clientDefault is a boolean, an integer, a plain enum integer, a string, or null of one of those, and not a flags member (OT-CAT-110)",
+                "OTS0036|client-default-ineligible: 'Cases.A.X' is not a slot a client default can carry: clientDefault is a boolean, an integer, a plain enum integer, a string, or null of one of those, and not a flags member (OT-CAT-110)",
             ]
         );
         yield return (
@@ -553,7 +527,7 @@ internal static class CatalogDiagnosticCases
             "client-default-ineligible.uri",
             "[DataContract] public sealed record A { [DataMember, ClientDefault] public required Uri X { get; init; } }",
             [
-                "OTS0036|client-default-ineligible: 'A.X' is not a slot a client default can carry: clientDefault is a boolean, an integer, a plain enum integer, a string, or null of one of those, and not a flags member (OT-CAT-110)",
+                "OTS0036|client-default-ineligible: 'Cases.A.X' is not a slot a client default can carry: clientDefault is a boolean, an integer, a plain enum integer, a string, or null of one of those, and not a flags member (OT-CAT-110)",
             ]
         );
         yield return (
@@ -561,7 +535,7 @@ internal static class CatalogDiagnosticCases
             "client-default-ineligible.datetime",
             "[DataContract] public sealed record A { [DataMember, ClientDefault] public required DateTimeOffset X { get; init; } }",
             [
-                "OTS0036|client-default-ineligible: 'A.X' is not a slot a client default can carry: clientDefault is a boolean, an integer, a plain enum integer, a string, or null of one of those, and not a flags member (OT-CAT-110)",
+                "OTS0036|client-default-ineligible: 'Cases.A.X' is not a slot a client default can carry: clientDefault is a boolean, an integer, a plain enum integer, a string, or null of one of those, and not a flags member (OT-CAT-110)",
             ]
         );
         yield return (
@@ -569,7 +543,7 @@ internal static class CatalogDiagnosticCases
             "client-default-ineligible.decimal",
             "using System.Numerics;\n[DataContract] public sealed record A { [DataMember, ClientDefault] public required Decimal128 X { get; init; } }",
             [
-                "OTS0036|client-default-ineligible: 'A.X' is not a slot a client default can carry: clientDefault is a boolean, an integer, a plain enum integer, a string, or null of one of those, and not a flags member (OT-CAT-110)",
+                "OTS0036|client-default-ineligible: 'Cases.A.X' is not a slot a client default can carry: clientDefault is a boolean, an integer, a plain enum integer, a string, or null of one of those, and not a flags member (OT-CAT-110)",
             ]
         );
         yield return (
@@ -580,7 +554,7 @@ internal static class CatalogDiagnosticCases
             [DataContract] public sealed record C : U { [DataMember] public required int Y { get; init; } }
             """,
             [
-                "OTS0036|client-default-ineligible: 'U.X' is a member of a union or of a union case, and a client default stops at the case constructor, so it is not eligible in v1 (OT-CAT-110)",
+                "OTS0036|client-default-ineligible: 'Cases.U.X' is a member of a union or of a union case, and a client default stops at the case constructor, so it is not eligible in v1 (OT-CAT-110)",
             ]
         );
         yield return (
@@ -591,7 +565,7 @@ internal static class CatalogDiagnosticCases
             [DataContract] public sealed record C : U { [DataMember, ClientDefault] public required int Y { get; init; } = 1; }
             """,
             [
-                "OTS0036|client-default-ineligible: 'C.Y' is a member of a union or of a union case, and a client default stops at the case constructor, so it is not eligible in v1 (OT-CAT-110)",
+                "OTS0036|client-default-ineligible: 'Cases.C.Y' is a member of a union or of a union case, and a client default stops at the case constructor, so it is not eligible in v1 (OT-CAT-110)",
             ]
         );
         yield return (
@@ -602,7 +576,7 @@ internal static class CatalogDiagnosticCases
             [DataContract] public sealed record A { [DataMember, ClientDefault] public required Color Hue { get; init; } = (Color)99; }
             """,
             [
-                "OTS0036|client-default-undeclared: 'A.Hue' clientDefault 99 is not a declared value of Color (OT-CAT-110)",
+                "OTS0036|client-default-undeclared: 'Cases.A.Hue' clientDefault 99 is not a declared value of Cases.Color (OT-CAT-110)",
             ]
         );
         yield return (
@@ -612,7 +586,7 @@ internal static class CatalogDiagnosticCases
                 + new string('a', 257)
                 + "\"; }",
             [
-                "OTS0032|invalid-text: the clientDefault of 'A.X' is 257 UTF-16 code units long and the limit is 256 (OT-CAT-011)",
+                "OTS0032|invalid-text: the clientDefault of 'Cases.A.X' is 257 UTF-16 code units long and the limit is 256 (OT-CAT-011)",
             ]
         );
         yield return (
@@ -622,7 +596,7 @@ internal static class CatalogDiagnosticCases
             [DataContract] public sealed record A { [DataMember, ClientDefault] public required string X { get; init; } = "hi\n"; }
             """,
             [
-                "OTS0032|invalid-text: the clientDefault of 'A.X' has U+000A at index 2, a line feed in a field of one line (OT-CAT-011)",
+                "OTS0032|invalid-text: the clientDefault of 'Cases.A.X' has U+000A at index 2, a line feed in a field of one line (OT-CAT-011)",
             ]
         );
         yield return (
@@ -632,7 +606,7 @@ internal static class CatalogDiagnosticCases
             [DataContract] public sealed record A { [DataMember, ClientDefault] public required string X { get; init; } = "\t"; }
             """,
             [
-                "OTS0032|invalid-text: the clientDefault of 'A.X' has U+0009 at index 0, a control character (OT-CAT-011)",
+                "OTS0032|invalid-text: the clientDefault of 'Cases.A.X' has U+0009 at index 0, a control character (OT-CAT-011)",
             ]
         );
         yield return (
@@ -642,7 +616,7 @@ internal static class CatalogDiagnosticCases
             [DataContract] public sealed record A { [DataMember, ClientDefault] public required string X { get; init; } = "\uD800"; }
             """,
             [
-                "OTS0032|invalid-text: the clientDefault of 'A.X' has a lone surrogate at index 0 (OT-CAT-011)",
+                "OTS0032|invalid-text: the clientDefault of 'Cases.A.X' has a lone surrogate at index 0 (OT-CAT-011)",
             ]
         );
     }

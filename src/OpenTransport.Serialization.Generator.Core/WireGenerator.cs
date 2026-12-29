@@ -166,6 +166,7 @@ public static class WireGenerator
             }
         }
 
+        var sharedNames = walker.QualifySharedNames();
         var rootClasses = new Dictionary<string, RootClass>(StringComparer.Ordinal);
         foreach (var (_, node) in walked)
         {
@@ -246,7 +247,10 @@ public static class WireGenerator
             }
         }
 
-        return new GenerationResult(walks, sources, diagnostics, catalog);
+        return new GenerationResult(walks, sources, diagnostics, catalog)
+        {
+            SharedNames = sharedNames,
+        };
     }
 
     private static IEnumerable<ITypeSymbol> CollectServiceTypes(

@@ -156,6 +156,7 @@ public sealed class WireObject
     {
         Symbol = symbol;
         Id = id;
+        Stem = id;
         Identity = identity;
     }
 
@@ -167,6 +168,9 @@ public sealed class WireObject
 
     /// <summary>The catalog id: the C# type name, without type arguments.</summary>
     public string Id { get; }
+
+    /// <summary>The start of the codec class name: <see cref="Id"/>, with the namespace when the id is shared.</summary>
+    internal string Stem { get; set; }
 
     /// <summary>The slots of the type arguments of a closed generic, in declaration order; empty for a type that is not generic.</summary>
     public IReadOnlyList<WireNode> Arguments => _arguments;
@@ -248,6 +252,7 @@ public sealed class WireUnion
     {
         Symbol = symbol;
         Id = id;
+        Stem = id;
     }
 
     /// <summary>The abstract base type.</summary>
@@ -255,6 +260,9 @@ public sealed class WireUnion
 
     /// <summary>The catalog id: the C# type name.</summary>
     public string Id { get; }
+
+    /// <summary>The start of the codec class name, as <see cref="WireObject.Stem"/>.</summary>
+    internal string Stem { get; set; }
 
     /// <summary>The cases in tag order: ascending by the UTF-8 bytes of their ids (OT-WIRE-530).</summary>
     public IReadOnlyList<WireUnionCase> Cases => _cases;
@@ -301,6 +309,7 @@ public sealed class WireEnumeration
     {
         Symbol = symbol;
         Id = id;
+        Stem = id;
         Underlying = underlying;
         IsFlags = isFlags;
         Members = members;
@@ -311,6 +320,9 @@ public sealed class WireEnumeration
 
     /// <summary>The catalog id: the C# type name.</summary>
     public string Id { get; }
+
+    /// <summary>The start of the codec class name, as <see cref="WireObject.Stem"/>.</summary>
+    internal string Stem { get; set; }
 
     /// <summary>The identity of the type, nullable annotations included.</summary>
     internal string Identity { get; set; } = string.Empty;
@@ -395,6 +407,9 @@ public sealed class GenerationResult
         Diagnostics = diagnostics;
         Catalog = catalog;
     }
+
+    /// <summary>The qualified names of the types whose codec class names carry their namespace (<see cref="TypeWalker.QualifySharedNames"/>).</summary>
+    internal ICollection<string> SharedNames { get; set; } = [];
 
     /// <summary>One entry per root, in the order the roots were given.</summary>
     public IReadOnlyList<RootWalk> Roots { get; }

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Objective Holdings Inc.
 // SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
 // Source-available, not open source. Use is subject to LICENSE.md in the repository root.
+using System;
 using System.Collections.Generic;
 using Microsoft.CodeAnalysis;
 
@@ -54,7 +55,14 @@ internal sealed class CatalogDocument(string title, string version)
 /// <summary>A type entry: the name, the C# symbol it comes from (for the location of a fault) and its description.</summary>
 internal abstract class CatalogType(string name, ISymbol symbol, string? description)
 {
+    /// <summary>The qualified name, the identity of the type and the text of every reference to it (OT-CAT-097).</summary>
     internal string Name { get; } = name;
+
+    /// <summary>The C# namespace; empty for a type in the global namespace, which the rules refuse.</summary>
+    internal string Namespace => Name.Substring(0, Math.Max(0, Name.LastIndexOf('.')));
+
+    /// <summary>The name without its namespace.</summary>
+    internal string SimpleName => Name.Substring(Name.LastIndexOf('.') + 1);
 
     internal ISymbol Symbol { get; } = symbol;
 

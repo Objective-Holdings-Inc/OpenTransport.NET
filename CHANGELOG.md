@@ -9,6 +9,22 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 - The package declares `LICENSE.md` as its licence, like every other package, in place of `MIT AND Unicode-3.0`. The
   Unicode License V3 notice stays in `THIRD-PARTY-NOTICES.md`, packed with the package.
 
+### Catalog format 1.1: type namespaces and one DTO library (`OpenTransport.ClientGenerator`, `OpenTransport.OpenApi`, the generators; #283)
+
+- Breaking: the catalog writer emits format `1.1` only: every type entry has the `namespace` of its C# type, references are
+  qualified, and types are ordered by namespace and name. A contract type in the global namespace, or in a namespace with a
+  segment outside `^[A-Z][A-Za-z0-9]*$`, is refused (OT-CAT-097).
+- `opentransport-gen` and `OpenTransport.OpenApi` read `1.0` and `1.1`. OpenAPI component names of a `1.1` catalog are
+  qualified.
+- For a `1.1` catalog the contract types are declared in their catalog namespaces, in folders that follow them; compile
+  `**/*.g.cs`.
+- Types of different namespaces may share a simple name; their codec classes are then `<Namespace>_<Name>Codec`.
+- Format `1.1` accepts the reserved words of Dart as member, constant and operation names (OT-CAT-093, OT-CAT-098).
+- `OutputFolder` refuses (`OTG0009`) overwriting files without the generator marker, writing into namespace folders containing another run's manifest, Windows device names, path segments over 255 UTF-8 bytes, and case-insensitive duplicate output names; `Apply` deletes before writing so case-only renames succeed on Windows and macOS.
+- `OTG0013` refuses qualified catalog types and namespace prefixes that collide with emitted `System.*` / `OpenTransport.*` library types (and types colliding with their namespace prefixes), types colliding with the configured output namespace or its prefixes, and types or namespace prefixes colliding with emitted generated class names.
+- `OTG0007` now counts `ClosedUseRoots.g.cs` text and, in format `1.1`, both the relative path length and a fixed 256-character charge per distinct output folder (capping one run at 262,144 directories; format `1.0` catalogs create no namespace folders).
+- Closed generic uses named by validated service operations (formats `1.0` and `1.1`) are now rooted in `ClosedUseRoots.g.cs` (`check` reports `output-stale` for affected format `1.0` catalogs until regenerated; `--services ignored` never roots service expressions).
+
 ### Cross-assembly endpoint and hub composition (`OpenTransport.Server.Generator`, `OpenTransport.Session`; #263)
 
 - New `[assembly: OpenTransportImport(typeof(Service), typeof(AssemblyMarker))]`: a host composes the endpoints and hubs

@@ -7,7 +7,8 @@ using System.Collections.Generic;
 namespace OpenTransport.Serialization.Generator;
 
 /// <summary>
-/// The name lists of <c>catalog.md</c> section 10 (OT-CAT-091 to 094), written into Core because the generator runs in the
+/// The name lists of <c>catalog.md</c> section 10 (OT-CAT-091 to 094) that format 1.1, the one the writer writes, still
+/// refuses (its Dart identifiers are escaped by OT-CAT-098), written into Core because the generator runs in the
 /// compiler (netstandard2.0). The reader of the C# contract-type generator holds the same lists; a test fails when they differ.
 /// </summary>
 internal static class CatalogNames
@@ -117,48 +118,6 @@ internal static class CatalogNames
         "UIntPtr",
     };
 
-    /// <summary>The reserved words of Dart plus <c>await</c> and <c>yield</c> (OT-CAT-093).</summary>
-    internal static readonly HashSet<string> DartReservedWords = new HashSet<string>(
-        StringComparer.Ordinal
-    )
-    {
-        "assert",
-        "await",
-        "break",
-        "case",
-        "catch",
-        "class",
-        "const",
-        "continue",
-        "default",
-        "do",
-        "else",
-        "enum",
-        "extends",
-        "false",
-        "final",
-        "finally",
-        "for",
-        "if",
-        "in",
-        "is",
-        "new",
-        "null",
-        "rethrow",
-        "return",
-        "super",
-        "switch",
-        "this",
-        "throw",
-        "true",
-        "try",
-        "var",
-        "void",
-        "while",
-        "with",
-        "yield",
-    };
-
     /// <summary>The built-in identifiers of Dart written with a capital: a type cannot be declared with one.</summary>
     internal static readonly HashSet<string> DartBuiltInTypeNames = new HashSet<string>(
         StringComparer.Ordinal
@@ -188,35 +147,6 @@ internal static class CatalogNames
         "copyWith",
         "identical",
         "print",
-    };
-
-    /// <summary>The members a Dart <c>enum</c> defines itself (OT-CAT-092), with the first letter lowered.</summary>
-    internal static readonly HashSet<string> ReservedEnumMemberNames = new HashSet<string>(
-        StringComparer.Ordinal
-    )
-    {
-        "values",
-        "index",
-        "name",
-        "hashCode",
-        "toString",
-        "runtimeType",
-        "noSuchMethod",
-    };
-
-    /// <summary>
-    /// The core types of Dart written in lower case: a member of one of these names hides the type inside its class and Dart has
-    /// no escape (OT-CAT-093).
-    /// </summary>
-    internal static readonly HashSet<string> DartCoreTypeIdentifiers = new HashSet<string>(
-        StringComparer.Ordinal
-    )
-    {
-        "bool",
-        "double",
-        "dynamic",
-        "int",
-        "num",
     };
 
     /// <summary>The name of the type the C# contract-type generator writes for the roots of <c>closedUses</c>; a catalog type of that name would collide with it.</summary>

@@ -223,7 +223,11 @@ internal sealed class ExistingTypesTests
         );
         Expect.That(catalog is not null && diagnostics.Count == 0, string.Join("\n", diagnostics));
         var difference = CatalogCompare.Difference(
-            CatalogCompare.Canonical(File.ReadAllText(Catalog()), true, true),
+            CatalogCompare.Canonical(
+                CatalogCompare.InNamespace(File.ReadAllText(Catalog()), "Acme.Links.Contracts"),
+                true,
+                true
+            ),
             CatalogCompare.Canonical(catalog!, true, true)
         );
         Expect.That(difference is null, difference ?? string.Empty);
@@ -248,7 +252,11 @@ internal sealed class ExistingTypesTests
         );
         Expect.That(catalog is not null && diagnostics.Count == 0, string.Join("\n", diagnostics));
         var difference = CatalogCompare.Difference(
-            CatalogCompare.Canonical(File.ReadAllText(Catalog()), true, true),
+            CatalogCompare.Canonical(
+                CatalogCompare.InNamespace(File.ReadAllText(Catalog()), "Acme.Links.Contracts"),
+                true,
+                true
+            ),
             CatalogCompare.Canonical(catalog!, true, true)
         );
         Expect.That(

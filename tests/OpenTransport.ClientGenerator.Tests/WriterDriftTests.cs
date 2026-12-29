@@ -44,11 +44,6 @@ internal sealed class WriterDriftTests
         var differences =
             Difference("CoreTypeNames", ReservedNames.CoreTypeNames, CatalogNames.CoreTypeNames)
             + Difference(
-                "DartReservedWords",
-                ReservedNames.DartReservedWords,
-                CatalogNames.DartReservedWords
-            )
-            + Difference(
                 "DartBuiltInTypeNames",
                 ReservedNames.DartBuiltInTypeNames,
                 CatalogNames.DartBuiltInTypeNames
@@ -57,16 +52,6 @@ internal sealed class WriterDriftTests
                 "ReservedMemberNames",
                 ReservedNames.ReservedMemberNames,
                 CatalogNames.ReservedMemberNames
-            )
-            + Difference(
-                "ReservedEnumMemberNames",
-                ReservedNames.ReservedEnumMemberNames,
-                CatalogNames.ReservedEnumMemberNames
-            )
-            + Difference(
-                "DartCoreTypeIdentifiers",
-                ReservedNames.DartCoreTypeIdentifiers,
-                CatalogNames.DartCoreTypeIdentifiers
             )
             + Difference("DeviceNames", ReservedNames.DeviceNames, CatalogNames.DeviceNames)
             + Difference(

@@ -8,7 +8,7 @@
     <RootNamespace>OpenTransport.OpenApi</RootNamespace>
     <PackageId>OpenTransport.OpenApi</PackageId>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <Description>Turns an OpenTransport catalog (format 1.0) into an OpenAPI 3.2 document. Deterministic bytes, Native AOT and trim clean, no reflection. Used at build time so a service never generates OpenAPI while it runs.</Description>
+    <Description>Turns an OpenTransport catalog (format 1.0 or 1.1) into an OpenAPI 3.2 document. Deterministic bytes, Native AOT and trim clean, no reflection. Used at build time so a service never generates OpenAPI while it runs.</Description>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference
