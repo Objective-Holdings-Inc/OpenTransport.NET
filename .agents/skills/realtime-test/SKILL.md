@@ -1,14 +1,14 @@
 ---
 name: realtime-test
-description: "Start a closed-loop live test and fix session with the owner on running apps/devices without triggering PR, review, or CI loops until the owner says done. Use when the user types /realtime-test or asks for a live test/fix session."
+description: "Start a closed-loop live test and fix session with the developer on running apps/devices without triggering PR, review, or CI loops until the developer says done. Use when the user types /realtime-test or asks for a live test/fix session."
 disable-model-invocation: true
 ---
 
 # Realtime live test and fix session
 
-User-invoked closed-loop live testing session. The owner tests running apps or
+User-invoked closed-loop live testing session. The developer who invokes it tests running apps or
 devices and reports what they see; the agent fixes each item live and fast until
-the owner explicitly says testing is done.
+the developer explicitly says testing is done.
 
 ## Core rule
 
@@ -17,7 +17,7 @@ While in `/realtime-test`:
 - Do **not** create or update PRs.
 - Do **not** launch independent review agents or wait on CI.
 - Do **not** run full test suites or file new issues.
-- Keep the apps running and stay in the tight test/fix loop until the owner
+- Keep the apps running and stay in the tight test/fix loop until the developer
   explicitly declares testing done.
 
 ## Roles
@@ -26,25 +26,25 @@ While in `/realtime-test`:
   or builds off the runner, tracks cross-platform follow-ups, never interrupts
   the runner mid-fix.
 - **Runner** (current thread for a single-host session, or a dedicated
-  top-level thread the owner types into): owns the single branch/worktree and the
+  top-level thread the developer types into): owns the single branch/worktree and the
   running apps.
 
 To launch a dedicated runner thread from an orchestrator/lead thread, fill
 [references/runner-brief.md](references/runner-brief.md), call
 `t3_thread_launch` on the test machine with `existing_worktree` or a new
-worktree on that branch (passing `environmentId` if remote), and hand the owner
+worktree on that branch (passing `environmentId` if remote), and hand the developer
 its `link`.
 
-## Start (agent operates; the owner runs no scripts)
+## Start (agent operates; the developer runs no scripts)
 
 1. Confirm the single branch/worktree (one writer), target host(s) and
    device(s), apps/stack to start, and diagnostic logging (for example ISpect
    plus native device logs).
 2. Start the apps/stack so processes outlive turns (use a background/detached
-   launch such as `dotnet watch`, the AppHost, or the host's heavy-job lane).
+   launch such as `dotnet watch`, the AppHost, or the host's heavy-job lane, if it has one).
    Never uninstall the iOS app on physical hardware; run over the existing
    install.
-3. Give the owner a short numbered script of what to try (or ask what they want
+3. Give the developer a short numbered script of what to try (or ask what they want
    to test first) and say **"ready"**.
 
 ## The closed loop
@@ -70,12 +70,12 @@ its `link`.
 - Per fix, run only the narrowest sanity check (`dotnet build` on the touched
   project or a targeted test under 60 seconds). Record any deferred test work in
   `.scratch/LIVE.md`.
-- Reply concisely (`#n fixed — try again`) and wait for the owner's next report.
+- Reply concisely (`#n fixed — try again`) and wait for the developer's next report.
 
-## Exit (only when the owner explicitly says testing is done)
+## Exit (only when the developer explicitly says testing is done)
 
 1. Check `.scratch/LIVE.md` so every item is fixed or explicitly parked by
-   the owner.
+   the developer.
 2. Run the deferred tests and the repo's short standard validation pass.
 3. Move into the repo's normal PR, review, and merge loop (e.g.,
    `ot-review-quality` and `ot-review-security`).

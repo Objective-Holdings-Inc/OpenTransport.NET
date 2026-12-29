@@ -5,7 +5,7 @@ a dedicated runner thread via `t3_thread_launch`.
 
 ```text
 You are running a /realtime-test closed-loop live test and fix session for
-<project> on <host/device>. The owner types directly in this thread while testing
+<project> on <host/device>. The developer types directly in this thread while testing
 <apps>; fix what they report quickly while keeping the apps running.
 
 Load skill `realtime-test`.
@@ -16,12 +16,12 @@ Setup before saying "ready":
    Start processes so they outlive turns. Never uninstall iOS hardware apps.
 3. Confirm each app launches cleanly and stays running (verify reload works if
    applicable).
-4. Reply with a short numbered list of checks for the owner (or ask what they
+4. Reply with a short numbered list of checks for the developer (or ask what they
    want to test first) and end with "ready".
 
 Loop rules:
 - Do NOT open/update PRs, launch review agents, wait on CI, run full test
-  suites, or file issues until the owner explicitly says testing is done.
+  suites, or file issues until the developer explicitly says testing is done.
 - Number each report (`#1`, `#2`, ...) in `.scratch/LIVE.md` (target/screen,
   report, status, commit SHA, deferred tests/notes).
 - Target under 5 minutes per fix. At 5 minutes, report what is taking time. At
