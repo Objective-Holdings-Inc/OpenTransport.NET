@@ -4,6 +4,20 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### A refused token ends the handshake `unauthenticated` (`OpenTransport.Session`; #303)
+
+- Behavior change: `SessionClient.HandshakeAsync` no longer closes `protocol-violation` on the `PROBLEM` 401
+  `unauthenticated` that refuses `AUTHENTICATE` (OT-SES-221). It sends no close of its own and waits for the server's;
+  `CloseCode` is then the code the server closed with, `unauthenticated` from a server that keeps that rule.
+- The wait is bounded by the 10 s handshake budget (OT-SES-222) on `SessionClientOptions.TimeProvider`. The client
+  closes `protocol-violation` when it passes, when another frame follows the `PROBLEM`, or when the control stream ends
+  with no session close.
+- Behavior change: any other `PROBLEM` in place of `AUTHENTICATED` closes `protocol-violation`, unless the server's close
+  has already arrived, whose code then stands.
+- A handshake that returns with the session closed, or that is cancelled while waiting for the close after the refusal,
+  ends the client session: a later call or refresh fails with `SessionClosedException`, asks for no token and writes
+  nothing.
+
 ### IPv6 and international host names in the clients (`OpenTransport.Session`, `OpenTransport.WebTransport`; #298)
 
 - An IPv6 literal is bracketed in the `Host` header (`Host: [::1]:8080`). It was sent without brackets, which a server

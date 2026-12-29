@@ -89,6 +89,10 @@ public sealed class SessionClient : IAsyncDisposable
     private int _pendingClosedReport;
 
     private SessionCloseCode? EndedCode => _transport.CloseCode ?? _localClose;
+
+    /// <summary>Tests read whether the client's own work is cancelled. Production does not read it.</summary>
+    internal CancellationToken RunToken => _runCts.Token;
+
     private int _refusalCount;
     private bool _forceNext;
 
@@ -184,6 +188,28 @@ public sealed class SessionClient : IAsyncDisposable
     /// schedules auto-refresh when it is enabled.
     /// </summary>
     /// <param name="cancellationToken">Cancels the handshake.</param>
+    /// <remarks>
+    /// When what the server answers, or does not send, fails the handshake, this returns normally with
+    /// <see cref="CloseCode"/> set and the client session ended: a later call or refresh fails with
+    /// <see cref="SessionClosedException"/> and writes nothing.
+    /// <para>
+    /// A <c>PROBLEM</c> 401 <c>unauthenticated</c> instead of <c>AUTHENTICATED</c> refuses the token, and the server's
+    /// close follows it (OT-SES-221). The client sends no close of its own and waits up to 10 s, on
+    /// <see cref="SessionClientOptions.TimeProvider"/>, for the server's. <see cref="CloseCode"/> is then the code the
+    /// server closed with: <see cref="SessionCloseCode.Unauthenticated"/> from a server that keeps that rule. The client
+    /// closes <see cref="SessionCloseCode.ProtocolViolation"/> instead when another frame follows the <c>PROBLEM</c>,
+    /// when the control stream ends with no close of the session, or when the 10 s pass.
+    /// </para>
+    /// <para>
+    /// The client closes <see cref="SessionCloseCode.ProtocolViolation"/> at once for any other <c>PROBLEM</c> there.
+    /// A close of the server that has already arrived keeps its code. On WebTransport the close can arrive before the
+    /// <c>PROBLEM</c> is read; <see cref="CloseCode"/> is then the server's code.
+    /// </para>
+    /// <para>
+    /// Cancelling <paramref name="cancellationToken"/>, or a failure of the transport, during the wait for the close
+    /// throws and ends the client session.
+    /// </para>
+    /// </remarks>
     public async ValueTask HandshakeAsync(CancellationToken cancellationToken)
     {
         _transport.DatagramReceived += OnDatagram;
@@ -213,7 +239,7 @@ public sealed class SessionClient : IAsyncDisposable
         var serverHello = await ReadControlAsync(cancellationToken).ConfigureAwait(false);
         if (serverHello is null || serverHello.Type != FrameType.Hello)
         {
-            await CloseAsync(SessionCloseCode.ProtocolViolation, cancellationToken)
+            await FailHandshakeAsync(SessionCloseCode.ProtocolViolation, cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
@@ -225,22 +251,28 @@ public sealed class SessionClient : IAsyncDisposable
         );
         if (helloReason != WireReason.None || helloValue is null || !helloValue.IsVersionWellFormed)
         {
-            await CloseAsync(SessionCloseCode.ProtocolViolation, cancellationToken)
+            await FailHandshakeAsync(SessionCloseCode.ProtocolViolation, cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
 
         if (helloValue.Major != CatalogVersion.Major(_options.CatalogVersion))
         {
-            await CloseAsync(SessionCloseCode.VersionMismatch, cancellationToken)
+            await FailHandshakeAsync(SessionCloseCode.VersionMismatch, cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
 
         var authenticated = await ReadControlAsync(cancellationToken).ConfigureAwait(false);
+        if (authenticated is { Type: FrameType.Problem })
+        {
+            await ReadRefusedHandshakeAsync(authenticated, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
         if (authenticated is null || authenticated.Type != FrameType.Authenticated)
         {
-            await CloseAsync(SessionCloseCode.ProtocolViolation, cancellationToken)
+            await FailHandshakeAsync(SessionCloseCode.ProtocolViolation, cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
@@ -259,7 +291,7 @@ public sealed class SessionClient : IAsyncDisposable
             )
         )
         {
-            await CloseAsync(SessionCloseCode.ProtocolViolation, cancellationToken)
+            await FailHandshakeAsync(SessionCloseCode.ProtocolViolation, cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
@@ -270,6 +302,80 @@ public sealed class SessionClient : IAsyncDisposable
             _loop,
             Task.Run(() => ControlLoopAsync(_runCts.Token), CancellationToken.None)
         );
+    }
+
+    // OT-SES-221: a PROBLEM 401 unauthenticated that answers AUTHENTICATE refuses it, and the server's close follows.
+    // The client sends no close of its own (it would race the server's) and reads to the end of the control stream,
+    // bounded by the handshake budget of OT-SES-222 as RFC 6455 section 7.1.1 lets a client do. Another PROBLEM, a frame
+    // after the refusal, or an end of the stream with no close of the session (OT-SES-201) is a fault on the control
+    // stream (OT-SES-202). The client decides on status and type, never on a text (OT-SES-403). However this ends, the
+    // session is over.
+    private async ValueTask ReadRefusedHandshakeAsync(
+        SessionFrame answer,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            var reason = ProtocolCodec.ReadProblem(
+                _transport.Codec,
+                answer.Payload.Span,
+                out var problem
+            );
+            if (
+                reason != WireReason.None
+                || problem is not { Status: 401 }
+                || !IsProtocolProblem(problem, "unauthenticated")
+                || !await ReadCloseAfterRefusalAsync(cancellationToken).ConfigureAwait(false)
+            )
+            {
+                await CloseAsync(SessionCloseCode.ProtocolViolation, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            await EndHandshakeAsync().ConfigureAwait(false);
+        }
+    }
+
+    // True when the control stream ended on a close of the session, with no frame before it and inside the budget.
+    private async ValueTask<bool> ReadCloseAfterRefusalAsync(CancellationToken cancellationToken)
+    {
+        using var budget = new CancellationTokenSource(
+            TimeSpan.FromSeconds(SessionLimits.HandshakeTimeoutSeconds),
+            _options.TimeProvider
+        );
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            budget.Token
+        );
+        try
+        {
+            return await ReadControlAsync(wait.Token).ConfigureAwait(false) is null
+                && _transport.CloseCode is not null;
+        }
+        catch (OperationCanceledException)
+            when (budget.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+
+    // The handshake failed: the client closes, unless the session already closed, and nothing is written afterwards.
+    private async ValueTask FailHandshakeAsync(
+        SessionCloseCode code,
+        CancellationToken cancellationToken
+    )
+    {
+        await CloseAsync(code, cancellationToken).ConfigureAwait(false);
+        await EndHandshakeAsync().ConfigureAwait(false);
+    }
+
+    private async ValueTask EndHandshakeAsync()
+    {
+        EndSession();
+        await _runCts.CancelAsync().ConfigureAwait(false);
     }
 
     /// <summary>

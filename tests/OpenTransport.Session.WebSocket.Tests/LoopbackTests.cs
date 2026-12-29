@@ -13,6 +13,29 @@ namespace OpenTransport.Session.WebSocket.Tests;
 [NotInParallel("session-websocket")]
 internal sealed class LoopbackTests
 {
+    // OT-SES-221: the refusal is the server's close. The client sends none of its own, so both sides record the same code.
+    [Test]
+    public async Task OtSes221_ARefusedTokenEndsBothSidesUnauthenticated()
+    {
+        await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
+        loop.Tokens.Next = "refused";
+        var accepted = loop.AcceptServerAsync();
+        await using var client = await loop.ConnectClientAsync().Bound().ConfigureAwait(false);
+        await using var server = await accepted.Bound().ConfigureAwait(false);
+        using var handshake = new CancellationTokenSource(TestBounds.Limit);
+
+        await client.Client.HandshakeAsync(handshake.Token).Bound().ConfigureAwait(false);
+
+        Expect.That(
+            client.Client.CloseCode == SessionCloseCode.Unauthenticated,
+            $"client close code {client.Client.CloseCode}"
+        );
+        Expect.That(
+            server.Server.CloseCode == SessionCloseCode.Unauthenticated,
+            $"server close code {server.Server.CloseCode}"
+        );
+    }
+
     [Test]
     public async Task OtSes010_ConnectHelloAuthenticateAndOperation()
     {
