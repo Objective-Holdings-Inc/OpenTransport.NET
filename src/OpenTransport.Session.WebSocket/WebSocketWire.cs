@@ -150,7 +150,7 @@ internal sealed class WebSocketWire : IAsyncDisposable
         }
     }
 
-    internal void Abort() => _stream.Abort(endConnection: false);
+    internal bool Abort() => _stream.Abort(endConnection: false);
 
     /// <summary>
     /// Ends the connection, also after the close frame was written, which <see cref="Abort"/> leaves to the request's
@@ -535,16 +535,18 @@ internal sealed class WebSocketWire : IAsyncDisposable
             }
         }
 
-        internal void Abort() => Abort(endConnection: false);
+        internal bool Abort() => Abort(endConnection: false);
 
-        internal void Abort(bool endConnection)
+        internal bool Abort(bool endConnection)
         {
             _aborted = true;
             CancelInflight();
+            bool endedWithoutClose;
             lock (_abortGate)
             {
+                endedWithoutClose = !_closeWritten;
                 var abort = _abort;
-                if (abort is not null && (endConnection || !_closeWritten))
+                if (abort is not null && (endConnection || endedWithoutClose))
                 {
                     _abort = null;
                     try
@@ -570,6 +572,8 @@ internal sealed class WebSocketWire : IAsyncDisposable
             {
                 // The TCP connection already ended.
             }
+
+            return endedWithoutClose;
         }
 
         internal async ValueTask WriteEmptyCloseAsync(CancellationToken cancellationToken)

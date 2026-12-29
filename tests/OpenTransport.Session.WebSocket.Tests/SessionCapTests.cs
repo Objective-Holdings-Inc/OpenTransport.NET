@@ -315,6 +315,131 @@ internal sealed class SessionCapTests
     }
 
     [Test]
+    public async Task OtSes005_RequestEndAfterDisposeSignalsConnectionEndedAtOnce()
+    {
+        await using var loop = await Loopback.StartAsync(maxSessions: 1).ConfigureAwait(false);
+        var accepted = loop.AcceptServerAsync();
+        await using var client = await Rfc6455Client.ConnectReadyAsync(loop).ConfigureAwait(false);
+        var server = await accepted.Bound().ConfigureAwait(false);
+
+        var ended = loop.NextRequestEnd();
+        await server.DisposeAsync().Bound().ConfigureAwait(false);
+        await ended.Within("the request ended").ConfigureAwait(false);
+
+        // The peer kept TCP open and the manual clock has not moved, yet the request has ended, so the
+        // 2 s bound is released immediately rather than retaining the disposed duplex.
+        Expect.That(
+            server.ConnectionEnded.IsCompleted,
+            "ConnectionEnded stayed pending after the request ended"
+        );
+    }
+
+    [Test]
+    public async Task OtSes005_ADisposeThatAbortsWithoutACloseFrameSignalsConnectionEndedAtOnce()
+    {
+        var time = new ManualTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var writeEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var writeRelease = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var stream = new BlockingWriteStream(writeEntered, writeRelease.Task);
+        await using var wire = WebSocketWire.Create(
+            stream,
+            isServer: true,
+            protocol: ProtocolTokens.MessagePack,
+            owner: null
+        );
+        var duplex = WebSocketDuplex.ForServer(
+            wire,
+            SessionCodecKind.MessagePack,
+            deadlines: time,
+            resetDisposeTimeout: TimeSpan.FromSeconds(5),
+            silenceClock: time,
+            pingInterval: null,
+            sessionBufferBytes: SessionLimits.SessionBufferedBytes
+        );
+        // Start a write that stalls on the wire so DisposeAsync aborts with no close frame written.
+        var stuckWrite = duplex.Control.WriteAsync(
+            FrameBytes.Encode(SessionFrame.End),
+            CancellationToken.None
+        );
+        await writeEntered.Task.Bound().ConfigureAwait(false);
+        try
+        {
+            await duplex.DisposeAsync().Bound().ConfigureAwait(false);
+            Expect.That(
+                duplex.WhenConnectionEnded.IsCompleted,
+                "ConnectionEnded stayed pending after aborting without a close frame"
+            );
+        }
+        finally
+        {
+            writeRelease.TrySetResult();
+            try
+            {
+                await stuckWrite.ConfigureAwait(false);
+            }
+            catch (Exception ex)
+                when (ex
+                        is System.IO.IOException
+                            or OperationCanceledException
+                            or ObjectDisposedException
+                            or System.Net.WebSockets.WebSocketException
+                )
+            {
+                // The aborted write is expected to fail.
+            }
+        }
+    }
+
+    private sealed class BlockingWriteStream(TaskCompletionSource writeEntered, Task writeRelease)
+        : System.IO.Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() { }
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            throw new NotSupportedException();
+
+        public override async ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken = default
+        )
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+            return 0;
+        }
+
+        public override long Seek(long offset, System.IO.SeekOrigin origin) =>
+            throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) =>
+            throw new NotSupportedException();
+
+        public override async ValueTask WriteAsync(
+            ReadOnlyMemory<byte> buffer,
+            CancellationToken cancellationToken = default
+        )
+        {
+            writeEntered.TrySetResult();
+            await writeRelease.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    [Test]
     public async Task OtSes005_AnAbortedConnectionNobodyAcceptedFreesItsPlace()
     {
         await using var loop = await Loopback.StartAsync(maxSessions: 1).ConfigureAwait(false);

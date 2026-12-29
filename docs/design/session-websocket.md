@@ -42,7 +42,9 @@ exists. The server ends the connection itself (RFC 6455 section 7.1.1) by aborti
 the peer answers the server's close. Aborting drops bytes that have not left the server, so where the peer has not
 answered a close frame of the server, its own close answered by the server included, the abort waits until the peer ends
 the connection, at most 2 s after the frame. An application that disposes the session ends the request once the dispose has
-finished, which lets the frame out; while the dispose runs, the connection is open and the 2 s still applies. The place is free once the connection has ended, and is freed exactly once on every path. The request
+finished, which lets the frame out; while the dispose runs, the connection is open and the 2 s still applies. A dispose
+that aborts with no close frame written (for example a frame stuck on the wire) ends the connection, and frees the place,
+at once. The place is free once the connection has ended, and is freed exactly once on every path. The request
 lasts as long as the session object. A session the application took from `AcceptAsync` and has not disposed holds no
 place once its connection has ended, but its request and its objects stay until the application disposes it, so the cap
 bounds the live connections and not the undisposed sessions. A session whose transport closes before the application took it (a client that never sends

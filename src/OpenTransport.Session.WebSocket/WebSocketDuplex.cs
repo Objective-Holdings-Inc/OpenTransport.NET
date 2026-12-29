@@ -364,7 +364,7 @@ internal sealed class WebSocketDuplex
         }
     }
 
-    private void SignalConnectionEnded() => _connectionEnded.TrySetResult();
+    internal void SignalConnectionEnded() => _connectionEnded.TrySetResult();
 
     // A connection is held no longer than this after the server's close frame: the server ends it then, and with it the
     // session's place is free (OT-SES-005).
@@ -429,7 +429,11 @@ internal sealed class WebSocketDuplex
         if (frameOnWire || hadClose)
         {
             // Not EndConnection: a close frame just written gets out with the end of the request, which follows.
-            _wire.Abort();
+            // When no close frame was written, Abort ended the connection itself, so signal at once (OT-SES-005).
+            if (_wire.Abort())
+            {
+                SignalConnectionEnded();
+            }
         }
         else
         {

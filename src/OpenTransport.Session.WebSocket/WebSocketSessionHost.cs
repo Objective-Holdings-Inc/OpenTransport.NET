@@ -365,10 +365,10 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
             .AcceptAsync(context, protocol)
             .ConfigureAwait(false);
         var acceptedWire = wire;
+        WebSocketServerSession? wrapped = null;
 
         try
         {
-            WebSocketServerSession wrapped;
             try
             {
                 wrapped = StartServer(
@@ -438,6 +438,7 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         finally
         {
             acceptedWire.DetachAbort();
+            wrapped?.SignalConnectionEnded();
         }
     }
 
@@ -780,6 +781,8 @@ public sealed class WebSocketServerSession : IAsyncDisposable
     internal Task WhenDisposed => _disposedWait.Task;
 
     internal Task ConnectionEnded => _transport.WhenConnectionEnded;
+
+    internal void SignalConnectionEnded() => _transport.SignalConnectionEnded();
 
     /// <summary>True once, for whichever takes the session first: <c>AcceptAsync</c> or the host.</summary>
     internal bool TryClaim() => Interlocked.Exchange(ref _claimed, 1) == 0;
