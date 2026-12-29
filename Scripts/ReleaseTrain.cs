@@ -12,7 +12,9 @@
 //          Every checkout is clean, sits on its pin, and its commit is an ancestor of origin/main.
 //   pack   --version <v> --net .. --spec .. --quic .. --serializers .. --endpoints .. --output <dir> [--no-smoke]
 //          check, then dotnet pack of every project of build/release-packages.txt in that order, verify, the manifest
-//          and the consumer smoke of Scripts/PackAll.cs. Pushes nothing.
+//          and the consumer smoke of Scripts/PackAll.cs. Pushes nothing. With OpenTransport.Quic.Native on the list it
+//          needs a Mac arm64: the macOS msquic library is built there, must have the hash OpenTransport.Quic pins for
+//          that toolchain, must be in that package and must be the built file.
 //   verify --version <v> --net <dir> --packages <dir>
 //          The folder holds exactly the listed packages at the version, with consistent dependencies.
 //   push   --version <v> --net <dir> --packages <dir> [--source <url or folder>] [--dry-run] [--resume]
@@ -184,6 +186,8 @@ internal static partial class Train
     internal const string ENDPOINTS = "OpenEndpoints";
     internal const string DEFAULT_SOURCE = "https://api.nuget.org/v3/index.json";
     internal const string MANIFEST = "release-manifest.md";
+    private const string NATIVE_PACKAGE = "OpenTransport.Quic.Native";
+    private const string MACOS_ENTRY = "runtimes/osx-arm64/native/libmsquic.dylib";
 
     internal static readonly string[] RootOptions =
     [
@@ -651,9 +655,12 @@ internal static partial class Train
         };
         RequireEveryPackableProjectListed(roots, list, environment);
         Directory.CreateDirectory(output);
-        if (list.Any(entry => entry.Id == "OpenTransport.Quic.Native"))
+        var native = list.Any(entry => entry.Id == NATIVE_PACKAGE);
+        (string Sha256, string Toolchain)? checkedMacOs = null;
+        if (native)
         {
             StageNative(roots[QUIC]);
+            checkedMacOs = RequirePinnedMacOsLibrary(roots[QUIC]);
         }
 
         foreach (var entry in list)
@@ -673,6 +680,7 @@ internal static partial class Train
                     .. entry.Symbols
                         ? (string[])["-p:IncludeSymbols=true", "-p:SymbolPackageFormat=snupkg"]
                         : [],
+                    .. entry.Id == NATIVE_PACKAGE ? (string[])["-p:RequireMacOsAsset=true"] : [],
                     "--nologo",
                     "-v",
                     "q",
@@ -691,7 +699,12 @@ internal static partial class Train
 
         CheckRoots(roots, ReadPins(net));
         var verified = Verify(version, list, output);
-        WriteManifest(version, roots, verified, output);
+        if (checkedMacOs is { } macOs)
+        {
+            RequirePackedMacOsLibrary(verified[$"{NATIVE_PACKAGE}.{version}.nupkg"], macOs.Sha256);
+        }
+
+        WriteManifest(version, roots, verified, checkedMacOs?.Toolchain, output);
         if (!options.Flag("no-smoke"))
         {
             var code = Run(
@@ -774,25 +787,97 @@ internal static partial class Train
     }
 
     /// <summary>
-    /// OpenTransport.Quic.Native refuses to pack without the Windows libraries staged by the Quic repository. The script
-    /// that stages them checks every file against the hashes pinned in that repository, so it always runs: libraries
-    /// that are already in an ignored folder are not trusted.
+    /// OpenTransport.Quic.Native packs what the scripts of the Quic repository stage. FetchNative.cs checks the Windows
+    /// libraries against the hashes pinned in that repository, and BuildMsQuic.cs builds the macOS one from the pinned
+    /// source, on a Mac arm64 only. Both always run: libraries already in an ignored folder are not trusted.
     /// </summary>
     private static void StageNative(string quic)
     {
-        if (Run("dotnet", ["Scripts/FetchNative.cs"], quic, []) != 0)
+        foreach (var script in (string[])["Scripts/FetchNative.cs", "Scripts/BuildMsQuic.cs"])
+        {
+            if (Run("dotnet", [script], quic, []) != 0)
+            {
+                throw new Refusal(
+                    $"{script} of OpenTransport.Quic failed: {NATIVE_PACKAGE} cannot pack without the staged libraries",
+                    1
+                );
+            }
+        }
+    }
+
+    /// <summary>
+    /// A release publishes a macOS library only when eng/msquic.json of the Quic repository pins its hash for the
+    /// toolchain the build recorded. BuildMsQuic.cs itself accepts another toolchain on the source, the flags and its
+    /// checks, so a source checkout builds with any; a release with a new toolchain waits until that one is pinned.
+    /// </summary>
+    private static (string Sha256, string Toolchain) RequirePinnedMacOsLibrary(string quic)
+    {
+        var folder = Path.Combine(quic, "artifacts", "native", "osx-arm64");
+        using var record = JsonDocument.Parse(
+            File.ReadAllText(Path.Combine(folder, "libmsquic.build.json"))
+        );
+        using var native = JsonDocument.Parse(
+            File.ReadAllText(Path.Combine(quic, "eng", "msquic.json"))
+        );
+        var toolchain = record.RootElement.GetProperty("toolchain");
+        var built = Convert.ToHexStringLower(
+            SHA256.HashData(File.ReadAllBytes(Path.Combine(folder, "libmsquic.dylib")))
+        );
+        var pinned = native
+            .RootElement.GetProperty("macos")
+            .GetProperty("reproducible")
+            .EnumerateArray()
+            .Any(pin =>
+                JsonElement.DeepEquals(pin.GetProperty("toolchain"), toolchain)
+                && pin.GetProperty("sha256").GetString() == built
+            );
+        if (!pinned)
         {
             throw new Refusal(
-                "Scripts/FetchNative.cs of OpenTransport.Quic failed: OpenTransport.Quic.Native cannot pack without the staged Windows libraries",
+                $"libmsquic.dylib, sha256 {built}, has no hash pinned in eng/msquic.json of OpenTransport.Quic for the toolchain that built it, {toolchain.GetRawText()}: pin that toolchain there first",
                 1
             );
         }
+
+        Console.WriteLine(
+            $"checked: libmsquic.dylib has the hash pinned for its toolchain, {built}"
+        );
+        var tools = toolchain
+            .EnumerateObject()
+            .Select(tool => $"{tool.Name}: {tool.Value.GetString()}");
+        return (built, string.Join("; ", tools));
+    }
+
+    /// <summary>
+    /// The macOS library in the package is the one that passed <see cref="RequirePinnedMacOsLibrary"/>, byte for byte.
+    /// The hash of that check is compared, not the staged file, which the build of the pack loop may have changed.
+    /// </summary>
+    private static void RequirePackedMacOsLibrary(string nupkg, string checkedHash)
+    {
+        using var zip = ZipFile.OpenRead(nupkg);
+        var item =
+            zip.GetEntry(MACOS_ENTRY)
+            ?? throw new Refusal($"{Path.GetFileName(nupkg)} has no {MACOS_ENTRY}", 1);
+        using var content = item.Open();
+        var packed = Convert.ToHexStringLower(SHA256.HashData(content));
+        if (packed != checkedHash)
+        {
+            throw new Refusal(
+                $"{MACOS_ENTRY} in {Path.GetFileName(nupkg)} has sha256 {packed} and is not the library that passed the pin check, sha256 {checkedHash}",
+                1
+            );
+        }
+
+        Console.WriteLine(
+            $"checked: {MACOS_ENTRY} is the library that passed the pin check, sha256 {packed}"
+        );
     }
 
     private static void WriteManifest(
         string version,
         Dictionary<string, string> roots,
         Dictionary<string, string> files,
+        string? macOsToolchain,
         string output
     )
     {
@@ -820,6 +905,14 @@ internal static partial class Train
                 .Append(" | `")
                 .Append(hash)
                 .Append("` |\n");
+        }
+
+        if (macOsToolchain is not null)
+        {
+            // The tools whose pin the pack checked: the manifest does not read the build record again.
+            text.Append("\n`libmsquic.dylib` was built with: ")
+                .Append(macOsToolchain)
+                .Append('\n');
         }
 
         File.WriteAllText(Path.Combine(output, MANIFEST), text.ToString());

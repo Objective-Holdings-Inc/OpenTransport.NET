@@ -1,0 +1,75 @@
+name: msquic pin
+# Builds the macOS msquic library twice on the runner the release packs on, and prints the toolchain and hash to pin in
+# eng/msquic.json of OpenTransport.Quic. The release pack refuses a toolchain that is not pinned there; see
+# docs/release.md. Manual only. It checks out OpenTransport.NET and OpenTransport.Quic, whose BuildMsQuic.cs also clones
+# msquic and quictls (all four are public repositories). It uses no secret, and uploads and publishes nothing.
+on:
+  workflow_dispatch:
+permissions: {}
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+jobs:
+  reproduce:
+    # The same image as the job pack of release.yml: a hash is pinned for a toolchain.
+    runs-on: macos-26
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Check out OpenTransport.NET
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: OpenTransport.NET
+          persist-credentials: false
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: OpenTransport.NET/global.json
+      - name: Read the OpenTransport.Quic pin
+        id: pin
+        run: |
+          set -euo pipefail
+          sha="$(tr -d '[:space:]' < OpenTransport.NET/build/quic-pin.txt)"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "build/quic-pin.txt is not a commit" >&2; exit 1; }
+          echo "quic_sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Check out OpenTransport.Quic for the first build
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Objective-Holdings-Inc/OpenTransport.Quic
+          ref: ${{ steps.pin.outputs.quic_sha }}
+          path: first
+          persist-credentials: false
+      - name: Check out OpenTransport.Quic for the second build
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Objective-Holdings-Inc/OpenTransport.Quic
+          ref: ${{ steps.pin.outputs.quic_sha }}
+          path: second
+          persist-credentials: false
+      # The script clones msquic into a work directory it must create itself and removes it after, so each build starts
+      # from nothing. The path of that directory is the same both times, because the build writes it into the library.
+      - name: First build
+        working-directory: first
+        run: dotnet Scripts/BuildMsQuic.cs
+      - name: Second build
+        working-directory: second
+        run: dotnet Scripts/BuildMsQuic.cs
+      - name: Compare and print the pin
+        run: |
+          set -euo pipefail
+          first=first/artifacts/native/osx-arm64
+          second=second/artifacts/native/osx-arm64
+          if ! cmp "$first/libmsquic.dylib" "$second/libmsquic.dylib"; then
+            shasum -a 256 "$first/libmsquic.dylib" "$second/libmsquic.dylib"
+            echo "::error::the two builds differ: there is no hash to pin for this toolchain"
+            exit 1
+          fi
+          pin="$(jq '{toolchain, sha256, size}' "$first/libmsquic.build.json")"
+          if [ "$pin" != "$(jq '{toolchain, sha256, size}' "$second/libmsquic.build.json")" ]; then
+            echo "::error::the two build records differ"
+            exit 1
+          fi
+          echo "$pin"
+          printf 'Add to `macos.reproducible` of `eng/msquic.json`:\n\n```json\n%s\n```\n' "$pin" >> "$GITHUB_STEP_SUMMARY"

@@ -866,7 +866,7 @@ when the spec checkout is not the sibling `OpenTransport` folder.
 | `OpenTransport.Session.WebTransport` | `WebTransportSessionHost` and `WebTransportSessionConnector` |
 | `OpenTransport.WebTransport` | WebTransport over HTTP/3 (OpenTransport.Quic) |
 | `OpenTransport.Quic` | QUIC binding |
-| `OpenTransport.Quic.Native` | `opentransport-msquic.dll` for `win-x64` and `win-arm64` |
+| `OpenTransport.Quic.Native` | `opentransport-msquic.dll` for `win-x64` and `win-arm64`; a release also carries `libmsquic.dylib` for `osx-arm64` |
 
 `OpenTransport.Serialization.Generator.Core` is not a package. It is compiled into the generator.
 

@@ -13,20 +13,20 @@ release exists.
 | --- | --- | --- |
 | OpenTransport (spec) | `build/release-pins.txt` | `OpenTransport.Validation`, `OpenTransport.Validation.Testing` |
 | OpenTransport.Quic | `build/release-pins.txt` | `OpenTransport.Quic.Native`, `OpenTransport.Quic`, `OpenTransport.WebTransport` |
-| OpenTransport.NET (this one) | the commit that carries the pins file | `OpenTransport.Serialization`, `OpenTransport.Serialization.Generator`, `OpenTransport.Session`, `OpenTransport.Session.WebTransport`, `OpenTransport.OpenApi`, `OpenTransport.Session.WebSocket`, `OpenTransport.ClientGenerator` |
+| OpenTransport.NET (this one) | the commit that carries the pins file | `OpenTransport.Serialization`, `OpenTransport.Serialization.Generator`, `OpenTransport.Server.Generator`, `OpenTransport.Session`, `OpenTransport.Session.WebTransport`, `OpenTransport.OpenApi`, `OpenTransport.Session.WebSocket`, `OpenTransport.Session.Rest`, `OpenTransport.ClientGenerator` |
 | OpenSerializers | `build/release-pins.txt` | `OpenSerializers.Json` |
 | OpenEndpoints | `build/release-pins.txt` | `OpenEndpoints.Abstractions`, `OpenEndpoints`, `OpenEndpoints.AI`, `OpenEndpoints.FluentValidation`, `OpenEndpoints.Generator`, `OpenEndpoints.Build`, `OpenEndpoints.Merge`, `OpenEndpoints.Merge.Build`, `OpenEndpoints.Merge.Tool`, `OpenEndpoints.Merge.Yarp` |
 
-`build/release-packages.txt` is the exact list and the order (the table above is that file, regrouped): 23 packages,
+`build/release-packages.txt` is the exact list and the order (the table above is that file, regrouped): 25 packages,
 checked by packing them into a scratch folder. Two rules keep it exact. A project under `src/` that is packable and not
 on the list fails the release, so a new package cannot be forgotten. Every listed id must sit under a reserved prefix
 (`OpenTransport.`, `OpenEndpoints.`, `OpenSerializers.`, or exactly one of those names without the dot): a key scoped to
 the prefixes is refused for any other id, and the train would stop half way with every version number burned.
 
-Twenty of the 23 packages carry a symbols package (`.snupkg`, portable PDB with Source Link): NuGet sends a `.snupkg` that sits next
+Twenty-one of the 25 packages carry a symbols package (`.snupkg`, portable PDB with Source Link): NuGet sends a `.snupkg` that sits next
 to its package when the package is pushed (documented behaviour of `dotnet nuget push`; the tests push to a folder feed
-and do not exercise it). Three cannot: `OpenTransport.Quic.Native` (content only) and the two analyzers
-`OpenTransport.Serialization.Generator` and `OpenEndpoints.Generator` (no library), for which `dotnet pack` fails with
+and do not exercise it). Four cannot: `OpenTransport.Quic.Native` (content only) and the three analyzers
+`OpenTransport.Serialization.Generator`, `OpenTransport.Server.Generator` and `OpenEndpoints.Generator` (no library), for which `dotnet pack` fails with
 NU5017; the fourth column of `build/release-packages.txt` says which. The script passes `IncludeSymbols`,
 `SymbolPackageFormat=snupkg` and `ContinuousIntegrationBuild=true` on the command line, so no `Directory.Build.props`
 of the five repositories changes. Source Link comes from the .NET SDK and the `origin` remote of each checkout, which
@@ -66,11 +66,19 @@ What the script checks, and where it stops the run:
   the pin is an ancestor of `origin/main` of its repository. This repository's own commit must be an ancestor of its
   `origin/main` too, so a release, a dry run included, is cut from a commit in the history of `main`. `pack` runs
   `check` before it packs and again after, so a build that dirtied a checkout fails the run.
-- `pack`: `dotnet pack` of each listed project in order with the one version, then `verify`, the manifest, and the
+- `pack`: stages the native libraries of `OpenTransport.Quic.Native` with the scripts of OpenTransport.Quic
+  (`FetchNative.cs` for Windows, `BuildMsQuic.cs` for macOS, built from the pinned source), refuses a macOS library
+  whose SHA-256 is not the one `eng/msquic.json` of OpenTransport.Quic pins for the toolchain that built it, then
+  `dotnet pack` of each listed project in order with the one version (`OpenTransport.Quic.Native` with `-p:RequireMacOsAsset=true`), then
+  `verify`, a comparison of `runtimes/osx-arm64/native/libmsquic.dylib` inside the `.nupkg` with the SHA-256 that
+  passed the pin check, the manifest (the commits, the SHA-256 of each file and the tools that built
+  `libmsquic.dylib`, as the pin check accepted them), and the
   consumer smoke of `Scripts/PackAll.cs`. The smoke restores `OpenTransport.*` from the folder only and builds and runs
   the Notes sample against `OpenTransport.Session.WebTransport`, `OpenTransport.Session`, `OpenTransport.Serialization`,
   the generator analyzer and the `opentransport-gen` tool. The OpenSerializers and OpenEndpoints packages are checked
-  by their nuspec in `verify` and are not built by a consumer (OpenTransport.NET#118).
+  by their nuspec in `verify` and are not built by a consumer (OpenTransport.NET#118). The job `pack` runs on a Mac,
+  so the job `smoke` runs the same consumer smoke again on Linux, on the packages `pack` uploaded, with the system
+  `libmsquic`; `publish` needs both.
 - `verify`: the folder holds exactly the listed packages at the version (and the symbols packages the list asks for)
   and nothing else, no sub-folder; each nuspec has the listed id and the version; every dependency inside the family
   is at the version and is listed before its dependent; no dependency outside the family is empty, a prerelease or a
@@ -81,16 +89,37 @@ What the script checks, and where it stops the run:
 
 ## Cutting a release
 
-1. In a pull request, set the commits in `build/release-pins.txt` to the commits to release (and move
+1. Re-pin the macOS toolchain first, when `eng/msquic.json` of OpenTransport.Quic does not pin the toolchain of the
+   runner `macos-26`. Until it does, `pack` refuses the library, so the dry run (step 3) and a release are refused too.
+   As of this change the one toolchain pinned there is `cmake version 3.22.1-g37088a8`. The runner's toolchain has not
+   been compared with it by a run; the runner image's software list suggests it differs, so expect the first dry run
+   after this change to be refused until the re-pin is done. The workflow `msquic pin` runs only once it is on the
+   default branch, so this is the first action after the change merges:
+   1. Run the workflow `msquic pin` (`.github/workflows/msquic-pin.yml`, manual only) on `main`. It builds the library
+      twice on the runner with the OpenTransport.Quic commit of `build/quic-pin.txt`, fails if the two differ, and
+      prints the toolchain, hash and size, also in the run's summary.
+   2. In OpenTransport.Quic, add that entry to `macos.reproducible` of `eng/msquic.json` and merge it.
+   3. Here, move `build/quic-pin.txt` and the OpenTransport.Quic line of `build/release-pins.txt` to that commit, in
+      a pull request. The pinned OpenTransport.Quic commit must be one that has `Scripts/BuildMsQuic.cs`:
+      `pack` fails on an older pin.
+
+   If a pinned toolchain gives another hash, `BuildMsQuic.cs` at the pinned commit fails by itself: `pack` refuses the
+   library, and the first build of `msquic pin` fails the same way, so `msquic pin` prints no entry. The failure message
+   gives the hash and size the build made. A second entry for the same toolchain does not help, because the script
+   requires equality with every pinned entry of that toolchain. The release then waits until a change to
+   `eng/msquic.json` of OpenTransport.Quic changes the entry for that toolchain; then step 1.3 applies again.
+   This document does not say who makes that change.
+2. In a pull request, set the commits in `build/release-pins.txt` to the commits to release (and move
    `build/spec-pin.txt` and `build/quic-pin.txt` in the same change when the spec or Quic line moves), and raise
    `VERSION` when a new version starts. Merge it into `main`.
-2. Run the dry run (below) on `main` and read the summary of the run.
-3. Fast-forward the branch `beta` to that `main` commit and push. For a production release, fast-forward
+3. Run the dry run (below) on `main` and read the summary of the run.
+4. Fast-forward the branch `beta` to that `main` commit and push. For a production release, fast-forward
    `production` to the commit that carries the beta tag you promote.
-4. The workflow `release` runs `pack` (plan, checkouts, pack, verify, smoke), then waits at the environment
+5. The workflow `release` runs `pack` (plan, checkouts, pack, verify, smoke) on a Mac and `smoke` on Linux, then waits
+   at the environment
    `nuget-publish`. The run summary shows the version and the five commits.
-5. The reviewer of the environment reads the summary and approves, or rejects. Only the approval starts `publish`.
-6. `publish` verifies the folder, attests build provenance for each package, gets a key (see the setup), runs `push`
+6. The reviewer of the environment reads the summary and approves, or rejects. Only the approval starts `publish`.
+7. `publish` verifies the folder, attests build provenance for each package, gets a key (see the setup), runs `push`
    and sends the packages in order. Then `release` creates the tag and the GitHub release in this repository, with the
    packages and the manifest attached.
 
@@ -113,11 +142,13 @@ gh run list --workflow release.yml --limit 1
 gh run watch <run id>
 ```
 
-The job `pack` runs; `publish` and `release` are skipped. The `packages` artifact holds the exact files a publish
+The jobs `pack` and `smoke` run; `publish` and `release` are skipped. Until the runner's toolchain is pinned, `pack`
+refuses the macOS library and the dry run stops there: the re-pin is step 1 of [Cutting a release](#cutting-a-release). The `packages` artifact holds the exact files a publish
 would send. The attestation step and the key request are first run by the first publish, before any package is sent:
 if one fails, nothing was pushed and the job can be run again.
 
-Locally, with the five repositories checked out at the pins as clean detached worktrees (a checkout whose commit is
+Locally, on a Mac arm64 with the Xcode command line tools and CMake on `PATH`, with the five repositories checked out
+at the pins as clean detached worktrees (a checkout whose commit is
 not an ancestor of its `origin/main` is refused, so fetch it first):
 
 ```text
@@ -192,7 +223,7 @@ makes that commit promotable; only people with write access can create one.
 
 The permissions of each job are the least that job needs. `id-token: write` is held by `publish` only (it needs the
 token for the attestation and for the key); `contents: write` by `release` only; `pack`, which builds code of five
-repositories, holds `contents: read`. Every step of `publish` can ask GitHub for an identity token, because the job
+repositories, and `smoke`, which builds the sample, hold `contents: read`. Every step of `publish` can ask GitHub for an identity token, because the job
 holds `id-token: write`; the key itself exists only in the environment of the push step, and the actions that run in
 the job are pinned by commit. The third-party actions are pinned by commit with the version in a comment.
 Move a pin by looking up the commit of the new tag with `gh api repos/<owner>/<repo>/git/ref/tags/<tag>` (a tag
@@ -233,14 +264,23 @@ attestation (it says what was built, even for a package that is later unlisted).
 
 ## Not covered
 
-- The workflow has been linted (`actionlint`, without `shellcheck`), every command it runs has been run locally, with a
-  real pack of the 23 packages at the pins in scratch worktrees, and the job `pack` has run on GitHub in dry-run mode.
-  The jobs `publish` and `release` have not run: the approval, the attestation, `NuGet/login`, the push to nuget.org
-  and `gh release create` are untested until the first publish.
+- Before the job `pack` moved to a Mac and the job `smoke` was added, the workflow was linted (`actionlint`, without
+  `shellcheck`), every command it ran was run locally, with a real pack of the 23 packages of that time at the pins in
+  scratch worktrees, and the job `pack` ran on GitHub (on Linux) in dry-run mode. The workflow as it is now has neither
+  been linted nor run on GitHub. The jobs `publish` and `release` have never run: the approval, the attestation,
+  `NuGet/login`, the push to nuget.org and `gh release create` are untested until the first publish.
 - nuget.org lists a pushed version in its flat container after validation, which takes minutes. The two checks above
   read that list, so a run that plans or pushes within minutes of the end of a failed publish can still pass them; wait
   for the failed run's packages to show on nuget.org (or unlist them) before cutting again.
 - The tests of the script run `dotnet nuget push` against a folder feed only. They do not show that a `.snupkg` goes
-  with its package, or what nuget.org answers to a duplicate.
-- The release runs on Linux and packs the Windows `opentransport-msquic.dll` files from the pin in
-  OpenTransport.Quic; the macOS library is not packed. The script tests run in CI on all three systems.
+  with its package, or what nuget.org answers to a duplicate. The script tests run in CI on all three systems.
+- The release runs on Linux, except the job `pack`, which runs on a Mac arm64 (`macos-26`). It packs the Windows
+  `opentransport-msquic.dll` files, taking Microsoft's Windows `msquic` from the pin in OpenTransport.Quic, and builds the
+  macOS `libmsquic.dylib` from the pinned source. The build is accepted on its source, flags and checks; OpenTransport.Quic
+  pins its hash for some toolchains only, and `pack` refuses any other one, a dry run included (see below). Local builds
+  and packs of OpenTransport.Quic are not held to this.
+- The two builds of `msquic pin` run on one runner. They do not show that two machines with the same toolchain give the
+  same file: OpenTransport.Quic's `docs/design/native-build-and-packaging.md` (section 4) marks that unverified. A hash
+  pinned from one runner can therefore differ on another machine, and `pack` then refuses that library, as it refuses
+  an unpinned one. The hash it prints is the one to compare with the pin; for a pinned toolchain with another hash, see
+  step 1 of [Cutting a release](#cutting-a-release).

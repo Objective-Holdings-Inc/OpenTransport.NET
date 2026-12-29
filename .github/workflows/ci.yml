@@ -149,7 +149,9 @@ jobs:
       - name: Test
         if: ${{ matrix.os != 'macos-latest' && hashFiles('OpenTransport.NET/*.slnx', 'OpenTransport.NET/*.sln') != '' }}
         run: dotnet test --configuration Release --no-build --max-parallel-test-modules 1
-      # macOS has no msquic library, so the tests of the WebTransport binding cannot run there:
+      # This leg does not build or install the msquic library, so the tests of the WebTransport binding cannot run here.
+      # OpenTransport.Quic's Scripts/BuildMsQuic.cs builds that library from source; the release job pack and the manual
+      # workflow msquic pin run it, and this leg does not.
       # https://github.com/Objective-Holdings-Inc/OpenTransport.NET/issues/122
       # Every other test project runs: the list is every TUnit project under tests/ except that one.
       - name: Test (macOS, without the WebTransport binding tests)

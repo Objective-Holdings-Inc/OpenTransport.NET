@@ -34,7 +34,9 @@ env:
   DOTNET_NOLOGO: '1'
 jobs:
   pack:
-    runs-on: ubuntu-latest
+    # A Mac arm64: the macOS msquic library of OpenTransport.Quic.Native is built from source here (Scripts/BuildMsQuic.cs
+    # of OpenTransport.Quic, run by the pack step) with the Xcode tools and CMake of the image.
+    runs-on: macos-26
     timeout-minutes: 90
     permissions:
       contents: read
@@ -100,15 +102,6 @@ jobs:
           path: OpenEndpoints
           fetch-depth: 0
           persist-credentials: false
-      # The consumer smoke runs the Notes sample, which opens a WebTransport listener: it needs the msquic library
-      # (libmsquic.so.2), which the Linux runner image does not ship. The package comes from the Microsoft apt
-      # repository the runner image already has configured. The first dry-run on GitHub failed here without it.
-      - name: Install libmsquic for the consumer smoke
-        run: |
-          set -euo pipefail
-          sudo apt-get update -q
-          sudo apt-get install -y -q libmsquic
-          ldconfig -p | grep -F libmsquic
       - name: Pack, verify and smoke-test
         env:
           VERSION: ${{ steps.plan.outputs.version }}
@@ -126,8 +119,47 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  publish:
+  # The packages are packed on a Mac; most consumers run Linux, so the consumer smoke runs there too, on the files a publish
+  # would send. It builds and runs the Notes sample from this repository against the packages.
+  smoke:
     needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out OpenTransport.NET
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: OpenTransport.NET
+          persist-credentials: false
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: OpenTransport.NET/global.json
+      - name: Download the packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: packages
+      # The Notes sample opens a WebTransport listener: it needs the msquic library (libmsquic.so.2), which the Linux
+      # runner image does not ship. The package comes from the Microsoft apt repository the runner image already has
+      # configured.
+      - name: Install libmsquic for the consumer smoke
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y -q libmsquic
+          ldconfig -p | grep -F libmsquic
+      - name: Smoke-test the packages
+        working-directory: OpenTransport.NET
+        env:
+          VERSION: ${{ needs.pack.outputs.version }}
+        run: dotnet Scripts/PackAll.cs --smoke-only ../packages "$VERSION"
+
+  publish:
+    needs: [pack, smoke]
     if: ${{ needs.pack.outputs.mode == 'publish' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30

@@ -47,6 +47,19 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   `Scripts/PackAll.cs` stages and checks that name. `System.Net.Quic` in the same process loads its own
   `msquic.dll`, so it no longer shares the module (and the Always-Retry setting) of this library.
 
+### The release pack carries the macOS msquic library (`OpenTransport.Quic.Native`)
+
+- The release job `pack` runs on a `macos-26` arm64 runner, builds `libmsquic.dylib` with OpenTransport.Quic's
+  `Scripts/BuildMsQuic.cs`, packs with `-p:RequireMacOsAsset=true` and compares the dylib in the package with the SHA-256
+  that passed the pin check (`docs/release.md`).
+- `pack`, dry runs included, refuses a library whose toolchain has no hash pinned in `eng/msquic.json` of OpenTransport.Quic.
+  Until the runner's toolchain is pinned, a release and a dry run are refused.
+- The manifest names the toolchain that passed the pin check.
+- The job `smoke` runs the consumer smoke on Linux, on the packages `pack` uploaded, and `publish` needs it.
+- The manual workflow `msquic pin` builds the library twice on the runner and prints the toolchain and hash to pin.
+- The `OpenTransport.Quic` pin moves to `0a4dd5a` (`build/quic-pin.txt`, `build/release-pins.txt`): that commit builds
+  the macOS library from the pinned source. `pack` fails on an older pin, one without `Scripts/BuildMsQuic.cs`.
+
 ### Unify handler `ProblemException` filtering (`OpenTransport.Session`, `OpenTransport.Session.Rest`; #260)
 
 - `ProblemCodes.FilterHandlerProblem` filters every handler problem the same way on Session (unary, server-stream,
