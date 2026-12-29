@@ -771,6 +771,29 @@ public sealed partial class SessionServer
                 out var frame,
                 out var consumed
             );
+            if (reason == FrameReason.FrameTooLarge)
+            {
+                if (raw.Span[0] == (byte)FrameType.Message)
+                {
+                    // OT-WIRE-602, OT-SES-101, OT-SES-332: send PROBLEM 413 payload-too-large through the outbox so
+                    // it keeps order behind anything already owed (and loses to an ending already queued), and the
+                    // writer owns STOP_SENDING too-large and any failure cleanup.
+                    OfferStrict(
+                        live,
+                        [],
+                        ends: true,
+                        problem: ProblemCodes.PayloadTooLarge,
+                        stopSending: StreamResetCode.TooLarge
+                    );
+                    return;
+                }
+
+                await ResetOnceAsync(live, StreamResetCode.TooLarge, CancellationToken.None)
+                    .ConfigureAwait(false);
+                DropRecord(live);
+                return;
+            }
+
             if (reason != FrameReason.None || frame is null || consumed != raw.Length)
             {
                 await ResetOnceAsync(live, StreamResetCode.FrameError, CancellationToken.None)
@@ -984,10 +1007,12 @@ public sealed partial class SessionServer
                         new SessionFrame(FrameType.Problem, encoded.Payload)
                     );
                     await live
-                        .Gated.WriteTerminalAsync(bytes, frameWritten: null, token)
-                        .ConfigureAwait(false);
-                    await live
-                        .Inner.StopSendingAsync(StreamResetCode.Cancel, CancellationToken.None)
+                        .Gated.WriteProblemTerminalAsync(
+                            bytes,
+                            note.StopSending ?? StreamResetCode.Cancel,
+                            frameWritten: null,
+                            token
+                        )
                         .ConfigureAwait(false);
                     return;
                 }
@@ -1133,7 +1158,13 @@ public sealed partial class SessionServer
         }
     }
 
-    private void OfferStrict(LiveStream live, byte[] payload, bool ends, Problem? problem)
+    private void OfferStrict(
+        LiveStream live,
+        byte[] payload,
+        bool ends,
+        Problem? problem,
+        StreamResetCode? stopSending = null
+    )
     {
         if (payload.Length > SessionLimits.MessagePayload)
         {
@@ -1169,6 +1200,7 @@ public sealed partial class SessionServer
                         Payload = payload,
                         Ends = ends,
                         Problem = problem,
+                        StopSending = stopSending,
                     }
                 );
                 box.Closed = ends;
@@ -1190,6 +1222,7 @@ public sealed partial class SessionServer
                         Charge = charge,
                         Ends = ends,
                         Problem = problem,
+                        StopSending = stopSending,
                     }
                 );
 
@@ -1421,5 +1454,6 @@ public sealed partial class SessionServer
         internal int Charge;
         internal bool Ends;
         internal Problem? Problem;
+        internal StreamResetCode? StopSending;
     }
 }
