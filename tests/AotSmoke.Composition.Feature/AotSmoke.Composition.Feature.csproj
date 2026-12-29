@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <RootNamespace>Acme.Composition.Feature</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../AotSmoke.Composition.Contracts/AotSmoke.Composition.Contracts.csproj" />
+    <ProjectReference Include="../../src/OpenTransport.Serialization/OpenTransport.Serialization.csproj" />
+    <ProjectReference Include="../../src/OpenTransport.Session/OpenTransport.Session.csproj" />
+    <ProjectReference
+      Include="../../src/OpenTransport.Server.Generator/OpenTransport.Server.Generator.csproj"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+    />
+  </ItemGroup>
+</Project>

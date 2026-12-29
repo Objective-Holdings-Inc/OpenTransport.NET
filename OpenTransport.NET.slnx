@@ -16,6 +16,9 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/AotSmoke/AotSmoke.csproj" />
+    <Project Path="tests/AotSmoke.Composition.Contracts/AotSmoke.Composition.Contracts.csproj" />
+    <Project Path="tests/AotSmoke.Composition.Feature/AotSmoke.Composition.Feature.csproj" />
+    <Project Path="tests/AotSmoke.Composition.Host/AotSmoke.Composition.Host.csproj" />
     <Project Path="tests/AotSmoke.DuplexHub/AotSmoke.DuplexHub.csproj" />
     <Project Path="tests/AotSmoke.ExistingTypes/AotSmoke.ExistingTypes.csproj" />
     <Project Path="tests/AotSmoke.ExistingTypes.Contracts/AotSmoke.ExistingTypes.Contracts.csproj" />

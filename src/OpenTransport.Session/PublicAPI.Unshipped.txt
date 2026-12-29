@@ -701,3 +701,9 @@ OpenTransport.Session.SessionClosedException.SessionClosedException(OpenTranspor
 OpenTransport.Session.WireEncodeException
 OpenTransport.Session.WireEncodeException.Reason.get -> OpenTransport.Serialization.WireReason
 OpenTransport.Session.WireEncodeException.WireEncodeException(OpenTransport.Serialization.WireReason reason) -> void
+OpenTransport.Session.IOpenTransportPushHub
+OpenTransport.Session.IOpenTransportPushHub.BindOpenTransportSession(OpenTransport.Session.SessionServer! server) -> void
+OpenTransport.Session.OpenTransportImportAttribute
+OpenTransport.Session.OpenTransportImportAttribute.AssemblyMarker.get -> System.Type!
+OpenTransport.Session.OpenTransportImportAttribute.OpenTransportImportAttribute(System.Type! service, System.Type! assemblyMarker) -> void
+OpenTransport.Session.OpenTransportImportAttribute.Service.get -> System.Type!

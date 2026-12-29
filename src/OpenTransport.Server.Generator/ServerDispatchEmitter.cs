@@ -30,11 +30,13 @@ internal static partial class ServerDispatchEmitter
     private const string CallContextType = "OpenTransport.Session.CallContext";
     private const string CancellationTokenType = "System.Threading.CancellationToken";
     private const string RecordHandlerType = "OpenTransport.Session.IRecordHubHandler`2";
+    private const string PushHubType = "OpenTransport.Session.IOpenTransportPushHub";
 
     internal static void Generate(
         SourceProductionContext output,
         Compilation compilation,
         IReadOnlyList<CatalogServiceInput> services,
+        IReadOnlyList<CatalogServiceInput> contributors,
         CatalogInfo? catalog
     )
     {
@@ -43,8 +45,11 @@ internal static partial class ServerDispatchEmitter
         var cancellationToken = compilation.GetTypeByMetadataName(CancellationTokenType);
         var recordHandler = compilation.GetTypeByMetadataName(RecordHandlerType);
         var di = new DiSymbols(compilation);
+        var pushHints = PushHintNames(compilation, services, contributors);
+        var pushHelpers = PushHelperNames(contributors);
         foreach (var service in services.OrderBy(s => s.Id, StringComparer.Ordinal))
         {
+            output.CancellationToken.ThrowIfCancellationRequested();
             foreach (
                 var (hint, text) in ServiceFiles(
                     compilation,
@@ -53,13 +58,147 @@ internal static partial class ServerDispatchEmitter
                     callContext,
                     cancellationToken,
                     recordHandler,
-                    di
+                    di,
+                    pushHints
                 )
             )
             {
                 output.AddSource(hint, text);
             }
         }
+
+        foreach (var (hub, hubType) in PushHubs(contributors))
+        {
+            output.CancellationToken.ThrowIfCancellationRequested();
+            var service = contributors.First(s => s.Hubs.Contains(hub));
+            var helperName = pushHelpers[hubType];
+            var ns = NamespaceOf(hubType);
+            output.AddSource(
+                pushHints[hubType] + ".PushHelpers.g.cs",
+                Wrap(ns, ContributorPushText(service, hub, helperName))
+            );
+            if (!ImplementsPushHub(hubType))
+            {
+                var helper = "global::" + (ns is null ? string.Empty : ns + ".") + helperName;
+                output.AddSource(
+                    pushHints[hubType] + ".Push.g.cs",
+                    Wrap(ns, PushPartialText(helper, hub, hubType))
+                );
+            }
+        }
+    }
+
+    /// <summary>The hubs that declare a push, in a stable order.</summary>
+    internal static IEnumerable<(CatalogHubInput Hub, INamedTypeSymbol Type)> PushHubs(
+        IReadOnlyList<CatalogServiceInput> services
+    )
+    {
+        foreach (var service in services.OrderBy(s => s.Id, StringComparer.Ordinal))
+        {
+            foreach (var hub in service.Hubs.OrderBy(h => h.Id, StringComparer.Ordinal))
+            {
+                if (hub.Symbol is INamedTypeSymbol type && HubHasPush(hub))
+                {
+                    yield return (hub, type);
+                }
+            }
+        }
+    }
+
+    internal static IEnumerable<ITypeSymbol> PushPayloads(
+        IReadOnlyList<CatalogServiceInput> services
+    ) =>
+        PushHubs(services)
+            .SelectMany(p => p.Hub.Operations.Where(o => o.Shape == "push"))
+            .Select(o => o.Response);
+
+    internal static bool ImplementsPushHub(INamedTypeSymbol type) =>
+        type.AllInterfaces.Any(i => i.ToDisplayString() == PushHubType);
+
+    /// <summary>The metadata names of the classes <see cref="Generate"/> writes for one composed service.</summary>
+    internal static IEnumerable<string> PlannedTypes(
+        Compilation compilation,
+        CatalogServiceInput service
+    )
+    {
+        if (
+            service.Symbol is not INamedTypeSymbol serviceType
+            || (service.Operations.Count == 0 && service.Hubs.Count == 0)
+        )
+        {
+            yield break;
+        }
+
+        var prefix = MetadataPrefix(serviceType);
+        var serviceName = CatalogPath.Pascal(service.Id);
+        var di = new DiSymbols(compilation);
+        if (di.RestHostOptions is not null && di.EndpointRouteBuilder is not null)
+        {
+            yield return prefix + serviceName + "Rest";
+        }
+
+        if (!SessionOperations(service).Any())
+        {
+            yield break;
+        }
+
+        yield return prefix + serviceName + "Catalog";
+        yield return prefix + serviceName + "Dispatcher";
+        yield return prefix + serviceName + "Bindings";
+        foreach (var hub in service.Hubs.Where(h => h.Record is not null))
+        {
+            yield return prefix + CatalogPath.Pascal(hub.Id) + "RecordHub";
+        }
+    }
+
+    /// <summary>The namespace of a type with a trailing dot, as metadata names it; empty for the global namespace.</summary>
+    internal static string MetadataPrefix(INamedTypeSymbol type)
+    {
+        var prefix = string.Empty;
+        for (var ns = type.ContainingNamespace; ns is { IsGlobalNamespace: false }; )
+        {
+            // MetadataName has no keyword escape, unlike the display string.
+            prefix = ns.MetadataName + "." + prefix;
+            ns = ns.ContainingNamespace;
+        }
+
+        return prefix;
+    }
+
+    // {Name} when it is unique across the run without regard to case (hint names are compared so), else the metadata name.
+    private static Dictionary<INamedTypeSymbol, string> PushHintNames(
+        Compilation compilation,
+        IReadOnlyList<CatalogServiceInput> services,
+        IReadOnlyList<CatalogServiceInput> contributors
+    )
+    {
+        var types = PushHubs(services)
+            .Where(p => IsPartialType(p.Type, compilation) && !ImplementsPushHub(p.Type))
+            .Concat(PushHubs(contributors))
+            .Select(p => p.Type)
+            .OrderBy(ServerCatalogGenerator.MetadataName, StringComparer.Ordinal)
+            .ToList();
+        var names = new Dictionary<INamedTypeSymbol, string>(SymbolEqualityComparer.Default);
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var type in types)
+        {
+            var shared = types.Count(t =>
+                string.Equals(t.Name, type.Name, StringComparison.OrdinalIgnoreCase)
+            );
+            var name =
+                shared == 1
+                    ? type.Name
+                    : ServerCatalogGenerator.MetadataName(type).Replace('+', '.');
+            var candidate = name;
+            for (var i = 1; !used.Add(candidate); i++)
+            {
+                candidate = name + "_" + i.ToString(CultureInfo.InvariantCulture);
+            }
+
+            names[type] = candidate;
+        }
+
+        return names;
     }
 
     private static IEnumerable<(string Hint, string Text)> ServiceFiles(
@@ -69,11 +208,12 @@ internal static partial class ServerDispatchEmitter
         INamedTypeSymbol? callContext,
         INamedTypeSymbol? cancellationToken,
         INamedTypeSymbol? recordHandler,
-        DiSymbols di
+        DiSymbols di,
+        Dictionary<INamedTypeSymbol, string> pushHints
     )
     {
         var serviceType = service.Symbol as INamedTypeSymbol;
-        if (serviceType is null)
+        if (serviceType is null || (service.Operations.Count == 0 && service.Hubs.Count == 0))
         {
             yield break;
         }
@@ -115,6 +255,7 @@ internal static partial class ServerDispatchEmitter
         var dispatchable = sessionOps
             .Where(o => o.Operation.Shape != "push" && !o.IsRecordOpen)
             .ToList();
+        var hubNames = HubNames.Allocate(service, dispatchable);
         yield return (
             catalogName + ".g.cs",
             Wrap(ns, CatalogText(service, catalogName, version, access, sessionOps))
@@ -129,6 +270,7 @@ internal static partial class ServerDispatchEmitter
                     dispatcherName,
                     access,
                     dispatchable,
+                    hubNames,
                     callContext,
                     cancellationToken,
                     di
@@ -159,28 +301,24 @@ internal static partial class ServerDispatchEmitter
             );
         }
 
-        var pushPartials = new List<(CatalogHubInput Hub, INamedTypeSymbol Type)>();
-        foreach (var hub in service.Hubs.OrderBy(h => h.Id, StringComparer.Ordinal))
+        var boundPushHubs = new List<INamedTypeSymbol>();
+        var qualifiedBindings = "global::" + (ns is null ? string.Empty : ns + ".") + bindingsName;
+        foreach (var (hub, hubType) in PushHubs([service]))
         {
-            if (hub.Symbol is not INamedTypeSymbol hubType || !IsPartialType(hubType))
+            var implemented = ImplementsPushHub(hubType);
+            if (!implemented && !IsPartialType(hubType, compilation))
             {
                 continue;
             }
 
-            var pushes = hub.Operations.Where(o => o.Shape == "push" && OnSession(o)).ToList();
-            if (pushes.Count == 0)
+            boundPushHubs.Add(hubType);
+            if (!implemented)
             {
-                continue;
+                yield return (
+                    pushHints[hubType] + ".Push.g.cs",
+                    Wrap(NamespaceOf(hubType), PushPartialText(qualifiedBindings, hub, hubType))
+                );
             }
-
-            pushPartials.Add((hub, hubType));
-            yield return (
-                hubType.Name + ".Push.g.cs",
-                Wrap(
-                    NamespaceOf(hubType),
-                    PushPartialText(catalogName, bindingsName, hub, hubType, pushes)
-                )
-            );
         }
 
         yield return (
@@ -196,7 +334,8 @@ internal static partial class ServerDispatchEmitter
                     dispatchable,
                     restOps,
                     recordAdapters,
-                    pushPartials,
+                    boundPushHubs,
+                    hubNames,
                     di
                 )
             )
@@ -648,20 +787,33 @@ internal static partial class ServerDispatchEmitter
     private static INamedTypeSymbol HandlerTypeOf(SessionOp op) =>
         op.Hub?.Symbol as INamedTypeSymbol ?? ((IMethodSymbol)op.Operation.Symbol!).ContainingType;
 
-    private static bool IsPartialType(INamedTypeSymbol type)
+    internal static bool IsPartialType(INamedTypeSymbol type, Compilation compilation)
     {
-        foreach (var reference in type.DeclaringSyntaxReferences)
+        if (!SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, compilation.Assembly))
+        {
+            return false;
+        }
+
+        // A nested hub can be completed only when every type around it can.
+        for (
+            INamedTypeSymbol? current = type;
+            current is not null;
+            current = current.ContainingType
+        )
         {
             if (
-                reference.GetSyntax() is TypeDeclarationSyntax syntax
-                && syntax.Modifiers.Any(m => m.IsKind(SyntaxKind.PartialKeyword))
+                current.IsGenericType
+                || !current.DeclaringSyntaxReferences.Any(r =>
+                    r.GetSyntax() is TypeDeclarationSyntax syntax
+                    && syntax.Modifiers.Any(m => m.IsKind(SyntaxKind.PartialKeyword))
+                )
             )
             {
-                return true;
+                return false;
             }
         }
 
-        return false;
+        return true;
     }
 
     private static INamedTypeSymbol? RecordHandlerInterface(
@@ -705,6 +857,99 @@ internal static partial class ServerDispatchEmitter
         internal string Constant { get; } = constant;
 
         internal string ComposedPath { get; } = composedPath;
+    }
+
+    // One allocation per service of the variable names of its hubs, shared by every generated member.
+    private sealed class HubNames
+    {
+        private readonly Dictionary<INamedTypeSymbol, string> _hubs = new(
+            SymbolEqualityComparer.Default
+        );
+        private readonly Dictionary<INamedTypeSymbol, string> _records = new(
+            SymbolEqualityComparer.Default
+        );
+
+        internal static HubNames Allocate(
+            CatalogServiceInput service,
+            IReadOnlyList<SessionOp> dispatchable
+        )
+        {
+            var used = new HashSet<string>(StringComparer.Ordinal)
+            {
+                "owner",
+                "server",
+                "bound",
+                "services",
+                "scope",
+                "provider",
+                "serviceScopeFactory",
+                "operation",
+                "cancellationToken",
+            };
+            var singleOps = dispatchable.Where(o => o.Hub is null).ToList();
+            foreach (
+                var (_, name) in ValidatorEntries(
+                        dispatchable.Where(o => o.Hub is not null),
+                        "Validator"
+                    )
+                    .Concat(ValidatorEntries(singleOps, "ValidatorFactory"))
+            )
+            {
+                used.Add(name.TrimStart('@'));
+            }
+
+            foreach (var op in singleOps)
+            {
+                used.Add(Camel(op.Constant) + "Factory");
+            }
+
+            var hubs = service
+                .Hubs.OrderBy(h => h.Id, StringComparer.Ordinal)
+                .Where(h => h.Symbol is INamedTypeSymbol)
+                .Select(h => (Hub: h, Type: (INamedTypeSymbol)h.Symbol!))
+                .ToList();
+            var result = new HubNames();
+            var clashing = new List<(CatalogHubInput Hub, INamedTypeSymbol Type)>();
+            foreach (var entry in hubs)
+            {
+                var name = Camel(entry.Type.Name);
+                if (hubs.Count(h => Camel(h.Type.Name) == name) == 1 && used.Add(name))
+                {
+                    result._hubs[entry.Type] = name;
+                }
+                else
+                {
+                    clashing.Add(entry);
+                }
+            }
+
+            foreach (var (hub, type) in clashing)
+            {
+                result._hubs[type] = Unique(used, Camel(CatalogPath.Pascal(hub.Id)) + "Hub");
+            }
+
+            foreach (var (_, type) in hubs)
+            {
+                result._records[type] = Unique(used, result._hubs[type] + "Record");
+            }
+
+            return result;
+        }
+
+        internal string Of(INamedTypeSymbol hubType) => _hubs[hubType];
+
+        internal string Record(INamedTypeSymbol hubType) => _records[hubType];
+
+        private static string Unique(HashSet<string> used, string name)
+        {
+            var candidate = name;
+            for (var i = 1; !used.Add(candidate); i++)
+            {
+                candidate = name + i.ToString(CultureInfo.InvariantCulture);
+            }
+
+            return candidate;
+        }
     }
 
     private sealed class RecordAdapter(

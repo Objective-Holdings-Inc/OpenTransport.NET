@@ -37,6 +37,7 @@ internal sealed class LongLivedTests
         var stream = await OpenBoardAsync(connected.Client.Client, BoardHub.PlanId)
             .ConfigureAwait(false);
         await ExpectBoardAsync(stream, BoardHub.PlanId, "Plan", 0).ConfigureAwait(false);
+        await ServerWritesEndedAsync(connected).ConfigureAwait(false);
         loop.Time.Advance(TimeSpan.FromMilliseconds(150_000));
         loop.Tokens.Next = "member-renewed";
         var lifetime = await connected
@@ -47,6 +48,7 @@ internal sealed class LongLivedTests
         // REFRESHED is written before the re-judge of the live record stream. The re-judge runs its
         // record read check under a deadline on this clock, so it finishes before the clock moves on.
         await rejudged.Task.Bound().ConfigureAwait(false);
+        await ServerWritesEndedAsync(connected).ConfigureAwait(false);
         loop.Time.Advance(TimeSpan.FromMilliseconds(200_000));
         Expect.That(connected.Server.Server.CloseCode is null, "the renewed session stayed up");
         await WriteMessageAsync(stream, Patch(null, 1)).ConfigureAwait(false);
@@ -109,6 +111,7 @@ internal sealed class LongLivedTests
         await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
         await using var connected = await loop.OpenAsync().ConfigureAwait(false);
         var channel = await OpenItemsChannelAsync(connected).ConfigureAwait(false);
+        await ServerWritesEndedAsync(connected).ConfigureAwait(false);
         loop.Time.Advance(TimeSpan.FromMilliseconds(240_000));
         loop.Tokens.Next = "member-renewed";
         var lifetime = await connected
@@ -116,6 +119,7 @@ internal sealed class LongLivedTests
             .Bound()
             .ConfigureAwait(false);
         Expect.That(lifetime == TimeSpan.FromSeconds(300), $"{lifetime}");
+        await ServerWritesEndedAsync(connected).ConfigureAwait(false);
         loop.Time.Advance(TimeSpan.FromMilliseconds(120_000));
         var pushed = await connected
             .Server.Server.PushAsync(
@@ -130,6 +134,14 @@ internal sealed class LongLivedTests
         Expect.That(connected.Client.Client.CloseCode is null, "client closed");
         Expect.That(connected.Server.Server.CloseCode is null, "server closed");
     }
+
+    // The 30 s bound of a frame write (OT-SES-943) runs on the manual clock until the write ends on the server, which
+    // can be after the client has read the frame: the clock moves only when no server write is left.
+    private static Task ServerWritesEndedAsync(Connected connected) =>
+        BudgetTests.WaitUntil(
+            () => ((WebSocketDuplex)connected.Server.Transport).WriteUsers == 0,
+            "the server's writes ended"
+        );
 
     internal static async Task<IDuplexStream> OpenBoardAsync(SessionClient client, Guid id)
     {

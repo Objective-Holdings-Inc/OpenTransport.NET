@@ -183,7 +183,21 @@ internal sealed partial class CatalogRules
         var location = at?.Locations.FirstOrDefault(l => l.IsInSource) ?? Location.None;
         if (_reported.Add(code + "|" + at?.ToDisplayString() + "|" + message))
         {
-            _faults.Add(Diagnostic.Create(descriptor, location, code, message));
+            _faults.Add(
+                Diagnostic.Create(
+                    descriptor,
+                    location,
+                    code,
+                    location == Location.None && at?.ContainingAssembly is { } assembly
+                        ? message
+                            + " (symbol '"
+                            + at.ToDisplayString()
+                            + "' in assembly '"
+                            + assembly.Identity.GetDisplayName()
+                            + "')"
+                        : message
+                )
+            );
         }
     }
 

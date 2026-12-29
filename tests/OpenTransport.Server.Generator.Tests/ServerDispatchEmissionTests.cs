@@ -404,7 +404,10 @@ internal sealed class ServerDispatchEmissionTests
             "Bind takes the push-only hub"
         );
         Expect.That(
-            bindings.Contains("deskHub.BindOpenTransportSession(server)", StringComparison.Ordinal),
+            bindings.Contains(
+                "((global::OpenTransport.Session.IOpenTransportPushHub)deskHub).BindOpenTransportSession(server)",
+                StringComparison.Ordinal
+            ),
             "CreateScope attaches the push-only hub"
         );
     }

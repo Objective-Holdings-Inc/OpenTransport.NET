@@ -166,7 +166,7 @@ internal sealed class SpecPinTests
             "-c",
             "user.name=test",
             "-c",
-            "user.email=noreply@objective.holdings",
+            "user.email=noreply@git.objective.holdings",
             "commit",
             "-q",
             "--allow-empty",

@@ -4,6 +4,20 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Cross-assembly endpoint and hub composition (`OpenTransport.Server.Generator`, `OpenTransport.Session`; #263)
+
+- New `[assembly: OpenTransportImport(typeof(Service), typeof(AssemblyMarker))]`: a host composes the endpoints and hubs
+  of a service from the assemblies it names. Nothing is composed from any other referenced assembly.
+- A project that declares endpoints or hubs of a referenced service without importing it is a contributor: it is checked
+  and gets its push bodies, but no catalog entry, dispatcher, bindings or REST mapping.
+- New `IOpenTransportPushHub`, implemented by the generator on partial push hubs, so a host binds hubs of other
+  assemblies. Generated partials implement it explicitly in place of the `internal BindOpenTransportSession` method, and
+  take their signature from the authored method, so a push without `CancellationToken` compiles.
+- New errors `OTSV0004` to `OTSV0008` for imports, type names that generated code cannot use, and push hubs that cannot
+  be bound. Diagnostics without a source location name the symbol and its assembly.
+- New warning `OTSV0009`: a host references an assembly with endpoints or hubs that nothing composes.
+- A service with no operation and no hub generates no dispatch file.
+
 ### Method-aware REST route matching (`OpenTransport.Session.Rest`; #281)
 
 - Implements OT-SES-800, OT-SES-803 and OT-SES-832 as changed by `OpenTransport#130`, which this entry depends on.

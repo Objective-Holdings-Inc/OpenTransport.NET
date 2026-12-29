@@ -47,7 +47,9 @@ internal sealed class RateLimiterTests
             await authClient.Client.HandshakeAsync(hs.Token).Bound().ConfigureAwait(false);
         }
 
-        // Denied call -> 429 too-many-calls, handler does not run
+        // Denied call -> 429 too-many-calls, handler does not run. Every call here sends only its opening frame: the
+        // refusal and this handler answer from it, and the answer stops the client's sending, so a later write would
+        // race that stop.
         limiter.NextResult = false;
         var deniedStream = await authClient
             .Transport.OpenStreamAsync(CancellationToken.None)
@@ -55,10 +57,6 @@ internal sealed class RateLimiterTests
             .ConfigureAwait(false);
         await deniedStream
             .WriteAsync(Frames.Get(), CancellationToken.None)
-            .Bound()
-            .ConfigureAwait(false);
-        await deniedStream
-            .WriteAsync(Frames.End(), CancellationToken.None)
             .Bound()
             .ConfigureAwait(false);
         var problem = Frames.Read(
@@ -85,10 +83,6 @@ internal sealed class RateLimiterTests
             .ConfigureAwait(false);
         await allowedStream
             .WriteAsync(Frames.Get(), CancellationToken.None)
-            .Bound()
-            .ConfigureAwait(false);
-        await allowedStream
-            .WriteAsync(Frames.End(), CancellationToken.None)
             .Bound()
             .ConfigureAwait(false);
         var end = Frames.Read(
@@ -126,10 +120,6 @@ internal sealed class RateLimiterTests
             .ConfigureAwait(false);
         await anonStream
             .WriteAsync(Frames.Welcome(), CancellationToken.None)
-            .Bound()
-            .ConfigureAwait(false);
-        await anonStream
-            .WriteAsync(Frames.End(), CancellationToken.None)
             .Bound()
             .ConfigureAwait(false);
         var anonProblem = Frames.Read(
@@ -182,7 +172,6 @@ internal sealed class RateLimiterTests
             .Bound()
             .ConfigureAwait(false);
         await stream.WriteAsync(Frames.Get(), CancellationToken.None).Bound().ConfigureAwait(false);
-        await stream.WriteAsync(Frames.End(), CancellationToken.None).Bound().ConfigureAwait(false);
         var problem = Frames.Read(
             await stream.ReadAsync(CancellationToken.None).Bound().ConfigureAwait(false)
         );

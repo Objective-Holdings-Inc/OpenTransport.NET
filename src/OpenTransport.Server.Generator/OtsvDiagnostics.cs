@@ -23,16 +23,64 @@ internal static class OtsvDiagnostics
         "invalid-operation-signature: {0}"
     );
 
+    /// <summary>An <c>[assembly: OpenTransportImport]</c> does not name a service and a referenced assembly.</summary>
+    internal static readonly DiagnosticDescriptor InvalidImport = Create(
+        "OTSV0004",
+        "An OpenTransport import is not valid",
+        "invalid-import: {0}"
+    );
+
+    /// <summary>An import contributes nothing to its service.</summary>
+    internal static readonly DiagnosticDescriptor DeadImport = Create(
+        "OTSV0005",
+        "An OpenTransport import contributes nothing",
+        "dead-import: {0}"
+    );
+
+    /// <summary>One service imports one assembly twice.</summary>
+    internal static readonly DiagnosticDescriptor DuplicateImport = Create(
+        "OTSV0006",
+        "An OpenTransport import is declared twice",
+        "duplicate-import: {0}"
+    );
+
+    /// <summary>Generated code cannot name a type through <c>global::</c>.</summary>
+    internal static readonly DiagnosticDescriptor AmbiguousTypeName = Create(
+        "OTSV0007",
+        "Generated code cannot name a type uniquely",
+        "ambiguous-type-name: {0}"
+    );
+
+    /// <summary>A push hub cannot be bound to a session by the generated host.</summary>
+    internal static readonly DiagnosticDescriptor UnboundPushHub = Create(
+        "OTSV0008",
+        "An OpenTransport push hub cannot be bound to a session",
+        "unbound-push-hub: {0}"
+    );
+
+    /// <summary>A host references endpoints or hubs that no import composes.</summary>
+    internal static readonly DiagnosticDescriptor UnimportedAssembly = Create(
+        "OTSV0009",
+        "A referenced assembly with endpoints or hubs is not imported",
+        "unimported-assembly: {0}",
+        DiagnosticSeverity.Warning
+    );
+
     internal static IReadOnlyList<DiagnosticDescriptor> All => _all;
 
-    private static DiagnosticDescriptor Create(string id, string title, string messageFormat)
+    private static DiagnosticDescriptor Create(
+        string id,
+        string title,
+        string messageFormat,
+        DiagnosticSeverity severity = DiagnosticSeverity.Error
+    )
     {
         var descriptor = new DiagnosticDescriptor(
             id,
             title,
             messageFormat,
             CATEGORY,
-            DiagnosticSeverity.Error,
+            severity,
             isEnabledByDefault: true,
             helpLinkUri: "https://github.com/Objective-Holdings-Inc/OpenTransport.NET/blob/main/docs/diagnostics.md#"
                 + "otsv"

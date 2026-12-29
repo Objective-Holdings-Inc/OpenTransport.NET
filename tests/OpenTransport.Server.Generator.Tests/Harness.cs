@@ -17,6 +17,23 @@ using OpenTransport.Session;
 
 namespace OpenTransport.Server.Generator.Tests;
 
+internal sealed class CompiledLibrary(
+    string assemblyName,
+    byte[] peBytes,
+    MetadataReference reference
+)
+{
+    internal string AssemblyName { get; } = assemblyName;
+
+    internal byte[] PeBytes { get; } = peBytes;
+
+    internal MetadataReference Reference { get; } = reference;
+
+    /// <summary>The reference behind an <c>extern alias</c> only: <c>global::</c> does not reach its types.</summary>
+    internal MetadataReference Aliased(string alias) =>
+        Reference.WithAliases(ImmutableArray.Create(alias));
+}
+
 internal sealed class ServerRun(
     Compilation output,
     ImmutableArray<Diagnostic> generatorDiagnostics,
@@ -37,7 +54,25 @@ internal sealed class ServerRun(
 
     internal IReadOnlyList<string> DiagnosticIds => [.. GeneratorDiagnostics.Select(d => d.Id)];
 
-    internal Assembly Load()
+    internal Assembly Load() => Load([]);
+
+    /// <summary>Emits this run, generated code included, as a library another compilation references.</summary>
+    internal CompiledLibrary ToLibrary()
+    {
+        if (GeneratorDiagnostics.Length > 0)
+        {
+            throw new InvalidOperationException(string.Join("\n", GeneratorDiagnostics));
+        }
+
+        var bytes = Emit();
+        return new CompiledLibrary(
+            Output.AssemblyName!,
+            bytes,
+            MetadataReference.CreateFromImage(bytes)
+        );
+    }
+
+    private byte[] Emit()
     {
         using var stream = new MemoryStream();
         var emit = Output.Emit(stream);
@@ -51,17 +86,28 @@ internal sealed class ServerRun(
             );
         }
 
-        stream.Position = 0;
+        return stream.ToArray();
+    }
+
+    internal Assembly Load(IReadOnlyList<CompiledLibrary> dependencies)
+    {
+        using var stream = new MemoryStream(Emit());
         var context = new AssemblyLoadContext(
             "ServerCatalog-" + Guid.NewGuid().ToString("N"),
             isCollectible: true
         );
+        foreach (var dep in dependencies)
+        {
+            using var depStream = new MemoryStream(dep.PeBytes);
+            context.LoadFromStream(depStream);
+        }
+
         return context.LoadFromStream(stream);
     }
 
-    internal string ReadCatalogJson()
+    internal string ReadCatalogJson(IReadOnlyList<CompiledLibrary>? dependencies = null)
     {
-        var assembly = Load();
+        var assembly = dependencies is null ? Load() : Load(dependencies);
         var catalogType =
             assembly.GetType("OpenTransport.Serialization.Generated.OpenTransportCatalog")
             ?? throw new InvalidOperationException("OpenTransportCatalog was not generated.");
@@ -105,14 +151,18 @@ internal static class ServerHarness
         IReadOnlyDictionary<string, string>? properties = null,
         IEnumerable<MetadataReference>? extraReferences = null,
         bool includeSessionRest = true,
-        bool includeDi = true
+        bool includeDi = true,
+        string? assemblyName = null,
+        OutputKind outputKind = OutputKind.DynamicallyLinkedLibrary
     ) =>
         GenerateRaw(
             [PRELUDE + source],
             properties ?? CatalogProperties(),
             extraReferences,
             includeSessionRest,
-            includeDi
+            includeDi,
+            assemblyName,
+            outputKind
         );
 
     internal static ServerRun GenerateCatalogFiles(
@@ -120,26 +170,41 @@ internal static class ServerHarness
         IReadOnlyDictionary<string, string>? properties = null,
         IEnumerable<MetadataReference>? extraReferences = null,
         bool includeSessionRest = true,
-        bool includeDi = true
+        bool includeDi = true,
+        string? assemblyName = null
     ) =>
         GenerateRaw(
             [.. sources.Select(s => PRELUDE + s)],
             properties ?? CatalogProperties(),
             extraReferences,
             includeSessionRest,
-            includeDi
+            includeDi,
+            assemblyName
         );
 
-    internal static MetadataReference CompileLibrary(string source, string assemblyName)
+    internal static MetadataReference CompileLibrary(
+        string source,
+        string assemblyName,
+        IEnumerable<MetadataReference>? extraReferences = null
+    ) => CompileLibraryWithBytes(source, assemblyName, extraReferences).Reference;
+
+    internal static CompiledLibrary CompileLibraryWithBytes(
+        string source,
+        string assemblyName,
+        IEnumerable<MetadataReference>? extraReferences = null
+    )
     {
         var tree = CSharpSyntaxTree.ParseText(
             PRELUDE + source,
             new CSharpParseOptions(LanguageVersion.Preview)
         );
+        IEnumerable<MetadataReference> references = extraReferences is null
+            ? _references
+            : [.. _references, .. extraReferences];
         var compilation = CSharpCompilation.Create(
             assemblyName,
             [tree],
-            _references,
+            references,
             new CSharpCompilationOptions(
                 OutputKind.DynamicallyLinkedLibrary,
                 nullableContextOptions: NullableContextOptions.Enable
@@ -157,7 +222,8 @@ internal static class ServerHarness
             );
         }
 
-        return MetadataReference.CreateFromImage(stream.ToArray());
+        var bytes = stream.ToArray();
+        return new CompiledLibrary(assemblyName, bytes, MetadataReference.CreateFromImage(bytes));
     }
 
     internal static (CatalogModel Model, string OpenApiJson) ValidateCatalogAndOpenApi(string json)
@@ -185,7 +251,9 @@ internal static class ServerHarness
         IReadOnlyDictionary<string, string>? buildProperties,
         IEnumerable<MetadataReference>? extraReferences,
         bool includeSessionRest = true,
-        bool includeDi = true
+        bool includeDi = true,
+        string? assemblyName = null,
+        OutputKind outputKind = OutputKind.DynamicallyLinkedLibrary
     )
     {
         var parse = new CSharpParseOptions(LanguageVersion.Preview);
@@ -216,11 +284,11 @@ internal static class ServerHarness
         }
 
         var compilation = CSharpCompilation.Create(
-            "ServerCatalogTestAssembly_" + Guid.NewGuid().ToString("N"),
+            assemblyName ?? ("ServerCatalogTestAssembly_" + Guid.NewGuid().ToString("N")),
             trees,
             references,
             new CSharpCompilationOptions(
-                OutputKind.DynamicallyLinkedLibrary,
+                outputKind,
                 nullableContextOptions: NullableContextOptions.Enable
             )
         );

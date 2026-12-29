@@ -198,7 +198,7 @@ internal sealed class Train : IDisposable
             var argument in new[]
             {
                 "-c",
-                "user.email=noreply@objective.holdings",
+                "user.email=noreply@git.objective.holdings",
                 "-c",
                 "user.name=Fixture",
                 "-c",

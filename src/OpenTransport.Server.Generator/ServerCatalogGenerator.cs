@@ -17,7 +17,7 @@ namespace OpenTransport.Server.Generator;
 /// and emits both codecs and the full <c>OpenTransportCatalog.Json</c> (<c>types</c>, <c>services</c> and minimal <c>closedUses</c>) in one walk.
 /// </summary>
 [Generator(LanguageNames.CSharp)]
-public sealed class ServerCatalogGenerator : IIncrementalGenerator
+public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
 {
     private const string DATA_CONTRACT = "System.Runtime.Serialization.DataContractAttribute";
     private const string KNOWN_TYPE = "System.Runtime.Serialization.KnownTypeAttribute";
@@ -137,6 +137,19 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
             static (provider, _) => ReadCatalogOptions(provider.GlobalOptions)
         );
 
+        // Its own step with string outputs, so an edit that leaves the warnings alone does not report them again.
+        var unimported = context
+            .CompilationProvider.Combine(services.Select(static (s, _) => s.Length > 0))
+            .SelectMany(static (input, ct) => FindUnimported(input.Left, input.Right, ct))
+            .WithTrackingName("UnimportedAssemblies");
+        context.RegisterSourceOutput(
+            unimported,
+            static (output, message) =>
+                output.ReportDiagnostic(
+                    Diagnostic.Create(OtsvDiagnostics.UnimportedAssembly, Location.None, message)
+                )
+        );
+
         var combined = context
             .CompilationProvider.Combine(contracts)
             .Combine(marked)
@@ -207,17 +220,42 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
         CatalogInfo? catalog
     )
     {
+        var cancellationToken = output.CancellationToken;
+        cancellationToken.ThrowIfCancellationRequested();
         var diagnostics = new List<Diagnostic>();
-        var serviceInputs = BuildServices(
+        var local = new AuthoringSymbols();
+        local.Services.AddRange(serviceSymbols);
+        local.Endpoints.AddRange(endpointSymbols);
+        local.Hubs.AddRange(hubSymbols);
+        local.RecordHubs.AddRange(recordHubSymbols);
+        local.Operations.AddRange(operationSymbols);
+        local.Pushes.AddRange(pushSymbols);
+
+        var imports = ReadImports(compilation, diagnostics, cancellationToken);
+        var referenced = ReadReferenced(imports, local, diagnostics, cancellationToken);
+        if (imports.Count > 0)
+        {
+            ReportHiddenMethods(compilation, referenced.Hubs, diagnostics, cancellationToken);
+        }
+
+        var composedTypes = new HashSet<INamedTypeSymbol>(
+            local.Services.Concat(imports.Select(i => i.Service)),
+            SymbolEqualityComparer.Default
+        );
+        var (composed, contributors) = BuildServices(
             compilation,
-            DistinctSorted(serviceSymbols),
-            DistinctSorted(endpointSymbols),
-            DistinctSorted(hubSymbols),
-            DistinctSorted(recordHubSymbols),
-            DistinctSorted(operationSymbols),
-            DistinctSorted(pushSymbols),
+            DistinctSorted(
+                composedTypes.Concat(ContributorTargets(compilation, local, composedTypes))
+            ),
+            DistinctSorted(local.Endpoints.Concat(referenced.Endpoints)),
+            DistinctSorted(local.Hubs.Concat(referenced.Hubs)),
+            DistinctSorted(local.RecordHubs.Concat(referenced.RecordHubs)),
+            DistinctSorted(local.Operations.Concat(referenced.Operations)),
+            DistinctSorted(local.Pushes.Concat(referenced.Pushes)),
+            composedTypes,
             diagnostics
         );
+        CheckPushHubs(compilation, composed, contributors, diagnostics);
 
         if (diagnostics.Count > 0)
         {
@@ -229,17 +267,59 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
             return;
         }
 
-        var roots = declared.Where(IsRoot).Cast<ITypeSymbol>().Concat(marked).ToList();
+        // A contributor has no catalog entry, but its push helpers need the codecs of their payloads.
+        var roots = declared
+            .Where(IsRoot)
+            .Cast<ITypeSymbol>()
+            .Concat(marked)
+            .Concat(ServerDispatchEmitter.PushPayloads(contributors))
+            .ToList();
         var result = WireGenerator.Generate(
             compilation,
             roots,
             catalog,
-            serviceInputs.Count > 0 ? serviceInputs : null
+            composed.Count > 0 ? composed : null
         );
 
-        foreach (var diagnostic in result.Diagnostics)
+        // A contributor is not part of the composed walk, so each is held to the catalog rules on its own.
+        var checkedDiagnostics = new List<Diagnostic>(result.Diagnostics);
+        var seen = new HashSet<(string, Location, string)>(checkedDiagnostics.Select(Identity));
+        foreach (var contributor in contributors)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            checkedDiagnostics.AddRange(
+                WireGenerator
+                    .Generate(compilation, [], null, [contributor])
+                    .Diagnostics.Where(d => seen.Add(Identity(d)))
+            );
+        }
+
+        foreach (var diagnostic in checkedDiagnostics)
         {
             output.ReportDiagnostic(diagnostic);
+        }
+
+        if (checkedDiagnostics.Any(d => d.Severity == DiagnosticSeverity.Error))
+        {
+            return;
+        }
+
+        // Before the first AddSource, so that a name the generated code cannot use emits nothing.
+        var unnameable = EmittedTypeNames.Check(
+            compilation,
+            composed,
+            contributors,
+            result,
+            cancellationToken
+        );
+        if (unnameable.Count > 0)
+        {
+            foreach (var diagnostic in unnameable)
+            {
+                output.ReportDiagnostic(diagnostic);
+            }
+
+            return;
         }
 
         foreach (var source in result.Sources)
@@ -247,16 +327,16 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
             output.AddSource(source.HintName, source.Text);
         }
 
-        if (
-            serviceInputs.Count > 0
-            && result.Diagnostics.All(d => d.Severity != DiagnosticSeverity.Error)
-        )
-        {
-            ServerDispatchEmitter.Generate(output, compilation, serviceInputs, catalog);
-        }
+        ServerDispatchEmitter.Generate(output, compilation, composed, contributors, catalog);
     }
 
-    private static List<CatalogServiceInput> BuildServices(
+    private static (string, Location, string) Identity(Diagnostic diagnostic) =>
+        (diagnostic.Id, diagnostic.Location, diagnostic.GetMessage(CultureInfo.InvariantCulture));
+
+    private static (
+        List<CatalogServiceInput> Composed,
+        List<CatalogServiceInput> Contributors
+    ) BuildServices(
         Compilation compilation,
         List<INamedTypeSymbol> serviceTypes,
         List<INamedTypeSymbol> endpointTypes,
@@ -264,6 +344,7 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
         List<INamedTypeSymbol> recordHubTypes,
         List<IMethodSymbol> operationMethods,
         List<IMethodSymbol> pushMethods,
+        HashSet<INamedTypeSymbol> composedTypes,
         List<Diagnostic> diagnostics
     )
     {
@@ -384,7 +465,8 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
                 security,
                 description,
                 obsolete,
-                serviceType
+                serviceType,
+                composedTypes.Contains(serviceType)
             );
         }
 
@@ -842,7 +924,10 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
             }
         }
 
-        return [.. serviceMap.Values.Select(s => s.Build())];
+        return (
+            [.. serviceMap.Values.Where(s => s.IsComposed).Select(s => s.Build())],
+            [.. serviceMap.Values.Where(s => !s.IsComposed).Select(s => s.Build())]
+        );
     }
 
     private static bool TryReadOperationMetadata(
@@ -1698,7 +1783,7 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
         return true;
     }
 
-    private static List<T> DistinctSorted<T>(ImmutableArray<T> symbols)
+    private static List<T> DistinctSorted<T>(IEnumerable<T> symbols)
         where T : class, ISymbol
     {
         var seen = new HashSet<T>(SymbolEqualityComparer.Default);
@@ -1713,12 +1798,44 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
 
         list.Sort(
             static (a, b) =>
-                StringComparer.Ordinal.Compare(
+            {
+                var cmp = StringComparer.Ordinal.Compare(
                     a.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                     b.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
-                )
+                );
+                if (cmp != 0)
+                {
+                    return cmp;
+                }
+
+                cmp = StringComparer.Ordinal.Compare(
+                    a.ContainingAssembly?.Identity.GetDisplayName(),
+                    b.ContainingAssembly?.Identity.GetDisplayName()
+                );
+                return cmp != 0
+                    ? cmp
+                    : StringComparer.Ordinal.Compare(
+                        a.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat),
+                        b.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)
+                    );
+            }
         );
         return list;
+    }
+
+    internal sealed class AuthoringSymbols
+    {
+        internal List<INamedTypeSymbol> Services { get; } = [];
+
+        internal List<INamedTypeSymbol> Endpoints { get; } = [];
+
+        internal List<INamedTypeSymbol> Hubs { get; } = [];
+
+        internal List<INamedTypeSymbol> RecordHubs { get; } = [];
+
+        internal List<IMethodSymbol> Operations { get; } = [];
+
+        internal List<IMethodSymbol> Pushes { get; } = [];
     }
 
     private static bool IsRoot(INamedTypeSymbol type) =>
@@ -1754,14 +1871,21 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
         DiagnosticDescriptor descriptor,
         ISymbol at,
         string message
-    ) =>
-        diagnostics.Add(
-            Diagnostic.Create(
-                descriptor,
-                at.Locations.FirstOrDefault(l => l.IsInSource) ?? Location.None,
-                message
-            )
-        );
+    )
+    {
+        var location = at.Locations.FirstOrDefault(l => l.IsInSource) ?? Location.None;
+        if (location == Location.None && at.ContainingAssembly is { } assembly)
+        {
+            message +=
+                " (symbol '"
+                + at.ToDisplayString()
+                + "' in assembly '"
+                + assembly.Identity.GetDisplayName()
+                + "')";
+        }
+
+        diagnostics.Add(Diagnostic.Create(descriptor, location, message));
+    }
 
     private sealed class OperationMetadata(
         string name,
@@ -1801,10 +1925,13 @@ public sealed class ServerCatalogGenerator : IIncrementalGenerator
         CatalogSecurityInput? security,
         string? description,
         string? obsolete,
-        INamedTypeSymbol symbol
+        INamedTypeSymbol symbol,
+        bool isComposed
     )
     {
         internal string? Pattern { get; } = pattern;
+
+        internal bool IsComposed { get; } = isComposed;
 
         internal List<HubBuilder> Hubs { get; } = [];
 

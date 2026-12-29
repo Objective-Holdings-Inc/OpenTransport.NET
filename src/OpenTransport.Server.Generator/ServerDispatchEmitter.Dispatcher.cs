@@ -20,6 +20,7 @@ internal static partial class ServerDispatchEmitter
         string dispatcherName,
         string access,
         IReadOnlyList<SessionOp> dispatchable,
+        HubNames hubNames,
         INamedTypeSymbol? callContext,
         INamedTypeSymbol? cancellationToken,
         DiSymbols di
@@ -63,7 +64,7 @@ internal static partial class ServerDispatchEmitter
                 continue;
             }
 
-            fields.Add(HandlerField.Of(hubType, Ident(Camel(hubType.Name))));
+            fields.Add(HandlerField.Of(hubType, hubNames.Of(hubType)));
         }
 
         var validators = new List<HandlerField>();
@@ -154,7 +155,7 @@ internal static partial class ServerDispatchEmitter
             HandleMethod(
                 code,
                 op,
-                fields,
+                hubNames,
                 validators,
                 singleValidatorFactories,
                 callContext,
@@ -190,7 +191,7 @@ internal static partial class ServerDispatchEmitter
     private static void HandleMethod(
         CodeWriter code,
         SessionOp op,
-        IReadOnlyList<HandlerField> fields,
+        HubNames hubNames,
         IReadOnlyList<HandlerField> validators,
         IReadOnlyList<HandlerField> singleValidatorFactories,
         INamedTypeSymbol? callContext,
@@ -213,9 +214,7 @@ internal static partial class ServerDispatchEmitter
             return;
         }
 
-        var stub = fields
-            .First(f => op.Hub.Symbol is INamedTypeSymbol h && f.Type == TypeName(h))
-            .Name;
+        var stub = "_" + hubNames.Of((INamedTypeSymbol)op.Hub.Symbol!);
         code.Open(
             $"private async {Tasks}.ValueTask Handle{op.Constant}Async({S}.OperationCall operation, {Threading}.CancellationToken cancellationToken)"
         );

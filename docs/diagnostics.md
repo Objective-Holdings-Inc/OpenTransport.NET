@@ -440,7 +440,7 @@ Fix: Remove the `OpenTransport.Serialization.Generator` reference from the proje
 
 ### OTSV0002
 
-`invalid-server-attribute`. An OpenTransport server authoring attribute is misplaced or carries a non-constant or invalid argument: `[OpenTransportEndpoint]` referencing a type without `[OpenTransportService]`, combined with `[OpenTransportService]`/`[OpenTransportHub]`/`[OpenTransportRecordHub]`, or placed on a static/abstract/generic class; `[OpenTransportRecordHub]` on a class without `[OpenTransportHub]`, `[OpenTransportRecordHub]` on a hub that does not implement `IRecordHubHandler<TRequest, TResponse>`, `[OpenTransportOperation]` on a service class (use `[OpenTransportEndpoint]` with a public `HandleAsync` method instead), `[OpenTransportOperation]` or `[OpenTransportPush]` on an `[OpenTransportEndpoint]` class or outside a hub class, both `[OpenTransportOperation]` and `[OpenTransportPush]` on one method, `[OpenTransportHub]` referencing a type without `[OpenTransportService]`, a non-class type (interface, struct, or record struct), a non-public type or method, missing constructor arguments, or a non-constant attribute argument.
+`invalid-server-attribute`. An OpenTransport server authoring attribute is misplaced or carries a non-constant or invalid argument: `[OpenTransportEndpoint]` referencing a type without `[OpenTransportService]`, combined with `[OpenTransportService]`/`[OpenTransportHub]`/`[OpenTransportRecordHub]`, or placed on a static/abstract/generic class; `[OpenTransportRecordHub]` on a class without `[OpenTransportHub]`, `[OpenTransportRecordHub]` on a hub that does not implement `IRecordHubHandler<TRequest, TResponse>`, `[OpenTransportOperation]` on a service class (use `[OpenTransportEndpoint]` with a public `HandleAsync` method instead), `[OpenTransportOperation]` or `[OpenTransportPush]` on an `[OpenTransportEndpoint]` class or outside a hub class, both `[OpenTransportOperation]` and `[OpenTransportPush]` on one method, `[OpenTransportHub]` referencing a type without `[OpenTransportService]`, a non-class type (interface, struct, or record struct), a non-public type or method, missing constructor arguments, or a non-constant attribute argument. From an imported assembly the host reads only the classes that carry `[OpenTransportEndpoint]` or `[OpenTransportHub]` for the importing service, and only the operation and push methods of those hubs. What it reads is held to the same rules: for example, a non-public endpoint or hub, and a non-public method of an imported hub that carries `[OpenTransportOperation]` or `[OpenTransportPush]`, is this error, with the symbol and its assembly in the message. An `[OpenTransportOperation]` or `[OpenTransportPush]` on an imported endpoint class or on a class that is not a hub, and an `[OpenTransportRecordHub]` on a class with neither `[OpenTransportHub]` nor `[OpenTransportEndpoint]`, is not read by the host: it adds nothing to the composition and is not reported there. The build of the assembly that declares it reports it when that build runs `OpenTransport.Server.Generator`.
 
 Fix: Place attributes on public classes and public methods with compile-time constant arguments. Declare single service operations as public `[OpenTransportEndpoint]` classes with a single public `HandleAsync` method; keep `[OpenTransportOperation]` and `[OpenTransportPush]` on `[OpenTransportHub]` classes. Record classes are classes and are accepted.
 
@@ -449,6 +449,51 @@ Fix: Place attributes on public classes and public methods with compile-time con
 `invalid-operation-signature`. An operation or push method signature cannot be analyzed statically: missing or duplicate public `HandleAsync` method on an `[OpenTransportEndpoint]` class, static, abstract or generic method, unsupported return type (operations and `HandleAsync` require `Task<T>`, `ValueTask<T>` or `IAsyncEnumerable<T>`; pushes require `ValueTask<ClientPushResult>`), unexpected parameter count, invalid enum constant, or missing push payload parameter.
 
 Fix: Declare a single public instance non-generic `HandleAsync` method on each `[OpenTransportEndpoint]` class, and instance non-generic methods on hubs matching the supported operation or push signature shape.
+
+### OTSV0004
+
+`invalid-import`. An `[assembly: OpenTransportImport(typeof(Service), typeof(Marker))]` is not valid: an argument is null, unresolved or an open generic type, the service type has no `[OpenTransportService]`, or the marker type is declared in the compilation that carries the attribute (a self-import).
+
+Fix: Name a service type, and a type of the referenced assembly to import.
+
+### OTSV0005
+
+`dead-import`. The imported assembly declares no `[OpenTransportEndpoint]` or `[OpenTransportHub]` of the imported service. An import of the service's own assembly is how a host composes its local endpoints on a service of a contracts assembly, so it is dead only when the whole composition of the service is empty.
+
+Fix: Remove the import, or import the assembly that declares the endpoints or hubs.
+
+### OTSV0006
+
+`duplicate-import`. One service imports one assembly twice, also when the two attributes name different marker types of that assembly.
+
+Fix: Keep one of the two attributes.
+
+### OTSV0007
+
+`ambiguous-type-name`. Generated code names every type as `global::Namespace.Type`, and that name does not mean the intended type: two referenced assemblies declare it, a source type of the compilation shadows it, or its assembly is referenced only through an `extern alias`. It is also reported when a class the generator would write (`{Service}Catalog`, `{Service}Dispatcher`, `{Service}Bindings`, `{Service}Rest`, `{Hub}RecordHub`) already exists in a referenced assembly. Nothing is generated.
+
+Fix: Give the types distinct full names, or reference the assembly in the `global` alias. A duplicate generated class means two assemblies compose one service: only the host composes it (see below).
+
+### OTSV0008
+
+`unbound-push-hub`. A hub that declares pushes cannot be bound to a session: an imported hub does not implement `IOpenTransportPushHub`, or a hub of a service that is not composed here is neither partial (with partial, non-generic containing types) nor an implementer of that interface, or a hub derives from a class that declares pushes or implements that interface (inherited hub pushes are not supported).
+
+Fix: Declare the hub `partial` and build its assembly with `OpenTransport.Server.Generator`, which implements the interface. Declare each push on the hub class itself, without a push hub base class.
+
+### OTSV0009
+
+`unimported-assembly` (warning). A referenced assembly declares `[OpenTransportEndpoint]` or `[OpenTransportHub]` classes of a service, and nothing composes them: neither an import here nor a referenced assembly that already composes the service from them (by its own import, or because the classes are its own). It is reported once for each such assembly and service, and only by a host: a compilation that has an import, declares a service, or is an executable. A library that only declares endpoints and hubs is not told, and neither is anyone about an assembly without any.
+
+Fix: Add the import the message names. It names one only when this project can name the service and a public endpoint or hub of it. When the assembly is left out on purpose, add `OTSV0009` to `NoWarn` of the project; the warning has no source location, so `#pragma warning` does not reach it.
+
+## Cross-assembly composition
+
+- A service declared in the compilation is composed from the local endpoints and hubs, plus the assemblies its imports name.
+- A service of a referenced assembly is composed only when an import names it: from the local endpoints and hubs, plus the imported assemblies only. A host that has only local endpoints on a service of a contracts assembly imports that assembly: `[assembly: OpenTransportImport(typeof(DemoService), typeof(DemoService))]`.
+- A local endpoint or hub of a referenced service that no import names makes the assembly a contributor: its declarations are checked and its hubs get their push bodies, but no catalog entry, dispatcher, bindings or REST mapping is generated.
+- An assembly that no import names is never composed from, even when it is referenced. A host is warned about its endpoints and hubs (`OTSV0009`).
+- Imported endpoints, hubs and methods must be public. A method is read from the reference the host compiles against: an MSBuild reference assembly (`ProduceReferenceAssembly`) drops private members, and internal members without `InternalsVisibleTo`, so such a method is not visible to the host and is not reported there. The contributor's own build reports it.
+- A contributor writes the composed path of each push into its own code. Rebuild it when the pattern of the service changes.
 
 ## OTG diagnostics (`opentransport-gen`)
 
