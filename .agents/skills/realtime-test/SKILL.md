@@ -38,8 +38,8 @@ its `link`.
 ## Start (agent operates; the developer runs no scripts)
 
 1. Confirm the single branch/worktree (one writer), target host(s) and
-   device(s), apps/stack to start, and diagnostic logging (for example ISpect
-   plus native device logs).
+   device(s), apps/stack to start, and diagnostic logging (for example application
+   logs plus native device logs).
 2. Start the apps/stack so processes outlive turns (use a background/detached
    launch such as `dotnet watch`, the AppHost, or the host's heavy-job lane, if it has one).
    Never uninstall the iOS app on physical hardware; run over the existing
