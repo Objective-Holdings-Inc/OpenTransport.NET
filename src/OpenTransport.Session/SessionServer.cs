@@ -48,6 +48,26 @@ public sealed partial class SessionServer : IAsyncDisposable
     private readonly List<LiveStream> _live = [];
     private readonly CancellationTokenSource _runCts = new();
     private CancellationToken _sessionToken;
+
+    // OT-SES-266. _holdCts stops what starts calls: the accept loop, the read of an OPEN and the judging of a call. A
+    // handler's token is the session's own and is cancelled at once; this one is cancelled only when nothing more may
+    // start: at an end this side made, and for an end that delivers when heldInputDeadline passed or the credential
+    // lapsed. _settled completes when no call of the ended session is waiting for anything, and the handler scope is
+    // not disposed before. All under _gate.
+    private readonly CancellationTokenSource _holdCts = new();
+
+    // Read once: calls outlive the source, which goes when the session is disposed and nothing of it waits.
+    private readonly CancellationToken _holdToken;
+    private Task _holdCancel = Task.CompletedTask;
+    private bool _holdReleased;
+    private readonly TaskCompletionSource _settled = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+    private ITimer? _holdTimer;
+    private bool _holding;
+    private bool _holdOver;
+    private bool _credentialRevoked;
+    private bool _acceptDrained;
     private SessionPrincipal? _principal;
     private HashSet<(string Subject, string Issuer)>? _revokedSubjects;
     private DateTimeOffset? _expiry;
@@ -74,6 +94,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private ITimer? _expiryTimer;
     private TaskCompletionSource? _idle;
     private Task? _run;
+    private bool _ran;
 
     /// <summary>Builds a server for one duplex session.</summary>
     /// <param name="transport">The abstract duplex session. The WebTransport binding supplies one.</param>
@@ -98,6 +119,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         options.Validate();
         _transport = transport;
         _options = options;
+        _holdToken = _holdCts.Token;
         _buffer = new LocalSessionBuffer(options.SessionBufferBytes);
         _rateLimiter = options.RateLimiter;
         var configuredMapper = options.ExceptionMapper;
@@ -409,6 +431,18 @@ public sealed partial class SessionServer : IAsyncDisposable
             hook = _abandonedScopeRefresh;
         }
 
+        // A call of an ended session that still waits for its handler or its input keeps the scope (OT-SES-266).
+        bool held;
+        lock (_gate)
+        {
+            held = !_settled.Task.IsCompleted && (_holding || Delivers);
+        }
+
+        if (held)
+        {
+            hook = hook is null ? _settled.Task : Task.WhenAll(hook, _settled.Task);
+        }
+
         if (hook is null || hook.IsCompleted)
         {
             return scope.DisposeAsync();
@@ -641,9 +675,10 @@ public sealed partial class SessionServer : IAsyncDisposable
             cancellationToken,
             _runCts.Token
         );
+        Volatile.Write(ref _ran, true);
         _transport.DatagramReceived += OnDatagram;
         _sessionToken = linked.Token;
-        var accept = AcceptLoopAsync(linked.Token);
+        var accept = AcceptLoopAsync(_holdToken);
         var peerClose = WatchPeerCloseAsync();
         try
         {
@@ -690,6 +725,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             {
                 _transport.DatagramReceived -= OnDatagram;
                 EndChannelWaits();
+                EndHold();
                 await linked.CancelAsync().ConfigureAwait(false);
 
                 // The run token is cancelled before the accept loop is awaited, so that a transport failure of the
@@ -710,6 +746,12 @@ public sealed partial class SessionServer : IAsyncDisposable
                 catch (OperationCanceledException)
                 {
                     // The accept loop ends with the session.
+                }
+
+                lock (_gate)
+                {
+                    _acceptDrained = true;
+                    SettleIfIdleLocked();
                 }
 
                 await peerClose.ConfigureAwait(false);
@@ -740,6 +782,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             return;
         }
 
+        // Before the handlers are cancelled: a call that is still to start learns that it may (OT-SES-266).
+        EndHold();
         try
         {
             await _runCts.CancelAsync().ConfigureAwait(false);
@@ -747,6 +791,174 @@ public sealed partial class SessionServer : IAsyncDisposable
         catch (ObjectDisposedException)
         {
             // Dispose already released the source.
+        }
+    }
+
+    // The end of the session delivers: the peer closed with a code other than protocol-violation, or the connection was
+    // lost (OT-SES-266).
+    private bool Delivers =>
+        _transport.CloseCode is not null && _transport is IDeliveringSession { Delivers: true };
+
+    // Once the credential's expiry plus grace has passed, or the server has learned of its revocation, no handler of the
+    // session starts or is given more (OT-SES-225, OT-SES-266).
+    private bool CredentialLapsed =>
+        Volatile.Read(ref _credentialRevoked) || CredentialRemaining <= TimeSpan.Zero;
+
+    // What is left of the credential's lifetime and grace; no bound for a session that has none. A deadline is several
+    // words, so it is read under the lock that a refresh writes it under.
+    private TimeSpan CredentialRemaining
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _deadline is { } deadline
+                    ? deadline.Remaining(_options.TimeProvider)
+                    : TimeSpan.MaxValue;
+            }
+        }
+    }
+
+    // The session ended and nothing of what had arrived is given to anyone (OT-SES-266).
+    private bool Withholds =>
+        _transport.CloseCode is not null
+        && (!Delivers || Volatile.Read(ref _holdOver) || CredentialLapsed);
+
+    // No call starts: the session is ending and is not one whose held calls still run (OT-SES-266).
+    private bool Refusing => IsEnding() && (!Delivers || Withholds);
+
+    /// <summary>True while calls of a session that ended delivering may still wait (OT-SES-266).</summary>
+    internal bool MayHold => Delivers && !_settled.Task.IsCompleted;
+
+    /// <summary>True once an end that delivers armed its <c>heldInputDeadline</c>.</summary>
+    internal bool Holding
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _holding;
+            }
+        }
+    }
+
+    /// <summary>Completes when no call of the ended session waits for its handler or its input (OT-SES-266).</summary>
+    internal Task WhenHeldSettled => _settled.Task;
+
+    // Called once the session is ending. An end that delivers holds what arrived for heldInputDeadline; any other holds
+    // nothing.
+    private void EndHold()
+    {
+        if (!Delivers)
+        {
+            StopHolding();
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (_holding || _holdOver)
+            {
+                return;
+            }
+
+            // Held no longer than the credential holds: at its end what is held goes (OT-SES-266).
+            var due = CredentialRemaining;
+            if (due > _options.HeldInputDeadline)
+            {
+                due = _options.HeldInputDeadline;
+            }
+
+            if (due > TimeSpan.Zero)
+            {
+                _holding = true;
+                _holdTimer = _options.TimeProvider.CreateTimer(
+                    static state => ((SessionServer)state!).StopHolding(),
+                    this,
+                    due,
+                    Timeout.InfiniteTimeSpan
+                );
+                return;
+            }
+        }
+
+        StopHolding();
+    }
+
+    // Drops the input no handler has taken and starts no further call of the session (OT-SES-266).
+    private void StopHolding()
+    {
+        LiveStream[] live;
+        ITimer? timer;
+        lock (_gate)
+        {
+            if (_holdOver)
+            {
+                return;
+            }
+
+            Volatile.Write(ref _holdOver, true);
+            timer = _holdTimer;
+            _holdTimer = null;
+            live = [.. _live];
+        }
+
+        timer?.Dispose();
+
+        // Input of a session that has not ended is untouched: this also runs as the session starts its own close.
+        if (_transport.CloseCode is not null)
+        {
+            foreach (var stream in live)
+            {
+                (stream.Inner as IDroppableStream)?.DropUnread();
+            }
+        }
+
+        lock (_gate)
+        {
+            if (!_holdReleased)
+            {
+                // The callbacks run on the pool: a revocation calls this under the lock of its host's sessions.
+                _holdCancel = _holdCts.CancelAsync();
+            }
+
+            _settled.TrySetResult();
+            ReleaseHoldLocked();
+        }
+    }
+
+    // Releases the source once the session is disposed and no call of it waits. StopHolding cancels only before this.
+    private void ReleaseHoldLocked()
+    {
+        if (_disposed == 0 || _holdReleased || !_settled.Task.IsCompleted)
+        {
+            return;
+        }
+
+        _holdReleased = true;
+        _ = DisposeHoldAsync(_holdCancel);
+    }
+
+    private async Task DisposeHoldAsync(Task cancel)
+    {
+        try
+        {
+            await cancel.ConfigureAwait(false);
+        }
+        finally
+        {
+            _holdCts.Dispose();
+        }
+    }
+
+    private void SettleIfIdleLocked()
+    {
+        if (_acceptDrained && _openOperations == 0)
+        {
+            _holdTimer?.Dispose();
+            _holdTimer = null;
+            _settled.TrySetResult();
+            ReleaseHoldLocked();
         }
     }
 
@@ -820,8 +1032,16 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <summary>Closes at once as <c>auth-expired</c> (OT-SES-225 revocation).</summary>
     /// <param name="cancellationToken">Cancels the close. A close whose token is cancelled still ends the run; the transport is then left for the host to close.</param>
-    public ValueTask RevokeAsync(CancellationToken cancellationToken) =>
-        CloseAsync(SessionCloseCode.AuthExpired, cancellationToken);
+    public ValueTask RevokeAsync(CancellationToken cancellationToken)
+    {
+        Volatile.Write(ref _credentialRevoked, true);
+        if (_transport.CloseCode is not null)
+        {
+            StopHolding();
+        }
+
+        return CloseAsync(SessionCloseCode.AuthExpired, cancellationToken);
+    }
 
     /// <summary>
     /// Whether this session is ready, non-anonymous, not closing or closed, and matches
@@ -850,33 +1070,51 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     internal bool TryMarkRevokedOrPending(string subject, string issuer)
     {
+        var closed = false;
         lock (_gate)
         {
-            if (_disposed != 0 || _closing || _transport.CloseCode is not null)
+            var matches =
+                !_anonymous && _principal is not null && _principal.MatchesSubject(subject, issuer);
+            if (matches)
+            {
+                // Whatever the state: a peer close that arrives before a close of this side delivers nothing.
+                Volatile.Write(ref _credentialRevoked, true);
+            }
+
+            // Read once: a close that arrives after this is met by the mark above.
+            if (_transport.CloseCode is not null)
+            {
+                closed = matches;
+            }
+            else if (_disposed != 0 || _closing)
             {
                 return false;
             }
-
-            if (_ready)
+            else if (!_ready)
             {
-                if (
-                    !_anonymous
-                    && _principal is not null
-                    && _principal.MatchesSubject(subject, issuer)
-                )
-                {
-                    _closing = true;
-                    EndChannelWaitsLocked();
-                    return true;
-                }
-
+                _revokedSubjects ??= [];
+                _revokedSubjects.Add((subject, issuer));
                 return false;
             }
-
-            _revokedSubjects ??= [];
-            _revokedSubjects.Add((subject, issuer));
-            return false;
+            else if (!matches)
+            {
+                return false;
+            }
+            else
+            {
+                _closing = true;
+                EndChannelWaitsLocked();
+                return true;
+            }
         }
+
+        if (closed)
+        {
+            // The session is closed already, so it is not counted; what it holds goes (OT-SES-266).
+            StopHolding();
+        }
+
+        return false;
     }
 
     /// <inheritdoc />
@@ -914,6 +1152,12 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
         finally
         {
+            if (run is null && !Volatile.Read(ref _ran))
+            {
+                // A server that never ran holds nothing.
+                StopHolding();
+            }
+
             StopTimers();
             SessionHandlerScope? ownedScope;
             lock (_gate)
@@ -933,6 +1177,10 @@ public sealed partial class SessionServer : IAsyncDisposable
             {
                 _controlWrite.Dispose();
                 _runCts.Dispose();
+                lock (_gate)
+                {
+                    ReleaseHoldLocked();
+                }
             }
         }
     }
@@ -2436,11 +2684,13 @@ public sealed partial class SessionServer : IAsyncDisposable
         )
         {
             bool refuse;
+            var delivers = Delivers;
             lock (_gate)
             {
+                // OT-SES-266: a call whose OPEN had arrived when the session ended is taken; a queued one after DRAIN is not.
                 if (
                     !_ready
-                    || _closing
+                    || (_closing && !delivers)
                     || _draining
                     || _openOperations + _releasing >= SessionLimits.OperationStreams
                 )
@@ -2688,7 +2938,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             // Per-call rate limit runs after authentication and role authorization, before handler / hub execution.
             if (_rateLimiter is { } rateLimiter)
             {
-                if (IsEnding() || stream.PeerReset is not null)
+                if (Refusing || stream.PeerReset is not null)
                 {
                     return;
                 }
@@ -2735,7 +2985,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                 }
                 catch (OperationCanceledException)
                     when (limiterCts.IsCancellationRequested
-                        || IsEnding()
+                        || Refusing
                         || stream.PeerReset is not null
                     )
                 {
@@ -2743,7 +2993,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                 }
                 catch (Exception)
                 {
-                    if (IsEnding() || stream.PeerReset is not null)
+                    if (Refusing || stream.PeerReset is not null)
                     {
                         return;
                     }
@@ -2764,7 +3014,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                     }
                 }
 
-                if (IsEnding() || stream.PeerReset is not null)
+                if (Refusing || stream.PeerReset is not null)
                 {
                     return;
                 }
@@ -2779,6 +3029,13 @@ public sealed partial class SessionServer : IAsyncDisposable
                         .ConfigureAwait(false);
                     return;
                 }
+            }
+
+            // OT-SES-266: a credential that lapsed, or a heldInputDeadline that passed, starts no handler. A client channel
+            // of an ended session has nothing left to carry.
+            if (Refusing || (descriptor.Shape == CallShape.ClientChannel && IsEnding()))
+            {
+                return;
             }
 
             if (
@@ -2814,12 +3071,13 @@ public sealed partial class SessionServer : IAsyncDisposable
 
             if (descriptor.Shape == CallShape.ClientChannel)
             {
+                // A client channel holds no input: it ends with the session.
                 await DriveClientChannelAsync(
                         stream,
                         descriptor,
                         principalVersion,
                         created => live = created,
-                        cancellationToken
+                        _sessionToken
                     )
                     .ConfigureAwait(false);
                 return;
@@ -2870,9 +3128,15 @@ public sealed partial class SessionServer : IAsyncDisposable
             }
 
             using var callLinked = CancellationTokenSource.CreateLinkedTokenSource(
-                cancellationToken,
+                _sessionToken,
                 live.CallCts.Token
             );
+            if (_transport.CloseCode is not null)
+            {
+                // The handler of a session that ended starts with its cancellation signalled (OT-SES-266).
+                await callLinked.CancelAsync().ConfigureAwait(false);
+            }
+
             var call = new OperationCall(
                 descriptor,
                 open,
@@ -3070,6 +3334,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                 }
 
                 _openOperations = Math.Max(0, _openOperations - 1);
+                SettleIfIdleLocked();
                 if (releasing)
                 {
                     _releasing++;
@@ -3407,7 +3672,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             var allowed = await _options
                 .Authorizer.AuthorizeAsync(principal, descriptor, cancellationToken)
                 .ConfigureAwait(false);
-            if (IsEnding())
+            if (Refusing)
             {
                 return AuthorizationOutcome.Ending;
             }
@@ -3420,7 +3685,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
         catch (Exception)
         {
-            return IsEnding() ? AuthorizationOutcome.Ending : AuthorizationOutcome.Fault;
+            return Refusing ? AuthorizationOutcome.Ending : AuthorizationOutcome.Fault;
         }
     }
 
@@ -3452,7 +3717,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Task? refreshing;
             lock (_gate)
             {
-                if (IsEnding())
+                if (Refusing)
                 {
                     return (AuthorizationOutcome.Ending, null, checkedVersion);
                 }
@@ -3510,15 +3775,26 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <summary>
     /// Charges what the application keeps of a call to the session budget, until the call ends (OT-SES-353). A charge that
-    /// passes the budget closes the session <c>overloaded</c> and is refused; so is one after the call ended.
+    /// passes the budget closes the session <c>overloaded</c> and is refused; so is one after the call ended, and one of a
+    /// call whose input is withheld (OT-SES-266). A charge of zero only asks.
     /// </summary>
     private bool Retain(LiveStream live, int bytes)
     {
+        if (live.InputWithheld)
+        {
+            return false;
+        }
+
         lock (_gate)
         {
             if (live.RetainClosed)
             {
                 return false;
+            }
+
+            if (bytes == 0)
+            {
+                return true;
             }
 
             // The message last read is charged already, from its bytes (OT-SES-353): keeping it adopts that charge, and
@@ -3710,6 +3986,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         )
         {
             SessionEnding = IsEnding,
+            SessionClosed = () => _transport.CloseCode,
+            SessionWithholds = () => Withholds,
+            Transport = _transport.Transport,
         };
         live.ChargeRead = raw => ChargeRead(live, raw);
         live.ReleaseRead = () => ReleaseRefusedMessage(live);
@@ -4023,6 +4302,70 @@ public sealed partial class SessionServer : IAsyncDisposable
             if (disposeNow)
             {
                 DisposeCore();
+            }
+        }
+
+        internal SessionTransportKind Transport { get; init; }
+
+        /// <summary>The close code once the session ended.</summary>
+        internal Func<SessionCloseCode?> SessionClosed { get; init; } = static () => null;
+
+        /// <summary>True once the session ended and gives its handlers nothing more (OT-SES-266).</summary>
+        internal Func<bool> SessionWithholds { get; init; } = static () => false;
+
+        // A write of a handler fails from the moment the server learned that the session ended (OT-SES-266).
+        internal void ThrowIfSessionClosed()
+        {
+            if (SessionClosed() is { } code)
+            {
+                throw new OperationCanceledException(
+                    "The session ended.",
+                    new SessionClosedException(code)
+                );
+            }
+        }
+
+        // OT-SES-266: a request stream from which anything is withheld or dropped, an item or its END, fails and never
+        // completes, whether or not the END had arrived. A call a re-judge cancelled is given nothing after the close.
+        internal bool InputWithheld =>
+            SessionClosed() is not null
+            && (SessionWithholds() || (Stopping && Inner.PeerReset is null));
+
+        internal void ThrowIfInputWithheld()
+        {
+            if (InputWithheld)
+            {
+                (Inner as IDroppableStream)?.DropUnread();
+                throw new OperationCanceledException("The input of the ended session is dropped.");
+            }
+        }
+
+        // The session ended before the client's END: the request stream fails after the last item that had arrived, so a
+        // cut stream never looks complete (OT-SES-266). A part of a frame is discarded and is no fault. The inner
+        // SessionClosedException tells the generated dispatcher that what was read before it is delivered.
+        internal void ThrowIfInputCut(ReadOnlyMemory<byte> raw)
+        {
+            // The session is asked first: an open session's read looks at nothing else of the stream.
+            if (ClientEnded || SessionClosed() is not { } code || Inner.PeerReset is not null)
+            {
+                return;
+            }
+
+            if (
+                raw.Length == 0
+                || FrameCodec.TryRead(
+                    raw.Span,
+                    Transport,
+                    SessionLimits.MessagePayload,
+                    out _,
+                    out _
+                ) == FrameReason.UnderRead
+            )
+            {
+                throw new OperationCanceledException(
+                    "The session ended before the END of the request.",
+                    new SessionClosedException(code)
+                );
             }
         }
 
@@ -4522,6 +4865,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             )
             {
                 ReleaseReadForProblem(frame);
+                _live.ThrowIfSessionClosed();
                 if (!_live.TryAddUser())
                 {
                     throw new OperationCanceledException();
@@ -4636,7 +4980,17 @@ public sealed partial class SessionServer : IAsyncDisposable
                 CancellationToken cancellationToken
             )
             {
+                _live.ThrowIfInputWithheld();
+                if (_live.SessionClosed() is null && _live.Inner.PeerReset is null)
+                {
+                    // A cancelled call of an open session reads no more, buffered or not. After the end of a session
+                    // what had arrived is read with the call's cancellation already signalled (OT-SES-266).
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
+
                 var raw = await _live.Inner.ReadAsync(cancellationToken).ConfigureAwait(false);
+                _live.ThrowIfInputWithheld();
+                _live.ThrowIfInputCut(raw);
                 if (_live.ChargeRead is { } charge && !charge(raw))
                 {
                     throw new OperationCanceledException(
@@ -4753,6 +5107,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             )
             {
                 ReleaseReadForProblem(frame);
+                _live.ThrowIfSessionClosed();
                 if (!_live.TryAddUser())
                 {
                     throw new OperationCanceledException();

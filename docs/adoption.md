@@ -103,6 +103,14 @@ for the writer of the stream. When the transport has not taken the frame by then
 `internal-error` and writes nothing more on it, so a peer that never reads a stream cannot hold its operation slot. A
 handler whose terminal write is cut off sees the write fail with an `OperationCanceledException`.
 
+### Held input after a close
+
+`heldInputDeadline` defaults to 5 s and is at most 30 s; any other value is refused before the server serves
+([OT-SES-266](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)). It is how long the
+server holds what had arrived on a session that ended delivering (the peer closed with a code other than
+`protocol-violation`, or the connection was lost), and how long calls whose `OPEN` it had read still start. When it
+passes, or the credential expires or is revoked, what no handler has taken is dropped and its request stream fails.
+
 ### A handler that returns
 
 A handler never has to end its call ([OT-SES-334](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
@@ -519,7 +527,7 @@ var sessions = app.MapGroup(string.Empty)
 `maxSessions` is the session cap
 ([OT-SES-005](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)): an
 upgrade over it is answered 503 and builds no session. It has no default; size it for the host. A session
-holds its place until it is disposed, closed or not, so dispose every session `AcceptAsync` yields. For
+holds its place until its transport has ended; dispose every session `AcceptAsync` yields all the same. For
 HTTP/1.1 upgrades, set Kestrel's `Limits.MaxConcurrentUpgradedConnections` to at least the same value:
 with a lower Kestrel limit, an HTTP/1.1 upgrade over Kestrel's limit gets 500 instead of 503 (HTTP/2
 RFC 8441 Extended CONNECT streams are not counted against `MaxConcurrentUpgradedConnections`; the host's

@@ -27,7 +27,14 @@ internal sealed class SubjectRevocationTests
 
         var tracked = new List<SessionServer> { first.Server, second.Server };
         var revoking = SubjectRevocation
-            .RevokeAsync(tracked, static s => s, "s1", FixtureValidator.ISSUER, default)
+            .RevokeAsync(
+                tracked,
+                new HeldSessions(),
+                static s => s,
+                "s1",
+                FixtureValidator.ISSUER,
+                default
+            )
             .AsTask();
 
         await first.ServerCloseEntered.Task.WaitAsync(Bound).ConfigureAwait(false);
@@ -81,7 +88,14 @@ internal sealed class SubjectRevocationTests
         try
         {
             _ = await SubjectRevocation
-                .RevokeAsync(tracked, static s => s, "s1", FixtureValidator.ISSUER, default)
+                .RevokeAsync(
+                    tracked,
+                    new HeldSessions(),
+                    static s => s,
+                    "s1",
+                    FixtureValidator.ISSUER,
+                    default
+                )
                 .ConfigureAwait(false);
         }
         catch (InvalidOperationException ex)
@@ -148,7 +162,14 @@ internal sealed class SubjectRevocationTests
         try
         {
             _ = await SubjectRevocation
-                .RevokeAsync(tracked, static s => s, "s1", FixtureValidator.ISSUER, cts.Token)
+                .RevokeAsync(
+                    tracked,
+                    new HeldSessions(),
+                    static s => s,
+                    "s1",
+                    FixtureValidator.ISSUER,
+                    cts.Token
+                )
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException ex)
@@ -200,7 +221,14 @@ internal sealed class SubjectRevocationTests
         try
         {
             _ = await SubjectRevocation
-                .RevokeAsync(tracked, static s => s, "s1", FixtureValidator.ISSUER, cts.Token)
+                .RevokeAsync(
+                    tracked,
+                    new HeldSessions(),
+                    static s => s,
+                    "s1",
+                    FixtureValidator.ISSUER,
+                    cts.Token
+                )
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException ex)
@@ -258,7 +286,14 @@ internal sealed class SubjectRevocationTests
         try
         {
             _ = await SubjectRevocation
-                .RevokeAsync(tracked, static s => s, "s1", FixtureValidator.ISSUER, default)
+                .RevokeAsync(
+                    tracked,
+                    new HeldSessions(),
+                    static s => s,
+                    "s1",
+                    FixtureValidator.ISSUER,
+                    default
+                )
                 .ConfigureAwait(false);
         }
         catch (AggregateException ex)
@@ -319,7 +354,14 @@ internal sealed class SubjectRevocationTests
         try
         {
             _ = await SubjectRevocation
-                .RevokeAsync(tracked, static s => s, "s1", FixtureValidator.ISSUER, cts.Token)
+                .RevokeAsync(
+                    tracked,
+                    new HeldSessions(),
+                    static s => s,
+                    "s1",
+                    FixtureValidator.ISSUER,
+                    cts.Token
+                )
                 .ConfigureAwait(false);
         }
         catch (AggregateException ex)
@@ -356,7 +398,14 @@ internal sealed class SubjectRevocationTests
 
         var tracked = new List<SessionServer> { matching.Server, other.Server };
         var revoked = await SubjectRevocation
-            .RevokeAsync(tracked, static s => s, "s1", FixtureValidator.ISSUER, default)
+            .RevokeAsync(
+                tracked,
+                new HeldSessions(),
+                static s => s,
+                "s1",
+                FixtureValidator.ISSUER,
+                default
+            )
             .AsTask()
             .WaitAsync(Bound)
             .ConfigureAwait(false);
@@ -404,7 +453,14 @@ internal sealed class SubjectRevocationTests
             "anonymous or already-closing session was counted"
         );
         var revoked = await SubjectRevocation
-            .RevokeAsync(tracked, static s => s, "s1", FixtureValidator.ISSUER, default)
+            .RevokeAsync(
+                tracked,
+                new HeldSessions(),
+                static s => s,
+                "s1",
+                FixtureValidator.ISSUER,
+                default
+            )
             .ConfigureAwait(false);
         Expect.That(revoked == 0, $"revoked {revoked}");
         Expect.That(anonymous.Server.CloseCode is null, "anonymous session was closed");
@@ -429,7 +485,14 @@ internal sealed class SubjectRevocationTests
 
         var tracked = new List<SessionServer> { first.Server, second.Server };
         var revoking = SubjectRevocation
-            .RevokeAsync(tracked, static s => s, "s1", FixtureValidator.ISSUER, default)
+            .RevokeAsync(
+                tracked,
+                new HeldSessions(),
+                static s => s,
+                "s1",
+                FixtureValidator.ISSUER,
+                default
+            )
             .AsTask();
         await first.ServerCloseEntered.Task.WaitAsync(Bound).ConfigureAwait(false);
 

@@ -147,7 +147,23 @@ internal sealed class WebSocketWire : IAsyncDisposable
         }
     }
 
-    internal void Abort() => _stream.Abort();
+    internal void Abort() => _stream.Abort(endConnection: false);
+
+    /// <summary>
+    /// Ends the connection, also after the close frame was written, which <see cref="Abort"/> leaves to the request's
+    /// end (RFC 6455 section 7.1.1: the server ends the connection).
+    /// </summary>
+    internal void End() => _stream.Abort(endConnection: true);
+
+    /// <summary>
+    /// Completes when the peer has ended the connection, or the connection broke or was aborted. What the peer still
+    /// sends is discarded, so call this only when no more frames are read.
+    /// </summary>
+    internal Task ReadToEndAsync(CancellationToken cancellationToken) =>
+        _stream.ReadToEndAsync(cancellationToken);
+
+    /// <summary>True once this side's close frame has been written and flushed.</summary>
+    internal bool CloseWritten => _stream.CloseWritten;
 
     /// <summary>Detaches the request abort callback so a pooled <see cref="HttpContext"/> can never be aborted after the request ends.</summary>
     internal void DetachAbort() => _stream.DetachAbort();
@@ -488,16 +504,46 @@ internal sealed class WebSocketWire : IAsyncDisposable
             }
         }
 
-        internal void Abort()
+        internal bool CloseWritten => _closeWritten;
+
+        internal async Task ReadToEndAsync(CancellationToken cancellationToken)
+        {
+            var discarded = new byte[256];
+            try
+            {
+                while (
+                    await _inner.ReadAsync(discarded, cancellationToken).ConfigureAwait(false) > 0
+                )
+                {
+                    // Nothing follows a close frame that this side reads.
+                }
+            }
+            catch (IOException)
+            {
+                // The connection broke: it has ended.
+            }
+            catch (ObjectDisposedException)
+            {
+                // The stream is released: it has ended.
+            }
+            catch (OperationCanceledException)
+            {
+                // The connection was aborted, or the caller stopped waiting.
+            }
+        }
+
+        internal void Abort() => Abort(endConnection: false);
+
+        internal void Abort(bool endConnection)
         {
             _aborted = true;
             CancelInflight();
             lock (_abortGate)
             {
                 var abort = _abort;
-                _abort = null;
-                if (abort is not null && !_closeWritten)
+                if (abort is not null && (endConnection || !_closeWritten))
                 {
+                    _abort = null;
                     try
                     {
                         abort();

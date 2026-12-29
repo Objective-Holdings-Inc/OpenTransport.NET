@@ -121,6 +121,14 @@ public sealed class ConnectorsHubClient
     {
         var raw = await stream.ReadAsync(cancellationToken).ConfigureAwait(false);
         var reason = global::OpenTransport.Session.FrameCodec.TryRead(raw.Span, _session.Transport, global::OpenTransport.Session.SessionLimits.MessagePayload, out var frame, out var consumed);
+        if ((raw.Length == 0 || reason == global::OpenTransport.Session.FrameReason.UnderRead) && _session.CloseCode is { } closed)
+        {
+            throw new global::OpenTransport.Session.SessionClosedException(closed);
+        }
+        if (raw.Length == 0 && stream.PeerReset is { } peerReset)
+        {
+            throw new global::System.InvalidOperationException(global::OpenTransport.Session.StreamResetCodeExtensions.ToReason(peerReset));
+        }
         if (reason != global::OpenTransport.Session.FrameReason.None || frame is null || consumed != raw.Length)
         {
             throw await RefusedAsync(stream, reason.ToString(), reason, sendEnded: sendEnded).ConfigureAwait(false);
@@ -177,7 +185,7 @@ public sealed class ConnectorsHubClient
             // The wire is closed.
         }
     }
-    /// <summary>A write of the request failed and the caller did not cancel: the server ended the call. Its PROBLEM is raised. A frame that is not a PROBLEM leaves the failed write as the failure; a stream the server ended with no frame (a reset, a FIN) raises what ReadFrameAsync reports for it, an InvalidOperationException with the frame reason, not the write's cancellation (OT-SES-321, OT-SES-332).</summary>
+    /// <summary>A write of the request failed and the caller did not cancel: the server ended the call. Its PROBLEM is raised. A frame that is not a PROBLEM leaves the failed write as the failure; a stream the server ended with no frame raises what ReadFrameAsync reports for it, not the write's cancellation: a reset raises the reset code's name, a FIN raises the frame reason (OT-SES-321, OT-SES-332).</summary>
     private async global::System.Threading.Tasks.Task RaiseServerAnswerAsync(global::OpenTransport.Session.IDuplexStream stream, global::System.OperationCanceledException sendFault, global::System.Threading.CancellationToken cancellationToken)
     {
         await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);

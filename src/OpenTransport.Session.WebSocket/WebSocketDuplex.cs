@@ -14,7 +14,11 @@ using NetWebSocket = System.Net.WebSockets.WebSocket;
 namespace OpenTransport.Session.WebSocket;
 
 /// <summary>A WebSocket connection as an <see cref="IDuplexSession"/> (spec/session.md section 11).</summary>
-internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncDisposable
+internal sealed class WebSocketDuplex
+    : IDuplexSession,
+        IDeliveringSession,
+        ILostConnection,
+        IAsyncDisposable
 {
     private const int ReceiveStart = 16 * 1024;
 
@@ -40,6 +44,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
     private ulong _nextOutgoing = 1;
     private ulong _nextIncoming = 1;
     private bool _closedByPeer;
+    private bool _delivers;
     private SessionCloseCode? _closeCode;
     private Action? _onClosed;
     private bool _closeSignaled;
@@ -192,6 +197,29 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
 
     public Task WhenClosed => _whenClosed.Task;
 
+    public bool Delivers
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _delivers;
+            }
+        }
+    }
+
+    /// <summary>The session ended and what had arrived is not delivered (OT-SES-266).</summary>
+    private bool Withholds
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _closeCode is not null && !_delivers;
+            }
+        }
+    }
+
     /// <summary>The length of the array the receive loop holds now.</summary>
     internal int ReceiveBufferBytes => Volatile.Read(ref _receiveBufferBytes);
 
@@ -237,6 +265,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             {
                 _closeCode = code;
                 _closedByPeer = true;
+                _delivers = code != SessionCloseCode.ProtocolViolation;
             }
         }
 
@@ -266,6 +295,105 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
     }
 
     private TaskCompletionSource? _peerCloseAck;
+
+    private readonly TaskCompletionSource _connectionEnded = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+    private bool _answerBoundArmed;
+    private Task _peerEnd = Task.CompletedTask;
+
+    /// <summary>
+    /// Completes when the connection has ended. A server ends it itself: when the peer answers its close, when the peer
+    /// ends the connection, 2 s after the close frame, or when the wire was aborted. <see cref="WhenClosed"/> can come
+    /// first: a close of this side completes it once the close frame is sent.
+    /// </summary>
+    internal Task WhenConnectionEnded => _connectionEnded.Task;
+
+    private void AbortWire()
+    {
+        _wire.Abort();
+        EndConnection();
+    }
+
+    private void EndConnection()
+    {
+        if (_server)
+        {
+            _wire.End();
+        }
+
+        SignalConnectionEnded();
+    }
+
+    // No more frames are read. A close frame this side wrote may still be on its way to the peer.
+    private void ReceiveEnded()
+    {
+        if (_server && _wire.CloseWritten)
+        {
+            AwaitPeerEnd();
+            return;
+        }
+
+        EndConnection();
+    }
+
+    // Ending the connection drops what has not left yet, so after a close frame the peer has not answered the server waits
+    // for the peer to end the connection, no longer than the frame's bound (RFC 6455 section 7.1.1).
+    private void AwaitPeerEnd()
+    {
+        if (!_server)
+        {
+            return;
+        }
+
+        AwaitPeerAnswer();
+        _peerEnd = WatchPeerEndAsync(_run.Token);
+    }
+
+    private async Task WatchPeerEndAsync(CancellationToken cancellationToken)
+    {
+        await _wire.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+
+        // A dispose ends the connection with the request, which lets a close frame just written get out.
+        if (Volatile.Read(ref _disposed) == 0)
+        {
+            EndConnection();
+        }
+    }
+
+    private void SignalConnectionEnded() => _connectionEnded.TrySetResult();
+
+    // A connection is held no longer than this after the server's close frame: the server ends it then, and with it the
+    // session's place is free (OT-SES-005).
+    private void AwaitPeerAnswer()
+    {
+        lock (_gate)
+        {
+            if (!_server || _connectionEnded.Task.IsCompleted || _answerBoundArmed)
+            {
+                return;
+            }
+
+            _answerBoundArmed = true;
+        }
+
+        _ = EndAtBoundAsync();
+    }
+
+    // Owns its timer: the bound holds for as long as the connection does, which can be longer than the session object is
+    // in use. The timer is armed before this returns.
+    private async Task EndAtBoundAsync()
+    {
+        using var ended = new CancellationTokenSource();
+        var bound = Task.Delay(CloseSendTimeout, _limits.Deadlines ?? _limits.Clock, ended.Token);
+        if (await Task.WhenAny(bound, _connectionEnded.Task).ConfigureAwait(false) == bound)
+        {
+            AbortWire();
+            return;
+        }
+
+        await ended.CancelAsync().ConfigureAwait(false);
+    }
 
     public async ValueTask DisposeAsync()
     {
@@ -297,6 +425,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         // idle dispose sends its GoingAway close frame before cancelling _run, and CompleteClosed() always runs.
         if (frameOnWire || hadClose)
         {
+            // Not EndConnection: a close frame just written gets out with the end of the request, which follows.
             _wire.Abort();
         }
         else
@@ -324,6 +453,9 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         }
 
         await Join(_receive).ConfigureAwait(false);
+        await Join(_peerEnd).ConfigureAwait(false);
+        // The connection is not signalled ended here: it may still be open, and stays so while the session is being
+        // disposed. The bound on an unanswered close frame stays armed (OT-SES-005).
         // A write that ignored the abort may still have the bound armed; it must not fire on a disposed duplex.
         DisarmFrameBound();
         Task? stuckFail;
@@ -622,6 +754,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
                 if (_closeCode is null)
                 {
                     _closeCode = SessionCloseCode.GoingAway;
+                    _delivers = true;
                     closeSilent = true;
                 }
             }
@@ -645,16 +778,20 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
     private Task FailStuckWriteAsync() =>
         Task.Run(() =>
         {
-            ClaimClose(SessionCloseCode.Overloaded);
-            _wire.Abort();
+            ClaimClose(SessionCloseCode.Overloaded, delivers: false);
+            AbortWire();
             CompleteClosed();
         });
 
-    private void ClaimClose(SessionCloseCode code)
+    private void ClaimClose(SessionCloseCode code, bool delivers)
     {
         lock (_gate)
         {
-            _closeCode ??= code;
+            if (_closeCode is null)
+            {
+                _closeCode = code;
+                _delivers = delivers;
+            }
         }
     }
 
@@ -850,14 +987,15 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         {
             // Abrupt peer disconnect during the write (not a 30 s bound expiration): claim the mapped close
             // code before aborting so concurrent observers see it (never Overloaded).
-            ClaimClose(MapSocketClose());
-            _wire.Abort();
+            var mapped = MapSocketClose();
+            ClaimClose(mapped, delivers: mapped != SessionCloseCode.ProtocolViolation);
+            AbortWire();
             CompleteClosed();
         }
         catch (OperationCanceledException) when (bound)
         {
-            ClaimClose(SessionCloseCode.Overloaded);
-            _wire.Abort();
+            ClaimClose(SessionCloseCode.Overloaded, delivers: false);
+            AbortWire();
             CompleteClosed();
         }
         finally
@@ -927,16 +1065,19 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
                 catch (WebSocketException)
                 {
                     ObservePeerClose(MapSocketClose());
+                    ReceiveEnded();
                     return;
                 }
                 catch (ObjectDisposedException)
                 {
                     ObservePeerClose(SessionCloseCode.GoingAway);
+                    ReceiveEnded();
                     return;
                 }
                 catch (IOException)
                 {
                     ObservePeerClose(SessionCloseCode.GoingAway);
+                    ReceiveEnded();
                     return;
                 }
 
@@ -950,6 +1091,15 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
                         _peerCloseAck = ack;
                     }
 
+                    // A close frame of this side that is already going out is what the peer answers, so the peer has it
+                    // and the connection ends now. Otherwise the answer written here is still on its way, and ending the
+                    // connection would drop it: it ends at the bound, armed before the peer can read the answer.
+                    var answered = Volatile.Read(ref _closeFrameSent);
+                    if (!answered)
+                    {
+                        AwaitPeerAnswer();
+                    }
+
                     try
                     {
                         ObservePeerClose(MapSocketClose());
@@ -958,6 +1108,14 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
                     finally
                     {
                         ack.TrySetResult();
+                        if (answered || !_server)
+                        {
+                            EndConnection();
+                        }
+                        else
+                        {
+                            AwaitPeerEnd();
+                        }
                     }
 
                     return;
@@ -1308,6 +1466,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             }
 
             _closeCode = SessionCloseCode.GoingAway;
+            _delivers = true;
         }
 
         return FinishSilentCloseAsync();
@@ -1863,6 +2022,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             if (_closeCode is null)
             {
                 _closeCode = SessionCloseCode.GoingAway;
+                _delivers = true;
                 send = true;
             }
         }
@@ -1879,6 +2039,16 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
     }
 
     private async ValueTask SendCloseAsync(
+        WebSocketCloseStatus status,
+        string reason,
+        CancellationToken cancellationToken
+    )
+    {
+        await WriteCloseAsync(status, reason, cancellationToken).ConfigureAwait(false);
+        AwaitPeerAnswer();
+    }
+
+    private async ValueTask WriteCloseAsync(
         WebSocketCloseStatus status,
         string reason,
         CancellationToken cancellationToken
@@ -1952,11 +2122,11 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         catch (IOException)
         {
             // The wire ended after a write that did not finish (OpenTransport.NET-archive#151): no close frame may follow it.
-            _wire.Abort();
+            AbortWire();
         }
         catch (OperationCanceledException)
         {
-            _wire.Abort();
+            AbortWire();
         }
     }
 
@@ -2009,7 +2179,7 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         }
         catch (OperationCanceledException)
         {
-            _wire.Abort();
+            AbortWire();
         }
     }
 
@@ -2024,9 +2194,11 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         }
 
         onClosed?.Invoke();
-        _whenClosed.TrySetResult();
+        // The streams end before the close is published: a reader that waits gets what had arrived before the session
+        // layer cancels its token (OT-SES-266).
         EndStreams();
         _operations.Complete();
+        _whenClosed.TrySetResult();
     }
 
     private void EndStreams()
@@ -2038,8 +2210,10 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
         }
 
         bool keepControl;
+        bool delivers;
         lock (_gate)
         {
+            delivers = _delivers;
             // What the server wrote before its close is still the client's to read (OpenTransport.NET-archive#176): a
             // REFRESHED or a PROBLEM often has the close right behind it. It stays queued, and charged, until it is read or
             // this side is disposed.
@@ -2048,7 +2222,8 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
 
         foreach (var stream in streams)
         {
-            if (keepControl && stream == _control)
+            // OT-SES-266: the frames of a call that had arrived stay readable when the end delivers.
+            if (stream == _control ? keepControl : delivers)
             {
                 stream.EndKeepingUnread();
             }
@@ -2309,6 +2484,12 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             while (true)
             {
                 Task arrival;
+                if (Id != 0 && _duplex.Withholds)
+                {
+                    Drop();
+                    return ReadOnlyMemory<byte>.Empty;
+                }
+
                 lock (_queue)
                 {
                     if (_head is { } node)
@@ -2339,7 +2520,14 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
                     arrival = _arrived.Task;
                 }
 
-                await arrival.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await arrival.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (arrival.IsCompleted)
+                {
+                    // What arrived, or the end of the stream, is there already: it is read, not lost to the cancel.
+                }
             }
         }
 
@@ -2730,7 +2918,10 @@ internal sealed class WebSocketDuplex : IDuplexSession, ILostConnection, IAsyncD
             _duplex.Forget(this);
         }
 
-        /// <summary>The peer closed the session: nothing more arrives, and what arrived is still read.</summary>
+        /// <summary>
+        /// The session ended and nothing more arrives; what arrived is still read, by this call or until the call ends
+        /// (OT-SES-266).
+        /// </summary>
         internal void EndKeepingUnread()
         {
             _abandoned = true;

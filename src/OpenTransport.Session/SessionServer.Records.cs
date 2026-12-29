@@ -170,13 +170,24 @@ public sealed partial class SessionServer
             cancellationToken,
             live.CallCts.Token
         );
+        // The hub's token is cancelled at once when the session ends; callStop goes on while what had arrived is held
+        // (OT-SES-266).
+        using var handlerStop = CancellationTokenSource.CreateLinkedTokenSource(
+            _sessionToken,
+            live.CallCts.Token
+        );
+        if (_transport.CloseCode is not null)
+        {
+            await handlerStop.CancelAsync().ConfigureAwait(false);
+        }
+
         RecordOpenResult opened;
         try
         {
-            opened = await hub.OpenAsync(requested, joined, _transport.Codec, callStop.Token)
+            opened = await hub.OpenAsync(requested, joined, _transport.Codec, handlerStop.Token)
                 .ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (callStop.IsCancellationRequested)
+        catch (OperationCanceledException) when (handlerStop.IsCancellationRequested)
         {
             // The re-judge, a reset or the end of the session cancelled the call, and the one that did owns the ending.
             return;
@@ -193,7 +204,7 @@ public sealed partial class SessionServer
                     transportWriteFault: false,
                     willWriteProblem: true,
                     peerStream: null,
-                    callStop.Token
+                    handlerStop.Token
                 )
                 .ConfigureAwait(false);
             if (IsEnding() || live.Stopping || callStop.IsCancellationRequested)
@@ -320,7 +331,7 @@ public sealed partial class SessionServer
                 && await _options
                     .Authorizer.AuthorizeAsync(now, descriptor, readStop.Token)
                     .ConfigureAwait(false)
-                && !IsEnding()
+                && !Refusing
                 && hub.MayRead(opened.Id, now)
             );
             try
@@ -336,7 +347,7 @@ public sealed partial class SessionServer
             {
                 // The deadline passed first: the stream is reset and no PROBLEM follows (OT-SES-259, OT-SES-501).
                 Observe(read);
-                if (IsEnding())
+                if (Refusing)
                 {
                     return;
                 }
@@ -348,7 +359,7 @@ public sealed partial class SessionServer
             catch (Exception)
             {
                 Observe(read);
-                if (IsEnding())
+                if (Refusing)
                 {
                     return;
                 }
@@ -364,7 +375,7 @@ public sealed partial class SessionServer
                 return;
             }
 
-            if (IsEnding())
+            if (Refusing)
             {
                 return;
             }
@@ -387,7 +398,7 @@ public sealed partial class SessionServer
         bool overload;
         lock (_gate)
         {
-            if (IsEnding())
+            if (Refusing)
             {
                 return;
             }
@@ -422,15 +433,26 @@ public sealed partial class SessionServer
             CloseFireAndForget(SessionCloseCode.Overloaded);
             return;
         }
-        using var readerStop = CancellationTokenSource.CreateLinkedTokenSource(callStop.Token);
-        var reading = ReadRecordAsync(live, hub, opened.Id, readerStop.Token);
+        // OT-SES-266: the reader is not stopped by the end of the session, so the patches that had arrived still reach the
+        // hub, with its cancellation signalled.
+        using var readerStop = CancellationTokenSource.CreateLinkedTokenSource(
+            live.CallCts.Token,
+            _holdToken
+        );
+        var reading = ReadRecordAsync(live, hub, opened.Id, handlerStop.Token, readerStop.Token);
         try
         {
-            await WriteRecordAsync(live, callStop.Token).ConfigureAwait(false);
+            await WriteRecordAsync(live, handlerStop.Token).ConfigureAwait(false);
         }
         finally
         {
-            await readerStop.CancelAsync().ConfigureAwait(false);
+            // The stream has its ending: an apply still in flight is cancelled with it (OT-SES-330, OT-SES-704).
+            await handlerStop.CancelAsync().ConfigureAwait(false);
+            if (!Delivers)
+            {
+                await readerStop.CancelAsync().ConfigureAwait(false);
+            }
+
             try
             {
                 await reading.ConfigureAwait(false);
@@ -717,12 +739,18 @@ public sealed partial class SessionServer
         LiveStream live,
         IRecordHub hub,
         Guid id,
+        CancellationToken handlerToken,
         CancellationToken cancellationToken
     )
     {
         while (!cancellationToken.IsCancellationRequested)
         {
             var raw = await live.Inner.ReadAsync(cancellationToken).ConfigureAwait(false);
+            if (Withholds)
+            {
+                return;
+            }
+
             if (raw.Length == 0)
             {
                 if (live.Inner.PeerReset is not null)
@@ -782,7 +810,7 @@ public sealed partial class SessionServer
                 await refreshing.WaitAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            if (current is null || IsEnding())
+            if (current is null || Refusing)
             {
                 return;
             }
@@ -811,13 +839,19 @@ public sealed partial class SessionServer
                         frame.Payload,
                         current,
                         _transport.Codec,
-                        cancellationToken
+                        handlerToken
                     )
                     .ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (handlerToken.IsCancellationRequested)
             {
                 ReleaseFrameCharge(patchCharge);
+                if (Delivers)
+                {
+                    // The hub is still given each patch that had arrived (OT-SES-266).
+                    continue;
+                }
+
                 return;
             }
             catch (Exception ex)

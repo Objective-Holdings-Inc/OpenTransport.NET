@@ -10,12 +10,15 @@ internal sealed class BindingLimits
 {
     private readonly Func<SessionCloseCode, CancellationToken, ValueTask> _close;
 
+    private readonly Func<bool> _withholds;
+
     internal BindingLimits(
         TimeProvider clock,
         TimeSpan resetDisposeTimeout,
         bool armFrameDeadlines,
         int sessionBufferBytes,
-        Func<SessionCloseCode, CancellationToken, ValueTask> close
+        Func<SessionCloseCode, CancellationToken, ValueTask> close,
+        Func<bool> withholds
     )
     {
         ArgumentNullException.ThrowIfNull(clock);
@@ -24,10 +27,17 @@ internal sealed class BindingLimits
         ResetDisposeTimeout = resetDisposeTimeout;
         Deadlines = armFrameDeadlines ? clock : null;
         _close = close;
+        _withholds = withholds;
         Budget = new SessionByteBudget(sessionBufferBytes);
     }
 
     internal SessionByteBudget Budget { get; }
+
+    /// <summary>
+    /// True once the session ended in a way that delivers nothing: this side closed it, or the peer closed it with
+    /// protocol-violation (OT-SES-266).
+    /// </summary>
+    internal bool Withholds => _withholds();
 
     /// <summary>The clock for the dispose bound after an abort. Frame deadlines use <see cref="Deadlines"/>.</summary>
     internal TimeProvider Clock { get; }
@@ -52,6 +62,9 @@ internal sealed class BindingLimits
 
     /// <summary>Tests observe that a stream began its session-close wait. Production leaves it null.</summary>
     internal Action? SessionCloseWaitArmed { get; set; }
+
+    /// <summary>Tests observe the bytes a stream has buffered after a read. Production leaves it null.</summary>
+    internal Action<int>? StreamBytesBuffered { get; set; }
 
     /// <summary>
     /// Tests hold the reset watches of the streams that subscribe while this is set, until it completes, so only a

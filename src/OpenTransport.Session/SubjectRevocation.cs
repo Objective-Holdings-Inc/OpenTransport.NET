@@ -35,6 +35,7 @@ internal static class SubjectRevocation
 
     internal static async ValueTask<int> RevokeAsync<TSession>(
         List<TSession> tracked,
+        HeldSessions held,
         Func<TSession, SessionServer> serverOf,
         string subject,
         string issuer,
@@ -57,6 +58,9 @@ internal static class SubjectRevocation
             }
         }
 
+        held.BetweenScans?.Invoke();
+        // After the tracked sessions: a session that ends meanwhile is kept here before it is no longer tracked.
+        held.Revoke(subject, issuer);
         if (targets is null)
         {
             return 0;

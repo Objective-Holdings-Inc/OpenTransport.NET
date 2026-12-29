@@ -112,6 +112,16 @@ public sealed class SessionOptions
         TimeSpan.FromSeconds(SessionLimits.TerminalWriteDeadlineSeconds);
 
     /// <summary>
+    /// How long a server holds the input of a session that ended, and the calls of it that it has not started
+    /// (OT-SES-266): default five seconds, greater than zero and at most thirty. A value outside that range throws; the
+    /// library does not cap it silently. It counts from the moment the server learned of the end. When it passes, the
+    /// input that no handler has taken is dropped, none of those calls is started and the request stream of a handler
+    /// whose input was dropped fails. It applies when the peer closed the session with a code other than
+    /// <c>protocol-violation</c> or the connection was lost; a session the server ends itself holds nothing.
+    /// </summary>
+    public TimeSpan HeldInputDeadline { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
     /// The per-session byte budget of OT-SES-930 and section 12, default 16 MiB, in bytes: what a session holds,
     /// received and queued to send. A server may lower it and never raise it: a value below one or above 16 MiB
     /// throws, as the library does not cap it silently. Past it the session closes <c>overloaded</c>. Only a server uses
@@ -246,6 +256,7 @@ public sealed class SessionOptions
             RejudgeDeadline = RejudgeDeadline,
             RefreshValidationDeadline = RefreshValidationDeadline,
             TerminalWriteDeadline = TerminalWriteDeadline,
+            HeldInputDeadline = HeldInputDeadline,
             SessionBufferBytes = SessionBufferBytes,
             RefreshPolicy = RefreshPolicy,
             Authorizer = Authorizer,
@@ -401,6 +412,15 @@ public sealed class SessionOptions
                 nameof(TerminalWriteDeadline),
                 TerminalWriteDeadline,
                 "terminalWriteDeadline is greater than zero and at most 30 seconds (OT-SES-944)."
+            );
+        }
+
+        if (HeldInputDeadline <= TimeSpan.Zero || HeldInputDeadline > TimeSpan.FromSeconds(30))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(HeldInputDeadline),
+                HeldInputDeadline,
+                "heldInputDeadline is greater than zero and at most 30 seconds (OT-SES-266)."
             );
         }
 

@@ -19,11 +19,10 @@ namespace OpenTransport.Session.WebTransport.Tests;
 
 /// <summary>
 /// Session-close wait behavior when a WebTransport stream observes <see cref="WebTransportError.SessionClosed"/>
-/// or <see cref="WebTransportError.SessionReset"/>. Writes and server reads wait up to
+/// or <see cref="WebTransportError.SessionReset"/>. Reads and writes of both sides wait up to
 /// <see cref="WebTransportFrameStream.SessionCloseWaitTimeout"/> on the injected clock so a genuine close
-/// publishes its close code while a forged <c>WT_SESSION_GONE</c> (<c>0x170D7B68</c>) with <c>CONNECT</c> left
-/// open times out, closes the session, and frees the session slot. Client reads wait bounded only by the
-/// caller's token so a slow genuine close still publishes its real close code.
+/// publishes its close code, while a forged <c>WT_SESSION_GONE</c> (<c>0x170D7B68</c>) with <c>CONNECT</c> left
+/// open ends the call <c>internal-error</c> (OT-SES-266).
 /// </summary>
 [NotInParallel("session-webtransport")]
 internal sealed class SessionCloseWaitTests
@@ -68,7 +67,6 @@ internal sealed class SessionCloseWaitTests
                 () => published = SessionCloseCode.SubjectChanged,
                 clock,
                 waitArmed: null,
-                bounded: true,
                 CancellationToken.None
             )
             .AsTask();
@@ -102,7 +100,6 @@ internal sealed class SessionCloseWaitTests
                 () => published = SessionCloseCode.GoingAway,
                 clock,
                 waitArmed: null,
-                bounded: true,
                 CancellationToken.None
             )
             .Bound()
@@ -133,7 +130,6 @@ internal sealed class SessionCloseWaitTests
                 () => published = true,
                 clock,
                 waitArmed: null,
-                bounded: true,
                 CancellationToken.None
             )
             .AsTask();
@@ -162,7 +158,6 @@ internal sealed class SessionCloseWaitTests
                 () => published = true,
                 clock,
                 waitArmed: null,
-                bounded: true,
                 CancellationToken.None
             )
             .AsTask();
@@ -200,7 +195,6 @@ internal sealed class SessionCloseWaitTests
                 () => published = true,
                 clock,
                 waitArmed: null,
-                bounded: true,
                 cts.Token
             )
             .AsTask();
@@ -220,49 +214,6 @@ internal sealed class SessionCloseWaitTests
 
         Expect.That(thrown is not null, "expected OperationCanceledException on caller cancel");
         Expect.That(!published, "publishSessionEnd must not run on caller cancellation");
-    }
-
-    [Test]
-    public async Task WaitForSessionEndAsync_UnboundedClientReadPublishesSlowGenuineCloseAfterBound()
-    {
-        var clock = new TrackingClock();
-        var sessionClosed = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        var armed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        SessionCloseCode? published = null;
-
-        var waiting = WebTransportFrameStream
-            .WaitForSessionEndAsync(
-                sessionClosed.Task,
-                () => published = SessionCloseCode.AuthExpired,
-                clock,
-                waitArmed: () => armed.TrySetResult(),
-                bounded: false,
-                CancellationToken.None
-            )
-            .AsTask();
-
-        await armed.Task.Bound().ConfigureAwait(false);
-        Expect.That(
-            clock.ArmedDelayCount == 0,
-            $"expected no timer for unbounded client read, got {clock.ArmedDelayCount}"
-        );
-
-        clock.Advance(WebTransportFrameStream.SessionCloseWaitTimeout + TimeSpan.FromSeconds(5));
-        Expect.That(
-            !waiting.IsCompleted,
-            "unbounded client read wait ended after advancing past SessionCloseWaitTimeout"
-        );
-        Expect.That(published is null, "close code was published before session closed");
-
-        sessionClosed.TrySetResult();
-        await waiting.Bound().ConfigureAwait(false);
-
-        Expect.That(
-            published == SessionCloseCode.AuthExpired,
-            $"expected AuthExpired, got {published?.ToString() ?? "null"}"
-        );
     }
 
     [Test]
@@ -500,10 +451,12 @@ internal sealed class SessionCloseWaitTests
             );
 
             loop.Time.Advance(TimeSpan.FromMilliseconds(1));
-            var failure = await handler.Failed.Task.Bound().ConfigureAwait(false);
+            // OT-SES-266: past the bound the reset is a reset of the call, so the write fails and the call is cancelled
+            // (OT-SES-501).
+            await handler.Cancelled.Task.Bound().ConfigureAwait(false);
             Expect.That(
-                failure is OperationCanceledException,
-                $"expected OperationCanceledException from operation write, got {failure.GetType().Name}"
+                handler.ResetSeen == StreamResetCode.InternalError,
+                $"expected internal-error, got {handler.ResetSeen?.ToString() ?? "no reset"}"
             );
         }
         finally
@@ -1050,7 +1003,15 @@ internal sealed class SessionCloseWaitTests
     }
 
     [Test]
-    public async Task SlowGenuineSessionCloseOnClientRead_PublishesRealCloseCodeAfterBound()
+    public Task OtSes266_SlowGenuineSessionCloseOnClientRead_PublishesRealCloseCodeWithinTheBound() =>
+        ClientReadsSessionGoneAsync(onOperationStream: false);
+
+    // Scenario wt-session-gone-reset-with-the-session-open-fails-the-call (operations.json).
+    [Test]
+    public Task OtSes266_SessionGoneResetWithTheSessionOpenEndsTheCallInternalError() =>
+        ClientReadsSessionGoneAsync(onOperationStream: true);
+
+    private static async Task ClientReadsSessionGoneAsync(bool onOperationStream)
     {
         using var certificate = LoopbackCertificate.Create();
         var hash = SHA256.HashData(certificate.RawData);
@@ -1182,6 +1143,20 @@ internal sealed class SessionCloseWaitTests
                         .WriteAsync(authenticated, completeWrites: false, cts.Token)
                         .ConfigureAwait(false);
 
+                    if (onOperationStream)
+                    {
+                        await using var operation = await AcceptBidirectionalStreamAsync(
+                                connection,
+                                accepted,
+                                cts.Token
+                            )
+                            .ConfigureAwait(false);
+                        await abortControlStream.Task.WaitAsync(cts.Token).ConfigureAwait(false);
+                        operation.Abort(QuicAbortDirection.Write, WtSessionGone);
+                        await serverDone.Task.WaitAsync(cts.Token).ConfigureAwait(false);
+                        return;
+                    }
+
                     await abortControlStream.Task.WaitAsync(cts.Token).ConfigureAwait(false);
                     clientControl.Abort(QuicAbortDirection.Write, WtSessionGone);
 
@@ -1240,6 +1215,41 @@ internal sealed class SessionCloseWaitTests
             );
             duplex.SessionCloseWaitArmed = () => waitArmed.TrySetResult();
 
+            if (onOperationStream)
+            {
+                var call = await client
+                    .Client.OpenCallAsync(
+                        new Open(
+                            "v1/items/get/{id}",
+                            [new OpenParameter("id", new SlotValue.UuidValue(Guid.NewGuid()))]
+                        ),
+                        cts.Token
+                    )
+                    .Bound()
+                    .ConfigureAwait(false);
+                var read = call.ReadAsync(cts.Token).AsTask();
+                abortControlStream.TrySetResult();
+                await waitArmed.Task.Bound().ConfigureAwait(false);
+
+                clock.Advance(
+                    WebTransportFrameStream.SessionCloseWaitTimeout - TimeSpan.FromMilliseconds(1)
+                );
+                Expect.That(!read.IsCompleted, "the call ended before the five seconds passed");
+
+                clock.Advance(TimeSpan.FromMilliseconds(1));
+                var frame = await read.Bound().ConfigureAwait(false);
+                Expect.That(frame.Length == 0, "the read did not end");
+                Expect.That(
+                    call.PeerReset == StreamResetCode.InternalError,
+                    $"expected internal-error, got {call.PeerReset?.ToString() ?? "no reset"}"
+                );
+                Expect.That(
+                    client.Transport.CloseCode is null,
+                    $"the session closed with {client.Transport.CloseCode}"
+                );
+                return;
+            }
+
             abortControlStream.TrySetResult();
 
             await waitArmed.Task.Bound().ConfigureAwait(false);
@@ -1252,9 +1262,9 @@ internal sealed class SessionCloseWaitTests
                 "client closed before close capsule arrived"
             );
 
-            // Advance well past SessionCloseWaitTimeout: client reads must stay waiting for the real close.
+            // One millisecond short of the bound the read still waits for the real close (OT-SES-266).
             clock.Advance(
-                WebTransportFrameStream.SessionCloseWaitTimeout + TimeSpan.FromSeconds(5)
+                WebTransportFrameStream.SessionCloseWaitTimeout - TimeSpan.FromMilliseconds(1)
             );
             Expect.That(
                 client.Transport.CloseCode is null,

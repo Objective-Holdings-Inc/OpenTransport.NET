@@ -28,7 +28,7 @@ public sealed class NotesHubClient
         {
             throw await RefusedAsync(stream, "invalid-data").ConfigureAwait(false);
         }
-        return new NotesRecordHandle(stream, _session.Codec, _session.Transport, record);
+        return new NotesRecordHandle(stream, _session, record);
     }
     private static global::OpenTransport.Serialization.WireReason ReadRecord(global::OpenTransport.Session.SessionCodecKind codec, global::System.ReadOnlySpan<byte> input, out Note? value)
     {
@@ -59,6 +59,7 @@ public sealed class NotesHubClient
     public sealed class NotesRecordHandle : global::System.IAsyncDisposable
     {
         private readonly global::OpenTransport.Session.IDuplexStream _stream;
+        private readonly global::OpenTransport.Session.SessionClient _session;
         private readonly global::OpenTransport.Session.SessionCodecKind _codec;
         private readonly global::OpenTransport.Session.SessionTransportKind _transport;
         private readonly global::System.Threading.SemaphoreSlim _write = new(1, 1);
@@ -67,11 +68,12 @@ public sealed class NotesHubClient
         private readonly global::System.Threading.CancellationTokenSource _readStop = new();
         private readonly global::System.Threading.Tasks.Task _reading;
         private global::System.Threading.Tasks.TaskCompletionSource _changed = new(global::System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
-        internal NotesRecordHandle(global::OpenTransport.Session.IDuplexStream stream, global::OpenTransport.Session.SessionCodecKind codec, global::OpenTransport.Session.SessionTransportKind transport, Note snapshot)
+        internal NotesRecordHandle(global::OpenTransport.Session.IDuplexStream stream, global::OpenTransport.Session.SessionClient session, Note snapshot)
         {
             _stream = stream;
-            _codec = codec;
-            _transport = transport;
+            _session = session;
+            _codec = session.Codec;
+            _transport = session.Transport;
             Snapshot = snapshot;
             _reading = ReadLoopAsync();
         }
@@ -144,11 +146,21 @@ public sealed class NotesHubClient
                             Fail(new global::System.InvalidOperationException(global::OpenTransport.Session.StreamResetCodeExtensions.ToReason(peerReset)));
                             return;
                         }
+                        if (_session.CloseCode is { } closed)
+                        {
+                            Fail(new global::OpenTransport.Session.SessionClosedException(closed));
+                            return;
+                        }
                         // OT-SES-331: a direction that finishes with no terminal frame is a truncated stream.
                         Fail(await RefusedAsync(_stream, "missing-end").ConfigureAwait(false));
                         return;
                     }
                     var reason = global::OpenTransport.Session.FrameCodec.TryRead(raw.Span, _transport, global::OpenTransport.Session.SessionLimits.MessagePayload, out var next, out var consumed);
+                    if (reason == global::OpenTransport.Session.FrameReason.UnderRead && _session.CloseCode is { } cutBy)
+                    {
+                        Fail(new global::OpenTransport.Session.SessionClosedException(cutBy));
+                        return;
+                    }
                     if (reason != global::OpenTransport.Session.FrameReason.None || next is null || consumed != raw.Length)
                     {
                         Fail(await RefusedAsync(_stream, reason.ToString(), reason).ConfigureAwait(false));
@@ -229,6 +241,14 @@ public sealed class NotesHubClient
     {
         var raw = await stream.ReadAsync(cancellationToken).ConfigureAwait(false);
         var reason = global::OpenTransport.Session.FrameCodec.TryRead(raw.Span, _session.Transport, global::OpenTransport.Session.SessionLimits.MessagePayload, out var frame, out var consumed);
+        if ((raw.Length == 0 || reason == global::OpenTransport.Session.FrameReason.UnderRead) && _session.CloseCode is { } closed)
+        {
+            throw new global::OpenTransport.Session.SessionClosedException(closed);
+        }
+        if (raw.Length == 0 && stream.PeerReset is { } peerReset)
+        {
+            throw new global::System.InvalidOperationException(global::OpenTransport.Session.StreamResetCodeExtensions.ToReason(peerReset));
+        }
         if (reason != global::OpenTransport.Session.FrameReason.None || frame is null || consumed != raw.Length)
         {
             throw await RefusedAsync(stream, reason.ToString(), reason, sendEnded: sendEnded).ConfigureAwait(false);

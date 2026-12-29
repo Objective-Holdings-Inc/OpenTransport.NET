@@ -72,6 +72,10 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
         }
         try
         {
+            if (!operation.TryRetain(0))
+            {
+                return;
+            }
             var response = await _callsHub.AtAsync(index, day, operation, cancellationToken).ConfigureAwait(false);
             if (operation.ServerEnded)
             {
@@ -173,6 +177,10 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
         }
         try
         {
+            if (!operation.TryRetain(0))
+            {
+                return;
+            }
             await foreach (var item in global::System.Threading.Tasks.TaskAsyncEnumerableExtensions.ConfigureAwait(_callsHub.ChatAsync(id, Incoming(cancellationToken), operation, cancellationToken), false))
             {
                 var payload = new global::System.Buffers.ArrayBufferWriter<byte>();
@@ -218,6 +226,10 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
         }
         try
         {
+            if (!operation.TryRetain(0))
+            {
+                return;
+            }
             var response = await _callsHub.GetAsync(id, operation, cancellationToken).ConfigureAwait(false);
             if (operation.ServerEnded)
             {
@@ -263,6 +275,10 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
         }
         try
         {
+            if (!operation.TryRetain(0))
+            {
+                return;
+            }
             var response = await _callsHub.PutAsync(request, operation, cancellationToken).ConfigureAwait(false);
             if (operation.ServerEnded)
             {
@@ -294,13 +310,25 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
     private async global::System.Threading.Tasks.ValueTask HandleOp_Calls_UploadAsync(global::OpenTransport.Session.OperationCall operation, global::System.Threading.CancellationToken cancellationToken)
     {
         var messages = new global::System.Collections.Generic.List<Note>();
-        if (!await DrainMessagesAsync<Note>(operation, messages, Read, cancellationToken).ConfigureAwait(false))
+        global::System.Exception? cut = null;
+        try
         {
-            return;
+            if (!await DrainMessagesAsync<Note>(operation, messages, Read, cancellationToken).ConfigureAwait(false))
+            {
+                return;
+            }
+        }
+        catch (global::System.OperationCanceledException ex) when (ex.InnerException is global::OpenTransport.Session.SessionClosedException)
+        {
+            cut = ex;
         }
         try
         {
-            var response = await _callsHub.UploadAsync(Enumerate(messages), operation, cancellationToken).ConfigureAwait(false);
+            if (!operation.TryRetain(0))
+            {
+                return;
+            }
+            var response = await _callsHub.UploadAsync(Enumerate(operation, messages, cut), operation, cancellationToken).ConfigureAwait(false);
             if (operation.ServerEnded)
             {
                 return;
@@ -352,6 +380,10 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
         }
         try
         {
+            if (!operation.TryRetain(0))
+            {
+                return;
+            }
             await foreach (var item in global::System.Threading.Tasks.TaskAsyncEnumerableExtensions.ConfigureAwait(_callsHub.WatchAsync(id, request, operation, cancellationToken), false))
             {
                 var payload = new global::System.Buffers.ArrayBufferWriter<byte>();
@@ -686,12 +718,26 @@ public sealed class DemoDispatcher : global::OpenTransport.Session.IOperationHan
             messages.Add(item);
         }
     }
-    private static async global::System.Collections.Generic.IAsyncEnumerable<T> Enumerate<T>(global::System.Collections.Generic.IReadOnlyList<T> items)
+    private static async global::System.Collections.Generic.IAsyncEnumerable<T> Enumerate<T>(global::OpenTransport.Session.OperationCall operation, global::System.Collections.Generic.List<T> items, global::System.Exception? cut)
     {
         await global::System.Threading.Tasks.Task.CompletedTask.ConfigureAwait(false);
         foreach (var item in items)
         {
+            if (!operation.TryRetain(0))
+            {
+                items.Clear();
+                throw new global::System.OperationCanceledException("The input of the ended session is dropped.");
+            }
             yield return item;
+        }
+        if (!operation.TryRetain(0))
+        {
+            items.Clear();
+            throw new global::System.OperationCanceledException("The input of the ended session is dropped.");
+        }
+        if (cut is not null)
+        {
+            throw cut;
         }
     }
     private static global::OpenTransport.Serialization.WireReason Write(global::OpenTransport.Session.SessionCodecKind codec, global::System.Buffers.IBufferWriter<byte> output, Empty value)

@@ -433,6 +433,8 @@ OpenTransport.Session.SessionOptions.SessionBufferBytes.init -> void
 OpenTransport.Session.SessionOptions.SessionOptions() -> void
 OpenTransport.Session.SessionOptions.StreamResetDisposeTimeout.get -> System.TimeSpan
 OpenTransport.Session.SessionOptions.StreamResetDisposeTimeout.init -> void
+OpenTransport.Session.SessionOptions.HeldInputDeadline.get -> System.TimeSpan
+OpenTransport.Session.SessionOptions.HeldInputDeadline.init -> void
 OpenTransport.Session.SessionOptions.TerminalWriteDeadline.get -> System.TimeSpan
 OpenTransport.Session.SessionOptions.TerminalWriteDeadline.init -> void
 OpenTransport.Session.SessionOptions.TimeProvider.get -> System.TimeProvider!

@@ -1,3 +1,4 @@
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using TUnit.Core;
@@ -38,6 +39,69 @@ internal sealed class PeerCloseTests
             pair.Client.CloseCode == SessionCloseCode.AuthExpired,
             "The side that closed keeps its code."
         );
+    }
+
+    // The in-memory transport follows the delivery rule of the real ones.
+    [Test]
+    [Arguments(SessionCloseCode.Done, true)]
+    [Arguments(SessionCloseCode.ProtocolViolation, false)]
+    public async Task OtSes266_APeerCloseEndsAStreamAfterWhatHadArrived(
+        SessionCloseCode code,
+        bool delivered
+    )
+    {
+        var pair = new MemoryDuplexPair();
+        var (writer, reader) = await OpenPairAsync(pair).ConfigureAwait(false);
+        await writer.WriteAsync(new byte[] { 1 }, CancellationToken.None).ConfigureAwait(false);
+
+        await pair.Client.CloseAsync(code, CancellationToken.None).ConfigureAwait(false);
+
+        var first = await reader.ReadAsync(CancellationToken.None).ConfigureAwait(false);
+        Expect.That((first.Length == 1) == delivered, $"read {first.Length} bytes");
+        var end = await reader
+            .ReadAsync(CancellationToken.None)
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(10))
+            .ConfigureAwait(false);
+        Expect.That(end.IsEmpty, "the stream did not end");
+    }
+
+    [Test]
+    public async Task OtSes266_AnOwnCloseEndsAStreamWithoutWhatHadArrived()
+    {
+        var pair = new MemoryDuplexPair();
+        var (writer, reader) = await OpenPairAsync(pair).ConfigureAwait(false);
+        await writer.WriteAsync(new byte[] { 1 }, CancellationToken.None).ConfigureAwait(false);
+
+        await pair
+            .Server.CloseAsync(SessionCloseCode.Done, CancellationToken.None)
+            .ConfigureAwait(false);
+
+        var read = await reader
+            .ReadAsync(CancellationToken.None)
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(10))
+            .ConfigureAwait(false);
+        Expect.That(read.IsEmpty, $"read {read.Length} bytes after its own close");
+    }
+
+    private static async Task<(IDuplexStream Client, IDuplexStream Server)> OpenPairAsync(
+        MemoryDuplexPair pair
+    )
+    {
+        var client = await pair
+            .Client.OpenStreamAsync(CancellationToken.None)
+            .ConfigureAwait(false);
+        await foreach (
+            var server in pair
+                .Server.AcceptStreamsAsync(CancellationToken.None)
+                .ConfigureAwait(false)
+        )
+        {
+            return (client, server);
+        }
+
+        throw new System.InvalidOperationException("No stream was accepted.");
     }
 
     [Test]

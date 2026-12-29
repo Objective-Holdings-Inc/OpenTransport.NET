@@ -8,7 +8,12 @@ using System.Threading.Tasks;
 
 namespace OpenTransport.Session;
 
-/// <summary>A pair of in-memory duplex sessions for tests: each side's writes are the other side's reads.</summary>
+/// <summary>
+/// A pair of in-memory duplex sessions for tests: each side's writes are the other side's reads. The end of the session
+/// ends every stream, and delivers as a real transport does (OT-SES-266): a side that learns of its peer's close with a
+/// code other than <c>protocol-violation</c>, or of a lost connection, still reads the frames that had arrived; after its
+/// own close, or a <c>protocol-violation</c>, it reads none of them.
+/// </summary>
 public sealed class MemoryDuplexPair
 {
     /// <summary>Builds a connected pair.</summary>
@@ -66,8 +71,11 @@ public sealed class MemoryDuplexPair
     /// <summary>The server side.</summary>
     public IDuplexSession Server { get; }
 
-    private sealed class MemorySession : IDuplexSession, ILostConnection
+    private sealed class MemorySession : IDuplexSession, ILostConnection, IDeliveringSession
     {
+        private readonly List<MemoryStream> _streams = [];
+        private bool _ended;
+        private bool _delivers;
         private readonly MemoryStream _control;
         private readonly Channel<IDuplexStream> _incoming;
         private readonly Channel<IDuplexStream> _peerIncoming;
@@ -113,6 +121,58 @@ public sealed class MemoryDuplexPair
 
         public Task WhenClosed => _closed.Task;
 
+        public bool Delivers
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _delivers;
+                }
+            }
+        }
+
+        // The first end decides what the side delivers; every stream it holds ends with it.
+        private void End(SessionCloseCode code, bool delivers)
+        {
+            MemoryStream[] streams;
+            lock (_gate)
+            {
+                if (_ended)
+                {
+                    return;
+                }
+
+                _ended = true;
+                _closeCode ??= code;
+                _delivers = delivers;
+                streams = [.. _streams];
+                _streams.Clear();
+            }
+
+            foreach (var stream in streams)
+            {
+                stream.EndForSession(delivers);
+            }
+        }
+
+        private void Add(MemoryStream stream)
+        {
+            bool delivers;
+            lock (_gate)
+            {
+                if (!_ended)
+                {
+                    _streams.Add(stream);
+                    return;
+                }
+
+                delivers = _delivers;
+            }
+
+            stream.EndForSession(delivers);
+        }
+
         public event Action<ReadOnlyMemory<byte>>? DatagramReceived;
 
         public async ValueTask<IDuplexStream> OpenStreamAsync(CancellationToken cancellationToken)
@@ -122,6 +182,8 @@ public sealed class MemoryDuplexPair
             var remote = new MemoryStream(isWebSocket, isControl: false);
             local.Pair(remote);
             remote.Pair(local);
+            Add(local);
+            Peer?.Add(remote);
             await _peerIncoming.Writer.WriteAsync(remote, cancellationToken).ConfigureAwait(false);
             return local;
         }
@@ -151,11 +213,7 @@ public sealed class MemoryDuplexPair
 
         public void ObservePeerClose(SessionCloseCode code)
         {
-            lock (_gate)
-            {
-                _closeCode ??= code;
-            }
-
+            End(code, delivers: code != SessionCloseCode.ProtocolViolation);
             _closed.TrySetResult();
         }
 
@@ -165,11 +223,7 @@ public sealed class MemoryDuplexPair
         )
         {
             _ = cancellationToken;
-            lock (_gate)
-            {
-                _closeCode ??= code;
-            }
-
+            End(code, delivers: false);
             _closed.TrySetResult();
             Peer?.ObservePeerClose(code);
             _incoming.Writer.TryComplete();
@@ -180,11 +234,7 @@ public sealed class MemoryDuplexPair
 
         public void LoseConnection()
         {
-            lock (_gate)
-            {
-                _closeCode ??= SessionCloseCode.GoingAway;
-            }
-
+            End(SessionCloseCode.GoingAway, delivers: true);
             _closed.TrySetResult();
             // The peer sees the connection end with no session close code, which is going-away (OT-SES-242).
             Peer?.ObservePeerClose(SessionCloseCode.GoingAway);
@@ -202,13 +252,16 @@ public sealed class MemoryDuplexPair
     private sealed class MemoryStream(bool isWebSocket, bool isControl)
         : IDuplexStream,
             IResetObservable,
-            IAtomicFinishStream
+            IAtomicFinishStream,
+            IDroppableStream
     {
+        private int _sessionEnded;
+        private int _withheld;
         private readonly Channel<InboundEntry> _inbound = Channel.CreateBounded<InboundEntry>(
             new BoundedChannelOptions(32)
             {
                 FullMode = BoundedChannelFullMode.Wait,
-                SingleReader = true,
+                SingleReader = false,
                 SingleWriter = true,
             }
         );
@@ -230,6 +283,26 @@ public sealed class MemoryDuplexPair
 
         public StreamResetCode? PeerReset => _peerReset;
 
+        public void DropUnread()
+        {
+            while (_inbound.Reader.TryRead(out _)) { }
+        }
+
+        internal void EndForSession(bool delivers)
+        {
+            if (!delivers)
+            {
+                Volatile.Write(ref _withheld, 1);
+            }
+
+            Volatile.Write(ref _sessionEnded, 1);
+            _inbound.Writer.TryComplete();
+            if (!delivers)
+            {
+                DropUnread();
+            }
+        }
+
         public ValueTask WriteAsync(
             ReadOnlyMemory<byte> frame,
             CancellationToken cancellationToken
@@ -247,6 +320,11 @@ public sealed class MemoryDuplexPair
         )
         {
             var peer = _peer ?? throw new InvalidOperationException("The stream is not paired.");
+            if (Volatile.Read(ref _sessionEnded) != 0)
+            {
+                throw new OperationCanceledException("The session ended.");
+            }
+
             var copy = frame.ToArray();
             if (finish || (isWebSocket && IsWellFramedTerminal(copy)))
             {
@@ -263,6 +341,10 @@ public sealed class MemoryDuplexPair
             {
                 // The peer already reset this stream (OT-SES-223).
             }
+            catch (ChannelClosedException) when (Volatile.Read(ref peer._sessionEnded) != 0)
+            {
+                throw new OperationCanceledException("The session ended.");
+            }
             finally
             {
                 if (finish)
@@ -276,16 +358,35 @@ public sealed class MemoryDuplexPair
         {
             // A reset is a RESET_STREAM and a STOP_SENDING (OT-SES-500): this side has abandoned what the peer sent, so
             // a frame that was already queued is not delivered after it.
-            if (Volatile.Read(ref _reset) != 0)
+            if (Volatile.Read(ref _reset) != 0 || Volatile.Read(ref _withheld) != 0)
             {
                 return ReadOnlyMemory<byte>.Empty;
             }
 
-            if (
-                await _inbound.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false)
-                && _inbound.Reader.TryRead(out var entry)
-                && Volatile.Read(ref _reset) == 0
-            )
+            InboundEntry entry = default;
+            var taken = false;
+            // After the end of the session what had arrived is there to take, a cancelled token or not.
+            if (Volatile.Read(ref _sessionEnded) == 0)
+            {
+                try
+                {
+                    taken =
+                        await _inbound
+                            .Reader.WaitToReadAsync(cancellationToken)
+                            .ConfigureAwait(false) && _inbound.Reader.TryRead(out entry);
+                }
+                catch (OperationCanceledException) when (Volatile.Read(ref _sessionEnded) != 0)
+                {
+                    // The session ended while the read waited: the queue is read below.
+                }
+            }
+
+            if (!taken && Volatile.Read(ref _sessionEnded) != 0)
+            {
+                taken = _inbound.Reader.TryRead(out entry);
+            }
+
+            if (taken && Volatile.Read(ref _reset) == 0 && Volatile.Read(ref _withheld) == 0)
             {
                 if (entry.Fin || _inbound.Reader.Completion.IsCompleted)
                 {

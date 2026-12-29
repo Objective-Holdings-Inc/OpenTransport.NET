@@ -127,7 +127,7 @@ internal sealed class SessionCapTests
     }
 
     [Test]
-    public async Task OtSes005_AnAcceptedSessionHoldsItsPlaceUntilItIsDisposedEvenAfterItClosed()
+    public async Task OtSes005_AnAcceptedSessionFreesItsPlaceWhenItsTransportEnds()
     {
         await using var loop = await Loopback.StartAsync(maxSessions: 1).ConfigureAwait(false);
         var armed = loop.Time.WhenTimerArmed(
@@ -144,19 +144,171 @@ internal sealed class SessionCapTests
             .WaitForClose(server.Transport, SessionCloseCode.HandshakeTimeout, "server")
             .ConfigureAwait(false);
 
-        // The application took the session, so it is the application's to dispose; until then it
-        // is alive and holds its place.
-        Expect.That(loop.ActiveSessions == 1, $"{loop.ActiveSessions} places held after close");
-        Expect.That(
-            await loop.StatusOfAsync("/desk-ws").Bound().ConfigureAwait(false) == 503,
-            "an upgrade over the cap was not refused 503 while the closed session was alive"
-        );
+        // The peer has not answered the close, so the connection has not ended (OT-SES-005).
+        var status = await loop.StatusOfAsync("/desk-ws").Bound().ConfigureAwait(false);
+        Expect.That(status == 503, $"an upgrade was answered {status} before the connection ended");
+        loop.Time.Advance(WebSocketDuplex.CloseSendTimeout);
+
+        // The application took the session and has not disposed it; its transport has ended.
+        await BudgetTests
+            .WaitUntil(() => loop.ActiveSessions == 0, "the closed session's place freed")
+            .ConfigureAwait(false);
 
         var ended = loop.NextRequestEnd();
         await server.DisposeAsync().Bound().ConfigureAwait(false);
         await ended.Within("the request of the disposed session ended").ConfigureAwait(false);
         Expect.That(loop.ActiveSessions == 0, $"{loop.ActiveSessions} places held after dispose");
         await ExpectExactlyOneFreeSlotAsync(loop).ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task OtSes005_AServerCloseThePeerAnswersFreesThePlaceAtOnce()
+    {
+        await using var loop = await Loopback.StartAsync(maxSessions: 1).ConfigureAwait(false);
+        await using var connected = await loop.OpenAsync().ConfigureAwait(false);
+
+        await connected
+            .Server.Transport.CloseAsync(SessionCloseCode.GoingAway, CancellationToken.None)
+            .Bound()
+            .ConfigureAwait(false);
+
+        await BudgetTests
+            .WaitUntil(() => loop.ActiveSessions == 0, "the answered close freed the place")
+            .ConfigureAwait(false);
+    }
+
+    // OT-SES-005, RFC 6455 section 7.1.1: the server ends the connection itself, and only then is its place free. The
+    // application holds the session and never disposes it here.
+    [Test]
+    [Arguments("never-answers")]
+    [Arguments("answers-and-stays")]
+    [Arguments("closes-first")]
+    [Arguments("closes-first-and-leaves")]
+    public async Task OtSes005_APlaceIsFreeOnlyOnceTheServerHasEndedTheConnection(string peer)
+    {
+        await using var loop = await Loopback.StartAsync(maxSessions: 1).ConfigureAwait(false);
+        var accepted = loop.AcceptServerAsync();
+        await using var client = await Rfc6455Client.ConnectReadyAsync(loop).ConfigureAwait(false);
+        var server = await accepted.Bound().ConfigureAwait(false);
+        using var bound = new CancellationTokenSource(TestBounds.Limit);
+
+        if (peer.StartsWith("closes-first", StringComparison.Ordinal))
+        {
+            await client.SendCloseAsync(1000, "done", bound.Token).ConfigureAwait(false);
+            var answer = await client.ReceiveCloseAsync(bound.Token).ConfigureAwait(false);
+            Expect.That(answer.Code == 1000, $"the close was answered {answer.Code}");
+        }
+        else
+        {
+            await server
+                .Transport.CloseAsync(SessionCloseCode.GoingAway, CancellationToken.None)
+                .Bound()
+                .ConfigureAwait(false);
+            _ = await client.ReceiveCloseAsync(bound.Token).ConfigureAwait(false);
+        }
+
+        if (peer == "answers-and-stays")
+        {
+            await client.SendCloseAsync(1001, "going-away", bound.Token).ConfigureAwait(false);
+        }
+        else if (peer == "closes-first-and-leaves")
+        {
+            // No time passes: the peer ended the connection, so the place is free.
+            await client.DisposeAsync().ConfigureAwait(false);
+        }
+        else
+        {
+            // The peer keeps TCP open: the connection has not ended, so the place is still held.
+            var status = await loop.StatusOfAsync("/desk-ws").Bound().ConfigureAwait(false);
+            Expect.That(status == 503, $"an upgrade was answered {status} before the bound");
+            loop.Time.Advance(WebSocketDuplex.CloseSendTimeout);
+        }
+
+        await BudgetTests
+            .WaitUntil(() => loop.ActiveSessions == 0, "the place freed")
+            .ConfigureAwait(false);
+        if (peer != "closes-first-and-leaves")
+        {
+            await client.ReceiveEndOfConnectionAsync(bound.Token).ConfigureAwait(false);
+        }
+    }
+
+    // OT-SES-005: the request, and with it the connection, lasts until the session is disposed, so a scope that is slow to
+    // dispose does not free the place while the connection is open.
+    [Test]
+    [Arguments("application-disposes")]
+    [Arguments("peer-closes-application-disposes")]
+    [Arguments("never-accepted")]
+    public async Task OtSes005_ASlowScopeCleanupDoesNotFreeThePlaceOfAnOpenConnection(string path)
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var loop = await Loopback
+            .StartAsync(
+                maxSessions: 1,
+                scopeFactory: () =>
+                    new SessionHandlerScope(owner: new SlowOwner(entered, release.Task))
+            )
+            .ConfigureAwait(false);
+        var accepted = path == "never-accepted" ? null : loop.AcceptServerAsync();
+        await using var client = await Rfc6455Client.ConnectReadyAsync(loop).ConfigureAwait(false);
+        using var bound = new CancellationTokenSource(TestBounds.Limit);
+        var disposing = Task.CompletedTask;
+        try
+        {
+            var server = accepted is null ? null : await accepted.Bound().ConfigureAwait(false);
+            if (path != "application-disposes")
+            {
+                await client.SendCloseAsync(1000, "done", bound.Token).ConfigureAwait(false);
+                _ = await client.ReceiveCloseAsync(bound.Token).ConfigureAwait(false);
+            }
+
+            if (server is not null)
+            {
+                disposing = server.DisposeAsync().AsTask();
+            }
+
+            await entered.Task.WaitAsync(bound.Token).ConfigureAwait(false);
+            var status = await loop.StatusOfAsync("/desk-ws").Bound().ConfigureAwait(false);
+            Expect.That(
+                status == 503,
+                $"an upgrade was answered {status} with the connection open"
+            );
+
+            loop.Time.Advance(WebSocketDuplex.CloseSendTimeout);
+            await BudgetTests
+                .WaitUntil(() => loop.ActiveSessions == 0, "the place freed")
+                .ConfigureAwait(false);
+            if (path == "application-disposes")
+            {
+                _ = await client.ReceiveCloseAsync(bound.Token).ConfigureAwait(false);
+            }
+
+            await client.ReceiveEndOfConnectionAsync(bound.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        await disposing.Bound().ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task OtSes266_ASessionBeingDisposedStaysInTheHostUntilItsTransportEnded()
+    {
+        await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
+        await using var connected = await loop.OpenAsync().ConfigureAwait(false);
+        var counted = new List<int>();
+        connected.Server.BeforeTransportDispose = () =>
+            counted.Add(loop.CountBySubject("s1", FixtureValidator.Issuer));
+
+        await connected.Server.DisposeAsync().Bound().ConfigureAwait(false);
+
+        Expect.That(
+            counted is [1],
+            $"a revocation during the dispose would reach {string.Join(",", counted)} sessions"
+        );
     }
 
     [Test]
@@ -328,6 +480,15 @@ internal sealed class SessionCapTests
             {
                 await client.DisposeAsync().ConfigureAwait(false);
             }
+        }
+    }
+
+    private sealed class SlowOwner(TaskCompletionSource entered, Task release) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            entered.TrySetResult();
+            await release.ConfigureAwait(false);
         }
     }
 }

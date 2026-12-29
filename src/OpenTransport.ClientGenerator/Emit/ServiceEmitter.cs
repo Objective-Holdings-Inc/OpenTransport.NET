@@ -562,6 +562,7 @@ internal static partial class ServiceEmitter
         args.Add("operation");
         args.Add("cancellationToken");
         code.Open("try");
+        ReturnIfInputWithheld(code);
         code.Line(
             $"var response = await {stub}.{method}({string.Join(", ", args)}).ConfigureAwait(false);"
         );
@@ -571,6 +572,25 @@ internal static partial class ServiceEmitter
         WriteResponse(code, "response");
         code.Close();
         StubFaults(code);
+    }
+
+    // OT-SES-266: looked at immediately before every handler call. What made the input go (a revocation, the end of
+    // the hold) can come after it was read, while it was decoded or validated.
+    private static void WithheldDrop(CodeBuilder code)
+    {
+        code.Open("if (!operation.TryRetain(0))");
+        code.Line("items.Clear();");
+        code.Line(
+            $"throw new {Sys}.OperationCanceledException(\"The input of the ended session is dropped.\");"
+        );
+        code.Close();
+    }
+
+    private static void ReturnIfInputWithheld(CodeBuilder code)
+    {
+        code.Open("if (!operation.TryRetain(0))");
+        code.Line("return;");
+        code.Close();
     }
 
     private static void ServerStreamHandle(
@@ -602,6 +622,7 @@ internal static partial class ServiceEmitter
         args.Add("operation");
         args.Add("cancellationToken");
         code.Open("try");
+        ReturnIfInputWithheld(code);
         code.Open(
             $"await foreach (var item in {AsyncEnum}.ConfigureAwait({stub}.{method}({string.Join(", ", args)}), false))"
         );
@@ -624,16 +645,26 @@ internal static partial class ServiceEmitter
         code.Line(
             $"var messages = new {Coll}.List<{CSharpType(op.Model, op.Operation.Request!)}>();"
         );
+        // OT-SES-266: a session that ended before the END leaves the handler the messages that arrived, then the failure.
+        code.Line($"{Sys}.Exception? cut = null;");
+        code.Open("try");
         code.Open(
             $"if (!await DrainMessagesAsync<{CSharpType(op.Model, op.Operation.Request!)}>(operation, messages, Read, cancellationToken).ConfigureAwait(false))"
         );
         code.Line("return;");
         code.Close();
+        code.Close();
+        code.Open(
+            $"catch ({Sys}.OperationCanceledException ex) when (ex.InnerException is {S}.SessionClosedException)"
+        );
+        code.Line("cut = ex;");
+        code.Close();
         var args = PathArgs(op);
-        args.Add("Enumerate(messages)");
+        args.Add("Enumerate(operation, messages, cut)");
         args.Add("operation");
         args.Add("cancellationToken");
         code.Open("try");
+        ReturnIfInputWithheld(code);
         code.Line(
             $"var response = await {stub}.{method}({string.Join(", ", args)}).ConfigureAwait(false);"
         );
@@ -723,6 +754,7 @@ internal static partial class ServiceEmitter
         args.Add("operation");
         args.Add("cancellationToken");
         code.Open("try");
+        ReturnIfInputWithheld(code);
         code.Open(
             $"await foreach (var item in {AsyncEnum}.ConfigureAwait({stub}.{method}({string.Join(", ", args)}), false))"
         );
@@ -942,11 +974,18 @@ internal static partial class ServiceEmitter
             code.Close();
             code.Close();
             code.Open(
-                $"private static async {Coll}.IAsyncEnumerable<T> Enumerate<T>({Coll}.IReadOnlyList<T> items)"
+                $"private static async {Coll}.IAsyncEnumerable<T> Enumerate<T>({S}.OperationCall operation, {Coll}.List<T> items, {Sys}.Exception? cut)"
             );
             code.Line($"await {Tasks}.Task.CompletedTask.ConfigureAwait(false);");
             code.Open("foreach (var item in items)");
+            // OT-SES-266: the whole request was read before the call; each item, and the end, is given only while the
+            // session still gives input.
+            WithheldDrop(code);
             code.Line("yield return item;");
+            code.Close();
+            WithheldDrop(code);
+            code.Open("if (cut is not null)");
+            code.Line("throw cut;");
             code.Close();
             code.Close();
         }
@@ -1812,6 +1851,14 @@ internal static partial class ServiceEmitter
             code.Close();
             code.Line("throw fault;");
             code.Close();
+            code.Open("if (frame is null && _session.CloseCode is { } closed)");
+            code.Line($"throw new {S}.SessionClosedException(closed);");
+            code.Close();
+            code.Open("if (frame is null && channel.Stream.PeerReset is { } peerReset)");
+            code.Line(
+                $"throw new {Sys}.InvalidOperationException({S}.StreamResetCodeExtensions.ToReason(peerReset));"
+            );
+            code.Close();
             code.Open($"if (frame is not {{ Type: {S}.FrameType.Push }})");
             code.Line(
                 $"throw new {Sys}.InvalidOperationException(frame?.Type.ToString() ?? \"closed\");"
@@ -1879,7 +1926,7 @@ internal static partial class ServiceEmitter
         );
         code.Line("throw await RefusedAsync(stream, \"invalid-data\").ConfigureAwait(false);");
         code.Close();
-        code.Line($"return new {handleName}(stream, _session.Codec, _session.Transport, record);");
+        code.Line($"return new {handleName}(stream, _session, record);");
         code.Close();
         code.Open(
             $"private static {Ser}.WireReason ReadRecord({S}.SessionCodecKind codec, {Sys}.ReadOnlySpan<byte> input, out {recordType}? value)"
@@ -1909,6 +1956,7 @@ internal static partial class ServiceEmitter
         );
         code.Open($"{access} sealed class {handleName} : {Sys}.IAsyncDisposable");
         code.Line($"private readonly {S}.IDuplexStream _stream;");
+        code.Line($"private readonly {S}.SessionClient _session;");
         code.Line($"private readonly {S}.SessionCodecKind _codec;");
         code.Line($"private readonly {S}.SessionTransportKind _transport;");
         code.Line($"private readonly {Sys}.Threading.SemaphoreSlim _write = new(1, 1);");
@@ -1920,11 +1968,12 @@ internal static partial class ServiceEmitter
             $"private {Tasks}.TaskCompletionSource _changed = new({Tasks}.TaskCreationOptions.RunContinuationsAsynchronously);"
         );
         code.Open(
-            $"internal {handleName}({S}.IDuplexStream stream, {S}.SessionCodecKind codec, {S}.SessionTransportKind transport, {recordType} snapshot)"
+            $"internal {handleName}({S}.IDuplexStream stream, {S}.SessionClient session, {recordType} snapshot)"
         );
         code.Line("_stream = stream;");
-        code.Line("_codec = codec;");
-        code.Line("_transport = transport;");
+        code.Line("_session = session;");
+        code.Line("_codec = session.Codec;");
+        code.Line("_transport = session.Transport;");
         code.Line("Snapshot = snapshot;");
         code.Line("_reading = ReadLoopAsync();");
         code.Close();
@@ -2001,6 +2050,10 @@ internal static partial class ServiceEmitter
         );
         code.Line("return;");
         code.Close();
+        code.Open("if (_session.CloseCode is { } closed)");
+        code.Line($"Fail(new {S}.SessionClosedException(closed));");
+        code.Line("return;");
+        code.Close();
         code.Line(
             "// OT-SES-331: a direction that finishes with no terminal frame is a truncated stream."
         );
@@ -2010,6 +2063,10 @@ internal static partial class ServiceEmitter
         code.Line(
             $"var reason = {S}.FrameCodec.TryRead(raw.Span, _transport, {S}.SessionLimits.MessagePayload, out var next, out var consumed);"
         );
+        code.Open($"if (reason == {S}.FrameReason.UnderRead && _session.CloseCode is {{ }} cutBy)");
+        code.Line($"Fail(new {S}.SessionClosedException(cutBy));");
+        code.Line("return;");
+        code.Close();
         code.Open($"if (reason != {S}.FrameReason.None || next is null || consumed != raw.Length)");
         code.Line(
             "Fail(await RefusedAsync(_stream, reason.ToString(), reason).ConfigureAwait(false));"
@@ -2115,6 +2172,19 @@ internal static partial class ServiceEmitter
         code.Line(
             $"var reason = {S}.FrameCodec.TryRead(raw.Span, _session.Transport, {S}.SessionLimits.MessagePayload, out var frame, out var consumed);"
         );
+        // OT-SES-266: what had arrived is read; a call with no terminal frame after it fails with the session's close name,
+        // and a part of a frame is no fault.
+        code.Open(
+            $"if ((raw.Length == 0 || reason == {S}.FrameReason.UnderRead) && _session.CloseCode is {{ }} closed)"
+        );
+        code.Line($"throw new {S}.SessionClosedException(closed);");
+        code.Close();
+        // OT-SES-266: a stream the server reset has no frame to judge: the call fails with the reset, and answers none.
+        code.Open("if (raw.Length == 0 && stream.PeerReset is { } peerReset)");
+        code.Line(
+            $"throw new {Sys}.InvalidOperationException({S}.StreamResetCodeExtensions.ToReason(peerReset));"
+        );
+        code.Close();
         code.Open(
             $"if (reason != {S}.FrameReason.None || frame is null || consumed != raw.Length)"
         );
@@ -2185,7 +2255,7 @@ internal static partial class ServiceEmitter
         if (guardsSends)
         {
             code.Line(
-                "/// <summary>A write of the request failed and the caller did not cancel: the server ended the call. Its PROBLEM is raised. A frame that is not a PROBLEM leaves the failed write as the failure; a stream the server ended with no frame (a reset, a FIN) raises what ReadFrameAsync reports for it, an InvalidOperationException with the frame reason, not the write's cancellation (OT-SES-321, OT-SES-332).</summary>"
+                "/// <summary>A write of the request failed and the caller did not cancel: the server ended the call. Its PROBLEM is raised. A frame that is not a PROBLEM leaves the failed write as the failure; a stream the server ended with no frame raises what ReadFrameAsync reports for it, not the write's cancellation: a reset raises the reset code's name, a FIN raises the frame reason (OT-SES-321, OT-SES-332).</summary>"
             );
             code.Open(
                 $"private async {Tasks}.Task RaiseServerAnswerAsync({S}.IDuplexStream stream, {Sys}.OperationCanceledException sendFault, {Threading}.CancellationToken cancellationToken)"

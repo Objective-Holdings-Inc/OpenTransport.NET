@@ -37,15 +37,19 @@ mapped. After the CONNECT checks pass and before the upgrade, the host takes a p
 compare-and-swap on a counter, so two upgrades cannot both see the last free place. An upgrade over the
 cap is answered 503 with no body; no WebSocket, `SessionServer` or accept-channel entry is built for it.
 
-A place lasts as long as the upgrade request, and only the request's `finally` frees it, so it is freed
-exactly once on every path. The request lasts as long as the session: it ends when the session is
-disposed, or when the upgrade fails before a session exists. A session the application took from
-`AcceptAsync` holds its place, closed or not, until the application disposes it. A session whose
-transport closes before the application took it (a client that never sends `HELLO` and is closed
-`handshake-timeout`, a dropped connection) stops waiting for room in the accept channel, is disposed by
-the host and is never yielded. So the sessions alive, closed or not, never outnumber the cap.
+A place lasts until the session's transport has ended (OT-SES-005), or until the upgrade request ends when no session
+exists. The server ends the connection itself (RFC 6455 section 7.1.1) by aborting the request. It does so at once when
+the peer answers the server's close. Aborting drops bytes that have not left the server, so where the peer has not
+answered a close frame of the server, its own close answered by the server included, the abort waits until the peer ends
+the connection, at most 2 s after the frame. An application that disposes the session ends the request once the dispose has
+finished, which lets the frame out; while the dispose runs, the connection is open and the 2 s still applies. The place is free once the connection has ended, and is freed exactly once on every path. The request
+lasts as long as the session object. A session the application took from `AcceptAsync` and has not disposed holds no
+place once its connection has ended, but its request and its objects stay until the application disposes it, so the cap
+bounds the live connections and not the undisposed sessions. A session whose transport closes before the application took it (a client that never sends
+`HELLO` and is closed `handshake-timeout`, a dropped connection) stops waiting for room in the accept channel, is
+disposed by the host and is never yielded.
 
-For HTTP/1.1 upgrades, Kestrel counts the same thing: one upgraded connection per request, until the
+For HTTP/1.1 upgrades, Kestrel counts one upgraded connection per request, until the
 request ends. Set `KestrelServerOptions.Limits.MaxConcurrentUpgradedConnections` (default: no limit)
 to at least `maxSessions`. If Kestrel's limit is lower, an HTTP/1.1 upgrade the host has a place for
 throws inside `IHttpUpgradeFeature.UpgradeAsync` after the place was taken: the client gets 500, not

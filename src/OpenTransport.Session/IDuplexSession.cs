@@ -11,6 +11,10 @@ namespace OpenTransport.Session;
 /// An abstract duplex session: a control stream, client-opened bidirectional streams, and datagrams. There is no
 /// dependency on OpenTransport.Quic. A datagram, a unidirectional stream or a server-opened stream is a protocol
 /// violation (OT-SES-020).
+/// <para>
+/// Deliver-then-close (OT-SES-266) is done by this library's own sessions. An implementation or a decorator written outside
+/// it delivers nothing: when its peer closes or its connection is lost, what had arrived and was not yet taken is dropped.
+/// </para>
 /// </summary>
 public interface IDuplexSession
 {

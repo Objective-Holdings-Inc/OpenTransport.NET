@@ -350,6 +350,7 @@ internal static partial class ServerDispatchEmitter
                     WriteCallContext(code);
                 }
 
+                ReturnIfInputWithheld(code);
                 code.Line(
                     $"var response = await otEndpoint.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}).ConfigureAwait(false);"
                 );
@@ -402,6 +403,7 @@ internal static partial class ServerDispatchEmitter
                     WriteCallContext(code);
                 }
 
+                ReturnIfInputWithheld(code);
                 code.Open(
                     $"await foreach (var item in {AsyncEnum}.ConfigureAwait(otEndpoint.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}), false))"
                 );
@@ -452,6 +454,7 @@ internal static partial class ServerDispatchEmitter
                     WriteCallContext(code);
                 }
 
+                ReturnIfInputWithheld(code);
                 code.Line(
                     $"var response = await otEndpoint.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}).ConfigureAwait(false);"
                 );
@@ -514,6 +517,7 @@ internal static partial class ServerDispatchEmitter
                     WriteCallContext(code);
                 }
 
+                ReturnIfInputWithheld(code);
                 code.Open(
                     $"await foreach (var item in {AsyncEnum}.ConfigureAwait(otEndpoint.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}), false))"
                 );
@@ -768,6 +772,7 @@ internal static partial class ServerDispatchEmitter
 
         WriteCallContext(code);
         code.Open("try");
+        ReturnIfInputWithheld(code);
         code.Line(
             $"var response = await {stub}.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}).ConfigureAwait(false);"
         );
@@ -777,6 +782,15 @@ internal static partial class ServerDispatchEmitter
         WriteResponse(code, "response");
         code.Close();
         StubFaults(code);
+    }
+
+    // OT-SES-266: looked at immediately before every handler call. What made the input go (a revocation, the end of
+    // the hold) can come after it was read, while it was decoded or validated.
+    private static void ReturnIfInputWithheld(CodeWriter code)
+    {
+        code.Open("if (!operation.TryRetain(0))");
+        code.Line("return;");
+        code.Close();
     }
 
     private static void ServerStreamHandle(
@@ -806,6 +820,7 @@ internal static partial class ServerDispatchEmitter
         );
         WriteCallContext(code);
         code.Open("try");
+        ReturnIfInputWithheld(code);
         code.Open(
             $"await foreach (var item in {AsyncEnum}.ConfigureAwait({stub}.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}), false))"
         );
@@ -840,6 +855,7 @@ internal static partial class ServerDispatchEmitter
         EmitStreamIncoming(code, requestType, validatorField?.Name);
         WriteCallContext(code);
         code.Open("try");
+        ReturnIfInputWithheld(code);
         code.Line(
             $"var response = await {stub}.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}).ConfigureAwait(false);"
         );
@@ -888,7 +904,10 @@ internal static partial class ServerDispatchEmitter
         code.Line("yield break;");
         code.Close();
         code.Open("while (true)");
+        // The call's own token is judged by the stream: a session that ended still yields what had arrived (OT-SES-266).
+        code.Open("if (ct != cancellationToken)");
         code.Line("ct.ThrowIfCancellationRequested();");
+        code.Close();
         code.Line("pendingRead ??= operation.Stream.ReadAsync(cancellationToken).AsTask();");
         code.Line(
             "var incoming = await (ct.CanBeCanceled && ct != cancellationToken ? pendingRead.WaitAsync(ct) : pendingRead).ConfigureAwait(false);"
@@ -1000,6 +1019,11 @@ internal static partial class ServerDispatchEmitter
             code.Close();
         }
 
+        // The session may have stopped giving input while the item was validated.
+        code.Open("if (!operation.TryRetain(0))");
+        code.Line("incomingFault = true;");
+        ThrowIncomingAbort(code);
+        code.Close();
         code.Line("yield return item;");
         code.Close();
         code.Close();
@@ -1033,6 +1057,7 @@ internal static partial class ServerDispatchEmitter
         EmitStreamIncoming(code, requestType, validatorField?.Name);
         WriteCallContext(code);
         code.Open("try");
+        ReturnIfInputWithheld(code);
         code.Open(
             $"await foreach (var item in {AsyncEnum}.ConfigureAwait({stub}.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}), false))"
         );

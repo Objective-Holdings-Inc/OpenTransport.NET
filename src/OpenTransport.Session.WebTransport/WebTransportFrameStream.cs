@@ -11,9 +11,9 @@ namespace OpenTransport.Session.WebTransport;
 
 /// <summary>
 /// One WebTransport stream as an <see cref="IDuplexStream"/>. One read returns one frame. A session-ending
-/// abort on a write or a server read waits up to <see cref="SessionCloseWaitTimeout"/> for the session close
-/// to become visible before failing the write or returning empty; a client read waits for the session close
-/// bounded only by the caller's token so a slow genuine close still publishes its close code. A claimed length
+/// abort on a read or a write waits up to <see cref="SessionCloseWaitTimeout"/> for the session close to become
+/// visible; when the session has not ended by then, the abort is a reset of the call, <c>internal-error</c>
+/// (OT-SES-266). A claimed length
 /// above the frame's section 12 limit is returned as the header alone (OT-SES-101). Bytes enter the shared
 /// session budget before they are pulled from QUIC (OT-SES-950). A peer reset is observed without a read or a
 /// write (OT-SES-501): <c>RESET_STREAM</c> faults the reading side of the QUIC stream at once, even with data
@@ -38,13 +38,12 @@ internal sealed class WebTransportFrameStream
     private const int PeerAborted = 16;
 
     /// <summary>
-    /// Maximum time writes and server reads wait for <see cref="WebTransportSession.Closed"/> after observing
-    /// <see cref="WebTransportError.SessionClosed"/> or <see cref="WebTransportError.SessionReset"/> (client
-    /// reads wait without this bound). A genuine session close delivers the close capsule alongside stream
-    /// teardown; a peer that forges <c>WT_SESSION_GONE</c> (<c>0x170D7B68</c>) while leaving the <c>CONNECT</c>
-    /// stream open must not stall the write or hold a session slot indefinitely.
+    /// How long a side waits for <see cref="WebTransportSession.Closed"/> after it read a <c>WT_SESSION_GONE</c> reset
+    /// (<see cref="WebTransportError.SessionClosed"/> or <see cref="WebTransportError.SessionReset"/>), counted on the
+    /// session clock. Fixed (OT-SES-266). A genuine session close delivers its close capsule within it; past it the reset
+    /// is a reset of the call, read as <c>internal-error</c>.
     /// </summary>
-    internal static readonly TimeSpan SessionCloseWaitTimeout = TimeSpan.FromMilliseconds(500);
+    internal static readonly TimeSpan SessionCloseWaitTimeout = TimeSpan.FromSeconds(5);
 
     private static readonly ReadOnlyMemory<byte> EndFrame = FrameBytes.Encode(SessionFrame.End);
     private readonly WebTransportStream _stream;
@@ -52,7 +51,6 @@ internal sealed class WebTransportFrameStream
     private readonly Action _publishSessionEnd;
     private readonly BindingLimits _limits;
     private readonly bool _frameDeadlineClosesSession;
-    private readonly bool _boundReadSessionCloseWait;
     private readonly StreamRole _role;
     private readonly object _resetSync = new();
     private byte[] _buffer = new byte[StartCapacity];
@@ -70,6 +68,8 @@ internal sealed class WebTransportFrameStream
     private int _released;
     private int _readWaiting;
     private int _watchingWrites;
+    private TaskCompletionSource<Task<bool>>? _sessionGone;
+    private TaskCompletionSource<Task<bool>>? _localEnd;
     private readonly TaskCompletionSource _readReturned = new(
         TaskCreationOptions.RunContinuationsAsynchronously
     );
@@ -80,7 +80,6 @@ internal sealed class WebTransportFrameStream
         Action publishSessionEnd,
         BindingLimits limits,
         bool frameDeadlineClosesSession,
-        bool boundReadSessionCloseWait,
         StreamRole role
     )
     {
@@ -89,7 +88,6 @@ internal sealed class WebTransportFrameStream
         _publishSessionEnd = publishSessionEnd;
         _limits = limits;
         _frameDeadlineClosesSession = frameDeadlineClosesSession;
-        _boundReadSessionCloseWait = boundReadSessionCloseWait;
         _role = role;
     }
 
@@ -164,9 +162,19 @@ internal sealed class WebTransportFrameStream
     /// </summary>
     private void OnSideClosed(Task closed)
     {
-        if (closed.Exception?.InnerException is WebTransportException aborted)
+        if (closed.Exception?.InnerException is not WebTransportException aborted)
         {
-            ObservePeerReset(aborted);
+            return;
+        }
+
+        ObservePeerReset(aborted);
+        if (
+            aborted.Error is WebTransportError.SessionClosed or WebTransportError.SessionReset
+            && !_session.Closed.IsCompleted
+        )
+        {
+            // A side that reads nothing still has to end a call the session never ends (OT-SES-266).
+            _ = WaitForSessionEndAsync(sessionGone: true, CancellationToken.None).AsTask();
         }
     }
 
@@ -189,11 +197,14 @@ internal sealed class WebTransportFrameStream
     /// </summary>
     private void ObservePeerReset(WebTransportException aborted)
     {
-        if (PeerResetCode(aborted) is not StreamResetCode reset)
+        if (PeerResetCode(aborted) is StreamResetCode reset)
         {
-            return;
+            RaiseReset(reset);
         }
+    }
 
+    private void RaiseReset(StreamResetCode reset)
+    {
         Action<StreamResetCode>? observed;
         lock (_resetSync)
         {
@@ -260,7 +271,8 @@ internal sealed class WebTransportFrameStream
             ObservePeerReset(ex);
             if (ex.Error is WebTransportError.SessionClosed or WebTransportError.SessionReset)
             {
-                await WaitForSessionEndAsync(cancellationToken).ConfigureAwait(false);
+                await WaitForSessionEndAsync(sessionGone: true, cancellationToken)
+                    .ConfigureAwait(false);
             }
 
             // The operation task is not observed. A peer abort or a closed session ends the write.
@@ -298,6 +310,14 @@ internal sealed class WebTransportFrameStream
         {
             while (true)
             {
+                // Looked at again after every QUIC read, so the end of the session while a read waits gives nothing
+                // either. The control stream carries the session itself and is not a call's input.
+                if (_role != StreamRole.Control && _limits.Withholds)
+                {
+                    DropBuffered();
+                    return ReadOnlyMemory<byte>.Empty;
+                }
+
                 if (TryTake(out var frame))
                 {
                     NotePeerFrame(frame);
@@ -422,16 +442,18 @@ internal sealed class WebTransportFrameStream
                     DropBuffered();
                     return ReadOnlyMemory<byte>.Empty;
                 }
-                catch (WebTransportException)
+                catch (WebTransportException ex)
                 {
                     DropBuffered();
-                    await EndForSessionAsync(cancellationToken).ConfigureAwait(false);
+                    await EndForSessionAsync(SessionIsGone(ex), cancellationToken)
+                        .ConfigureAwait(false);
                     return ReadOnlyMemory<byte>.Empty;
                 }
                 catch (ObjectDisposedException)
                 {
                     DropBuffered();
-                    await EndForSessionAsync(cancellationToken).ConfigureAwait(false);
+                    await EndForSessionAsync(sessionGone: false, cancellationToken)
+                        .ConfigureAwait(false);
                     return ReadOnlyMemory<byte>.Empty;
                 }
                 finally
@@ -449,6 +471,7 @@ internal sealed class WebTransportFrameStream
 
                 Uncharge(payloadBytes - read);
                 _count += read;
+                _limits.StreamBytesBuffered?.Invoke(_count);
                 if (startsFrame)
                 {
                     // The frame has its first byte: it counts its 64 bytes now.
@@ -939,82 +962,93 @@ internal sealed class WebTransportFrameStream
         }
     }
 
-    private async ValueTask EndForSessionAsync(CancellationToken cancellationToken)
+    private static bool SessionIsGone(WebTransportException exception) =>
+        exception.Error is WebTransportError.SessionClosed or WebTransportError.SessionReset;
+
+    private async ValueTask EndForSessionAsync(
+        bool sessionGone,
+        CancellationToken cancellationToken
+    )
     {
+        await WaitForSessionEndAsync(sessionGone, cancellationToken).ConfigureAwait(false);
+        _peerFinished = true;
+        _count = _offset;
+    }
+
+    // One bound per stream: the watch, a read and a write of a reset all wait against the same five seconds (OT-SES-266).
+    // Only a side that saw WT_SESSION_GONE has a reset to report when the session stays open: a local abort or a
+    // dispose of this side is none.
+    private async ValueTask WaitForSessionEndAsync(
+        bool sessionGone,
+        CancellationToken cancellationToken
+    )
+    {
+        var mine = new TaskCompletionSource<Task<bool>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        // A wait after a local abort does not use up the five seconds of a WT_SESSION_GONE that comes later.
+        ref var wait = ref sessionGone ? ref _sessionGone : ref _localEnd;
+        var shared = Interlocked.CompareExchange(ref wait, mine, null) ?? mine;
+        if (ReferenceEquals(shared, mine))
+        {
+            mine.SetResult(EndForSessionGoneAsync());
+        }
+
+        var ended = await shared.Task.Unwrap().WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (!ended && sessionGone)
+        {
+            // OT-SES-266, draft-ietf-webtrans-http3-17 section 4.4: a reset with no application error code.
+            RaiseReset(StreamResetCode.InternalError);
+        }
+    }
+
+    private async Task<bool> EndForSessionGoneAsync() =>
         await WaitForSessionEndAsync(
                 _session.Closed,
                 _publishSessionEnd,
                 _limits.Clock,
                 _limits.SessionCloseWaitArmed,
-                bounded: _boundReadSessionCloseWait,
-                cancellationToken
+                CancellationToken.None
             )
             .ConfigureAwait(false);
-        _peerFinished = true;
-        _count = _offset;
-    }
 
-    private ValueTask WaitForSessionEndAsync(CancellationToken cancellationToken) =>
-        WaitForSessionEndAsync(
-            _session.Closed,
-            _publishSessionEnd,
-            _limits.Clock,
-            _limits.SessionCloseWaitArmed,
-            bounded: true,
-            cancellationToken
-        );
-
-    internal static async ValueTask WaitForSessionEndAsync(
+    /// <summary>False when the bound passed and the session has not ended.</summary>
+    internal static async ValueTask<bool> WaitForSessionEndAsync(
         Task sessionClosed,
         Action publishSessionEnd,
         TimeProvider clock,
         Action? waitArmed,
-        bool bounded,
         CancellationToken cancellationToken
     )
     {
         if (!sessionClosed.IsCompleted)
         {
-            CancellationTokenSource? bound = null;
-            ITimer? timer = null;
+            using var bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            using var timer = clock.CreateTimer(
+                static state => CancelBound((CancellationTokenSource)state!),
+                bound,
+                SessionCloseWaitTimeout,
+                Timeout.InfiniteTimeSpan
+            );
             try
             {
-                var waitToken = cancellationToken;
-                if (bounded)
-                {
-                    bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    timer = clock.CreateTimer(
-                        static state => CancelBound((CancellationTokenSource)state!),
-                        bound,
-                        SessionCloseWaitTimeout,
-                        Timeout.InfiniteTimeSpan
-                    );
-                    waitToken = bound.Token;
-                }
-
                 waitArmed?.Invoke();
-                await sessionClosed.WaitAsync(waitToken).ConfigureAwait(false);
+                await sessionClosed.WaitAsync(bound.Token).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
-                when (bounded && !cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                // The bound expired before the session closed (e.g. a peer forged WT_SESSION_GONE while
-                // leaving CONNECT open). Fall back to failing the write or ending the read so existing
-                // close paths run.
-                return;
+                // The bound expired and the session is still open (a peer forged WT_SESSION_GONE while leaving CONNECT
+                // open).
+                return false;
             }
             catch (WebTransportException)
             {
                 // Closed faulted. Publish maps that to going-away.
             }
-            finally
-            {
-                timer?.Dispose();
-                bound?.Dispose();
-            }
         }
 
         publishSessionEnd();
+        return true;
     }
 
     private void ArmFrameDeadline(ref CancellationTokenSource? frameDeadline)

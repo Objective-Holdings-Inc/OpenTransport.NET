@@ -4,6 +4,28 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Deliver, then close (`OpenTransport.Session` and both bindings, the generators; #296)
+
+- When the peer closes with a code other than `protocol-violation`, or the connection is lost, a side delivers what it had
+  already read for each call that had not ended, then reports the end (OT-SES-266). A request stream without its `END`
+  fails after the last item that arrived.
+- The server holds that input, and starts the calls whose `OPEN` it had read, for at most the new
+  `SessionOptions.HeldInputDeadline` (default 5 s, at most 30 s).
+- Behavior change: a write of a handler fails once the server has learned that the session ended.
+- Behavior change: the generated client raises `SessionClosedException` for a call that the end of the session cut. A call
+  the server reset raises `InvalidOperationException` with the reset code's name, and the client writes no reset of its own.
+- Behavior change: `OperationCall.TryRetain` returns `false` once nothing more of the call's input is given to it, and the
+  generated dispatchers ask it before every item and every handler call.
+- Behavior change: on WebTransport, a `WT_SESSION_GONE` reset with no session close ends the call `internal-error` after
+  5 s on the session clock. Client reads are bounded by it too.
+- Behavior change: `MemoryDuplexPair` ends its streams when the session ends and delivers as the transports do. A write
+  after the end throws `OperationCanceledException`.
+- Behavior change: `WebSocketSessionHost` frees a session's place under `maxSessions` when its transport has ended, not
+  when the application disposes the session (OT-SES-005).
+  The server ends the connection itself: at once when the peer answers its close; otherwise when the peer ends the
+  connection, and 2 s after the server's close frame at the latest, so a peer that closes first and keeps TCP open holds
+  its place for up to 2 s.
+
 ### A refused token ends the handshake `unauthenticated` (`OpenTransport.Session`; #303)
 
 - Behavior change: `SessionClient.HandshakeAsync` no longer closes `protocol-violation` on the `PROBLEM` 401

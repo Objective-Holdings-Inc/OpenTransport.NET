@@ -186,6 +186,296 @@ internal sealed class IncrementalClientStreamTests
         Expect.That(server.CloseCode is null, $"session closed unexpectedly: {server.CloseCode}");
     }
 
+    // OT-SES-266, scenario ws-lost-client-connection-gives-the-handler-the-received-items.
+    [Test]
+    public async Task OtSes266_AHandlerEnumeratesWhatHadArrivedWithItsCancelledToken()
+    {
+        const string source = """
+            namespace Demo;
+
+            [DataContract]
+            public sealed record Chunk
+            {
+                [DataMember]
+                public required string Data { get; init; }
+            }
+
+            [DataContract]
+            public sealed record Ack
+            {
+                [DataMember]
+                public required int Seen { get; init; }
+            }
+
+            [OpenTransportService("demo", "api", "demo/session", Roles = ["User"])]
+            public sealed class DemoService { }
+
+            [OpenTransportHub(typeof(DemoService), "desk", "desk")]
+            public sealed class DeskHub
+            {
+                public static readonly System.Threading.SemaphoreSlim Entered = new(0);
+                public static readonly System.Threading.Tasks.TaskCompletionSource<string> Outcome = new();
+
+                [OpenTransportOperation("Upload", "upload", Transports = OpenTransportTransports.Session, Problems = [400])]
+                public async ValueTask<Ack> UploadAsync(
+                    IAsyncEnumerable<Chunk> chunks,
+                    CancellationToken cancellationToken
+                )
+                {
+                    var ended = new System.Threading.Tasks.TaskCompletionSource();
+                    using var registration = cancellationToken.Register(() => ended.TrySetResult());
+                    Entered.Release();
+                    await ended.Task.ConfigureAwait(false);
+                    var count = 0;
+                    var outcome = "completed";
+                    try
+                    {
+                        await foreach (var chunk in chunks.WithCancellation(cancellationToken).ConfigureAwait(false))
+                        {
+                            count++;
+                        }
+                    }
+                    catch (System.OperationCanceledException)
+                    {
+                        outcome = "failed";
+                    }
+
+                    Outcome.TrySetResult(count + " " + outcome);
+                    return new Ack { Seen = count };
+                }
+            }
+            """;
+
+        var run = ServerHarness.GenerateCatalog(source);
+        Expect.That(run.CompileProblems.Count == 0, string.Join("\n", run.CompileProblems));
+        var assembly = run.Load();
+        var services = new ServiceCollection();
+        InvokeAddDemo(assembly, services);
+        var provider = services.BuildServiceProvider();
+        await using var providerScope = provider.ConfigureAwait(false);
+        var catalog = CreateCatalog(assembly);
+        var pair = new MemoryDuplexPair(SessionTransportKind.WebSocket, SessionCodecKind.Json);
+        var handlerScope = CreateScopeFactoryDelegate(assembly)(provider);
+        await using var handlerLifetime = handlerScope.ConfigureAwait(false);
+        var server = new SessionServer(
+            pair.Server,
+            new OpenTransport.Session.SessionOptions(),
+            new AllowUserValidator(),
+            catalog,
+            handlerScope.Handler,
+            handlerScope.RecordHubs
+        );
+        await using var serverLifetime = server.ConfigureAwait(false);
+        server.Start();
+        var client = new SessionClient(
+            pair.Client,
+            new SessionClientOptions
+            {
+                CatalogVersion = catalog.Version,
+                EnableAutoRefresh = false,
+            },
+            static (_, _) => new ValueTask<string>("user-token")
+        );
+        await using var clientLifetime = client.ConfigureAwait(false);
+        await client
+            .HandshakeAsync(CancellationToken.None)
+            .AsTask()
+            .WaitAsync(Wait)
+            .ConfigureAwait(false);
+
+        var stream = await client
+            .OpenCallAsync(new Open("api/desk/upload", []), CancellationToken.None)
+            .AsTask()
+            .WaitAsync(Wait)
+            .ConfigureAwait(false);
+        var payload = Encoding.UTF8.GetBytes("{\"data\":\"a\"}");
+        for (var i = 0; i < 2; i++)
+        {
+            await WriteMessageAsync(stream, payload).WaitAsync(Wait).ConfigureAwait(false);
+        }
+
+        var hub = assembly.GetType("Demo.DeskHub")!;
+        var entered = (SemaphoreSlim)
+            hub.GetField("Entered", BindingFlags.Public | BindingFlags.Static)!.GetValue(null)!;
+        var outcome =
+            (TaskCompletionSource<string>)
+                hub.GetField("Outcome", BindingFlags.Public | BindingFlags.Static)!.GetValue(null)!;
+        await entered.WaitAsync(Wait).ConfigureAwait(false);
+        ((ILostConnection)pair.Client).LoseConnection();
+
+        var seen = await outcome.Task.WaitAsync(Wait).ConfigureAwait(false);
+        Expect.That(seen == "2 failed", $"the handler saw {seen}");
+    }
+
+    // OT-SES-266: a revocation while a request or an item is being validated gives the handler neither.
+    [Test]
+    [Arguments("api/desk/get")]
+    [Arguments("api/desk/upload")]
+    public async Task OtSes266_ARevocationDuringValidationGivesTheHandlerNothing(string operation)
+    {
+        const string source = """
+            namespace Demo;
+
+            [DataContract]
+            public sealed record Chunk
+            {
+                [DataMember]
+                public required string Data { get; init; }
+            }
+
+            [DataContract]
+            public sealed record Ack
+            {
+                [DataMember]
+                public required int Seen { get; init; }
+            }
+
+            public sealed class HeldValidator : IRequestValidator<Chunk>
+            {
+                public static readonly System.Threading.Tasks.TaskCompletionSource Entered = new();
+                public static readonly System.Threading.Tasks.TaskCompletionSource Release = new();
+
+                public async ValueTask<IReadOnlyList<ProblemError>?> ValidateAsync(
+                    Chunk request,
+                    CancellationToken cancellationToken
+                )
+                {
+                    Entered.TrySetResult();
+                    await Release.Task.ConfigureAwait(false);
+                    return null;
+                }
+            }
+
+            [OpenTransportService("demo", "api", "demo/session", Roles = ["User"])]
+            public sealed class DemoService { }
+
+            [OpenTransportHub(typeof(DemoService), "desk", "desk")]
+            public sealed class DeskHub
+            {
+                public static int Given;
+
+                [OpenTransportOperation("Get", "get", Transports = OpenTransportTransports.Session, Problems = [400])]
+                public ValueTask<Ack> GetAsync(Chunk request, CancellationToken cancellationToken)
+                {
+                    System.Threading.Interlocked.Increment(ref Given);
+                    return new(new Ack { Seen = 1 });
+                }
+
+                [OpenTransportOperation("Upload", "upload", Transports = OpenTransportTransports.Session, Problems = [400])]
+                public async ValueTask<Ack> UploadAsync(
+                    IAsyncEnumerable<Chunk> chunks,
+                    CancellationToken cancellationToken
+                )
+                {
+                    await foreach (var chunk in chunks.WithCancellation(cancellationToken).ConfigureAwait(false))
+                    {
+                        System.Threading.Interlocked.Increment(ref Given);
+                    }
+
+                    return new Ack { Seen = 0 };
+                }
+            }
+            """;
+
+        var run = ServerHarness.GenerateCatalog(source);
+        Expect.That(run.CompileProblems.Count == 0, string.Join("\n", run.CompileProblems));
+        var assembly = run.Load();
+        var services = new ServiceCollection();
+        InvokeAddDemo(assembly, services);
+        var validator = assembly.GetType("Demo.HeldValidator")!;
+        services.AddScoped(
+            typeof(IRequestValidator<>).MakeGenericType(assembly.GetType("Demo.Chunk")!),
+            validator
+        );
+        var provider = services.BuildServiceProvider();
+        await using var providerScope = provider.ConfigureAwait(false);
+        var catalog = CreateCatalog(assembly);
+        var pair = new MemoryDuplexPair(SessionTransportKind.WebSocket, SessionCodecKind.Json);
+        var handlerScope = CreateScopeFactoryDelegate(assembly)(provider);
+        await using var handlerLifetime = handlerScope.ConfigureAwait(false);
+        var handler = new SignallingHandler(handlerScope.Handler!);
+        var server = new SessionServer(
+            pair.Server,
+            new OpenTransport.Session.SessionOptions(),
+            new AllowUserValidator(),
+            catalog,
+            handler,
+            handlerScope.RecordHubs
+        );
+        await using var serverLifetime = server.ConfigureAwait(false);
+        server.Start();
+        var client = new SessionClient(
+            pair.Client,
+            new SessionClientOptions
+            {
+                CatalogVersion = catalog.Version,
+                EnableAutoRefresh = false,
+            },
+            static (_, _) => new ValueTask<string>("user-token")
+        );
+        await using var clientLifetime = client.ConfigureAwait(false);
+        await client
+            .HandshakeAsync(CancellationToken.None)
+            .AsTask()
+            .WaitAsync(Wait)
+            .ConfigureAwait(false);
+
+        var stream = await client
+            .OpenCallAsync(new Open(operation, []), CancellationToken.None)
+            .AsTask()
+            .WaitAsync(Wait)
+            .ConfigureAwait(false);
+        await WriteMessageAsync(stream, Encoding.UTF8.GetBytes("{\"data\":\"a\"}"))
+            .WaitAsync(Wait)
+            .ConfigureAwait(false);
+        await WriteEndAsync(stream).WaitAsync(Wait).ConfigureAwait(false);
+
+        var entered = (TaskCompletionSource)
+            validator
+                .GetField("Entered", BindingFlags.Public | BindingFlags.Static)!
+                .GetValue(null)!;
+        var release = (TaskCompletionSource)
+            validator
+                .GetField("Release", BindingFlags.Public | BindingFlags.Static)!
+                .GetValue(null)!;
+        await entered.Task.WaitAsync(Wait).ConfigureAwait(false);
+        await server
+            .RevokeAsync(CancellationToken.None)
+            .AsTask()
+            .WaitAsync(Wait)
+            .ConfigureAwait(false);
+        release.TrySetResult();
+        await handler.Done.Task.WaitAsync(Wait).ConfigureAwait(false);
+
+        var given = (int)
+            assembly
+                .GetType("Demo.DeskHub")!
+                .GetField("Given", BindingFlags.Public | BindingFlags.Static)!
+                .GetValue(null)!;
+        Expect.That(given == 0, $"the handler was given {given} after the revocation");
+    }
+
+    private sealed class SignallingHandler(IOperationHandler inner) : IOperationHandler
+    {
+        internal TaskCompletionSource Done { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async ValueTask HandleAsync(
+            OperationCall operation,
+            CancellationToken cancellationToken
+        )
+        {
+            try
+            {
+                await inner.HandleAsync(operation, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                Done.TrySetResult();
+            }
+        }
+    }
+
     [Test]
     public async Task SessionClientStreamEarlyExitAndFaultReleaseRetainedBytes()
     {

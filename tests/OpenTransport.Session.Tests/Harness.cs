@@ -497,7 +497,8 @@ internal sealed class SessionHarness : IAsyncDisposable
         TimeSpan? terminalWriteDeadline = null,
         IOpenTransportAuthorizer? authorizer = null,
         TimeSpan? rejudgeDeadline = null,
-        Action<CallContext, Exception, ExceptionMappingOutcome>? onExceptionMapped = null
+        Action<CallContext, Exception, ExceptionMappingOutcome>? onExceptionMapped = null,
+        TimeSpan? heldInputDeadline = null
     )
     {
         var harness = Create(
@@ -516,7 +517,8 @@ internal sealed class SessionHarness : IAsyncDisposable
             terminalWriteDeadline,
             authorizer,
             rejudgeDeadline,
-            onExceptionMapped
+            onExceptionMapped,
+            heldInputDeadline
         );
         if (buffer is not null)
         {
@@ -543,7 +545,8 @@ internal sealed class SessionHarness : IAsyncDisposable
         TimeSpan? terminalWriteDeadline = null,
         IOpenTransportAuthorizer? authorizer = null,
         TimeSpan? rejudgeDeadline = null,
-        Action<CallContext, Exception, ExceptionMappingOutcome>? onExceptionMapped = null
+        Action<CallContext, Exception, ExceptionMappingOutcome>? onExceptionMapped = null,
+        TimeSpan? heldInputDeadline = null
     )
     {
         var time = new ManualTimeProvider(Start);
@@ -570,6 +573,7 @@ internal sealed class SessionHarness : IAsyncDisposable
                 terminalWriteDeadline
                 ?? TimeSpan.FromSeconds(SessionLimits.TerminalWriteDeadlineSeconds),
             OnExceptionMapped = onExceptionMapped,
+            HeldInputDeadline = heldInputDeadline ?? TimeSpan.FromSeconds(5),
         };
         var controlGate = new ControlWriteGateSession(duplex.Server);
         SessionServer? server = null;
@@ -805,7 +809,7 @@ internal sealed class SessionHarness : IAsyncDisposable
 }
 
 /// <summary>Forwards an <see cref="IDuplexSession"/> and can hold the next control write.</summary>
-internal sealed class ControlWriteGateSession : IDuplexSession
+internal sealed class ControlWriteGateSession : IDuplexSession, IDeliveringSession
 {
     private readonly IDuplexSession _inner;
     private readonly ControlWriteGateStream _control;
@@ -815,6 +819,8 @@ internal sealed class ControlWriteGateSession : IDuplexSession
         _inner = inner;
         _control = new ControlWriteGateStream(inner.Control, this);
     }
+
+    public bool Delivers => ((IDeliveringSession)_inner).Delivers;
 
     internal TaskCompletionSource? HoldWrites;
 

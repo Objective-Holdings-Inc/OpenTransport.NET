@@ -162,6 +162,14 @@ public sealed class ConnectorsHubClient
     {
         var raw = await stream.ReadAsync(cancellationToken).ConfigureAwait(false);
         var reason = global::OpenTransport.Session.FrameCodec.TryRead(raw.Span, _session.Transport, global::OpenTransport.Session.SessionLimits.MessagePayload, out var frame, out var consumed);
+        if ((raw.Length == 0 || reason == global::OpenTransport.Session.FrameReason.UnderRead) && _session.CloseCode is { } closed)
+        {
+            throw new global::OpenTransport.Session.SessionClosedException(closed);
+        }
+        if (raw.Length == 0 && stream.PeerReset is { } peerReset)
+        {
+            throw new global::System.InvalidOperationException(global::OpenTransport.Session.StreamResetCodeExtensions.ToReason(peerReset));
+        }
         if (reason != global::OpenTransport.Session.FrameReason.None || frame is null || consumed != raw.Length)
         {
             throw await RefusedAsync(stream, reason.ToString(), reason, sendEnded: sendEnded).ConfigureAwait(false);

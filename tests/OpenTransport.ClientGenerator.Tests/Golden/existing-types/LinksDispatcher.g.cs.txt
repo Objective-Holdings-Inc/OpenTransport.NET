@@ -54,6 +54,10 @@ public sealed class LinksDispatcher : global::OpenTransport.Session.IOperationHa
         }
         try
         {
+            if (!operation.TryRetain(0))
+            {
+                return;
+            }
             var response = await _connectorsHub.GrantAsync(request, operation, cancellationToken).ConfigureAwait(false);
             if (operation.ServerEnded)
             {
@@ -148,6 +152,10 @@ public sealed class LinksDispatcher : global::OpenTransport.Session.IOperationHa
         }
         try
         {
+            if (!operation.TryRetain(0))
+            {
+                return;
+            }
             await foreach (var item in global::System.Threading.Tasks.TaskAsyncEnumerableExtensions.ConfigureAwait(_streamsHub.StreamAsync(Incoming(cancellationToken), operation, cancellationToken), false))
             {
                 var payload = new global::System.Buffers.ArrayBufferWriter<byte>();
@@ -194,6 +202,10 @@ public sealed class LinksDispatcher : global::OpenTransport.Session.IOperationHa
         }
         try
         {
+            if (!operation.TryRetain(0))
+            {
+                return;
+            }
             await foreach (var item in global::System.Threading.Tasks.TaskAsyncEnumerableExtensions.ConfigureAwait(_streamsHub.WatchAsync(request, operation, cancellationToken), false))
             {
                 var payload = new global::System.Buffers.ArrayBufferWriter<byte>();

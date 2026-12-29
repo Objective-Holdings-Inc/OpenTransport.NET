@@ -598,11 +598,17 @@ internal sealed class HubRound1Tests
             var first = Activator.CreateInstance(noteType)!;
             noteType.GetProperty("Id")!.SetValue(first, Guid.NewGuid());
             noteType.GetProperty("Text")!.SetValue(first, "one");
+            var client = new SessionClient(
+                pair.Client,
+                new SessionClientOptions { CatalogVersion = "1.0", EnableAutoRefresh = false },
+                static (_, _) => ValueTask.FromResult("reader")
+            );
+            await using var disposal = client.ConfigureAwait(false);
             var handle = Activator.CreateInstance(
                 handleType,
                 BindingFlags.Instance | BindingFlags.NonPublic,
                 binder: null,
-                args: [clientStream, codec, SessionTransportKind.WebTransport, first],
+                args: [clientStream, client, first],
                 culture: null
             )!;
             var other = Activator.CreateInstance(noteType)!;

@@ -161,6 +161,26 @@ internal sealed class Rfc6455Client : IAsyncDisposable
         return SendFrameAsync(opcode: 0x8, payload, fin: true, cancellationToken);
     }
 
+    /// <summary>
+    /// Reads and drops what the server still sends until the connection has ended: end of stream, or a reset. A
+    /// connection the server keeps open does not end within the bound.
+    /// </summary>
+    internal async Task ReceiveEndOfConnectionAsync(CancellationToken cancellationToken)
+    {
+        var buffer = new byte[256];
+        try
+        {
+            while (await _stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false) != 0)
+            {
+                // A ping or the close frame.
+            }
+        }
+        catch (IOException)
+        {
+            // The connection was reset.
+        }
+    }
+
     internal Task SendPongAsync(
         ReadOnlyMemory<byte> payload,
         CancellationToken cancellationToken

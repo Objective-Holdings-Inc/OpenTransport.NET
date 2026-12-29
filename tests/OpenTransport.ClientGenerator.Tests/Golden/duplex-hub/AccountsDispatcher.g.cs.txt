@@ -90,6 +90,10 @@ public sealed class AccountsDispatcher : global::OpenTransport.Session.IOperatio
         }
         try
         {
+            if (!operation.TryRetain(0))
+            {
+                return;
+            }
             await foreach (var item in global::System.Threading.Tasks.TaskAsyncEnumerableExtensions.ConfigureAwait(_connectorsHub.StreamAsync(Incoming(cancellationToken), operation, cancellationToken), false))
             {
                 var payload = new global::System.Buffers.ArrayBufferWriter<byte>();

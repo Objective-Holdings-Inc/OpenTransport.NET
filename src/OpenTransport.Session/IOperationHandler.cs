@@ -135,8 +135,9 @@ public sealed class OperationCall
     /// <param name="bytes">The charge, zero or more.</param>
     /// <returns>
     /// <see langword="true"/> when the budget holds it; the charge is released when the call ends. <see langword="false"/>
-    /// when the budget does not (the session is then closed <c>overloaded</c>, OT-SES-930) or the call has ended: the caller
-    /// keeps nothing and stops reading.
+    /// when the budget does not (the session is then closed <c>overloaded</c>, OT-SES-930), when the call has ended, or when
+    /// its session ended and nothing more of its input is given to it (OT-SES-266): the caller keeps nothing, stops reading
+    /// and gives the handler nothing more. A charge of zero asks only for this.
     /// </returns>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="bytes"/> is negative.</exception>
     public bool TryRetain(int bytes)

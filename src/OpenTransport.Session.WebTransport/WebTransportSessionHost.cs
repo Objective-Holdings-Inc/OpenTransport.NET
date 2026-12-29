@@ -34,6 +34,7 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
     private readonly CancellationTokenSource _run = new();
     private readonly Channel<WebTransportServerSession> _accepted;
     private readonly List<WebTransportServerSession> _tracked = [];
+    private readonly HeldSessions _held = new();
     private readonly Task _loop;
     private readonly int _maxSessions;
     private volatile bool _takingSessions = true;
@@ -559,6 +560,7 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
     ) =>
         SubjectRevocation.RevokeAsync(
             _tracked,
+            _held,
             static s => s.Server,
             subject,
             issuer,
@@ -822,6 +824,7 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
 
             duplex.AttachClosed(() =>
             {
+                _held.Keep(wrapped.Server);
                 Forget(wrapped);
                 SessionTelemetry.End(activity);
             });
@@ -949,6 +952,9 @@ public sealed class WebTransportServerSession : IAsyncDisposable
         set => _transport.ResetWatchHeld = value;
     }
 
+    /// <summary>Tests observe the host as this session's transport is about to be disposed. Production leaves it null.</summary>
+    internal Action? BeforeTransportDispose { get; set; }
+
     /// <summary>Closes the WebTransport session, then disposes the <see cref="SessionServer"/>.</summary>
     public async ValueTask DisposeAsync()
     {
@@ -957,15 +963,17 @@ public sealed class WebTransportServerSession : IAsyncDisposable
             return;
         }
 
-        _forget(this);
         try
         {
             try
             {
+                BeforeTransportDispose?.Invoke();
                 await _transport.DisposeAsync().ConfigureAwait(false);
             }
             finally
             {
+                // Only now: a revocation by subject reaches the session until its transport has ended.
+                _forget(this);
                 // The server owns the scope it created after authentication.
                 await Server.DisposeAsync().ConfigureAwait(false);
             }

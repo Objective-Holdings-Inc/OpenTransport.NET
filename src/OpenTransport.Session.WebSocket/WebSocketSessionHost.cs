@@ -37,6 +37,7 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
     private readonly int _maxSessions;
     private readonly Channel<WebSocketServerSession> _accepted;
     private readonly List<WebSocketServerSession> _tracked = [];
+    private readonly HeldSessions _held = new();
     private volatile bool _takingSessions = true;
     private int _sessions;
     private int _live;
@@ -122,8 +123,8 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
     }
 
     /// <summary>
-    /// Sessions the CONNECT checks accepted. The caller disposes each one; until then it holds its place
-    /// under the session cap, closed or not. A session whose transport closes before it is yielded here is
+    /// Sessions the CONNECT checks accepted. The caller disposes each one; its place under the session cap is free
+    /// when its transport has ended. A session whose transport closes before it is yielded here is
     /// disposed by the host and never yielded.
     /// </summary>
     /// <param name="cancellationToken">Cancels the wait.</param>
@@ -182,6 +183,7 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
     ) =>
         SubjectRevocation.RevokeAsync(
             _tracked,
+            _held,
             static s => s.Server,
             subject,
             issuer,
@@ -300,21 +302,30 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         }
 
         // The session cap (OT-SES-005): the place is taken before the upgrade, so a refused
-        // upgrade builds nothing, and it is held for the life of this request, which is the life of
-        // the session and of Kestrel's upgraded connection. Only this finally frees it.
+        // upgrade builds nothing. It is free when the transport has ended, or when the request ends
+        // without a session.
         if (!TryReserveSlot())
         {
             context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
             return;
         }
 
+        var held = 1;
+        void FreeSlot()
+        {
+            if (Interlocked.Exchange(ref held, 0) == 1)
+            {
+                Interlocked.Decrement(ref _sessions);
+            }
+        }
+
         try
         {
-            await ServeAsync(context, response.Protocol, codec).ConfigureAwait(false);
+            await ServeAsync(context, response.Protocol, codec, FreeSlot).ConfigureAwait(false);
         }
         finally
         {
-            Interlocked.Decrement(ref _sessions);
+            FreeSlot();
             AfterRequestEnded?.Invoke();
         }
     }
@@ -324,7 +335,12 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         "CA2000:Dispose objects before losing scope",
         Justification = "StartServer transfers the wire to WebSocketServerSession."
     )]
-    private async Task ServeAsync(HttpContext context, string protocol, SessionCodecKind codec)
+    private async Task ServeAsync(
+        HttpContext context,
+        string protocol,
+        SessionCodecKind codec,
+        Action freeSlot
+    )
     {
         var diRateLimiter = _options.RateLimiter is null
             ? context.RequestServices?.GetService(typeof(IOpenTransportRateLimiter))
@@ -405,11 +421,15 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
             // disposed so the close handshake can finish. A session that closes before the caller took it
             // from AcceptAsync is the host's: it is disposed here and never yielded.
             await Task.WhenAny(wrapped.WhenDisposed, closed).ConfigureAwait(false);
-            if (!wrapped.WhenDisposed.IsCompleted && wrapped.TryClaim())
-            {
-                await wrapped.DisposeAsync().ConfigureAwait(false);
-            }
-
+            var disposing =
+                !wrapped.WhenDisposed.IsCompleted && wrapped.TryClaim()
+                    ? wrapped.DisposeAsync().AsTask()
+                    : Task.CompletedTask;
+            // OT-SES-005: the place is held until the connection has ended, whether or not the application has disposed
+            // the session yet. A close of this side is "closed" before the peer has answered it.
+            await Task.WhenAny(wrapped.WhenDisposed, wrapped.ConnectionEnded).ConfigureAwait(false);
+            freeSlot();
+            await disposing.ConfigureAwait(false);
             await wrapped.WhenDisposed.ConfigureAwait(false);
         }
         finally
@@ -556,6 +576,7 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
 
             duplex.AttachClosed(() =>
             {
+                _held.Keep(wrapped.Server);
                 Forget(wrapped);
                 SessionTelemetry.End(activity);
             });
@@ -611,7 +632,7 @@ public static class WebSocketSessionEndpointRouteBuilderExtensions
     /// <param name="validator">The credential validator.</param>
     /// <param name="catalog">The operations of this service.</param>
     /// <param name="maxSessions">
-    /// The session cap: upgraded sessions alive at once, closed or not, until disposed. An upgrade over it is refused
+    /// The session cap: upgraded sessions whose transport has not ended. An upgrade over it is refused
     /// with 503 before a session is built (OT-SES-005). At least 1. For HTTP/1.1 upgrades, set Kestrel's
     /// <c>MaxConcurrentUpgradedConnections</c> to at least this value: below it, Kestrel fails HTTP/1.1 upgrades with 500
     /// (HTTP/2 RFC 8441 Extended CONNECT streams are not counted against <c>MaxConcurrentUpgradedConnections</c>, so
@@ -659,7 +680,7 @@ public static class WebSocketSessionEndpointRouteBuilderExtensions
     /// <param name="validator">The credential validator.</param>
     /// <param name="catalog">The operations of this service.</param>
     /// <param name="maxSessions">
-    /// The session cap: upgraded sessions alive at once, closed or not, until disposed. An upgrade over it is refused
+    /// The session cap: upgraded sessions whose transport has not ended. An upgrade over it is refused
     /// with 503 before a session is built (OT-SES-005). At least 1.
     /// </param>
     /// <param name="scopeFactory">Creates the handler, record hubs and owner of one session. Disposed when the session ends.</param>
@@ -703,7 +724,7 @@ public static class WebSocketSessionEndpointRouteBuilderExtensions
     /// <param name="validator">The credential validator.</param>
     /// <param name="catalog">The operations of this service.</param>
     /// <param name="maxSessions">
-    /// The session cap: upgraded sessions alive at once, closed or not, until disposed. An upgrade over it is refused
+    /// The session cap: upgraded sessions whose transport has not ended. An upgrade over it is refused
     /// with 503 before a session is built (OT-SES-005). At least 1.
     /// </param>
     /// <param name="scopeFactory">
@@ -755,6 +776,8 @@ public sealed class WebSocketServerSession : IAsyncDisposable
 
     internal Task WhenDisposed => _disposedWait.Task;
 
+    internal Task ConnectionEnded => _transport.WhenConnectionEnded;
+
     /// <summary>True once, for whichever takes the session first: <c>AcceptAsync</c> or the host.</summary>
     internal bool TryClaim() => Interlocked.Exchange(ref _claimed, 1) == 0;
 
@@ -786,6 +809,9 @@ public sealed class WebSocketServerSession : IAsyncDisposable
 
     internal int BufferedBytes => _transport.BufferedBytes;
 
+    /// <summary>Tests observe the host as this session's transport is about to be disposed. Production leaves it null.</summary>
+    internal Action? BeforeTransportDispose { get; set; }
+
     /// <summary>Closes the WebSocket, then disposes the <see cref="SessionServer"/>.</summary>
     public async ValueTask DisposeAsync()
     {
@@ -794,15 +820,17 @@ public sealed class WebSocketServerSession : IAsyncDisposable
             return;
         }
 
-        _forget(this);
         try
         {
             try
             {
+                BeforeTransportDispose?.Invoke();
                 await _transport.DisposeAsync().ConfigureAwait(false);
             }
             finally
             {
+                // Only now: a revocation by subject reaches the session until its transport has ended.
+                _forget(this);
                 // The server owns the scope it created after authentication.
                 await Server.DisposeAsync().ConfigureAwait(false);
             }

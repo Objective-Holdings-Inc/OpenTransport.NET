@@ -12,7 +12,11 @@ using OpenTransport.WebTransport;
 namespace OpenTransport.Session.WebTransport;
 
 /// <summary>A WebTransport session as an <see cref="IDuplexSession"/>.</summary>
-internal sealed class WebTransportDuplex : IDuplexSession, ILostConnection, IAsyncDisposable
+internal sealed class WebTransportDuplex
+    : IDuplexSession,
+        IDeliveringSession,
+        ILostConnection,
+        IAsyncDisposable
 {
     private readonly WebTransportSession _session;
     private readonly bool _server;
@@ -33,6 +37,7 @@ internal sealed class WebTransportDuplex : IDuplexSession, ILostConnection, IAsy
     private readonly WebTransportFrameStream? _clientControl;
     private readonly BindingLimits _limits;
     private SessionCloseCode? _closeCode;
+    private bool _delivers;
     private Action? _onClosed;
     private bool _closeSignaled;
     private int _disposed;
@@ -58,7 +63,8 @@ internal sealed class WebTransportDuplex : IDuplexSession, ILostConnection, IAsy
             resetDisposeTimeout,
             armFrameDeadlines,
             sessionBufferBytes,
-            (code, token) => CloseAsync(code, token)
+            (code, token) => CloseAsync(code, token),
+            () => CloseCode is not null && !Delivers
         );
         _operations = Channel.CreateBounded<IDuplexStream>(
             new BoundedChannelOptions(SessionLimits.OperationStreams + 2)
@@ -77,7 +83,6 @@ internal sealed class WebTransportDuplex : IDuplexSession, ILostConnection, IAsy
                 PublishFromClosed,
                 _limits,
                 frameDeadlineClosesSession: false,
-                boundReadSessionCloseWait: false,
                 role: StreamRole.Control
             );
         }
@@ -141,6 +146,13 @@ internal sealed class WebTransportDuplex : IDuplexSession, ILostConnection, IAsy
     {
         get => _limits.ReleaseBoundArmed;
         set => _limits.ReleaseBoundArmed = value;
+    }
+
+    /// <summary>Tests observe the bytes a stream has buffered after a read. Production leaves it null.</summary>
+    internal Action<int>? StreamBytesBuffered
+    {
+        get => _limits.StreamBytesBuffered;
+        set => _limits.StreamBytesBuffered = value;
     }
 
     /// <summary>Tests observe that a stream began its session-close wait. Production leaves it null.</summary>
@@ -223,6 +235,17 @@ internal sealed class WebTransportDuplex : IDuplexSession, ILostConnection, IAsy
 
     public Task WhenClosed => _whenClosed.Task;
 
+    public bool Delivers
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _delivers;
+            }
+        }
+    }
+
     public event Action<ReadOnlyMemory<byte>>? DatagramReceived;
 
     public async ValueTask<IDuplexStream> OpenStreamAsync(CancellationToken cancellationToken)
@@ -241,7 +264,6 @@ internal sealed class WebTransportDuplex : IDuplexSession, ILostConnection, IAsy
             PublishFromClosed,
             _limits,
             frameDeadlineClosesSession: false,
-            boundReadSessionCloseWait: false,
             role: StreamRole.ClientOperation
         );
     }
@@ -272,7 +294,11 @@ internal sealed class WebTransportDuplex : IDuplexSession, ILostConnection, IAsy
     {
         lock (_gate)
         {
-            _closeCode ??= code;
+            if (_closeCode is null)
+            {
+                _closeCode = code;
+                _delivers = code != SessionCloseCode.ProtocolViolation;
+            }
         }
 
         CompleteClosed();
@@ -444,7 +470,6 @@ internal sealed class WebTransportDuplex : IDuplexSession, ILostConnection, IAsy
             PublishFromClosed,
             _limits,
             frameDeadlineClosesSession: false,
-            boundReadSessionCloseWait: true,
             role: StreamRole.ServerOperation
         );
         try
@@ -641,7 +666,6 @@ internal sealed class WebTransportDuplex : IDuplexSession, ILostConnection, IAsy
                 _duplex.PublishFromClosed,
                 _duplex._limits,
                 frameDeadlineClosesSession: true,
-                boundReadSessionCloseWait: true,
                 role: StreamRole.Control
             );
             return _inner;
