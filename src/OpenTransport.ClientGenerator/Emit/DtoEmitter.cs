@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -165,6 +168,11 @@ internal static class DtoEmitter
             code.Line(SERVICES_STAMP);
         }
 
+        code.Line("// Copyright (c) 2026 Objective Holdings Inc.");
+        code.Line("// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0");
+        code.Line(
+            "// Source-available, not open source. Use is subject to LICENSE.md in the repository root."
+        );
         code.Line("#nullable enable");
         code.Line();
         code.Line($"namespace {ns};");

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Objective Holdings Inc.
+# SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+# Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 # Self-check of the banned-package scan of Scripts/BannedTerms.cs. It builds throwaway git repositories under a
 # temporary folder, one per form, runs the gate in each and checks its exit code and its file:line output:
 #   each reference form is a hit (exit 1), a clean repository passes, and a missing OT_BANNED_TERMS neither skips
