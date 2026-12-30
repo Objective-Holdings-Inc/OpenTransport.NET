@@ -151,13 +151,20 @@ internal sealed class AuthorityTests
 
         await server.Bound().ConfigureAwait(false);
         Expect.That(refused is not null, "a self-signed certificate was accepted");
-        // SslStream says why it refused a certificate in the inner exception.
-        var why = refused!.InnerException?.Message ?? string.Empty;
+        // SslStream says why it refused a certificate in the exception itself on macOS and in its inner exception on Linux.
+        var why = string.Empty;
+        for (Exception? error = refused; error is not null; error = error.InnerException)
+        {
+            why += $"{error.GetType().Name}: {error.Message}\n";
+        }
+
         Expect.That(
-            why.Contains(
-                mismatch ? "RemoteCertificateNameMismatch" : "UntrustedRoot",
-                StringComparison.Ordinal
-            ),
+            why.Contains("RemoteCertificateNameMismatch", StringComparison.Ordinal) == mismatch,
+            $"the refusal was: {why}"
+        );
+        // SslStream names the chain status only when the chain is all it refused the certificate for.
+        Expect.That(
+            why.Contains("UntrustedRoot", StringComparison.Ordinal) == !mismatch,
             $"the refusal was: {why}"
         );
     }

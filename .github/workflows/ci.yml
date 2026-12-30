@@ -82,6 +82,14 @@ jobs:
         if: ${{ matrix.os == 'windows-latest' }}
         working-directory: OpenTransport.Quic
         run: dotnet Scripts/FetchNative.cs
+      # macOS has no msquic library of its own for OpenTransport.Quic: it is built from the pinned source by the script
+      # of OpenTransport.Quic that the release job pack runs, and the build copies it next to the tests. The image's
+      # toolchain may have no hash pinned in eng/msquic.json: the script then accepts the library on the source, the
+      # flags and its checks, and says so in its output. Only the release pack requires a pinned hash.
+      - name: Build native msquic (macOS)
+        if: ${{ matrix.os == 'macos-latest' }}
+        working-directory: OpenTransport.Quic
+        run: dotnet Scripts/BuildMsQuic.cs
       - name: Restore tools
         run: dotnet tool restore
       - name: Format check
@@ -153,18 +161,5 @@ jobs:
       # projects of this repository (they share its obj folders: #126), and the session tests hold real-time
       # bounds. Run in parallel they failed on timeouts and file locks (#126, #127, #100).
       - name: Test
-        if: ${{ matrix.os != 'macos-latest' && hashFiles('OpenTransport.NET/*.slnx', 'OpenTransport.NET/*.sln') != '' }}
+        if: ${{ hashFiles('OpenTransport.NET/*.slnx', 'OpenTransport.NET/*.sln') != '' }}
         run: dotnet test --configuration Release --no-build --max-parallel-test-modules 1
-      # This leg does not build or install the msquic library, so the tests of the WebTransport binding cannot run here.
-      # OpenTransport.Quic's Scripts/BuildMsQuic.cs builds that library from source; the release job pack and the manual
-      # workflow msquic pin run it, and this leg does not.
-      # https://github.com/Objective-Holdings-Inc/OpenTransport.NET/issues/122
-      # Every other test project runs: the list is every TUnit project under tests/ except that one.
-      - name: Test (macOS, without the WebTransport binding tests)
-        if: ${{ matrix.os == 'macos-latest' }}
-        run: |
-          set -euo pipefail
-          projects="$(grep -l TUnit tests/*/*.csproj | grep -v '/OpenTransport.Session.WebTransport.Tests/')"
-          for project in $projects; do
-            dotnet test --project "$project" --configuration Release --no-build
-          done

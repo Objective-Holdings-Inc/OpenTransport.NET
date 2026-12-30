@@ -12,7 +12,8 @@ namespace OpenTransport.ReleaseTrain.Tests;
 /// <summary>
 /// The job <c>pack</c> of <c>.github/workflows/release.yml</c> runs on a Mac, so the packages are consumed on Linux by a
 /// job of its own, and nothing is published unless it passes. <c>msquic-pin.yml</c> gives the hash to pin for the
-/// runner's toolchain. The text is read by its indentation: two spaces name a job.
+/// runner's toolchain. The macOS leg of <c>ci.yml</c> builds that library and runs every test. The text is read by its
+/// indentation: two spaces name a job.
 /// </summary>
 internal sealed class WorkflowTests
 {
@@ -126,6 +127,47 @@ internal sealed class WorkflowTests
         Expect.That(
             RunsOn(pack) == RunsOn(pin),
             $"the job pack runs on '{RunsOn(pack)}', not on the image of the job reproduce"
+        );
+    }
+
+    [Test]
+    public void TheMacOsLegOfCiBuildsMsQuicAndRunsEveryTest()
+    {
+        var job = Jobs("ci.yml").GetValueOrDefault("build-test", "");
+        const string BUILD_MSQUIC =
+            "      - name: Build native msquic (macOS)\n"
+            + "        if: ${{ matrix.os == 'macos-latest' }}\n"
+            + "        working-directory: OpenTransport.Quic\n"
+            + "        run: dotnet Scripts/BuildMsQuic.cs\n";
+        // Without this leg in the matrix nothing runs on a Mac, and the step below is skipped.
+        Expect.That(
+            job.Contains(
+                "        os: [ubuntu-latest, windows-latest, macos-latest]\n",
+                StringComparison.Ordinal
+            ),
+            $"the job build-test has no macos-latest leg:\n{job}"
+        );
+        var msQuic = job.IndexOf(BUILD_MSQUIC, StringComparison.Ordinal);
+        var build = job.IndexOf("      - name: Build\n", StringComparison.Ordinal);
+        Expect.That(
+            msQuic >= 0 && msQuic < build,
+            $"the job build-test does not build msquic on macOS before the build:\n{job}"
+        );
+
+        // One test step for every leg: its condition names no system and its command leaves no project out.
+        Expect.That(
+            job.Contains(
+                "      - name: Test\n"
+                    + "        if: ${{ hashFiles('OpenTransport.NET/*.slnx', 'OpenTransport.NET/*.sln') != '' }}\n"
+                    + "        run: dotnet test --configuration Release --no-build --max-parallel-test-modules 1\n",
+                StringComparison.Ordinal
+            ),
+            $"the job build-test does not run every test on every leg:\n{job}"
+        );
+        Expect.That(
+            job.Split("dotnet test").Length == 2
+                && !job.Contains("continue-on-error", StringComparison.Ordinal),
+            "the job build-test has another test command, or goes on after a failure"
         );
     }
 

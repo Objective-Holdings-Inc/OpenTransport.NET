@@ -877,8 +877,9 @@ when the spec checkout is not the sibling `OpenTransport` folder.
 Linux ships no native asset. The loader tries `libmsquic.so.2` and then `libmsquic.so`
 (`MsQuicApi.TryLoadMsQuic` in OpenTransport.Quic). Windows and macOS load the file
 `OpenTransport.Quic.Native` packs. This machine staged the pinned Windows libraries with
-`dotnet Scripts/FetchNative.cs` and did not stage `osx-arm64`. A loopback on Linux x64 is the
-runtime this repo has run. `win-x64`, `win-arm64`, and `osx-arm64` are untested here.
+`dotnet Scripts/FetchNative.cs` and did not stage `osx-arm64`. This repo has run on Linux x64 and on
+macOS arm64, where the test suites used msquic 2.6.5 built from source, not the packed
+`osx-arm64` file. `win-x64` and `win-arm64` are untested here.
 
 msquic before 2.6.5, or before 2.5.14 on the 2.5 line, has pre-authentication vulnerabilities
 (CVE-2026-135352, CVE-2026-139922). The package carries 2.6.5. On Linux keeping the system
