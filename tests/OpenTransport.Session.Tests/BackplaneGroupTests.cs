@@ -570,6 +570,10 @@ internal sealed class BackplaneGroupTests
             backplane,
             new ThrowingItemsGroupDescriptor()
         );
+        var reported = new TaskCompletionSource<Exception>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        context.DeliveryFailed += ex => reported.TrySetResult(ex);
         await using var harness = SessionHarness.StartReady(codec: SessionCodecKind.MessagePack);
         await harness.HandshakeAsync("member");
         await using var groups = new GroupManager<ItemsHub>(context);
@@ -582,6 +586,11 @@ internal sealed class BackplaneGroupTests
             .SendAsync(NOTIFY_KEY, (c, o) => WriteString(c, o, "boom"));
 
         await harness.WaitPeerResetAsync(channel, StreamResetCode.InternalError);
+        var failure = await reported.Task.WaitAsync(Bound).ConfigureAwait(false);
+        Expect.That(
+            failure is InvalidOperationException,
+            "descriptor throw is reported via DeliveryFailed"
+        );
     }
 
     [Test]
@@ -979,18 +988,43 @@ internal sealed class BackplaneGroupTests
                 return false;
             }
 
-            var reader = new MessagePackReader(messagePackValue);
-            if (
-                ProtocolText.ReadString(ref reader, out var value) != WireReason.None
-                || value is null
-                || reader.Finish() != WireReason.None
-            )
+            return delivery.Deliver<string>(
+                operationKey,
+                messagePackValue,
+                ReadString,
+                WriteString
+            );
+        }
+
+        private static WireReason ReadString(
+            SessionCodecKind codec,
+            ReadOnlySpan<byte> input,
+            out string value
+        )
+        {
+            if (codec == SessionCodecKind.MessagePack)
             {
-                return false;
+                var reader = new MessagePackReader(input);
+                var reason = ProtocolText.ReadString(ref reader, out var text);
+                if (reason != WireReason.None || text is null)
+                {
+                    value = string.Empty;
+                    return reason == WireReason.None ? WireReason.WrongType : reason;
+                }
+
+                reason = reader.Finish();
+                if (reason != WireReason.None)
+                {
+                    value = string.Empty;
+                    return reason;
+                }
+
+                value = text;
+                return WireReason.None;
             }
 
-            delivery.Deliver<string>(operationKey, value, WriteString);
-            return true;
+            value = string.Empty;
+            return WireReason.WrongType;
         }
     }
 

@@ -37,6 +37,7 @@ OpenTransport.Session.CallTransportKind.Rest = 2 -> OpenTransport.Session.CallTr
 OpenTransport.Session.CallTransportKind.WebSocket = 1 -> OpenTransport.Session.CallTransportKind
 OpenTransport.Session.CallTransportKind.WebTransport = 0 -> OpenTransport.Session.CallTransportKind
 OpenTransport.Session.CatalogVersion
+OpenTransport.Session.ClientPushRead<TPush>
 OpenTransport.Session.ClientPushResult
 OpenTransport.Session.ClientPushResult.Closed = 2 -> OpenTransport.Session.ClientPushResult
 OpenTransport.Session.ClientPushResult.Queued = 0 -> OpenTransport.Session.ClientPushResult
@@ -133,8 +134,10 @@ OpenTransport.Session.Hello.Major.get -> int
 OpenTransport.Session.Hello.Version.get -> string!
 OpenTransport.Session.HubContext<THub>
 OpenTransport.Session.HubContext<THub>.Clients.get -> OpenTransport.Session.IHubClients<THub>!
+OpenTransport.Session.HubContext<THub>.DeliveryFailed -> System.Action<System.Exception!>?
 OpenTransport.Session.HubContext<THub>.DisposeAsync() -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.HubContext<THub>.HubContext(OpenTransport.Session.IOpenTransportBackplane! backplane, OpenTransport.Session.IOpenTransportHubGroupDescriptor<THub>! descriptor) -> void
+OpenTransport.Session.HubContext<THub>.HubContext(OpenTransport.Session.IOpenTransportBackplane! backplane, OpenTransport.Session.IOpenTransportHubGroupDescriptor<THub>! descriptor, System.IServiceProvider? services) -> void
 OpenTransport.Session.HubContext<THub>.HubKey.get -> string!
 OpenTransport.Session.HubContext<THub>.Reconnected -> System.Action?
 OpenTransport.Session.IClientProxy<THub>
@@ -189,7 +192,7 @@ OpenTransport.Session.IOpenTransportHubOperationHook.BeforeOperationAsync(System
 OpenTransport.Session.IOpenTransportOriginPolicy
 OpenTransport.Session.IOpenTransportOriginPolicy.IsAllowedAsync(OpenTransport.Session.SessionConnectRequest! request, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
 OpenTransport.Session.IOpenTransportPushDelivery
-OpenTransport.Session.IOpenTransportPushDelivery.Deliver<TPush>(string! operationKey, TPush value, OpenTransport.Session.ClientPushWrite<TPush>! write) -> void
+OpenTransport.Session.IOpenTransportPushDelivery.Deliver<TPush>(string! operationKey, System.ReadOnlySpan<byte> messagePackValue, OpenTransport.Session.ClientPushRead<TPush>! read, OpenTransport.Session.ClientPushWrite<TPush>! write) -> bool
 OpenTransport.Session.IOpenTransportPushHub
 OpenTransport.Session.IOpenTransportPushHub.BindOpenTransportSession(OpenTransport.Session.SessionServer! server) -> void
 OpenTransport.Session.IOpenTransportRateLimiter
@@ -202,6 +205,8 @@ OpenTransport.Session.IOperationCatalog.TryGet(string! key, out OpenTransport.Se
 OpenTransport.Session.IOperationCatalog.Version.get -> string!
 OpenTransport.Session.IOperationHandler
 OpenTransport.Session.IOperationHandler.HandleAsync(OpenTransport.Session.OperationCall! operation, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.IPushProjection<THub, TPush>
+OpenTransport.Session.IPushProjection<THub, TPush>.TryProject(string! groupName, OpenTransport.Session.SessionPrincipal! recipient, TPush value, out TPush projected) -> bool
 OpenTransport.Session.IRecordHub
 OpenTransport.Session.IRecordHub.ApplyAsync(System.Guid id, System.ReadOnlyMemory<byte> message, OpenTransport.Session.SessionPrincipal! principal, OpenTransport.Session.SessionCodecKind codec, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.RecordApplyResult!>
 OpenTransport.Session.IRecordHub.MayRead(System.Guid id, OpenTransport.Session.SessionPrincipal! principal) -> bool
@@ -909,6 +914,7 @@ static OpenTransport.Session.StreamResetCodeExtensions.ToReason(this OpenTranspo
 static OpenTransport.Session.WebsocketMessage.TryRead(System.ReadOnlySpan<byte> input, int messageLimit, out ulong streamId, out OpenTransport.Session.SessionFrame? frame) -> OpenTransport.Session.FrameReason
 static OpenTransport.Session.WebsocketMessage.Write(System.Buffers.IBufferWriter<byte>! output, ulong streamId, OpenTransport.Session.SessionFrame! frame) -> void
 virtual OpenTransport.Session.AccessTokenProvider.Invoke(bool forceRefresh, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<string?>
+virtual OpenTransport.Session.ClientPushRead<TPush>.Invoke(OpenTransport.Session.SessionCodecKind codec, System.ReadOnlySpan<byte> input, out TPush value) -> OpenTransport.Serialization.WireReason
 virtual OpenTransport.Session.ClientPushWrite.Invoke(OpenTransport.Session.SessionCodecKind codec, System.Buffers.IBufferWriter<byte>! output) -> OpenTransport.Serialization.WireReason
 virtual OpenTransport.Session.ClientPushWrite<TPush>.Invoke(OpenTransport.Session.SessionCodecKind codec, System.Buffers.IBufferWriter<byte>! output, TPush value) -> OpenTransport.Serialization.WireReason
 virtual OpenTransport.Session.FilePart.EqualityContract.get -> System.Type!

@@ -11,6 +11,18 @@ using OpenTransport.Serialization;
 
 namespace OpenTransport.Session;
 
+/// <summary>Reads one typed client-channel push value from the requested codec (OT-SES-613).</summary>
+/// <typeparam name="TPush">The push payload type.</typeparam>
+/// <param name="codec">The session codec.</param>
+/// <param name="input">The encoded value bytes.</param>
+/// <param name="value">The freshly decoded push payload value.</param>
+/// <returns><see cref="WireReason.None"/>, or the reason the value cannot be read.</returns>
+public delegate WireReason ClientPushRead<TPush>(
+    SessionCodecKind codec,
+    ReadOnlySpan<byte> input,
+    out TPush value
+);
+
 /// <summary>Writes one typed client-channel push value in the requested codec (OT-SES-613).</summary>
 /// <typeparam name="TPush">The push payload type.</typeparam>
 /// <param name="codec">The session codec.</param>
@@ -119,17 +131,56 @@ public interface IOpenTransportHubGroupDescriptor<THub>
 }
 
 /// <summary>
-/// Delivers a decoded push value to the local recipients of a group, encoding once per session codec
-/// and resetting any recipient channel that cannot carry the encoded call (OT-SES-601, OT-SES-613).
+/// Delivers a push value to the local recipients of a group, decoding fresh per recipient when a
+/// projection is registered, encoding once per session codec otherwise, and resetting any recipient
+/// channel that cannot carry the encoded call (OT-SES-601, OT-SES-613).
 /// </summary>
 public interface IOpenTransportPushDelivery
 {
-    /// <summary>Delivers <paramref name="value"/> for <paramref name="operationKey"/> to the target group.</summary>
+    /// <summary>
+    /// Decodes <paramref name="messagePackValue"/> and delivers it for <paramref name="operationKey"/>
+    /// to the target group.
+    /// </summary>
     /// <typeparam name="TPush">The push payload type.</typeparam>
     /// <param name="operationKey">The catalog key of the push operation.</param>
-    /// <param name="value">The decoded push payload value.</param>
+    /// <param name="messagePackValue">The MessagePack-encoded push payload value.</param>
+    /// <param name="read">Decodes a fresh value instance from MessagePack.</param>
     /// <param name="write">Encodes the push payload value in the requested codec.</param>
-    void Deliver<TPush>(string operationKey, TPush value, ClientPushWrite<TPush> write);
+    /// <returns><see langword="false"/> if the payload cannot be decoded; otherwise <see langword="true"/>.</returns>
+    bool Deliver<TPush>(
+        string operationKey,
+        ReadOnlySpan<byte> messagePackValue,
+        ClientPushRead<TPush> read,
+        ClientPushWrite<TPush> write
+    );
+}
+
+/// <summary>
+/// Optional server-side projection invoked once per recipient before encoding a group push (OT-SES-601).
+/// Implementations must be synchronous, registered as singletons on the root <see cref="IServiceProvider"/>,
+/// and deployed to every server before any server starts publishing the projected push type (otherwise a
+/// server without the registration during a rolling deploy delivers the unprojected payload).
+/// </summary>
+/// <typeparam name="THub">The hub type.</typeparam>
+/// <typeparam name="TPush">The push payload type.</typeparam>
+public interface IPushProjection<THub, TPush>
+{
+    /// <summary>
+    /// Computes the payload to send to <paramref name="recipient"/> for a push sent to <paramref name="groupName"/>.
+    /// Returning <see langword="false"/> suppresses delivery to this recipient.
+    /// Throwing resets this recipient's client channel with <c>internal-error</c> without sending the original value.
+    /// </summary>
+    /// <param name="groupName">The opaque server-side group name.</param>
+    /// <param name="recipient">The recipient session's authenticated principal.</param>
+    /// <param name="value">A freshly decoded push payload instance for this recipient.</param>
+    /// <param name="projected">The payload to encode and deliver to <paramref name="recipient"/>.</param>
+    /// <returns><see langword="true"/> to send <paramref name="projected"/>; <see langword="false"/> to skip this recipient.</returns>
+    bool TryProject(
+        string groupName,
+        SessionPrincipal recipient,
+        TPush value,
+        [MaybeNullWhen(false)] out TPush projected
+    );
 }
 
 /// <summary>
@@ -141,6 +192,7 @@ public sealed class HubContext<THub> : IHubContext<THub>, IAsyncDisposable
 {
     private readonly IOpenTransportBackplane _backplane;
     private readonly IOpenTransportHubGroupDescriptor<THub> _descriptor;
+    private readonly IServiceProvider? _services;
     private readonly string _channel;
     private readonly BackplaneSubscriber _subscriber;
     private readonly HubClients _clients;
@@ -159,16 +211,46 @@ public sealed class HubContext<THub> : IHubContext<THub>, IAsyncDisposable
         IOpenTransportBackplane backplane,
         IOpenTransportHubGroupDescriptor<THub> descriptor
     )
+        : this(backplane, descriptor, services: null) { }
+
+    /// <summary>
+    /// Creates a hub context backed by <paramref name="backplane"/>, <paramref name="descriptor"/>, and an
+    /// optional root <paramref name="services"/> provider used to resolve singleton
+    /// <see cref="IPushProjection{THub, TPush}"/> registrations.
+    /// </summary>
+    /// <param name="backplane">The backplane used to publish and receive group pushes.</param>
+    /// <param name="descriptor">The generated descriptor describing the hub key and typed push dispatch.</param>
+    /// <param name="services">
+    /// Optional root service provider used to resolve registered push projections. Projections are resolved
+    /// from this provider directly and must be registered as singletons, not scoped services.
+    /// </param>
+    public HubContext(
+        IOpenTransportBackplane backplane,
+        IOpenTransportHubGroupDescriptor<THub> descriptor,
+        IServiceProvider? services
+    )
     {
         ArgumentNullException.ThrowIfNull(backplane);
         ArgumentNullException.ThrowIfNull(descriptor);
         ArgumentException.ThrowIfNullOrEmpty(descriptor.HubKey);
         _backplane = backplane;
         _descriptor = descriptor;
+        _services = services;
         _channel = BackplaneCodec.HubChannel(typeof(THub), descriptor.HubKey);
         _subscriber = new BackplaneSubscriber(this);
         _clients = new HubClients(this);
     }
+
+    /// <summary>
+    /// Raised off the delivery loop when projection resolution, projection execution, encoding, or a
+    /// recovery callback throws. Group names and subjects are never passed to this event.
+    /// </summary>
+    [SuppressMessage(
+        "Design",
+        "CA1003:Use generic EventHandler",
+        Justification = "Matches the event style of Reconnected, SessionClient, and IDuplexSession."
+    )]
+    public event Action<Exception>? DeliveryFailed;
 
     /// <inheritdoc />
     public IHubClients<THub> Clients => _clients;
@@ -470,14 +552,14 @@ public sealed class HubContext<THub> : IHubContext<THub>, IAsyncDisposable
                 !_descriptor.TryDispatch(
                     operationKey,
                     valueBytes,
-                    new GroupDelivery(this, recipients)
+                    new GroupDelivery(this, groupName, recipients)
                 )
             )
             {
                 OnReconnected();
             }
         }
-        catch (Exception)
+        catch (Exception ex)
         {
             // A custom descriptor must not throw across the backplane subscriber contract: reset
             // every recipient fail-closed and leave the gap signal alone (#251 N1).
@@ -485,28 +567,80 @@ public sealed class HubContext<THub> : IHubContext<THub>, IAsyncDisposable
             {
                 server.ResetClientChannel(HubKey);
             }
+
+            ReportDeliveryFailure(ex);
         }
     }
 
     private void OnReconnected() => Reconnected?.Invoke();
 
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "Failure-reporting callbacks must not break the backplane delivery loop."
+    )]
+    private void ReportDeliveryFailure(Exception exception)
+    {
+        var handler = DeliveryFailed;
+        if (handler is null)
+        {
+            return;
+        }
+
+        ThreadPool.UnsafeQueueUserWorkItem(
+            static args =>
+            {
+                foreach (var entry in args.Handler.GetInvocationList())
+                {
+                    try
+                    {
+                        ((Action<Exception>)entry)(args.Exception);
+                    }
+                    catch (Exception)
+                    {
+                        // A failing diagnostic callback cannot surface further without risking recursion.
+                    }
+                }
+            },
+            (Handler: handler, Exception: exception),
+            preferLocal: false
+        );
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "An encoding delegate that throws must reset only affected recipients and report the failure instead of stalling the subscriber loop."
+    )]
     private static bool TryEncodeValue<TPush>(
         ClientPushWrite<TPush> write,
         SessionCodecKind codec,
         TPush value,
-        out byte[]? encoded
+        out byte[]? encoded,
+        out Exception? error
     )
     {
-        var buffer = new ArrayBufferWriter<byte>();
-        var reason = write(codec, buffer, value);
-        if (reason != WireReason.None)
+        try
+        {
+            var buffer = new ArrayBufferWriter<byte>();
+            var reason = write(codec, buffer, value);
+            if (reason != WireReason.None)
+            {
+                encoded = null;
+                error = null;
+                return false;
+            }
+
+            encoded = buffer.WrittenSpan.ToArray();
+            error = null;
+            return true;
+        }
+        catch (Exception ex)
         {
             encoded = null;
+            error = ex;
             return false;
         }
-
-        encoded = buffer.WrittenSpan.ToArray();
-        return true;
     }
 
     private sealed class BackplaneSubscriber(HubContext<THub> owner)
@@ -535,16 +669,78 @@ public sealed class HubContext<THub> : IHubContext<THub>, IAsyncDisposable
         ) => owner.PublishAsync(groupName, operationKey, write, cancellationToken);
     }
 
-    private sealed class GroupDelivery(HubContext<THub> owner, SessionServer[] recipients)
-        : IOpenTransportPushDelivery
+    private sealed class GroupDelivery(
+        HubContext<THub> owner,
+        string groupName,
+        SessionServer[] recipients
+    ) : IOpenTransportPushDelivery
     {
-        public void Deliver<TPush>(string operationKey, TPush value, ClientPushWrite<TPush> write)
+        [SuppressMessage(
+            "Design",
+            "CA1031:Do not catch general exception types",
+            Justification = "Projection resolution or decoding failures must fail closed by resetting affected recipients without sending the unprojected payload."
+        )]
+        public bool Deliver<TPush>(
+            string operationKey,
+            ReadOnlySpan<byte> messagePackValue,
+            ClientPushRead<TPush> read,
+            ClientPushWrite<TPush> write
+        )
         {
             ArgumentException.ThrowIfNullOrEmpty(operationKey);
+            ArgumentNullException.ThrowIfNull(read);
             ArgumentNullException.ThrowIfNull(write);
 
-            byte[]? messagePackValue = null;
-            byte[]? jsonValue = null;
+            IPushProjection<THub, TPush>? projection = null;
+            try
+            {
+                var resolved = owner._services?.GetService(typeof(IPushProjection<THub, TPush>));
+                if (resolved is not null)
+                {
+                    if (resolved is IPushProjection<THub, TPush> typed)
+                    {
+                        projection = typed;
+                    }
+                    else
+                    {
+                        throw new InvalidOperationException(
+                            "The registered push projection does not implement the expected interface."
+                        );
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                owner.ReportDeliveryFailure(ex);
+                ResetAllRecipients();
+                return true;
+            }
+
+            if (projection is not null)
+            {
+                DeliverProjected(operationKey, messagePackValue, read, write, projection);
+                return true;
+            }
+
+            TPush value;
+            try
+            {
+                if (
+                    read(SessionCodecKind.MessagePack, messagePackValue, out value)
+                    != WireReason.None
+                )
+                {
+                    return false;
+                }
+            }
+            catch (Exception ex)
+            {
+                owner.ReportDeliveryFailure(ex);
+                return false;
+            }
+
+            byte[]? messagePackValueBytes = null;
+            byte[]? jsonValueBytes = null;
             var messagePackFailed = false;
             var jsonFailed = false;
 
@@ -554,35 +750,52 @@ public sealed class HubContext<THub> : IHubContext<THub>, IAsyncDisposable
                 bool failed;
                 if (server.Codec == SessionCodecKind.MessagePack)
                 {
-                    if (messagePackValue is null && !messagePackFailed)
+                    if (messagePackValueBytes is null && !messagePackFailed)
                     {
                         if (
                             !TryEncodeValue(
                                 write,
                                 SessionCodecKind.MessagePack,
                                 value,
-                                out messagePackValue
+                                out messagePackValueBytes,
+                                out var error
                             )
                         )
                         {
                             messagePackFailed = true;
+                            if (error is not null)
+                            {
+                                owner.ReportDeliveryFailure(error);
+                            }
                         }
                     }
 
-                    encoded = messagePackValue;
+                    encoded = messagePackValueBytes;
                     failed = messagePackFailed;
                 }
                 else
                 {
-                    if (jsonValue is null && !jsonFailed)
+                    if (jsonValueBytes is null && !jsonFailed)
                     {
-                        if (!TryEncodeValue(write, SessionCodecKind.Json, value, out jsonValue))
+                        if (
+                            !TryEncodeValue(
+                                write,
+                                SessionCodecKind.Json,
+                                value,
+                                out jsonValueBytes,
+                                out var error
+                            )
+                        )
                         {
                             jsonFailed = true;
+                            if (error is not null)
+                            {
+                                owner.ReportDeliveryFailure(error);
+                            }
                         }
                     }
 
-                    encoded = jsonValue;
+                    encoded = jsonValueBytes;
                     failed = jsonFailed;
                 }
 
@@ -592,29 +805,118 @@ public sealed class HubContext<THub> : IHubContext<THub>, IAsyncDisposable
                     continue;
                 }
 
-                var bytes = encoded;
-                var result = server.PushAsync(
-                    operationKey,
-                    (_, output) =>
-                    {
-                        var span = output.GetSpan(bytes.Length);
-                        bytes.AsSpan().CopyTo(span);
-                        output.Advance(bytes.Length);
-                        return WireReason.None;
-                    },
-                    CancellationToken.None
-                );
-                if (result.IsCompletedSuccessfully)
+                SendEncoded(server, operationKey, encoded);
+            }
+
+            return true;
+        }
+
+        [SuppressMessage(
+            "Design",
+            "CA1031:Do not catch general exception types",
+            Justification = "A throwing decode, projection, or encode must reset only that recipient's channel with internal-error and never send the unprojected payload or stall the subscriber loop."
+        )]
+        private void DeliverProjected<TPush>(
+            string operationKey,
+            ReadOnlySpan<byte> messagePackValue,
+            ClientPushRead<TPush> read,
+            ClientPushWrite<TPush> write,
+            IPushProjection<THub, TPush> projection
+        )
+        {
+            foreach (var server in recipients)
+            {
+                if (server.Principal is not { } principal)
                 {
-                    if (result.Result == ClientPushResult.Refused)
+                    continue;
+                }
+
+                TPush freshValue;
+                try
+                {
+                    if (
+                        read(SessionCodecKind.MessagePack, messagePackValue, out freshValue)
+                        != WireReason.None
+                    )
                     {
                         server.ResetClientChannel(owner.HubKey);
+                        continue;
                     }
                 }
-                else
+                catch (Exception ex)
                 {
-                    _ = ObservePushResultAsync(result, server, owner.HubKey);
+                    owner.ReportDeliveryFailure(ex);
+                    server.ResetClientChannel(owner.HubKey);
+                    continue;
                 }
+
+                TPush? projected;
+                bool send;
+                try
+                {
+                    send = projection.TryProject(groupName, principal, freshValue, out projected);
+                }
+                catch (Exception ex)
+                {
+                    owner.ReportDeliveryFailure(ex);
+                    server.ResetClientChannel(owner.HubKey);
+                    continue;
+                }
+
+                if (!send || projected is null)
+                {
+                    continue;
+                }
+
+                if (
+                    !TryEncodeValue(write, server.Codec, projected, out var encoded, out var error)
+                    || encoded is null
+                )
+                {
+                    if (error is not null)
+                    {
+                        owner.ReportDeliveryFailure(error);
+                    }
+
+                    server.ResetClientChannel(owner.HubKey);
+                    continue;
+                }
+
+                SendEncoded(server, operationKey, encoded);
+            }
+        }
+
+        private void ResetAllRecipients()
+        {
+            foreach (var server in recipients)
+            {
+                server.ResetClientChannel(owner.HubKey);
+            }
+        }
+
+        private void SendEncoded(SessionServer server, string operationKey, byte[] bytes)
+        {
+            var result = server.PushAsync(
+                operationKey,
+                (_, output) =>
+                {
+                    var span = output.GetSpan(bytes.Length);
+                    bytes.AsSpan().CopyTo(span);
+                    output.Advance(bytes.Length);
+                    return WireReason.None;
+                },
+                CancellationToken.None
+            );
+            if (result.IsCompletedSuccessfully)
+            {
+                if (result.Result == ClientPushResult.Refused)
+                {
+                    server.ResetClientChannel(owner.HubKey);
+                }
+            }
+            else
+            {
+                _ = ObservePushResultAsync(result, owner, server);
             }
         }
 
@@ -625,20 +927,21 @@ public sealed class HubContext<THub> : IHubContext<THub>, IAsyncDisposable
         )]
         private static async Task ObservePushResultAsync(
             ValueTask<ClientPushResult> result,
-            SessionServer server,
-            string hubKey
+            HubContext<THub> owner,
+            SessionServer server
         )
         {
             try
             {
                 if (await result.ConfigureAwait(false) == ClientPushResult.Refused)
                 {
-                    server.ResetClientChannel(hubKey);
+                    server.ResetClientChannel(owner.HubKey);
                 }
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                server.ResetClientChannel(hubKey);
+                owner.ReportDeliveryFailure(ex);
+                server.ResetClientChannel(owner.HubKey);
             }
         }
     }

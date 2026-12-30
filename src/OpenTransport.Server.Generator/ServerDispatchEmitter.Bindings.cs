@@ -380,15 +380,8 @@ internal static partial class ServerDispatchEmitter
                     $"if (string.Equals(operationKey, {keyExpr}, {Sys}.StringComparison.Ordinal))"
                 );
                 code.Line(
-                    $"var otReason = Read({S}.SessionCodecKind.MessagePack, messagePackValue, out {payloadType} otValue);"
+                    $"return delivery.Deliver<{payloadType}>(operationKey, messagePackValue, static ({S}.SessionCodecKind codec, {Sys}.ReadOnlySpan<byte> input, out {payloadType} item) => Read(codec, input, out item), static (codec, output, item) => Write(codec, output, item));"
                 );
-                code.Open($"if (otReason != {Ser}.WireReason.None)");
-                code.Line("return false;");
-                code.Close();
-                code.Line(
-                    $"delivery.Deliver<{payloadType}>(operationKey, otValue, static (codec, output, item) => Write(codec, output, item));"
-                );
-                code.Line("return true;");
                 code.Close();
             }
 
@@ -514,7 +507,7 @@ internal static partial class ServerDispatchEmitter
                     $"{desc}.TryAddSingleton<{S}.IOpenTransportHubGroupDescriptor<{hubTypeName}>>(services, {descriptorName}.Instance);"
                 );
                 code.Line(
-                    $"{desc}.TryAddSingleton<{S}.HubContext<{hubTypeName}>>(services, static sp => new {S}.HubContext<{hubTypeName}>({prov}.GetRequiredService<{S}.IOpenTransportBackplane>(sp), {prov}.GetRequiredService<{S}.IOpenTransportHubGroupDescriptor<{hubTypeName}>>(sp)));"
+                    $"{desc}.TryAddSingleton<{S}.HubContext<{hubTypeName}>>(services, static sp => new {S}.HubContext<{hubTypeName}>({prov}.GetRequiredService<{S}.IOpenTransportBackplane>(sp), {prov}.GetRequiredService<{S}.IOpenTransportHubGroupDescriptor<{hubTypeName}>>(sp), sp));"
                 );
                 code.Line(
                     $"{desc}.TryAddSingleton<{S}.IHubContext<{hubTypeName}>>(services, static sp => {prov}.GetRequiredService<{S}.HubContext<{hubTypeName}>>(sp));"
