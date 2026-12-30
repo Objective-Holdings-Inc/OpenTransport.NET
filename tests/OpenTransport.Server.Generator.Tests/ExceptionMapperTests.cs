@@ -198,7 +198,9 @@ internal sealed class ExceptionMapperTests
         builder.Services.AddSingleton<IOpenTransportExceptionMapper>(mapper);
         var app = builder.Build();
         await using var appLifetime = app.ConfigureAwait(false);
-        var restOptions = new RestHostOptions(["https://app.example"], new AllowUserValidator());
+        var restOptions = RestHost.Start(
+            new RestHostOptions(["https://app.example"], new AllowUserValidator())
+        );
         assembly
             .GetType("Demo.DemoRest")!
             .GetMethod("MapDemoRest", BindingFlags.Public | BindingFlags.Static)!
@@ -776,7 +778,9 @@ internal sealed class ExceptionMapperTests
         );
         var app = builder.Build();
         await using var appLifetime = app.ConfigureAwait(false);
-        var restOptions = new RestHostOptions(["https://app.example"], new AllowUserValidator());
+        var restOptions = RestHost.Start(
+            new RestHostOptions(["https://app.example"], new AllowUserValidator())
+        );
         assembly
             .GetType("Demo.DemoRest")!
             .GetMethod("MapDemoRest", BindingFlags.Public | BindingFlags.Static)!

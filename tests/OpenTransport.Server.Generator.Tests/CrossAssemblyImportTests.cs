@@ -161,7 +161,7 @@ internal sealed partial class CrossAssemblyCompositionTests
         InvokeMapDemoRest(
             assembly,
             app,
-            new RestHostOptions(["https://app.example"], new AllowUserValidator())
+            RestHost.Start(new RestHostOptions(["https://app.example"], new AllowUserValidator()))
         );
         await app.StartAsync().ConfigureAwait(false);
         try
@@ -910,7 +910,7 @@ internal sealed partial class CrossAssemblyCompositionTests
         InvokeMapDemoRest(
             assembly,
             app,
-            new RestHostOptions(["https://app.example"], new AllowUserValidator())
+            RestHost.Start(new RestHostOptions(["https://app.example"], new AllowUserValidator()))
         );
         await app.StartAsync().ConfigureAwait(false);
         try

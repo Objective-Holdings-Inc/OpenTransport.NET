@@ -514,7 +514,7 @@ internal sealed class RestExceptionMapperTests
                 static (_, _) =>
                     ValueTask.FromException(new WireEncodeException(WireReason.NullNotAllowed))
             ),
-            encodeOptions
+            RestHost.Start(encodeOptions)
         );
         encodeApp.MapOpenTransportRest(
             new RestOperation(
@@ -533,7 +533,7 @@ internal sealed class RestExceptionMapperTests
                     return ValueTask.CompletedTask;
                 }
             ),
-            encodeOptions
+            RestHost.Start(encodeOptions)
         );
         encodeApp.MapOpenTransportRest(
             new RestOperation(
@@ -554,7 +554,7 @@ internal sealed class RestExceptionMapperTests
                     return ValueTask.CompletedTask;
                 }
             ),
-            encodeOptions
+            RestHost.Start(encodeOptions)
         );
         await encodeApp.StartAsync().ConfigureAwait(false);
         using var encodeClient = encodeApp.GetTestClient();
@@ -738,10 +738,12 @@ internal sealed class RestExceptionMapperTests
                 ),
                 (_, _) => ValueTask.FromException(new InvalidOperationException("boom"))
             ),
-            new RestHostOptions([], new RestValidator())
-            {
-                ExceptionMapper = new FixedMapper(mapped),
-            }
+            RestHost.Start(
+                new RestHostOptions([], new RestValidator())
+                {
+                    ExceptionMapper = new FixedMapper(mapped),
+                }
+            )
         );
         await app.StartAsync().ConfigureAwait(false);
         using var client = app.GetTestClient();
@@ -828,7 +830,7 @@ internal sealed class RestExceptionMapperTests
                     return ValueTask.CompletedTask;
                 }
             ),
-            new RestHostOptions([], new RestValidator())
+            RestHost.Start(new RestHostOptions([], new RestValidator()))
         );
         await app.StartAsync().ConfigureAwait(false);
         using var client = app.GetTestClient();
@@ -1023,17 +1025,19 @@ internal sealed class RestExceptionMapperTests
                     return ValueTask.FromException(fault);
                 }
             ),
-            new RestHostOptions([], new RestValidator())
-            {
-                ExceptionMapper = new ScriptableMapper(
-                    async (_, _, token) =>
-                    {
-                        current!.Abort();
-                        await Task.Delay(Timeout.InfiniteTimeSpan, token).ConfigureAwait(false);
-                        return null;
-                    }
-                ),
-            }
+            RestHost.Start(
+                new RestHostOptions([], new RestValidator())
+                {
+                    ExceptionMapper = new ScriptableMapper(
+                        async (_, _, token) =>
+                        {
+                            current!.Abort();
+                            await Task.Delay(Timeout.InfiniteTimeSpan, token).ConfigureAwait(false);
+                            return null;
+                        }
+                    ),
+                }
+            )
         );
         await app.StartAsync().ConfigureAwait(false);
         using var client = app.GetTestClient();
@@ -1143,16 +1147,18 @@ internal sealed class RestExceptionMapperTests
                     await Task.Delay(Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false);
                 }
             ),
-            new RestHostOptions([], new RestValidator())
-            {
-                ExceptionMapper = new ScriptableMapper(
-                    (_, _, _) =>
-                    {
-                        Interlocked.Increment(ref mapperCalls);
-                        return new ValueTask<Problem?>((Problem?)null);
-                    }
-                ),
-            }
+            RestHost.Start(
+                new RestHostOptions([], new RestValidator())
+                {
+                    ExceptionMapper = new ScriptableMapper(
+                        (_, _, _) =>
+                        {
+                            Interlocked.Increment(ref mapperCalls);
+                            return new ValueTask<Problem?>((Problem?)null);
+                        }
+                    ),
+                }
+            )
         );
         await app.StartAsync().ConfigureAwait(false);
         using var cancel = new CancellationTokenSource();
@@ -1262,7 +1268,7 @@ internal sealed class RestExceptionMapperTests
         var app = builder.Build();
         app.MapOpenTransportRest(
             new RestOperation(method, descriptor.Key, descriptor, invoke),
-            options
+            RestHost.Start(options)
         );
         await app.StartAsync().ConfigureAwait(false);
         return new HostFixture(app, app.GetTestClient());
@@ -1580,7 +1586,7 @@ internal sealed class RestExceptionMapperTests
                 static (_, _) =>
                     ValueTask.FromException(new InvalidOperationException("secret-boom"))
             ),
-            options
+            RestHost.Start(options)
         );
         app.MapOpenTransportRest(
             new RestOperation(
@@ -1595,7 +1601,7 @@ internal sealed class RestExceptionMapperTests
                 ),
                 static (_, _) => ValueTask.FromException(new TaskCanceledException("index-wait"))
             ),
-            options
+            RestHost.Start(options)
         );
         app.MapOpenTransportRest(
             new RestOperation(
@@ -1610,7 +1616,7 @@ internal sealed class RestExceptionMapperTests
                 ),
                 static (_, _) => ValueTask.FromException(new InvalidOperationException("boom"))
             ),
-            options
+            RestHost.Start(options)
         );
         app.MapOpenTransportRest(
             new RestOperation(
@@ -1629,7 +1635,7 @@ internal sealed class RestExceptionMapperTests
                     return ValueTask.CompletedTask;
                 }
             ),
-            options
+            RestHost.Start(options)
         );
         app.MapOpenTransportRest(
             new RestOperation(
@@ -1648,7 +1654,7 @@ internal sealed class RestExceptionMapperTests
                     return ValueTask.CompletedTask;
                 }
             ),
-            options
+            RestHost.Start(options)
         );
         app.MapOpenTransportRest(
             new RestOperation(
@@ -1663,7 +1669,7 @@ internal sealed class RestExceptionMapperTests
                 ),
                 static (_, _) => ValueTask.FromException(new InvalidOperationException("upload"))
             ),
-            options
+            RestHost.Start(options)
         );
         await app.StartAsync().ConfigureAwait(false);
         return new HostFixture(app, app.GetTestClient());

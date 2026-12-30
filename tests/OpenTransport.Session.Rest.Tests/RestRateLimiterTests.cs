@@ -242,7 +242,9 @@ internal sealed class RestRateLimiterTests
         var threwCanceled = false;
         try
         {
-            await RestEndpointRuntime.HandleAsync(context, op, options).ConfigureAwait(false);
+            await RestEndpointRuntime
+                .HandleAsync(context, op, RestHost.Start(options))
+                .ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -340,7 +342,9 @@ internal sealed class RestRateLimiterTests
         var threwCanceled = false;
         try
         {
-            await RestEndpointRuntime.HandleAsync(context, op, options).ConfigureAwait(false);
+            await RestEndpointRuntime
+                .HandleAsync(context, op, RestHost.Start(options))
+                .ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -415,7 +419,7 @@ internal sealed class RestRateLimiterTests
                     return ValueTask.CompletedTask;
                 }
             ),
-            options
+            RestHost.Start(options)
         );
         app.MapOpenTransportRest(
             new RestOperation(
@@ -429,7 +433,7 @@ internal sealed class RestRateLimiterTests
                     return ValueTask.CompletedTask;
                 }
             ),
-            options
+            RestHost.Start(options)
         );
         await app.StartAsync().ConfigureAwait(false);
         return new CustomRestHost(app, app.GetTestClient());

@@ -723,12 +723,14 @@ internal sealed class RootScalarWireTests
         builder.Logging.ClearProviders();
         InvokeAddLoop(assembly, builder.Services);
         var app = builder.Build();
-        var options = new RestHostOptions(["https://app.example"], new AllowUserValidator());
+        var options = RestHost.Start(
+            new RestHostOptions(["https://app.example"], new AllowUserValidator())
+        );
         var restType = RequireType(assembly, "Demo.LoopRest");
         var mapMethod = restType.GetMethod(
             "MapLoopRest",
             BindingFlags.Public | BindingFlags.Static,
-            [typeof(IEndpointRouteBuilder), typeof(RestHostOptions), typeof(bool)]
+            [typeof(IEndpointRouteBuilder), typeof(RestHost), typeof(bool)]
         )!;
         _ = mapMethod.Invoke(null, [app, options, false]);
         await app.StartAsync().ConfigureAwait(false);

@@ -314,31 +314,11 @@ public sealed class SessionOptions
         ArgumentNullException.ThrowIfNull(TimeProvider);
         ArgumentNullException.ThrowIfNull(RefreshPolicy);
         ArgumentNullException.ThrowIfNull(Authorizer);
-        if (
-            ExpiryGrace < TimeSpan.Zero
-            || ExpiryGrace > TimeSpan.FromSeconds(SessionLimits.ExpiryGraceCeilingSeconds)
-        )
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(ExpiryGrace),
-                ExpiryGrace,
-                "expiryGrace is at most 30 seconds (OT-SES-225)."
-            );
-        }
-
-        if (
-            MaximumCredentialLifetime
-                < TimeSpan.FromSeconds(SessionLimits.MaximumCredentialLifetimeFloorSeconds)
-            || MaximumCredentialLifetime
-                > TimeSpan.FromHours(SessionLimits.MaximumCredentialLifetimeCeilingHours)
-        )
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(MaximumCredentialLifetime),
-                MaximumCredentialLifetime,
-                "maximumCredentialLifetime is at least 30 seconds and at most 24 hours (OT-SES-224)."
-            );
-        }
+        CredentialBounds.CheckExpiryGrace(ExpiryGrace, nameof(ExpiryGrace));
+        CredentialBounds.CheckMaximumCredentialLifetime(
+            MaximumCredentialLifetime,
+            nameof(MaximumCredentialLifetime)
+        );
 
         if (SessionBufferBytes < 1 || SessionBufferBytes > SessionLimits.SessionBufferedBytes)
         {
@@ -405,18 +385,10 @@ public sealed class SessionOptions
             );
         }
 
-        if (
-            TerminalWriteDeadline <= TimeSpan.Zero
-            || TerminalWriteDeadline
-                > TimeSpan.FromSeconds(SessionLimits.TerminalWriteDeadlineCeilingSeconds)
-        )
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(TerminalWriteDeadline),
-                TerminalWriteDeadline,
-                "terminalWriteDeadline is greater than zero and at most 30 seconds (OT-SES-944)."
-            );
-        }
+        CredentialBounds.CheckTerminalWriteDeadline(
+            TerminalWriteDeadline,
+            nameof(TerminalWriteDeadline)
+        );
 
         if (HeldInputDeadline <= TimeSpan.Zero || HeldInputDeadline > TimeSpan.FromSeconds(30))
         {

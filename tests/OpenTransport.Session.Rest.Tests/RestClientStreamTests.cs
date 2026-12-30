@@ -259,7 +259,9 @@ internal sealed class RestClientStreamTests
         context.Request.Body = requestBody;
         context.Response.Body = responseBody;
 
-        await RestEndpointRuntime.HandleAsync(context, operation, options).ConfigureAwait(false);
+        await RestEndpointRuntime
+            .HandleAsync(context, operation, RestHost.Start(options))
+            .ConfigureAwait(false);
 
         Expect.That(context.Response.StatusCode == 429, "status " + context.Response.StatusCode);
         var problem = RestHttp.ReadProblem(responseBody.ToArray());
@@ -318,7 +320,9 @@ internal sealed class RestClientStreamTests
             ctx.Request.Body = body401;
             ctx.Response.Body = resp401;
 
-            await RestEndpointRuntime.HandleAsync(ctx, operation, options).ConfigureAwait(false);
+            await RestEndpointRuntime
+                .HandleAsync(ctx, operation, RestHost.Start(options))
+                .ConfigureAwait(false);
 
             Expect.That(ctx.Response.StatusCode == 401, "401 status " + ctx.Response.StatusCode);
             Expect.That(body401.ReadCalls == 0, "body must not be read on 401");
@@ -337,7 +341,9 @@ internal sealed class RestClientStreamTests
             ctx.Request.Body = body403;
             ctx.Response.Body = resp403;
 
-            await RestEndpointRuntime.HandleAsync(ctx, operation, options).ConfigureAwait(false);
+            await RestEndpointRuntime
+                .HandleAsync(ctx, operation, RestHost.Start(options))
+                .ConfigureAwait(false);
 
             Expect.That(ctx.Response.StatusCode == 403, "403 status " + ctx.Response.StatusCode);
             Expect.That(body403.ReadCalls == 0, "body must not be read on 403");
@@ -790,7 +796,11 @@ internal sealed class RestClientStreamTests
         await pipe.Writer.WriteAsync(firstBatch).ConfigureAwait(false);
         await pipe.Writer.FlushAsync().ConfigureAwait(false);
 
-        var handleTask = RestEndpointRuntime.HandleAsync(context, operation, options);
+        var handleTask = RestEndpointRuntime.HandleAsync(
+            context,
+            operation,
+            RestHost.Start(options)
+        );
         await handlerFinished.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
 
         if (sendTrailingFrames)
@@ -1034,7 +1044,9 @@ internal sealed class RestClientStreamTests
         context.Features.Set<IRequestBodyPipeFeature>(new StaticBodyPipeFeature(reader));
         context.Response.Body = responseBody;
 
-        await RestEndpointRuntime.HandleAsync(context, operation, options).ConfigureAwait(false);
+        await RestEndpointRuntime
+            .HandleAsync(context, operation, RestHost.Start(options))
+            .ConfigureAwait(false);
 
         Expect.That(
             context.Response.StatusCode == 413,
@@ -1250,7 +1262,7 @@ internal sealed class RestClientStreamTests
                 ),
                 invoke
             ),
-            options
+            RestHost.Start(options)
         );
         await app.StartAsync().ConfigureAwait(false);
         return new UploadHost(app, app.GetTestClient());

@@ -319,10 +319,16 @@ internal sealed class RestMethodAwareRoutingTests
             {
                 var options = Options();
                 endpoints
-                    .MapOpenTransportRest(Operation("GET", "v1/items/{id}"), options)
+                    .MapOpenTransportRest(
+                        Operation("GET", "v1/items/{id}"),
+                        RestHost.Start(options)
+                    )
                     .RequireHost("a.example");
                 endpoints
-                    .MapOpenTransportRest(Operation("DELETE", "v1/items/{key}"), options)
+                    .MapOpenTransportRest(
+                        Operation("DELETE", "v1/items/{key}"),
+                        RestHost.Start(options)
+                    )
                     .RequireHost("b.example");
             })
             .ConfigureAwait(false);
@@ -354,10 +360,10 @@ internal sealed class RestMethodAwareRoutingTests
                 var options = Options();
                 endpoints
                     .MapGroup(publishPrefix)
-                    .MapOpenTransportRest(Operation("POST", "publish"), options);
+                    .MapOpenTransportRest(Operation("POST", "publish"), RestHost.Start(options));
                 endpoints
                     .MapGroup(readPrefix)
-                    .MapOpenTransportRest(Operation("GET", "{name}"), options);
+                    .MapOpenTransportRest(Operation("GET", "{name}"), RestHost.Start(options));
             })
             .ConfigureAwait(false);
         using var client = app.GetTestClient();
@@ -379,7 +385,8 @@ internal sealed class RestMethodAwareRoutingTests
     public async Task NotAllowedWithTheShapeOfARestRouteIsRefusedWhenMapped(bool restFirst)
     {
         await using var app = App();
-        Action rest = () => app.MapOpenTransportRest(Operation("GET", "v1/items/{id}"), Options());
+        Action rest = () =>
+            app.MapOpenTransportRest(Operation("GET", "v1/items/{id}"), RestHost.Start(Options()));
         Action notAllowed = () => app.MapOpenTransportNotAllowed("v1/items/{key}");
         (restFirst ? rest : notAllowed)();
 
@@ -407,8 +414,14 @@ internal sealed class RestMethodAwareRoutingTests
         await using var app = await StartAsync(map: static endpoints =>
             {
                 var options = Options();
-                endpoints.MapOpenTransportRest(Operation("GET", "v1/items/{id}"), options);
-                endpoints.MapOpenTransportRest(Operation("DELETE", "v1/items/{key}"), options);
+                endpoints.MapOpenTransportRest(
+                    Operation("GET", "v1/items/{id}"),
+                    RestHost.Start(options)
+                );
+                endpoints.MapOpenTransportRest(
+                    Operation("DELETE", "v1/items/{key}"),
+                    RestHost.Start(options)
+                );
             })
             .ConfigureAwait(false);
         using var client = app.GetTestClient();
@@ -426,7 +439,10 @@ internal sealed class RestMethodAwareRoutingTests
     {
         await using var app = await StartAsync(map: static endpoints =>
             {
-                endpoints.MapOpenTransportRest(Operation("GET", "v1/items/{id}"), Options());
+                endpoints.MapOpenTransportRest(
+                    Operation("GET", "v1/items/{id}"),
+                    RestHost.Start(Options())
+                );
                 endpoints.MapGroup("/v1").MapOpenTransportNotAllowed("items/{key}");
             })
             .ConfigureAwait(false);
@@ -476,7 +492,10 @@ internal sealed class RestMethodAwareRoutingTests
         {
             _ = mapping switch
             {
-                "operation" => app.MapOpenTransportRest(Operation("GET", "items"), Options()),
+                "operation" => app.MapOpenTransportRest(
+                    Operation("GET", "items"),
+                    RestHost.Start(Options())
+                ),
                 "notAllowed" => app.MapOpenTransportNotAllowed("live"),
                 _ => app.MapOpenTransportRestFallback(),
             };
@@ -551,8 +570,11 @@ internal sealed class RestMethodAwareRoutingTests
         await using var app = await StartAsync(map: static endpoints =>
             {
                 var options = Options();
-                endpoints.MapOpenTransportRest(Operation("GET", "{name}"), options);
-                endpoints.MapOpenTransportRest(Operation("GET", "publish/{part}"), options);
+                endpoints.MapOpenTransportRest(Operation("GET", "{name}"), RestHost.Start(options));
+                endpoints.MapOpenTransportRest(
+                    Operation("GET", "publish/{part}"),
+                    RestHost.Start(options)
+                );
             })
             .ConfigureAwait(false);
 
@@ -870,8 +892,12 @@ internal sealed class RestMethodAwareRoutingTests
             {
                 var options = Options();
                 Action rest = () =>
-                    endpoints.MapOpenTransportRest(Operation("GET", "foo"), options);
-                Action notAllowed = () => endpoints.MapOpenTransportNotAllowed("Foo", options);
+                    endpoints.MapOpenTransportRest(
+                        Operation("GET", "foo"),
+                        RestHost.Start(options)
+                    );
+                Action notAllowed = () =>
+                    endpoints.MapOpenTransportNotAllowed("Foo", RestHost.Start(options));
                 (restFirst ? rest : notAllowed)();
                 (restFirst ? notAllowed : rest)();
             })
@@ -922,7 +948,8 @@ internal sealed class RestMethodAwareRoutingTests
     public async Task AGroupPrefixWithAConstraintOrADefaultIsRefused(string prefix)
     {
         await using var app = App();
-        app.MapGroup(prefix).MapOpenTransportRest(Operation("GET", "items"), Options());
+        app.MapGroup(prefix)
+            .MapOpenTransportRest(Operation("GET", "items"), RestHost.Start(Options()));
 
         Expect.Throws<InvalidOperationException>(() =>
             _ = ((IEndpointRouteBuilder)app)
@@ -936,12 +963,15 @@ internal sealed class RestMethodAwareRoutingTests
     {
         var first = new RestHostOptions(["https://a.example", AllowedOrigin], new RestValidator());
         var second = new RestHostOptions(["https://b.example", AllowedOrigin], new RestValidator());
-        endpoints.MapOpenTransportRest(Operation("GET", "a/{name}"), first);
+        endpoints.MapOpenTransportRest(Operation("GET", "a/{name}"), RestHost.Start(first));
         IEndpointConventionBuilder[] others =
         [
-            endpoints.MapOpenTransportRest(Operation("GET", "b/{name}"), second),
-            endpoints.MapOpenTransportNotAllowed("b/live", second),
-            endpoints.MapOpenTransportNotAllowed("b/client/{**opentransportClientChannel}", second),
+            endpoints.MapOpenTransportRest(Operation("GET", "b/{name}"), RestHost.Start(second)),
+            endpoints.MapOpenTransportNotAllowed("b/live", RestHost.Start(second)),
+            endpoints.MapOpenTransportNotAllowed(
+                "b/client/{**opentransportClientChannel}",
+                RestHost.Start(second)
+            ),
         ];
         if (secondHost is not null)
         {
@@ -955,11 +985,26 @@ internal sealed class RestMethodAwareRoutingTests
     private static void MapClientChannels(WebApplication endpoints)
     {
         var options = Options();
-        endpoints.MapOpenTransportRest(Operation("GET", "v1/entries/{name}"), options);
-        endpoints.MapOpenTransportRest(Operation("GET", "v1/entries/{name}/{b}"), options);
-        endpoints.MapOpenTransportRest(Operation("GET", "v1/entries/{name}/{b}/{c}"), options);
-        endpoints.MapOpenTransportRest(Operation("GET", "v1/local/{name}"), options);
-        endpoints.MapOpenTransportRest(Operation("GET", "v1/local/{name}/detail"), options);
+        endpoints.MapOpenTransportRest(
+            Operation("GET", "v1/entries/{name}"),
+            RestHost.Start(options)
+        );
+        endpoints.MapOpenTransportRest(
+            Operation("GET", "v1/entries/{name}/{b}"),
+            RestHost.Start(options)
+        );
+        endpoints.MapOpenTransportRest(
+            Operation("GET", "v1/entries/{name}/{b}/{c}"),
+            RestHost.Start(options)
+        );
+        endpoints.MapOpenTransportRest(
+            Operation("GET", "v1/local/{name}"),
+            RestHost.Start(options)
+        );
+        endpoints.MapOpenTransportRest(
+            Operation("GET", "v1/local/{name}/detail"),
+            RestHost.Start(options)
+        );
         endpoints.MapOpenTransportNotAllowed("v1/entries/changed");
         endpoints.MapOpenTransportNotAllowed("v1/entries/client/{**opentransportClientChannel}");
         endpoints.MapOpenTransportNotAllowed("v1/local/client/{**opentransportClientChannel}");
@@ -979,7 +1024,11 @@ internal sealed class RestMethodAwareRoutingTests
                 MapTwins(
                     preferredFirst,
                     byOrder,
-                    () => endpoints.MapOpenTransportRest(Operation("GET", "items"), Options())
+                    () =>
+                        endpoints.MapOpenTransportRest(
+                            Operation("GET", "items"),
+                            RestHost.Start(Options())
+                        )
                 )
             )
             .ConfigureAwait(false);
@@ -1043,9 +1092,9 @@ internal sealed class RestMethodAwareRoutingTests
         app.UseRouting();
         app.Use(
             (HttpContext context, RequestDelegate _) =>
-                RestEndpointRuntime.HandleAsync(context, other, options)
+                RestEndpointRuntime.HandleAsync(context, other, RestHost.Start(options))
         );
-        app.MapOpenTransportRest(Operation("GET", "items/{name}"), options);
+        app.MapOpenTransportRest(Operation("GET", "items/{name}"), RestHost.Start(options));
         await app.StartAsync().ConfigureAwait(false);
         using var client = app.GetTestClient();
 
@@ -1180,7 +1229,10 @@ internal sealed class RestMethodAwareRoutingTests
         var options = Options();
         Action publish = () =>
         {
-            var endpoint = app.MapOpenTransportRest(Operation("POST", "publish"), options);
+            var endpoint = app.MapOpenTransportRest(
+                Operation("POST", "publish"),
+                RestHost.Start(options)
+            );
             if (publishHost is not null)
             {
                 endpoint.RequireHost(publishHost);
@@ -1188,7 +1240,10 @@ internal sealed class RestMethodAwareRoutingTests
         };
         Action read = () =>
         {
-            var endpoint = app.MapOpenTransportRest(Operation("GET", "{name}"), options)
+            var endpoint = app.MapOpenTransportRest(
+                    Operation("GET", "{name}"),
+                    RestHost.Start(options)
+                )
                 .WithMetadata(new Marker("read"));
             if (readHost is not null)
             {

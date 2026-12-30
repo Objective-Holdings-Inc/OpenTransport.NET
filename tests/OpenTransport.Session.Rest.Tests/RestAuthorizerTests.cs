@@ -33,7 +33,7 @@ internal sealed class RestAuthorizerTests
     public async Task CustomAuthorizerCanDenyWhenHoldsAnyWouldAllow()
     {
         var authorizer = new ScriptedAuthorizer((_, _, _) => new ValueTask<bool>(false));
-        await using var host = await RestHost
+        await using var host = await RestApp
             .StartAsync(authorizer: authorizer)
             .ConfigureAwait(false);
 
@@ -53,7 +53,7 @@ internal sealed class RestAuthorizerTests
     public async Task CustomAuthorizerCanDenyAnonymousOperation()
     {
         var authorizer = new ScriptedAuthorizer((_, _, _) => new ValueTask<bool>(false));
-        await using var host = await RestHost
+        await using var host = await RestApp
             .StartAsync(authorizer: authorizer)
             .ConfigureAwait(false);
 
@@ -75,7 +75,7 @@ internal sealed class RestAuthorizerTests
             (principal, op, _) =>
                 new ValueTask<bool>(principal is not null && op.Key == "v1/public/locked")
         );
-        await using var host = await RestHost
+        await using var host = await RestApp
             .StartAsync(authorizer: authorizer)
             .ConfigureAwait(false);
 
@@ -94,7 +94,7 @@ internal sealed class RestAuthorizerTests
         var authorizer = new ScriptedAuthorizer(
             (_, _, _) => throw new InvalidOperationException("rest-authorizer-secret")
         );
-        await using var host = await RestHost
+        await using var host = await RestApp
             .StartAsync(authorizer: authorizer)
             .ConfigureAwait(false);
 
@@ -113,7 +113,7 @@ internal sealed class RestAuthorizerTests
     public async Task UnauthenticatedNonAnonymousOperationIs401WithoutCallingAuthorizer()
     {
         var authorizer = new ScriptedAuthorizer((_, _, _) => new ValueTask<bool>(true));
-        await using var host = await RestHost
+        await using var host = await RestApp
             .StartAsync(authorizer: authorizer)
             .ConfigureAwait(false);
 
@@ -140,7 +140,7 @@ internal sealed class RestAuthorizerTests
                         && groups[0] == "org:alpha"
                 )
         );
-        await using var host = await RestHost
+        await using var host = await RestApp
             .StartAsync(authorizer: authorizer)
             .ConfigureAwait(false);
 
@@ -165,7 +165,7 @@ internal sealed class RestAuthorizerTests
     public async Task CustomAuthorizerDeniesWith403BeforeInvalidJsonBody()
     {
         var authorizer = new ScriptedAuthorizer((_, _, _) => new ValueTask<bool>(false));
-        await using var host = await RestHost
+        await using var host = await RestApp
             .StartAsync(authorizer: authorizer)
             .ConfigureAwait(false);
 
@@ -194,7 +194,7 @@ internal sealed class RestAuthorizerTests
     public async Task CustomAuthorizerDeniesWith403BeforeOversizedBody()
     {
         var authorizer = new ScriptedAuthorizer((_, _, _) => new ValueTask<bool>(false));
-        await using var host = await RestHost
+        await using var host = await RestApp
             .StartAsync(authorizer: authorizer)
             .ConfigureAwait(false);
 

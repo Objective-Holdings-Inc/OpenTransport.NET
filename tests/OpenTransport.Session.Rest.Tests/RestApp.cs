@@ -14,12 +14,12 @@ using OpenTransport.Session;
 
 namespace OpenTransport.Session.Rest.Tests;
 
-internal sealed class RestHost : IAsyncDisposable
+internal sealed class RestApp : IAsyncDisposable
 {
     private readonly WebApplication _app;
     private int _disposed;
 
-    private RestHost(
+    private RestApp(
         WebApplication app,
         HttpClient client,
         TestServer server,
@@ -42,7 +42,7 @@ internal sealed class RestHost : IAsyncDisposable
 
     internal TrackingHub Tracking { get; }
 
-    internal static async Task<RestHost> StartAsync(
+    internal static async Task<RestApp> StartAsync(
         Func<bool>? draining = null,
         Action<IServiceCollection>? configure = null,
         bool fallback = true,
@@ -75,7 +75,7 @@ internal sealed class RestHost : IAsyncDisposable
         }
 
         await app.StartAsync().ConfigureAwait(false);
-        return new RestHost(app, app.GetTestClient(), app.GetTestServer(), validator, tracking);
+        return new RestApp(app, app.GetTestClient(), app.GetTestServer(), validator, tracking);
     }
 
     public async ValueTask DisposeAsync()
@@ -303,7 +303,7 @@ internal sealed class RestHost : IAsyncDisposable
                         }
                     );
                     await RestEndpointRuntime
-                        .HandleAsync(context, operation, options)
+                        .HandleAsync(context, operation, RestHost.Start(options))
                         .ConfigureAwait(false);
                 }
             )
@@ -403,7 +403,11 @@ internal sealed class RestHost : IAsyncDisposable
         string template,
         OperationDescriptor descriptor,
         RestInvoke invoke
-    ) => app.MapOpenTransportRest(new RestOperation(method, template, descriptor, invoke), options);
+    ) =>
+        app.MapOpenTransportRest(
+            new RestOperation(method, template, descriptor, invoke),
+            RestHost.Start(options)
+        );
 
     private static OperationDescriptor Op(
         string key,

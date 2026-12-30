@@ -417,7 +417,9 @@ internal sealed class ScopeInitializerTests
         );
         var app = builder.Build();
         await using var appLifetime = app.ConfigureAwait(false);
-        var restOptions = new RestHostOptions(["https://app.example"], new TestUserValidator());
+        var restOptions = RestHost.Start(
+            new RestHostOptions(["https://app.example"], new TestUserValidator())
+        );
         assembly
             .GetType("Demo.DemoRest")!
             .GetMethod("MapDemoRest", BindingFlags.Public | BindingFlags.Static)!
@@ -1106,7 +1108,9 @@ internal sealed class ScopeInitializerTests
                 null,
                 [
                     app,
-                    new RestHostOptions(["https://app.example"], new TokenSubjectValidator()),
+                    RestHost.Start(
+                        new RestHostOptions(["https://app.example"], new TokenSubjectValidator())
+                    ),
                     true,
                 ]
             );

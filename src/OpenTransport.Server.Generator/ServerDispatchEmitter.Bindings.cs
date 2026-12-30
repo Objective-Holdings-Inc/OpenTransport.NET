@@ -222,7 +222,7 @@ internal static partial class ServerDispatchEmitter
                 restOps,
                 records,
                 boundPushHubs,
-                mapsRest: di.RestHostOptions is not null && di.EndpointRouteBuilder is not null
+                mapsRest: di.RestHost is not null && di.EndpointRouteBuilder is not null
             );
         }
 

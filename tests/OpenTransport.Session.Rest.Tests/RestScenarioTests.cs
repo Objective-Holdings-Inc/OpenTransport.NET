@@ -21,7 +21,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestUnaryGet()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         var answer = await RestHttp
             .SendAsync(
                 host.Client,
@@ -46,7 +46,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestDefaultAcceptIsJson()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         var answer = await RestHttp
             .SendAsync(
                 host.Client,
@@ -66,7 +66,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestUnaryPostMsgpack()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         var answer = await RestHttp
             .SendAsync(
                 host.Client,
@@ -98,7 +98,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestTwoParameters()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         var answer = await RestHttp
             .SendAsync(host.Client, "GET", "/v1/items/at/7/2026-12-02", "member")
             .ConfigureAwait(false);
@@ -112,7 +112,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestNonCanonicalParameter()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         await ExpectProblem(
                 host,
                 "GET",
@@ -151,7 +151,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestServerStream()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         var answer = await RestHttp
             .SendAsync(
                 host.Client,
@@ -188,7 +188,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestServerStreamProblemAfter200()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         host.Tracking.WatchFailAfterFirst = true;
         var answer = await RestHttp
             .SendAsync(
@@ -225,7 +225,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestClientStream()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         var answer = await RestHttp
             .SendAsync(
                 host.Client,
@@ -251,7 +251,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestClientStreamMissingEnd()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         await ExpectProblem(
                 host,
                 "POST",
@@ -272,7 +272,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestNotProjected()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         await ExpectProblem(
                 host,
                 "GET",
@@ -291,7 +291,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestSessionOnlyHubOperation()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         await ExpectProblem(host, "GET", "/v1/local/latest", "member", 405, "not-allowed")
             .ConfigureAwait(false);
         await ExpectProblem(host, "POST", "/v1/local/follow", "member", 405, "not-allowed")
@@ -303,7 +303,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestWrongMethod()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         var answer = await RestHttp
             .SendAsync(
                 host.Client,
@@ -321,7 +321,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestUnknownPath()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         await ExpectProblem(host, "GET", "/v1/items/nothing", "member", 404, "unknown-operation")
             .ConfigureAwait(false);
     }
@@ -329,7 +329,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestQueryRefused()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         await ExpectProblem(
                 host,
                 "GET",
@@ -362,7 +362,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestGetWithBodyIsInvalidData()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         var answer = await RestHttp
             .SendAsync(
                 host.Client,
@@ -386,7 +386,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestNoToken()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         var answer = await RestHttp
             .SendAsync(
                 host.Client,
@@ -407,7 +407,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestAnonymousOperation()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         var answer = await RestHttp
             .SendAsync(
                 host.Client,
@@ -423,7 +423,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestAnonymousOperationRefusedToken()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         var answer = await RestHttp
             .SendAsync(
                 host.Client,
@@ -443,7 +443,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestAnonymousOperationMalformedAuthorization()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         string[] values =
         [
             "Basic dXNlcjpwYXNz",
@@ -468,7 +468,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestForbidden()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         await ExpectProblem(
                 host,
                 "POST",
@@ -485,7 +485,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestEmptyRolesDeniesAll()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         await ExpectProblem(host, "GET", "/v1/public/locked", "member", 403, "forbidden")
             .ConfigureAwait(false);
         var unauthenticated = await RestHttp
@@ -503,7 +503,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestMediaTypes()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         await ExpectProblem(
                 host,
                 "POST",
@@ -544,7 +544,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestProblemSameAsSession()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         var answer = await RestHttp
             .SendAsync(
                 host.Client,
@@ -567,7 +567,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestCorsPreflight()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         var allowed = await RestHttp
             .SendAsync(
                 host.Client,
@@ -648,7 +648,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestCorsOnActualRequest()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         var allowed = await RestHttp
             .SendAsync(
                 host.Client,
@@ -699,7 +699,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestRequestValidatorReturns422()
     {
-        await using var host = await RestHost
+        await using var host = await RestApp
             .StartAsync(configure: services =>
                 services.AddSingleton<
                     IRequestValidator<ReadOnlyMemory<byte>>,
@@ -738,7 +738,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestUndeclaredHandlerProblemIs500()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         var answer = await RestHttp
             .SendAsync(
                 host.Client,
@@ -757,7 +757,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestJudgingOrder()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         await ExpectProblem(
                 host,
                 "GET",
@@ -791,7 +791,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestBearerTokenAtTheLimit()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         var answer = await RestHttp
             .SendAsync(
                 host.Client,
@@ -808,7 +808,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestBearerTokenOverTheLimit()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         var gets = host.Tracking.Gets;
         var answer = await RestHttp
             .SendAsync(
@@ -830,7 +830,7 @@ internal sealed class RestScenarioTests
     [Test]
     public async Task RestTwoAuthorizationFields()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         var gets = host.Tracking.Gets;
         var welcome = await RestHttp
             .SendAsync(
@@ -867,7 +867,7 @@ internal sealed class RestScenarioTests
     [Arguments("rest-cors-vary-on-actual-responses")]
     public async Task SharedScenario(string id)
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         using var document = ReadScenarios();
         RestAnswer? answer = null;
         foreach (var step in Steps(document, id))
@@ -904,7 +904,7 @@ internal sealed class RestScenarioTests
             .GetProperty("steps")
             .EnumerateArray();
 
-    private static void ApplyApp(RestHost host, JsonElement step)
+    private static void ApplyApp(RestApp host, JsonElement step)
     {
         var operation = step.GetProperty("operation").GetString()!;
         var action = step.GetProperty("do").GetString();
@@ -925,7 +925,7 @@ internal sealed class RestScenarioTests
     }
 
     // Sent on the server's request, so the method's casing and the raw target arrive as written.
-    private static async Task<RestAnswer> SendAsync(RestHost host, JsonElement http)
+    private static async Task<RestAnswer> SendAsync(RestApp host, JsonElement http)
     {
         var target = http.GetProperty("target").GetString()!;
         var context = await host
@@ -1019,7 +1019,7 @@ internal sealed class RestScenarioTests
     }
 
     private static async Task ExpectProblem(
-        RestHost host,
+        RestApp host,
         string method,
         string target,
         string? principal,

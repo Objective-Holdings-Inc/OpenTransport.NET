@@ -98,7 +98,7 @@ internal static class SubjectRevocation
         }
     }
 
-    private static void ThrowIfAny(Exception?[] errors, CancellationToken cancellationToken)
+    internal static void ThrowIfAny(Exception?[] errors, CancellationToken cancellationToken)
     {
         List<Exception>? failures = null;
         var allCanceled = true;
@@ -128,7 +128,7 @@ internal static class SubjectRevocation
         if (allCanceled && cancellationToken.IsCancellationRequested)
         {
             throw new OperationCanceledException(
-                "Revoking matching sessions was canceled.",
+                "Revoking by subject was canceled.",
                 cancellationToken
             );
         }

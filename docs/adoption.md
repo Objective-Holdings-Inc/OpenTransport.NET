@@ -695,6 +695,60 @@ even when the validator ignores its cancellation token or blocks its calling thr
 stop that work: a blocking validator still occupies one thread-pool thread until it returns, so
 `ValidateAsync` should observe the token and must not block.
 
+### REST calls end with their credential
+
+Map REST with a `RestHost`. It carries the service's `RestHostOptions` and tracks every request that carried a token
+([OT-SES-824](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)). Keep the instance: it
+is how you revoke.
+
+```csharp
+await using var rest = RestHost.Start(
+    new RestHostOptions(allowedOrigins, validator),
+    maximumCredentialLifetime: TimeSpan.FromHours(1),
+    expiryGrace: TimeSpan.FromSeconds(5),
+    terminalWriteDeadline: TimeSpan.FromSeconds(5),
+    credentialValidationDeadline: TimeSpan.FromSeconds(10)
+);
+app.MapNotesRest(rest);
+
+// Record the revocation in the validator's store first, so that new requests are refused.
+await rest.RevokeBySubjectAsync(subject, issuer);
+```
+
+`MaximumCredentialLifetime` is 30 s to 24 h (default 1 h), `ExpiryGrace` 0 to 30 s (default 5 s) and
+`TerminalWriteDeadline` above 0 to 30 s (default 5 s). `CredentialValidationDeadline`, above 0 to 30 s (default 10 s),
+bounds `ICredentialValidator.ValidateAsync` for one request
+([OT-SES-835](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)): past it, or when the
+validator throws, the answer is 500 `internal-error`, the validator's token is cancelled and a later result is
+discarded. The 500 is aborted when it is not taken within `TerminalWriteDeadline`. A revocation names a subject, so it
+applies to a request once the validator has returned that subject: the answer is then 401 and the handler does not run.
+A request whose validator gives no result gets the 500. A token already expired is refused, whatever tolerance the
+validator has. When the expiry plus the grace passes, or the subject is revoked, the handler's `CancellationToken` is
+cancelled and nothing it gives afterwards is used:
+
+- with no status sent, the answer is 401 `unauthenticated`;
+- a server stream that answered 200 ends with a `PROBLEM` 401 `unauthenticated`;
+- a `MESSAGE` the transport has not taken, or anything not finished by `TerminalWriteDeadline`, aborts the response;
+- a unary or client-stream response already being written may complete inside that deadline.
+
+A handler that ignores the cancellation is abandoned at the deadline: the client is answered and the handler keeps
+running. Its request lasts until it returns, so its scoped services stay usable; observe the token all the same.
+`CountBySubject` and `RevokeBySubjectAsync` see this process only. A request without an `Authorization` header is
+anonymous and is neither counted nor ended.
+
+`DisposeAsync` ends the authenticated calls of the host the same way with 503 `unavailable`, and every request that
+arrives afterwards gets that 503 once its credential has been judged. It completes when those calls are answered;
+anonymous calls already running go on. Kestrel's shutdown waits for running requests, so dispose the host when the
+application begins to stop.
+
+The runtime completes every authenticated response itself, so middleware cannot append to one.
+
+Kestrel does not say when a client has taken a response, so on Kestrel an ended call's response is aborted when the
+deadline passes even after it was written. On HTTP/2 the reset can reach a client that already saw the stream end.
+RFC 9113 section 5.1 lets it treat that as a connection error: `HttpClient` ignores it, a stricter client or a proxy
+may close the connection with every request on it. On HTTP/1.1 the abort closes the connection, so authenticated server streams and the answer of an ended call send `Connection: close`. Other
+servers, the test server among them, end a response only when its request returns, and are not aborted then.
+
 ### Anonymous sessions
 
 A client with no token opens an anonymous session ([OT-SES-226](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)):

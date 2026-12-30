@@ -304,7 +304,9 @@ internal sealed partial class CrossAssemblyCompositionTests
         InvokeAddDemo(hostAssembly, builder.Services);
         var app = builder.Build();
         await using var appLifetime = app.ConfigureAwait(false);
-        var restOptions = new RestHostOptions(["https://app.example"], new AllowUserValidator());
+        var restOptions = RestHost.Start(
+            new RestHostOptions(["https://app.example"], new AllowUserValidator())
+        );
         InvokeMapDemoRest(hostAssembly, app, restOptions);
         await app.StartAsync().ConfigureAwait(false);
         try
@@ -1237,7 +1239,7 @@ internal sealed partial class CrossAssemblyCompositionTests
     private static void InvokeMapDemoRest(
         Assembly assembly,
         IEndpointRouteBuilder endpoints,
-        RestHostOptions options
+        RestHost options
     )
     {
         var rest = assembly.GetType("Shared.Contracts.DemoRest")!;

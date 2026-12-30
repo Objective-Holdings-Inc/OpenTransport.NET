@@ -11,7 +11,7 @@ namespace OpenTransport.Session.Rest;
 public static class RestEndpointRouteBuilderExtensions
 {
     /// <summary>
-    /// Maps <paramref name="operation"/> at <c>/</c> plus its template, all HTTP methods, with
+    /// Maps <paramref name="operation"/> of <paramref name="host"/> at <c>/</c> plus its template, all HTTP methods, with
     /// <c>AllowAnonymous</c> so a host fallback policy cannot preempt OT-SES-803. Where mapped paths
     /// overlap, a request goes to the one that serves its raw path and method among those its router
     /// offers. A <c>MapGroup</c> prefix holds only literal and <c>{name}</c> segments.
@@ -20,17 +20,17 @@ public static class RestEndpointRouteBuilderExtensions
     /// <see cref="RestServiceCollectionExtensions.AddOpenTransportRest"/> was not called, or the path
     /// has the shape of one mapped on this builder with
     /// <see cref="MapOpenTransportNotAllowed(IEndpointRouteBuilder, string)"/> or
-    /// <see cref="MapOpenTransportNotAllowed(IEndpointRouteBuilder, string, RestHostOptions)"/>.
+    /// <see cref="MapOpenTransportNotAllowed(IEndpointRouteBuilder, string, RestHost)"/>.
     /// </exception>
     public static IEndpointConventionBuilder MapOpenTransportRest(
         this IEndpointRouteBuilder endpoints,
         RestOperation operation,
-        RestHostOptions options
+        RestHost host
     )
     {
         ArgumentNullException.ThrowIfNull(endpoints);
         ArgumentNullException.ThrowIfNull(operation);
-        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(host);
         EnsureRegistered(endpoints);
         var builder = RestBuilderRoutes.Of(endpoints);
         return MapRoute(
@@ -39,8 +39,8 @@ public static class RestEndpointRouteBuilderExtensions
             "/" + operation.Template,
             operation.Segments,
             operation.Invoke is null ? null : operation.Method,
-            options,
-            context => RestEndpointRuntime.HandleAsync(context, operation, options, builder)
+            host.Options,
+            context => RestEndpointRuntime.HandleAsync(context, operation, host, builder)
         );
     }
 
@@ -53,8 +53,8 @@ public static class RestEndpointRouteBuilderExtensions
     /// </summary>
     /// <remarks>
     /// The path names no service. A refusal here carries the CORS headers only for an origin that
-    /// every <see cref="RestHostOptions"/> mapped on this route builder for the request's host
-    /// allows, unless a route mapped with options ranks above this one for the request path.
+    /// every <see cref="RestHost"/> mapped on this route builder for the request's host
+    /// allows, unless a route mapped with a host ranks above this one for the request path.
     /// </remarks>
     /// <exception cref="ArgumentException">
     /// A segment is not a literal, <c>{name}</c> or a trailing <c>{**name}</c>.
@@ -76,11 +76,11 @@ public static class RestEndpointRouteBuilderExtensions
     }
 
     /// <summary>
-    /// Maps a known non-REST path of the service of <paramref name="options"/>, as
+    /// Maps a known non-REST path of the service of <paramref name="host"/>, as
     /// <see cref="MapOpenTransportNotAllowed(IEndpointRouteBuilder, string)"/> does.
     /// </summary>
     /// <remarks>
-    /// A refusal here carries the CORS headers for an origin that <paramref name="options"/> allows,
+    /// A refusal here carries the CORS headers for an origin that <paramref name="host"/> allows,
     /// never for one that only another service allows.
     /// </remarks>
     /// <exception cref="ArgumentException">
@@ -95,13 +95,13 @@ public static class RestEndpointRouteBuilderExtensions
     public static IEndpointConventionBuilder MapOpenTransportNotAllowed(
         this IEndpointRouteBuilder endpoints,
         string path,
-        RestHostOptions options
+        RestHost host
     )
     {
         ArgumentNullException.ThrowIfNull(endpoints);
         ArgumentException.ThrowIfNullOrEmpty(path);
-        ArgumentNullException.ThrowIfNull(options);
-        return MapNotAllowed(endpoints, path, options);
+        ArgumentNullException.ThrowIfNull(host);
+        return MapNotAllowed(endpoints, path, host.Options);
     }
 
     private static IEndpointConventionBuilder MapNotAllowed(

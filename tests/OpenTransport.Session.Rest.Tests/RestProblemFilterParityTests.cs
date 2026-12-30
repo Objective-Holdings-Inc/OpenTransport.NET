@@ -67,7 +67,7 @@ internal sealed class RestProblemFilterParityTests
                     ),
                     (_, _) => throw new ProblemException(holder!.NextProblem!)
                 ),
-                options
+                RestHost.Start(options)
             );
 
             app.MapOpenTransportRest(
@@ -87,7 +87,7 @@ internal sealed class RestProblemFilterParityTests
                         return ValueTask.CompletedTask;
                     }
                 ),
-                options
+                RestHost.Start(options)
             );
 
             app.MapOpenTransportRest(
@@ -109,7 +109,7 @@ internal sealed class RestProblemFilterParityTests
                         return ValueTask.CompletedTask;
                     }
                 ),
-                options
+                RestHost.Start(options)
             );
 
             app.MapOpenTransportRest(
@@ -129,7 +129,7 @@ internal sealed class RestProblemFilterParityTests
                         return ValueTask.CompletedTask;
                     }
                 ),
-                options
+                RestHost.Start(options)
             );
 
             app.MapOpenTransportRest(
@@ -155,7 +155,7 @@ internal sealed class RestProblemFilterParityTests
                         }
                     }
                 ),
-                options
+                RestHost.Start(options)
             );
 
             app.MapOpenTransportRest(
@@ -175,7 +175,7 @@ internal sealed class RestProblemFilterParityTests
                         return ValueTask.CompletedTask;
                     }
                 ),
-                options
+                RestHost.Start(options)
             );
 
             await app.StartAsync().ConfigureAwait(false);
@@ -287,7 +287,7 @@ internal sealed class RestProblemFilterParityTests
                 new OperationDescriptor("v1/filter/unary", CallShape.Unary, [], ["member"]),
                 (_, _) => ValueTask.CompletedTask
             ),
-            new RestHostOptions(["https://app.example"], new CancelingValidator())
+            RestHost.Start(new RestHostOptions(["https://app.example"], new CancelingValidator()))
         );
         await app.StartAsync().ConfigureAwait(false);
         using var client = app.GetTestClient();

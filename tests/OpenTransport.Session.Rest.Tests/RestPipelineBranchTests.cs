@@ -49,12 +49,20 @@ internal sealed class RestPipelineBranchTests
                 Branch(
                     app,
                     "/a",
-                    map => map.MapOpenTransportRest(Operation("POST", "publish"), options)
+                    map =>
+                        map.MapOpenTransportRest(
+                            Operation("POST", "publish"),
+                            RestHost.Start(options)
+                        )
                 );
                 Branch(
                     app,
                     "/b",
-                    map => map.MapOpenTransportRest(Operation("GET", "{name}"), options)
+                    map =>
+                        map.MapOpenTransportRest(
+                            Operation("GET", "{name}"),
+                            RestHost.Start(options)
+                        )
                 );
             })
             .ConfigureAwait(false);
@@ -83,9 +91,18 @@ internal sealed class RestPipelineBranchTests
                         prefix,
                         map =>
                         {
-                            map.MapOpenTransportRest(Operation("GET", "items/{name}"), options);
-                            map.MapOpenTransportNotAllowed("items/changed", options);
-                            map.MapOpenTransportNotAllowed("items/client/{**rest}", options);
+                            map.MapOpenTransportRest(
+                                Operation("GET", "items/{name}"),
+                                RestHost.Start(options)
+                            );
+                            map.MapOpenTransportNotAllowed(
+                                "items/changed",
+                                RestHost.Start(options)
+                            );
+                            map.MapOpenTransportNotAllowed(
+                                "items/client/{**rest}",
+                                RestHost.Start(options)
+                            );
                             map.Map(
                                 "/{**all}",
                                 static context => context.Response.WriteAsync("host")
@@ -127,9 +144,10 @@ internal sealed class RestPipelineBranchTests
         await using var app = await StartAsync(app =>
             {
                 var options = Options();
-                app.MapOpenTransportRest(Operation("POST", "publish"), options)
+                app.MapOpenTransportRest(Operation("POST", "publish"), RestHost.Start(options))
                     .RequireHost(publishHost);
-                app.MapOpenTransportRest(Operation("GET", "{name}"), options).RequireHost(readHost);
+                app.MapOpenTransportRest(Operation("GET", "{name}"), RestHost.Start(options))
+                    .RequireHost(readHost);
                 app.Map("/{**all}", static context => context.Response.WriteAsync("host"));
             })
             .ConfigureAwait(false);
@@ -144,8 +162,11 @@ internal sealed class RestPipelineBranchTests
         await using var app = await StartAsync(static app =>
             {
                 var options = Options();
-                app.MapOpenTransportNotAllowed("h/client/{**rest}", options);
-                app.MapOpenTransportRest(Operation("GET", "h/{a}/{b}/{c}/{d}"), options);
+                app.MapOpenTransportNotAllowed("h/client/{**rest}", RestHost.Start(options));
+                app.MapOpenTransportRest(
+                    Operation("GET", "h/{a}/{b}/{c}/{d}"),
+                    RestHost.Start(options)
+                );
                 app.Map("/{**all}", static context => context.Response.WriteAsync("host"));
             })
             .ConfigureAwait(false);

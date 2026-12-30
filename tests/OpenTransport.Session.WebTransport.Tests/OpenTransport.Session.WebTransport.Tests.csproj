@@ -17,6 +17,7 @@
     <ProjectReference Include="../../src/OpenTransport.Server.Generator/OpenTransport.Server.Generator.csproj" />
     <ProjectReference Include="../../src/OpenTransport.Session.WebTransport/OpenTransport.Session.WebTransport.csproj" />
     <ProjectReference Include="../../src/OpenTransport.Session/OpenTransport.Session.csproj" />
+    <ProjectReference Include="../../src/OpenTransport.Session.Rest/OpenTransport.Session.Rest.csproj" />
     <Compile Include="../Shared/SessionTelemetryProbe.cs" Link="SessionTelemetryProbe.cs" />
     <ProjectReference Include="../../src/OpenTransport.Serialization/OpenTransport.Serialization.csproj" />
     <ProjectReference Include="../../samples/Notes/OpenTransport.Samples.Notes.csproj" />

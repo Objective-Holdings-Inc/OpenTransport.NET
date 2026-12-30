@@ -43,21 +43,21 @@ internal static partial class ServerDispatchEmitter
             "/// <summary>Maps REST operations, 405 routes for session-only and non-REST shapes, and an optional 404 fallback.</summary>"
         );
         code.Open(
-            $"{access} static global::Microsoft.AspNetCore.Routing.IEndpointRouteBuilder Map{serviceName}Rest(this global::Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints, {RestNs}.RestHostOptions options, bool fallback = false)"
+            $"{access} static global::Microsoft.AspNetCore.Routing.IEndpointRouteBuilder Map{serviceName}Rest(this global::Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints, {RestNs}.RestHost host, bool fallback = false)"
         );
         code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(endpoints);");
-        code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(options);");
+        code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(host);");
         foreach (var op in restOps.OrderBy(o => o.ComposedPath, StringComparer.Ordinal))
         {
             code.Line(
-                $"{RestNs}.RestEndpointRouteBuilderExtensions.MapOpenTransportRest(endpoints, new {RestNs}.RestOperation({Quote(op.Operation.Method!)}, {Quote(op.ComposedPath)}, {RestDescriptor(op)}, Invoke_{op.Constant}), options);"
+                $"{RestNs}.RestEndpointRouteBuilderExtensions.MapOpenTransportRest(endpoints, new {RestNs}.RestOperation({Quote(op.Operation.Method!)}, {Quote(op.ComposedPath)}, {RestDescriptor(op)}, Invoke_{op.Constant}), host);"
             );
         }
 
         foreach (var path in notAllowed)
         {
             code.Line(
-                $"{RestNs}.RestEndpointRouteBuilderExtensions.MapOpenTransportNotAllowed(endpoints, {Quote(path)}, options);"
+                $"{RestNs}.RestEndpointRouteBuilderExtensions.MapOpenTransportNotAllowed(endpoints, {Quote(path)}, host);"
             );
         }
 

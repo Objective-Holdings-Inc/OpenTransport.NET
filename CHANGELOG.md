@@ -9,6 +9,43 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 - The package declares `LICENSE.md` as its licence, like every other package, in place of `MIT AND Unicode-3.0`. The
   Unicode License V3 notice stays in `THIRD-PARTY-NOTICES.md`, packed with the package.
 
+### REST calls end when their credential expires or is revoked (`OpenTransport.Session.Rest`, `OpenTransport.Server.Generator`; #275)
+
+- Security: an authenticated REST call, a server stream included, could outlive its token and could not be revoked.
+  It now ends as OT-SES-824 says.
+- **Breaking:** REST is mapped with the new `RestHost`, not with `RestHostOptions`. `MapOpenTransportRest`,
+  `MapOpenTransportNotAllowed(path, host)`, `RestEndpointRuntime.HandleAsync` and the generated `Map{Service}Rest` take
+  it. There is no overload that maps without it. Write `RestHost.Start(options)` once per service and pass it to every
+  mapping.
+- New `RestHost.Start(options, maximumCredentialLifetime, expiryGrace, terminalWriteDeadline,
+  credentialValidationDeadline)`, the four times optional, their properties, `CountBySubject`, `RevokeBySubjectAsync`
+  and `DisposeAsync`. The first three have the defaults and ranges of `SessionOptions`; the last those of its
+  `RefreshValidationDeadline`.
+- **Breaking:** a REST credential validation now has a time limit (OT-SES-835; default 10 s, at most 30 s). Past it the
+  request is answered 500 `internal-error` and the validator's token is cancelled. That 500, for a throwing validator
+  too, is aborted when not taken within `TerminalWriteDeadline`, and on HTTP/1.1 sends `Connection: close`. A subject
+  revoked while its token is validated is answered 401 once the validator has returned it. A token already expired when
+  the validator returns gets the 401 under the same deadline.
+- Security: an exception of a validator, or of a callback on its token, is logged by type only.
+- Disposing a `RestHost` ends its authenticated calls with 503 `unavailable` (a server stream with that `PROBLEM`) and
+  answers every later request the same way once its credential has been judged.
+- **Breaking:** a REST token is now capped at one hour from accept unless `MaximumCredentialLifetime` says otherwise,
+  and one whose expiry is not in the future is refused with 401, although the validator accepted it.
+- **Breaking:** an authenticated response is completed by the runtime (`HttpResponse.CompleteAsync`), so middleware
+  cannot append to it afterwards.
+- **Breaking:** every refusal of a request that carried an `Authorization` header, a 400, 403, 404 or 405 included,
+  carries `Cache-Control: no-store`.
+- **Breaking:** on Kestrel over HTTP/1.1 an authenticated server stream, and the answer of an ended call, send
+  `Connection: close`.
+- On Kestrel, an ended call's response is aborted when `TerminalWriteDeadline` passes, whether or not the client took
+  it: the server cannot tell. On HTTP/2 the reset can reach a client that already saw the stream end. RFC 9113 section
+  5.1 lets it treat that as a connection error: `HttpClient` ignores it, a stricter client or a proxy may close the
+  connection with every request on it.
+- A handler that ignores cancellation is answered for at the deadline and keeps running; its request, and with it its
+  scoped services, lasts until it returns.
+- The spec pin does not move: OT-SES-824 is newer than the pinned commit, and the commits between bring catalog
+  format 1.1 and file transfer, which this repository does not implement yet (#283, #279).
+
 ### Catalog format 1.1: type namespaces and one DTO library (`OpenTransport.ClientGenerator`, `OpenTransport.OpenApi`, the generators; #283)
 
 - Breaking: the catalog writer emits format `1.1` only: every type entry has the `namespace` of its C# type, references are

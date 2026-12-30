@@ -54,7 +54,7 @@ internal sealed class RestCallScopeInitializerTests
                                 return ValueTask.CompletedTask;
                             }
                         ),
-                        options
+                        RestHost.Start(options)
                     );
                     app.MapOpenTransportRest(
                         new RestOperation(
@@ -78,7 +78,7 @@ internal sealed class RestCallScopeInitializerTests
                                 return ValueTask.CompletedTask;
                             }
                         ),
-                        options
+                        RestHost.Start(options)
                     );
                     app.MapOpenTransportRest(
                         new RestOperation(
@@ -97,7 +97,7 @@ internal sealed class RestCallScopeInitializerTests
                                 return ValueTask.CompletedTask;
                             }
                         ),
-                        options
+                        RestHost.Start(options)
                     );
                 }
             )
@@ -213,7 +213,7 @@ internal sealed class RestCallScopeInitializerTests
                                 return ValueTask.CompletedTask;
                             }
                         ),
-                        options
+                        RestHost.Start(options)
                     );
                 }
             )
@@ -279,7 +279,7 @@ internal sealed class RestCallScopeInitializerTests
                                 return ValueTask.CompletedTask;
                             }
                         ),
-                        options
+                        RestHost.Start(options)
                     );
                 }
             )
@@ -349,7 +349,7 @@ internal sealed class RestCallScopeInitializerTests
                             ),
                             (_, _) => ValueTask.CompletedTask
                         ),
-                        options
+                        RestHost.Start(options)
                     );
                 }
             )

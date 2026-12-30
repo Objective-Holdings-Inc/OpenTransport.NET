@@ -98,7 +98,9 @@ internal sealed class ProtocolProblemBypassTests
 
         var app = builder.Build();
         await using var appLifetime = app.ConfigureAwait(false);
-        var options = new RestHostOptions(["https://app.example"], new AllowUserValidator());
+        var options = RestHost.Start(
+            new RestHostOptions(["https://app.example"], new AllowUserValidator())
+        );
         assembly
             .GetType("Demo.DemoRest")!
             .GetMethod("MapDemoRest", BindingFlags.Public | BindingFlags.Static)!

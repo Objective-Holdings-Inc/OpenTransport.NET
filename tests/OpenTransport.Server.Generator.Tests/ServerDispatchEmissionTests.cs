@@ -561,21 +561,21 @@ internal sealed class ServerDispatchEmissionTests
         var rest = run.Files["DemoRest.g.cs"];
         Expect.That(
             rest.Contains(
-                "MapOpenTransportNotAllowed(endpoints, \"api/desk/latest\", options)",
+                "MapOpenTransportNotAllowed(endpoints, \"api/desk/latest\", host)",
                 StringComparison.Ordinal
             ),
             "session-only 405"
         );
         Expect.That(
             rest.Contains(
-                "MapOpenTransportNotAllowed(endpoints, \"api/desk/chat/{id}\", options)",
+                "MapOpenTransportNotAllowed(endpoints, \"api/desk/chat/{id}\", host)",
                 StringComparison.Ordinal
             ),
             "duplex 405"
         );
         Expect.That(
             rest.Contains(
-                "MapOpenTransportNotAllowed(endpoints, \"api/desk/client/{**opentransportClientChannel}\", options)",
+                "MapOpenTransportNotAllowed(endpoints, \"api/desk/client/{**opentransportClientChannel}\", host)",
                 StringComparison.Ordinal
             ),
             "hub client 405"

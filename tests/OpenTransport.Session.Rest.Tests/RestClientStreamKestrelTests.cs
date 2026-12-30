@@ -223,7 +223,7 @@ internal sealed class RestClientStreamKestrelTests
                         return ValueTask.CompletedTask;
                     }
                 ),
-                options
+                RestHost.Start(options)
             );
             await app.StartAsync().ConfigureAwait(false);
             var address = app
@@ -327,7 +327,7 @@ internal sealed class RestClientStreamKestrelTests
                     invocation.CompleteUnary(Wires.Tick(invocation.Codec, totalBytes));
                 }
             ),
-            options
+            RestHost.Start(options)
         );
     }
 

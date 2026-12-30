@@ -3558,15 +3558,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     private void ArmExpiryTimer(long generation, ExpiryDeadline deadline)
     {
-        var due = deadline.Remaining(_options.TimeProvider);
-        due =
-            due <= TimeSpan.Zero
-                ? TimeSpan.Zero
-                : TimeSpan.FromTicks(
-                    (due.Ticks + TimeSpan.TicksPerMillisecond - 1)
-                        / TimeSpan.TicksPerMillisecond
-                        * TimeSpan.TicksPerMillisecond
-                );
+        var due = CredentialBounds.TimerWait(deadline.Remaining(_options.TimeProvider));
         _expiryTimer = _options.TimeProvider.CreateTimer(
             static state =>
             {

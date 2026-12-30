@@ -1501,7 +1501,9 @@ internal sealed class EndpointPerCallScopeTests
         InvokeAddDemo(assembly, builder.Services);
         RegisterScopedDependencies(assembly, builder.Services);
         var app = builder.Build();
-        var options = new RestHostOptions(["https://app.example"], new AllowUserValidator());
+        var options = RestHost.Start(
+            new RestHostOptions(["https://app.example"], new AllowUserValidator())
+        );
         InvokeMapDemoRest(assembly, app, options);
         await app.StartAsync().ConfigureAwait(false);
 
@@ -1617,7 +1619,9 @@ internal sealed class EndpointPerCallScopeTests
         InvokeAddDemo(assembly, builder.Services);
         RegisterScopedDependencies(assembly, builder.Services);
         var app = builder.Build();
-        var options = new RestHostOptions(["https://app.example"], new AllowUserValidator());
+        var options = RestHost.Start(
+            new RestHostOptions(["https://app.example"], new AllowUserValidator())
+        );
         InvokeMapDemoRest(assembly, app, options);
         await app.StartAsync().ConfigureAwait(false);
 
@@ -2750,7 +2754,7 @@ internal sealed class EndpointPerCallScopeTests
     private static void InvokeMapDemoRest(
         Assembly assembly,
         IEndpointRouteBuilder endpoints,
-        RestHostOptions options
+        RestHost options
     )
     {
         var rest = assembly.GetType("Demo.DemoRest")!;

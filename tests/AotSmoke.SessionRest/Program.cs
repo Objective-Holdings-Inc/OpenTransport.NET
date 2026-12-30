@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
@@ -110,9 +112,10 @@ var publish = new RestOperation(
     }
 );
 
-_ = app.MapOpenTransportRest(operation, options);
-_ = app.MapOpenTransportRest(publish, options);
-_ = app.MapOpenTransportNotAllowed("v1/items/client/{**opentransportClientChannel}", options);
+var host = RestHost.Start(options);
+_ = app.MapOpenTransportRest(operation, host);
+_ = app.MapOpenTransportRest(publish, host);
+_ = app.MapOpenTransportNotAllowed("v1/items/client/{**opentransportClientChannel}", host);
 _ = app.MapOpenTransportRestFallback();
 _ = new KestrelServerLimits().ConfigureOpenTransportKestrelLimits();
 
@@ -180,6 +183,7 @@ var liveOptions = new RestHostOptions([], new SmokeValidator())
 {
     ExceptionMapper = new SmokeMapper(),
 };
+var faulting = RestHost.Start(liveOptions);
 foreach (var (path, fault) in SmokeFaults.All)
 {
     _ = liveApp.MapOpenTransportRest(
@@ -189,9 +193,25 @@ foreach (var (path, fault) in SmokeFaults.All)
             new OperationDescriptor(path, CallShape.Unary, [], null, problems: [409]),
             (_, _) => ValueTask.FromException(fault)
         ),
-        liveOptions
+        faulting
     );
 }
+
+// The published binary ends a stream whose subject is revoked (OT-SES-824).
+var watching = RestHost.Start(new RestHostOptions([], new SmokeValidator()));
+_ = liveApp.MapOpenTransportRest(
+    new RestOperation(
+        "GET",
+        "v1/smoke/watch",
+        new OperationDescriptor("v1/smoke/watch", CallShape.ServerStream, [], ["member"]),
+        static (invocation, cancellationToken) =>
+        {
+            invocation.CompleteServerStream(SmokeStream.WaitAsync(cancellationToken));
+            return ValueTask.CompletedTask;
+        }
+    ),
+    watching
+);
 
 await liveApp.StartAsync().ConfigureAwait(false);
 try
@@ -208,6 +228,37 @@ try
             return 1;
         }
     }
+
+    using var watch = new HttpRequestMessage(HttpMethod.Get, "/v1/smoke/watch");
+    watch.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "member");
+    using var watched = await client
+        .SendAsync(watch, HttpCompletionOption.ResponseHeadersRead)
+        .ConfigureAwait(false);
+    if (
+        watched.StatusCode != HttpStatusCode.OK
+        || watching.CountBySubject("s1", "https://issuer.example") != 1
+        || await watching.RevokeBySubjectAsync("s1", "https://issuer.example").ConfigureAwait(false)
+            != 1
+    )
+    {
+        return 1;
+    }
+
+    var ended = await watched.Content.ReadAsStringAsync().ConfigureAwait(false);
+    if (!ended.Contains("unauthenticated", StringComparison.Ordinal))
+    {
+        return 1;
+    }
+
+    // And answers 503 once it is disposed.
+    await watching.DisposeAsync().ConfigureAwait(false);
+    using var late = new HttpRequestMessage(HttpMethod.Get, "/v1/smoke/watch");
+    late.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "member");
+    using var refused = await client.SendAsync(late).ConfigureAwait(false);
+    if (refused.StatusCode != HttpStatusCode.ServiceUnavailable)
+    {
+        return 1;
+    }
 }
 finally
 {
@@ -216,6 +267,17 @@ finally
 
 // The collapsed warning ran.
 return probe.Seen ? 0 : 1;
+
+file static class SmokeStream
+{
+    internal static async IAsyncEnumerable<ReadOnlyMemory<byte>> WaitAsync(
+        [EnumeratorCancellation] CancellationToken cancellationToken
+    )
+    {
+        yield return "1"u8.ToArray();
+        await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+    }
+}
 
 file static class SmokeFaults
 {

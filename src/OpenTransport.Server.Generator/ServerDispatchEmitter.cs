@@ -135,7 +135,7 @@ internal static partial class ServerDispatchEmitter
         var prefix = MetadataPrefix(serviceType);
         var serviceName = CatalogPath.Pascal(service.Id);
         var di = new DiSymbols(compilation);
-        if (di.RestHostOptions is not null && di.EndpointRouteBuilder is not null)
+        if (di.RestHost is not null && di.EndpointRouteBuilder is not null)
         {
             yield return prefix + serviceName + "Rest";
         }
@@ -230,7 +230,7 @@ internal static partial class ServerDispatchEmitter
         var bindingsName = serviceName + "Bindings";
         var sessionOps = SessionOperations(service).ToList();
         var restOps = RestOperations(service).ToList();
-        var emitRest = di.RestHostOptions is not null && di.EndpointRouteBuilder is not null;
+        var emitRest = di.RestHost is not null && di.EndpointRouteBuilder is not null;
         if (sessionOps.Count == 0)
         {
             if (emitRest)
@@ -1012,8 +1012,8 @@ internal static partial class ServerDispatchEmitter
         internal INamedTypeSymbol? EndpointRouteBuilder { get; } =
             compilation.GetTypeByMetadataName("Microsoft.AspNetCore.Routing.IEndpointRouteBuilder");
 
-        internal INamedTypeSymbol? RestHostOptions { get; } =
-            compilation.GetTypeByMetadataName("OpenTransport.Session.Rest.RestHostOptions");
+        internal INamedTypeSymbol? RestHost { get; } =
+            compilation.GetTypeByMetadataName("OpenTransport.Session.Rest.RestHost");
 
         internal INamedTypeSymbol? WebSocketHost { get; } =
             compilation.GetTypeByMetadataName(

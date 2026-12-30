@@ -12,7 +12,7 @@ internal sealed class RestPipelineTests
     [Test]
     public async Task HubIsScopedPerRequest()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         var first = await RestHttp
             .SendAsync(host.Client, "GET", "/v1/items/scope", "member")
             .ConfigureAwait(false);
@@ -29,9 +29,7 @@ internal sealed class RestPipelineTests
     [Test]
     public async Task DrainingIs503Unavailable()
     {
-        await using var host = await RestHost
-            .StartAsync(draining: () => true)
-            .ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync(draining: () => true).ConfigureAwait(false);
         var answer = await RestHttp
             .SendAsync(host.Client, "GET", "/v1/items/get/" + Wires.ItemId.ToString("D"), "member")
             .ConfigureAwait(false);
@@ -44,7 +42,7 @@ internal sealed class RestPipelineTests
     [Test]
     public async Task FallbackIsOptInSoHealthzLives()
     {
-        await using var host = await RestHost.StartAsync(fallback: false).ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync(fallback: false).ConfigureAwait(false);
         var health = await RestHttp.SendAsync(host.Client, "GET", "/healthz").ConfigureAwait(false);
         Expect.That(health.Status == 200, "healthz " + health.Status);
         var unknown = await RestHttp
@@ -60,7 +58,7 @@ internal sealed class RestPipelineTests
     [Test]
     public async Task AllowAnonymousBeatsAFallbackAuthorizationPolicy()
     {
-        await using var host = await RestHost
+        await using var host = await RestApp
             .StartAsync(configure: services =>
             {
                 services.AddAuthorization(options =>
@@ -85,7 +83,7 @@ internal sealed class RestPipelineTests
     [Test]
     public async Task PathCaseIsJudgedOnTheRawTarget()
     {
-        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
         var answer = await RestHttp
             .SendAsync(host.Client, "GET", "/V1/items/get/" + Wires.ItemId.ToString("D"), "member")
             .ConfigureAwait(false);
