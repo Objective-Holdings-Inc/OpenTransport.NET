@@ -27,7 +27,10 @@
 // 2. Banned terms: product, tenant or personal names of the organisation that sponsors the repo. The
 //    terms are not stored here: they come from the OT_BANNED_TERMS environment variable (a regular
 //    expression), set from the repository variable BANNED_TERMS in CI and from the maintainer's own
-//    environment locally.
+//    environment locally. A file is skipped only when its extension is a known binary one (binaryExtensions)
+//    and it holds a NUL byte; every other file is scanned, NUL bytes and all. A line is tested as it is and again
+//    with its NUL bytes removed, so a NUL byte cannot split a term, and a UTF-16 file without a byte order mark
+//    (one NUL byte between the characters) is found too (#177).
 //
 //   dotnet Scripts/BannedTerms.cs                  both scans
 //   dotnet Scripts/BannedTerms.cs --packages-only  the package scan alone (CI runs it unconditionally)
@@ -112,6 +115,60 @@ if (string.IsNullOrWhiteSpace(pattern))
 }
 
 var regex = new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+HashSet<string> binaryExtensions = new(StringComparer.OrdinalIgnoreCase)
+{
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".bmp",
+    ".ico",
+    ".tif",
+    ".tiff",
+    ".pdf",
+    ".zip",
+    ".gz",
+    ".tgz",
+    ".bz2",
+    ".xz",
+    ".7z",
+    ".tar",
+    ".dll",
+    ".exe",
+    ".so",
+    ".dylib",
+    ".pdb",
+    ".wasm",
+    ".a",
+    ".lib",
+    ".o",
+    ".obj",
+    ".woff",
+    ".woff2",
+    ".ttf",
+    ".otf",
+    ".eot",
+    ".nupkg",
+    ".snupkg",
+    ".bin",
+    ".db",
+    ".sqlite",
+    ".mp3",
+    ".mp4",
+    ".wav",
+    ".flac",
+    ".ogg",
+    ".webm",
+    ".mov",
+    ".avi",
+    ".pyc",
+    ".class",
+    ".jar",
+    ".pfx",
+    ".p12",
+    ".der",
+};
 var hits = 0;
 foreach (var name in names)
 {
@@ -120,7 +177,7 @@ foreach (var name in names)
         continue;
     }
 
-    if (Array.IndexOf(File.ReadAllBytes(name), (byte)0) >= 0)
+    if (IsBinaryFile(name, binaryExtensions))
     {
         continue;
     }
@@ -129,7 +186,15 @@ foreach (var name in names)
     foreach (var line in File.ReadLines(name))
     {
         lineNumber++;
-        if (regex.IsMatch(line))
+        // A NUL byte inside a term (forbidden\0term) hides it from the line as it is; a UTF-16 file without a byte order
+        // mark reads as one NUL byte between the characters. Both are found in the line with its NUL bytes removed.
+        if (
+            regex.IsMatch(line)
+            || (
+                line.Contains('\0', StringComparison.Ordinal)
+                && regex.IsMatch(line.Replace("\0", "", StringComparison.Ordinal))
+            )
+        )
         {
             Console.WriteLine($"{name}:{lineNumber}: banned term");
             hits++;
@@ -153,16 +218,16 @@ static (int Hits, int Unreadable) ScanPackages(string[] names, string[] banned)
             continue;
         }
 
-        foreach (var (line, id, problem) in References(name, tracked, scanned))
+        foreach (var (file, line, id, problem) in References(name, tracked, scanned))
         {
             if (problem is not null)
             {
-                Console.WriteLine($"{name}:{line}: {problem}");
+                Console.WriteLine($"{file}:{line}: {problem}");
                 unreadable++;
             }
             else if (banned.Any(ban => id.StartsWith(ban, StringComparison.OrdinalIgnoreCase)))
             {
-                Console.WriteLine($"{name}:{line}: banned package {id}");
+                Console.WriteLine($"{file}:{line}: banned package {id}");
                 hits++;
             }
         }
@@ -201,8 +266,14 @@ static bool IsPackageFile(string name) =>
     || name.EndsWith(".nuspec", StringComparison.OrdinalIgnoreCase)
     || name.EndsWith(".cs", StringComparison.OrdinalIgnoreCase);
 
-// The package ids a tracked file names, with the line, or the problem that stops the gate from reading a reference
-static IEnumerable<(int Line, string Id, string? Problem)> References(
+// A file the banned-terms scan skips: a known binary extension and a NUL byte. The extension alone decides nothing, so a
+// text file named notes.bin is still scanned (#177); a NUL byte alone does not skip a text file, so it cannot hide a term.
+static bool IsBinaryFile(string name, HashSet<string> extensions) =>
+    extensions.Contains(Path.GetExtension(name))
+    && Array.IndexOf(File.ReadAllBytes(name), (byte)0) >= 0;
+
+// The package ids a tracked file names, with the file and line, or the problem that stops the gate from reading a reference
+static IEnumerable<(string File, int Line, string Id, string? Problem)> References(
     string name,
     HashSet<string> tracked,
     HashSet<string> scanned,
@@ -223,7 +294,7 @@ static IEnumerable<(int Line, string Id, string? Problem)> References(
     }
     catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
     {
-        return [(1, "", $"could not be read: {exception.Message}")];
+        return [(name, 1, "", $"could not be read: {exception.Message}")];
     }
 
     if (importedAsProject || IsProjectFile(name))
@@ -233,7 +304,7 @@ static IEnumerable<(int Line, string Id, string? Problem)> References(
 
     if (IsJsonKeyFile(name))
     {
-        return JsonKeys(text);
+        return JsonKeys(text).Select(item => (name, item.Line, item.Id, item.Problem));
     }
 
     if (
@@ -253,8 +324,9 @@ static IEnumerable<(int Line, string Id, string? Problem)> References(
         )
         .Select(match =>
             Unescape(match.Groups["id"].Value) is { } id
-                ? (LineOf(text, match.Groups["id"].Index), id, (string?)null)
+                ? (name, LineOf(text, match.Groups["id"].Index), id, (string?)null)
                 : (
+                    name,
                     LineOf(text, match.Groups["id"].Index),
                     "",
                     (string?)
@@ -299,7 +371,7 @@ static IEnumerable<(int Line, string Id, string? Problem)> JsonKeys(string text)
     return found;
 }
 
-static IEnumerable<(int Line, string Id, string? Problem)> XmlReferences(
+static IEnumerable<(string File, int Line, string Id, string? Problem)> XmlReferences(
     string name,
     string text,
     bool importedAsProject,
@@ -319,7 +391,7 @@ static IEnumerable<(int Line, string Id, string? Problem)> XmlReferences(
     }
     catch (XmlException exception)
     {
-        return [(exception.LineNumber, "", $"could not be read as XML: {exception.Message}")];
+        return [(name, exception.LineNumber, "", $"could not be read as XML: {exception.Message}")];
     }
 
     if (!importedAsProject && !IsProjectFile(name))
@@ -339,12 +411,14 @@ static IEnumerable<(int Line, string Id, string? Problem)> XmlReferences(
                         nuspec && attribute.Value.Contains('$', StringComparison.Ordinal)
                             // a token ($id$) that `dotnet pack -p:NuspecProperties` fills in
                             ? (
+                                name,
                                 ((IXmlLineInfo)attribute).LineNumber,
                                 "",
                                 (string?)
                                     $"dependency id '{attribute.Value}' is a token: packages cannot be checked"
                             )
                             : (
+                                name,
                                 ((IXmlLineInfo)attribute).LineNumber,
                                 attribute.Value.Trim(),
                                 (string?)null
@@ -357,7 +431,7 @@ static IEnumerable<(int Line, string Id, string? Problem)> XmlReferences(
     return ProjectReferences(name, document, tracked, scanned).ToList();
 }
 
-static IEnumerable<(int Line, string Id, string? Problem)> ProjectReferences(
+static IEnumerable<(string File, int Line, string Id, string? Problem)> ProjectReferences(
     string name,
     XDocument document,
     HashSet<string> tracked,
@@ -393,6 +467,7 @@ static IEnumerable<(int Line, string Id, string? Problem)> ProjectReferences(
             if (value is null)
             {
                 yield return (
+                    name,
                     attributeLine,
                     "",
                     $"package id '{attribute.Value}' names a property, an item or a metadata reference: packages cannot be checked"
@@ -407,7 +482,7 @@ static IEnumerable<(int Line, string Id, string? Problem)> ProjectReferences(
                 )
             )
             {
-                yield return (attributeLine, sdk ? id.Split('/')[0] : id, null);
+                yield return (name, attributeLine, sdk ? id.Split('/')[0] : id, null);
             }
         }
 
@@ -450,7 +525,7 @@ static IEnumerable<(int Line, string Id, string? Problem)> ProjectReferences(
 // Directory.Build.props above a folder, or a literal path that ends in a project extension; anything else (a wildcard, a
 // property, a function, a rooted path, a path that leaves the repository, a file that is not tracked) cannot be read, and is
 // an error. A project reference is read the same way, and an item that ends in a project extension is let through.
-static IEnumerable<(int Line, string Id, string? Problem)> ImportedReferences(
+static IEnumerable<(string File, int Line, string Id, string? Problem)> ImportedReferences(
     string name,
     string project,
     int line,
@@ -481,6 +556,7 @@ static IEnumerable<(int Line, string Id, string? Problem)> ImportedReferences(
             if (!IsReadableImport(item) && !(projectReference && IsProjectPath(item)))
             {
                 yield return (
+                    name,
                     line,
                     "",
                     $"import '{item}' names a file that is not one tracked file: its packages cannot be checked"
@@ -498,9 +574,7 @@ static IEnumerable<(int Line, string Id, string? Problem)> ImportedReferences(
 
         foreach (var reference in References(resolved, tracked, scanned, importedAsProject: true))
         {
-            yield return reference.Problem is null
-                ? (line, reference.Id, null)
-                : (line, "", $"{resolved}: {reference.Problem}");
+            yield return reference;
         }
     }
 }

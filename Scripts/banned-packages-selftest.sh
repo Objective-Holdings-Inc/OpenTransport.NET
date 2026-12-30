@@ -2,10 +2,14 @@
 # Copyright (c) 2026 Objective Holdings Inc.
 # SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
 # Source-available, not open source. Use is subject to LICENSE.md in the repository root.
-# Self-check of the banned-package scan of Scripts/BannedTerms.cs. It builds throwaway git repositories under a
-# temporary folder, one per form, runs the gate in each and checks its exit code and its file:line output:
+# Self-check of Scripts/BannedTerms.cs: the banned-package scan and the banned-term scan. It builds throwaway git
+# repositories under a temporary folder, one per form, runs the gate in each and checks its exit code and its file:line
+# output:
 #   each reference form is a hit (exit 1), a clean repository passes, and a missing OT_BANNED_TERMS neither skips
 #   the package scan (a hit still exits 1) nor passes a clean run (exit 2); --packages-only needs no pattern.
+#   the term cases: a term is a hit in a text file, with or without a NUL byte, in a file of a binary extension that
+#   holds no NUL byte, split by a NUL byte, and in UTF-16 with and without a byte order mark; a binary file with a NUL
+#   byte is skipped.
 # Usage: Scripts/banned-packages-selftest.sh     exit 0 when every case holds.
 set -u
 script="$(cd "$(dirname "$0")" && pwd)/BannedTerms.cs"
@@ -156,8 +160,8 @@ expect "a DotNetCliToolReference item" "$d" 1 "sub/A.csproj:1: banned package Fl
 
 d=$(new_repo imported-file)
 printf '<Project>\n  <Import Project="$(MSBuildThisFileDirectory)deps.xml" />\n</Project>\n' > "$d/A.csproj"
-printf '<Project><ItemGroup><PackageReference Include="FluentAssertions" /></ItemGroup></Project>\n' > "$d/deps.xml"
-expect "a file with another extension that a project imports" "$d" 1 "A.csproj:2: banned package FluentAssertions"
+printf '<Project>\n  <ItemGroup>\n    <!-- line 3 -->\n    <PackageReference Include="FluentAssertions" />\n  </ItemGroup>\n</Project>\n' > "$d/deps.xml"
+expect "a file with another extension that a project imports reports the imported file and line" "$d" 1 "deps.xml:4: banned package FluentAssertions"
 
 d=$(new_repo property-id)
 printf '<Project>\n  <PropertyGroup><Pkg>Safe.Lib</Pkg></PropertyGroup>\n  <ItemGroup><PackageReference Include="$(Pkg)" /></ItemGroup>\n</Project>\n' > "$d/A.csproj"
@@ -171,19 +175,19 @@ d=$(new_repo import-in-folder)
 mkdir -p "$d/sub"
 printf '<Project>\n  <Import Project="$(MSBuildThisFileDirectory)deps.xml" />\n</Project>\n' > "$d/sub/A.csproj"
 printf '<Project><ItemGroup><PackageReference Include="FluentAssertions" /></ItemGroup></Project>\n' > "$d/sub/deps.xml"
-expect "an import through MSBuildThisFileDirectory from a folder" "$d" 1 "sub/A.csproj:2: banned package FluentAssertions"
+expect "an import through MSBuildThisFileDirectory from a folder" "$d" 1 "sub/deps.xml:1: banned package FluentAssertions"
 
 d=$(new_repo import-parent)
 mkdir -p "$d/sub"
 printf '<Project>\n  <Import Project="..\\deps.xml" />\n</Project>\n' > "$d/sub/A.csproj"
 printf '<Project><ItemGroup><PackageReference Include="FluentAssertions" /></ItemGroup></Project>\n' > "$d/deps.xml"
-expect "an import with a backslash and .." "$d" 1 "sub/A.csproj:2: banned package FluentAssertions"
+expect "an import with a backslash and .." "$d" 1 "deps.xml:1: banned package FluentAssertions"
 
 d=$(new_repo import-nuspec-name)
 printf '<Project>\n  <Import Project="build/a.nuspec" />\n</Project>\n' > "$d/A.csproj"
 mkdir -p "$d/build"
 printf '<Project><ItemGroup><PackageReference Include="FluentAssertions" /></ItemGroup></Project>\n' > "$d/build/a.nuspec"
-expect "a file named like a nuspec that a project imports is read as a project" "$d" 1 "A.csproj:2: banned package FluentAssertions"
+expect "a file named like a nuspec that a project imports is read as a project" "$d" 1 "build/a.nuspec:1: banned package FluentAssertions"
 
 d=$(new_repo import-unresolved)
 printf '<Project>\n  <Import Project="$(Where)/deps.xml" />\n</Project>\n' > "$d/A.csproj"
@@ -201,12 +205,12 @@ d=$(new_repo import-semicolon)
 printf '<Project>\n  <Import Project="deps.xml;Directory.Build.props" />\n</Project>\n' > "$d/A.csproj"
 printf '<Project><ItemGroup><PackageReference Include="FluentAssertions" /></ItemGroup></Project>\n' > "$d/deps.xml"
 printf '<Project />\n' > "$d/Directory.Build.props"
-expect "an import is split on ';' and every item is read" "$d" 1 "A.csproj:2: banned package FluentAssertions"
+expect "an import is split on ';' and every item is read" "$d" 1 "deps.xml:1: banned package FluentAssertions"
 
 d=$(new_repo import-smuggle)
 printf '<Project>\n  <Import Project="smuggle.txt;a.props" />\n</Project>\n' > "$d/A.csproj"
 printf '<Project><ItemGroup><PackageReference Include="FluentAssertions" /></ItemGroup></Project>\n' > "$d/smuggle.txt"
-expect "a project extension in a later item does not hide the file before it" "$d" 1 "A.csproj:2: banned package FluentAssertions"
+expect "a project extension in a later item does not hide the file before it" "$d" 1 "smuggle.txt:1: banned package FluentAssertions"
 
 d=$(new_repo import-unresolved-then-props)
 printf '<Project>\n  <Import Project="$(X)/deps.xml;a.props" />\n</Project>\n' > "$d/A.csproj"
@@ -237,7 +241,7 @@ expect "a rooted import path is not read as relative (a decoy file would stand i
 d=$(new_repo project-reference-nonproject)
 printf '<Project>\n  <ItemGroup><ProjectReference Include="deps.txt" /></ItemGroup>\n</Project>\n' > "$d/A.csproj"
 printf '<Project><ItemGroup><PackageReference Include="FluentAssertions" /></ItemGroup></Project>\n' > "$d/deps.txt"
-expect "a ProjectReference to a tracked file of another extension is read as a project" "$d" 1 "A.csproj:2: banned package FluentAssertions"
+expect "a ProjectReference to a tracked file of another extension is read as a project" "$d" 1 "deps.txt:1: banned package FluentAssertions"
 
 d=$(new_repo project-reference-property)
 printf '<Project>\n  <ItemGroup><ProjectReference Include="$(Root)/src/X/X.csproj" /></ItemGroup>\n</Project>\n' > "$d/A.csproj"
@@ -251,7 +255,7 @@ d=$(new_repo import-cycle)
 printf '<Project>\n  <Import Project="a.xml" />\n</Project>\n' > "$d/A.csproj"
 printf '<Project><Import Project="b.xml" /></Project>\n' > "$d/a.xml"
 printf '<Project><Import Project="a.xml" /><ItemGroup><PackageReference Include="FluentAssertions" /></ItemGroup></Project>\n' > "$d/b.xml"
-expect "an import cycle ends" "$d" 1 "A.csproj:2: banned package FluentAssertions"
+expect "an import cycle ends" "$d" 1 "b.xml:1: banned package FluentAssertions"
 
 d=$(new_repo clean-new-forms)
 printf '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="TUnit" Version="1" /></ItemGroup></Project>\n' > "$d/A.csproj"
@@ -267,6 +271,52 @@ expect "a lock file that is not JSON" "$d" 2 "packages.lock.json:1: could not be
 d=$(new_repo comment)
 printf '<Project>\n  <!-- <PackageReference Include="FluentAssertions" /> -->\n</Project>\n' > "$d/A.csproj"
 expect "a reference inside an XML comment is no reference" "$d" 0 "banned-packages: ok"
+
+d=$(new_repo nul-in-text)
+export OT_BANNED_TERMS='forbidden-selftest-token'
+printf 'header\0padding\nforbidden-selftest-token\n' > "$d/notes.txt"
+expect "a NUL byte in a text file does not hide a banned term" "$d" 1 "notes.txt:2: banned term"
+
+d=$(new_repo nul-same-line)
+printf 'before\0forbidden-selftest-token\n' > "$d/same.txt"
+expect "a NUL byte before a banned term on the same line does not hide it" "$d" 1 "same.txt:1: banned term"
+
+d=$(new_repo nul-clean)
+printf 'hello\0world\n' > "$d/clean.txt"
+expect "a clean text file with a NUL byte passes" "$d" 0 "banned-terms: ok"
+
+d=$(new_repo utf16-term)
+python3 -c 'import pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes("forbidden-selftest-token\n".encode("utf-16"))' "$d/wide.txt"
+expect "a UTF-16 text file with a BOM is scanned" "$d" 1 "wide.txt:1: banned term"
+
+d=$(new_repo binary-extension)
+printf '\0forbidden-selftest-token\0' > "$d/icon.png"
+expect "a binary extension file is skipped by the term scan" "$d" 0 "banned-terms: ok"
+
+d=$(new_repo text-dat)
+printf 'forbidden-selftest-token\n' > "$d/notes.dat"
+expect "a text file with the .dat extension is scanned" "$d" 1 "notes.dat:1: banned term"
+
+d=$(new_repo text-crt)
+printf -- '-----BEGIN CERTIFICATE-----\nforbidden-selftest-token\n-----END CERTIFICATE-----\n' > "$d/ca.crt"
+expect "a PEM certificate, text with the .crt extension, is scanned" "$d" 1 "ca.crt:2: banned term"
+
+d=$(new_repo text-bin)
+printf 'forbidden-selftest-token\n' > "$d/notes.bin"
+expect "a text file with a listed binary extension, and no NUL byte, is scanned" "$d" 1 "notes.bin:1: banned term"
+
+d=$(new_repo nul-split)
+printf 'forbidden-self\0test-token\n' > "$d/split.txt"
+expect "a NUL byte inside a banned term does not hide it" "$d" 1 "split.txt:1: banned term"
+
+d=$(new_repo utf16-le-no-bom)
+python3 -c 'import pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes("forbidden-selftest-token\n".encode("utf-16-le"))' "$d/wide-le.txt"
+expect "a UTF-16 little-endian text file without a BOM is scanned" "$d" 1 "wide-le.txt:1: banned term"
+
+d=$(new_repo utf16-be-no-bom)
+python3 -c 'import pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes("forbidden-selftest-token\n".encode("utf-16-be"))' "$d/wide-be.txt"
+expect "a UTF-16 big-endian text file without a BOM is scanned" "$d" 1 "wide-be.txt:1: banned term"
+export OT_BANNED_TERMS='no-such-term-in-the-selftest'
 
 d=$(new_repo clean)
 printf '<Project><ItemGroup><PackageReference Include="TUnit" Version="1" /><PackageReference Include="Corvus.Text.Json.Validator" Version="[5.8.14]" /></ItemGroup></Project>\n' > "$d/A.csproj"
