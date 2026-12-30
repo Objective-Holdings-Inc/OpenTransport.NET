@@ -345,20 +345,19 @@ internal static class GeneratorCli
                 );
             }
 
-            var value = Path.GetFullPath(Path.Combine(workingDirectory, args[i + 1]));
             switch (args[i])
             {
                 case "--catalog":
-                    catalogPath = value;
+                    catalogPath = Path.GetFullPath(Path.Combine(workingDirectory, args[i + 1]));
                     break;
                 case "--assembly":
-                    assembly = value;
+                    assembly = Path.GetFullPath(Path.Combine(workingDirectory, args[i + 1]));
                     break;
                 case "--output":
-                    target = value;
+                    target = Path.GetFullPath(Path.Combine(workingDirectory, args[i + 1]));
                     break;
                 case "--project":
-                    project = value;
+                    project = Path.GetFullPath(Path.Combine(workingDirectory, args[i + 1]));
                     break;
                 default:
                     servers = args[i + 1];

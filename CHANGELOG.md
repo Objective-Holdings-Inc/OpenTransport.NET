@@ -4,6 +4,14 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### `emit-openapi` bounds the size of the document (`OpenTransport.OpenApi`, `OpenTransport.ClientGenerator`; #173)
+
+- `emit-openapi` refuses, as OTG0014, a document of more than 1,048,576 properties or with more than 64 MiB of text in its
+  properties or as written (`document-size-limit`), and a document that closes more than 16,384 types
+  (`generic-instantiation-limit`). A catalog that `emit-openapi` accepted before can now be refused by these emitter limits.
+  `docs/diagnostics.md` lists them.
+- Fixed: `--servers` is written as given. Its value was run through path resolution, which failed on Windows.
+
 ### Licence metadata of `OpenTransport.ClientGenerator`
 
 - The package declares `LICENSE.md` as its licence, like every other package, in place of `MIT AND Unicode-3.0`. The

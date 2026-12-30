@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Text.Json.Nodes;
 
 namespace OpenTransport.OpenApi;
@@ -115,11 +116,27 @@ internal sealed class SchemaBuilder
 
     private const int MaxClosed = 512;
 
+    // Total budgets per emit, so an unchecked catalog cannot grow memory across many use sites or large ancestor chains
+    // (#173). The closed-type total repeats the catalog-wide closed-use bound of OT-CAT-022 (MAX_CLOSED_USES in
+    // TypeRules.Generics.cs, 16,384) and is refused as generic-instantiation-limit. The property total and the byte total
+    // are this emitter's own limits, refused as document-size-limit: OT-CAT-022 never counts the inherited members of
+    // ordinary types. The property total has the value of MAX_CLOSED_PARTS too, but it is a different bound. The copies
+    // are not shared because the generator project references this one, not the reverse.
+    private const int MaxTotalClosed = 16_384;
+
+    private const int MaxTotalProperties = 1_048_576;
+
     // A closing is emitted from a worklist, not from the call that found it: a chain of closings, each in a member of the
     // one before, would spend a frame for every link and every level between them.
     private readonly Queue<NamedExpr> _pending = new();
     private bool _draining;
     private int _closedAtThisUse;
+    private int _totalProperties;
+
+    // The text the properties have added so far, in UTF-8 bytes. The writer's count of the whole document is the exact
+    // bound; this one refuses before the nodes of a long description are built, and it counts the inherited text again for
+    // every subtype that copies it.
+    private long _propertyTextBytes;
 
     // One use site: an expression of the catalog (a member, a parameter, a request, a response, a closed use). What its
     // closings reach in turn is part of it.
@@ -178,6 +195,16 @@ internal sealed class SchemaBuilder
                             "invalid-catalog",
                             "generic-instantiation-limit: a use site closes more than "
                                 + MaxClosed
+                                + " types"
+                        );
+                    }
+
+                    if (_closed.Count > MaxTotalClosed)
+                    {
+                        throw new OpenApiException(
+                            "invalid-catalog",
+                            "generic-instantiation-limit: the emitted document closes more than "
+                                + MaxTotalClosed
                                 + " types"
                         );
                     }
@@ -436,7 +463,33 @@ internal sealed class SchemaBuilder
     {
         foreach (var member in type.Members)
         {
+            if (++_totalProperties > MaxTotalProperties)
+            {
+                throw new OpenApiException(
+                    "invalid-catalog",
+                    "document-size-limit: the emitted document has more than "
+                        + MaxTotalProperties
+                        + " properties"
+                );
+            }
+
             var substituted = TypeExpressions.Substitute(member.Type, map);
+            // The name is written three times (the key, required, x-opentransport-member-order). The type text stands for the
+            // names the inlined schema writes, and the description is written as it is.
+            _propertyTextBytes +=
+                3L * Encoding.UTF8.GetByteCount(member.Name)
+                + Encoding.UTF8.GetByteCount(substituted.Text)
+                + (member.Description is null ? 0 : Encoding.UTF8.GetByteCount(member.Description));
+            if (_propertyTextBytes > OpenApiEmitter.MaxDocumentBytes)
+            {
+                throw new OpenApiException(
+                    "invalid-catalog",
+                    "document-size-limit: the properties of the emitted document hold more than "
+                        + OpenApiEmitter.MaxDocumentBytes
+                        + " bytes of text"
+                );
+            }
+
             Reach(substituted);
             var schema = Inline(substituted);
             if (member.Description is not null)

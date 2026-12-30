@@ -19,6 +19,12 @@ public static class OpenApiEmitter
     /// <summary>The JSON Schema dialect of OAS 3.2 Schema Objects.</summary>
     public const string JsonSchemaDialect = "https://spec.openapis.org/oas/3.2/dialect/2025-09-17";
 
+    /// <summary>
+    /// The largest document the emitter writes: 64 MiB, the output budget the generator also uses. A document that would
+    /// be larger is refused with <c>document-size-limit</c>; this is the emitter's own limit, not one of OT-CAT-022.
+    /// </summary>
+    internal const long MaxDocumentBytes = 64L * 1024 * 1024;
+
     /// <summary>Emits the document from catalog JSON text.</summary>
     public static byte[] Emit(string catalogJson) => Emit(catalogJson, options: null);
 

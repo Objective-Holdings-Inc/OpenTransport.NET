@@ -117,4 +117,48 @@ internal sealed class SessionOnlyHubTests
             "operation that lists rest"
         );
     }
+
+    /// <summary>
+    /// A service-level session-only <c>unary</c> is refused by the catalog check before <c>emit-openapi</c> calls the
+    /// emitter, but if it reaches <c>OpenApiEmitter.Emit</c> directly it is still projected as an
+    /// <c>x-opentransport</c> extension because <c>IsWritten</c> omits only hub operations (#108).
+    /// </summary>
+    [Test]
+    public void AServiceLevelSessionOnlyUnaryReachingTheEmitterIsWrittenAsAnExtension()
+    {
+        const string catalog = """
+            {
+              "format": "1.0",
+              "info": { "title": "t", "version": "1.0" },
+              "types": [{ "name": "Reading", "entry": "object", "members": [] }],
+              "services": [
+                {
+                  "id": "meters",
+                  "pattern": "v1",
+                  "mount": "meters/session",
+                  "hubs": [],
+                  "operations": [
+                    {
+                      "name": "Latest",
+                      "pattern": "latest",
+                      "shape": "unary",
+                      "transports": ["websocket", "webtransport"],
+                      "parameters": [],
+                      "response": "Reading",
+                      "problems": []
+                    }
+                  ]
+                }
+              ]
+            }
+            """;
+        var document = Workspace.Emit(catalog);
+        var latest = document["paths"]!["/v1/latest"]!.AsObject();
+        Expect.That(latest["get"] is null && latest["post"] is null, latest.ToJsonString());
+        Expect.That(
+            latest["x-opentransport"]!["sessionKey"]!.GetValue<string>() == "v1/latest"
+                && latest["x-opentransport"]!["shape"]!.GetValue<string>() == "unary",
+            latest.ToJsonString()
+        );
+    }
 }

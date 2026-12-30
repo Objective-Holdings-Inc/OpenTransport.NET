@@ -599,6 +599,18 @@ Fix: Rename the operation, hub, or parameter.
 
 Fix: Emit from a catalog the serialization generator wrote (format 1.0 or 1.1).
 
+`emit-openapi` also refuses a catalog that exceeds the emitter's own limits. Each refusal is `invalid-catalog` with the message
+prefix shown, writes nothing and exits 1 (OTG0014):
+
+- `generic-instantiation-limit`: a closed use has more than 1,024 parts, one use site closes more than 512 types, or the
+  document closes more than 16,384 types (the generic bounds of OT-CAT-022).
+- `type-nesting-too-deep`: a closed type nests more than 64 levels (OT-CAT-053).
+- `document-size-limit`: the document has more than 1,048,576 properties, or its properties hold more than 64 MiB (67,108,864
+  bytes) of text, or the document as written is more than 64 MiB. These are the emitter's own limits; OT-CAT-022 does not
+  count inherited members. Each type that copies an inherited member counts it again.
+
+Fix for `document-size-limit`: Shorten the descriptions, or move members out of a base type that many subtypes copy.
+
 OTG0009 also covers:
 
 - a catalog or OpenAPI output path that resolves outside the project directory (`escapes the project directory`) when `OpenTransportCatalogOutput` or `OpenTransportOpenApiOutput` is set, or when `emit-openapi --project` is given (matching `DocumentPath.Inside`);
