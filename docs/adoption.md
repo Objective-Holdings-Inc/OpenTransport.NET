@@ -166,7 +166,8 @@ and `WebTransportSessionHost` take one. The generated `{Service}Bindings.CreateS
 synchronous `CreateScope(IServiceProvider)` of a service with session-scoped hubs throws `InvalidOperationException`
 while a session scope initializer is registered.
 
-`OnCredentialRefreshedAsync` runs after `REFRESHED` is written and after the live streams are re-judged
+`OnCredentialRefreshedAsync` runs after the `REFRESHED` write starts and after the live streams are re-judged; it may
+run before the write completes
 ([OT-SES-260](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)). The authorizer and
 `IRecordHub.MayRead` get the refreshed principal directly, so they must not depend on state the method updates. New
 hub calls, client channel opens and record patches wait from the moment the refreshed principal is stored: through the

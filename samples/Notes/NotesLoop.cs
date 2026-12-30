@@ -83,8 +83,8 @@ internal sealed class NotesLoop : IAsyncDisposable
     /// <param name="armChannel">Optional wait that completes when the server has accepted the channel.</param>
     /// <param name="beforeRefreshSeen">
     /// Optional; runs inside <c>OnCredentialRefreshed</c> before <see cref="Refreshed"/> records the
-    /// principal. A test blocks it to hold the hook after <c>REFRESHED</c> is on the wire, so the
-    /// client event comes first.
+    /// principal. A test blocks it to hold the hook after <c>REFRESHED</c> starts to write (which on a
+    /// healthy connection puts it on the wire first), so the client event can come first.
     /// </param>
     /// <param name="cancellationToken">Cancels the run.</param>
     /// <returns>The open loop. The caller disposes it.</returns>
@@ -235,9 +235,9 @@ internal sealed class NotesLoop : IAsyncDisposable
 
 /// <summary>
 /// The principal the first <c>OnCredentialRefreshed</c> reported. The server runs that hook after it has
-/// written <c>REFRESHED</c> (the order is this implementation's choice, consistent with OT-SES-253 and OT-SES-260), so
-/// the client can raise <see cref="SessionClient.AuthenticationRefreshed"/> before the hook has run: await
-/// <see cref="First"/>.
+/// started to write <c>REFRESHED</c> (the order is this implementation's choice, consistent with OT-SES-253 and
+/// OT-SES-260); the write may still be completing, and the client can raise
+/// <see cref="SessionClient.AuthenticationRefreshed"/> before the hook has run: await <see cref="First"/>.
 /// </summary>
 internal sealed class RefreshSeen
 {

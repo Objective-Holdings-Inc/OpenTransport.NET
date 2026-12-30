@@ -80,7 +80,7 @@ internal static class Program
                 var lifetime = await loop
                     .Client.RefreshAuthenticationAsync(CancellationToken.None)
                     .ConfigureAwait(false);
-                // The server runs OnCredentialRefreshed after it has written REFRESHED, so wait for it.
+                // The server runs OnCredentialRefreshed after it starts to write REFRESHED (it may still be running), so wait for it.
                 var principal = await loop
                     .Refreshed.First.WaitAsync(HookWait)
                     .ConfigureAwait(false);

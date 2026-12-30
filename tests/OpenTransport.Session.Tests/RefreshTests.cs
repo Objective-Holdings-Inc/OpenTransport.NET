@@ -478,4 +478,294 @@ internal sealed class RefreshTests
             $"live after refresh {harness.Server.LiveCount}"
         );
     }
+
+    [Test]
+    public async Task OtSes253_StalledRefreshedWriteStillRejudgesLiveStreamAndChannel()
+    {
+        var wait = TimeSpan.FromSeconds(2);
+        await using var harness = SessionHarness.StartReady();
+        harness.Handler.Holds["v1/boards/open/{id}"] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        await harness.HandshakeAsync("member-promoted").ConfigureAwait(false);
+        var stream = await harness
+            .OpenOperationAsync(
+                "v1/boards/open/{id}",
+                new OpenParameter("id", new SlotValue.UuidValue(SessionHarness.ItemId))
+            )
+            .ConfigureAwait(false);
+        await harness.Handler.Entered.Task.WaitAsync(wait).ConfigureAwait(false);
+
+        var channelReady = harness
+            .Server.WhenClientChannelReadyAsync("v1/alerts", CancellationToken.None)
+            .AsTask();
+        var channel = await harness.OpenOperationAsync("v1/alerts/client").ConfigureAwait(false);
+        await harness.WriteEndAsync(channel).ConfigureAwait(false);
+        Expect.That(await channelReady.WaitAsync(wait).ConfigureAwait(false), "channel not ready");
+
+        var write = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writeEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.HoldServerControlWrites = write;
+        harness.ServerControlWriteEntered = writeEntered;
+        try
+        {
+            harness.Time.Advance(TimeSpan.FromSeconds(150));
+            await harness.WriteRefreshAsync("member-demoted").ConfigureAwait(false);
+            await writeEntered.Task.WaitAsync(wait).ConfigureAwait(false);
+
+            var streamProblem = await harness
+                .ReadStreamAsync(stream)
+                .WaitAsync(wait)
+                .ConfigureAwait(false);
+            Expect.That(
+                streamProblem is { Type: FrameType.Problem },
+                $"stream got {streamProblem?.Type}"
+            );
+            var streamBody = harness.ReadProblem(streamProblem!);
+            Expect.That(
+                streamBody.Status == 403 && streamBody.Title == "forbidden",
+                streamBody.Title
+            );
+
+            var channelProblem = await harness
+                .ReadStreamAsync(channel)
+                .WaitAsync(wait)
+                .ConfigureAwait(false);
+            Expect.That(
+                channelProblem is { Type: FrameType.Problem },
+                $"channel got {channelProblem?.Type}"
+            );
+            var channelBody = harness.ReadProblem(channelProblem!);
+            Expect.That(
+                channelBody.Status == 403 && channelBody.Title == "forbidden",
+                channelBody.Title
+            );
+
+            Expect.That(harness.Server.CloseCode is null, "session closed");
+        }
+        finally
+        {
+            write.TrySetResult();
+            harness.Handler.Holds["v1/boards/open/{id}"].TrySetCanceled();
+        }
+
+        var refreshed = await harness.ReadControlAsync().WaitAsync(wait).ConfigureAwait(false);
+        Expect.That(refreshed is { Type: FrameType.Refreshed }, $"got {refreshed?.Type}");
+    }
+
+    [Test]
+    public async Task OtSes253_StalledRefreshedWriteStillRunsScopeRefreshHook()
+    {
+        var wait = TimeSpan.FromSeconds(2);
+        var hookEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        await using var harness = SessionHarness.Create();
+        harness.Server.UseScopeRefresh(
+            (_, _) =>
+            {
+                hookEntered.TrySetResult();
+                return ValueTask.CompletedTask;
+            }
+        );
+        harness.Server.Start();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+
+        var write = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writeEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.HoldServerControlWrites = write;
+        harness.ServerControlWriteEntered = writeEntered;
+        try
+        {
+            harness.Time.Advance(TimeSpan.FromSeconds(10));
+            await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+            await writeEntered.Task.WaitAsync(wait).ConfigureAwait(false);
+
+            await hookEntered.Task.WaitAsync(wait).ConfigureAwait(false);
+            Expect.That(harness.Server.CloseCode is null, "session closed");
+        }
+        finally
+        {
+            write.TrySetResult();
+        }
+
+        var refreshed = await harness.ReadControlAsync().WaitAsync(wait).ConfigureAwait(false);
+        Expect.That(refreshed is { Type: FrameType.Refreshed }, $"got {refreshed?.Type}");
+    }
+
+    [Test]
+    public async Task OtSes253_StalledRefreshedWriteStillRunsOnCredentialRefreshedHook()
+    {
+        var wait = TimeSpan.FromSeconds(2);
+        var hookEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        await using var harness = SessionHarness.StartReady(onCredentialRefreshed: _ =>
+            hookEntered.TrySetResult()
+        );
+        await harness.HandshakeAsync().ConfigureAwait(false);
+
+        var write = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writeEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.HoldServerControlWrites = write;
+        harness.ServerControlWriteEntered = writeEntered;
+        try
+        {
+            harness.Time.Advance(TimeSpan.FromSeconds(10));
+            await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+            await writeEntered.Task.WaitAsync(wait).ConfigureAwait(false);
+
+            await hookEntered.Task.WaitAsync(wait).ConfigureAwait(false);
+            Expect.That(harness.Server.CloseCode is null, "session closed");
+        }
+        finally
+        {
+            write.TrySetResult();
+        }
+
+        var refreshed = await harness.ReadControlAsync().WaitAsync(wait).ConfigureAwait(false);
+        Expect.That(refreshed is { Type: FrameType.Refreshed }, $"got {refreshed?.Type}");
+    }
+
+    [Test]
+    public async Task OtSes253_StalledDemotedProblemStillRunsOnCredentialRefreshedHookFirst()
+    {
+        var wait = TimeSpan.FromSeconds(2);
+        var hookEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var opWrite = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var opWriteEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var problemEnteredBeforeHook = false;
+        await using var harness = SessionHarness.StartReady(onCredentialRefreshed: _ =>
+        {
+            problemEnteredBeforeHook = opWriteEntered.Task.IsCompleted;
+            hookEntered.TrySetResult();
+        });
+        await harness.HandshakeAsync("member-promoted").ConfigureAwait(false);
+
+        var channelReady = harness
+            .Server.WhenClientChannelReadyAsync("v1/alerts", CancellationToken.None)
+            .AsTask();
+        var channel = await harness.OpenOperationAsync("v1/alerts/client").ConfigureAwait(false);
+        await harness.WriteEndAsync(channel).ConfigureAwait(false);
+        Expect.That(await channelReady.WaitAsync(wait).ConfigureAwait(false), "channel not ready");
+
+        harness.BlockOperationWrite = opWrite;
+        harness.OperationWriteEntered = opWriteEntered;
+        try
+        {
+            harness.Time.Advance(TimeSpan.FromSeconds(150));
+            await harness.WriteRefreshAsync("member-demoted").ConfigureAwait(false);
+            await opWriteEntered.Task.WaitAsync(wait).ConfigureAwait(false);
+
+            await hookEntered.Task.WaitAsync(wait).ConfigureAwait(false);
+            Expect.That(
+                !problemEnteredBeforeHook,
+                "re-judge wrote PROBLEM before OnCredentialRefreshed ran"
+            );
+            Expect.That(harness.Server.CloseCode is null, "session closed");
+        }
+        finally
+        {
+            opWrite.TrySetResult();
+        }
+
+        var refreshed = await harness.ReadControlAsync().WaitAsync(wait).ConfigureAwait(false);
+        Expect.That(refreshed is { Type: FrameType.Refreshed }, $"got {refreshed?.Type}");
+        var problem = await harness.ReadStreamAsync(channel).WaitAsync(wait).ConfigureAwait(false);
+        Expect.That(problem is { Type: FrameType.Problem }, $"got {problem?.Type}");
+        var body = harness.ReadProblem(problem!);
+        Expect.That(body.Status == 403 && body.Title == "forbidden", body.Title);
+    }
+
+    [Test]
+    public async Task OtSes260_ThrowingHookWithStalledRefreshedWriteClosesInternalErrorAtBound()
+    {
+        var wait = TimeSpan.FromSeconds(2);
+        var hookEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        await using var harness = SessionHarness.StartReady(onCredentialRefreshed: _ =>
+        {
+            hookEntered.TrySetResult();
+            throw new InvalidOperationException("hook failed");
+        });
+        harness.Handler.Holds["v1/boards/open/{id}"] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        await harness.HandshakeAsync().ConfigureAwait(false);
+        var stream = await harness
+            .OpenOperationAsync(
+                "v1/boards/open/{id}",
+                new OpenParameter("id", new SlotValue.UuidValue(SessionHarness.ItemId))
+            )
+            .ConfigureAwait(false);
+        await harness.Handler.Entered.Task.WaitAsync(wait).ConfigureAwait(false);
+
+        var rejudged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var timersAtRejudge = 0;
+        harness.Server.OnRejudgeFinished = () =>
+        {
+            timersAtRejudge = harness.Time.TimersCreated;
+            rejudged.TrySetResult();
+        };
+
+        var write = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writeEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.HoldServerControlWrites = write;
+        harness.ServerControlWriteEntered = writeEntered;
+        try
+        {
+            harness.Time.Advance(TimeSpan.FromSeconds(150));
+            await harness.WriteRefreshAsync("member-demoted").ConfigureAwait(false);
+            await writeEntered.Task.WaitAsync(wait).ConfigureAwait(false);
+            await hookEntered.Task.WaitAsync(wait).ConfigureAwait(false);
+
+            var streamProblem = await harness
+                .ReadStreamAsync(stream)
+                .WaitAsync(wait)
+                .ConfigureAwait(false);
+            Expect.That(
+                streamProblem is { Type: FrameType.Problem },
+                $"stream got {streamProblem?.Type}"
+            );
+            var streamBody = harness.ReadProblem(streamProblem!);
+            Expect.That(
+                streamBody.Status == 403 && streamBody.Title == "forbidden",
+                streamBody.Title
+            );
+
+            await rejudged.Task.WaitAsync(wait).ConfigureAwait(false);
+            var deadline = DateTime.UtcNow + wait;
+            while (harness.Time.TimersCreated == timersAtRejudge && DateTime.UtcNow < deadline)
+            {
+                await Task.Yield();
+            }
+
+            Expect.That(
+                harness.Time.TimersCreated > timersAtRejudge,
+                "close write bound was not armed"
+            );
+            Expect.That(harness.Server.CloseCode is null, "session closed before bound");
+
+            harness.Time.Advance(TimeSpan.FromSeconds(SessionLimits.TerminalWriteDeadlineSeconds));
+            await harness.WaitClosedAsync(SessionCloseCode.InternalError).ConfigureAwait(false);
+        }
+        finally
+        {
+            write.TrySetResult();
+            harness.Handler.Holds["v1/boards/open/{id}"].TrySetCanceled();
+        }
+    }
 }

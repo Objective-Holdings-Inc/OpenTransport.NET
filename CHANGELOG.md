@@ -4,6 +4,21 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Refresh re-judge and hooks no longer wait for `REFRESHED` write (`OpenTransport.Session`; #332)
+
+- Security fix (OT-SES-253, OT-SES-260): after storing an accepted `REFRESH`, `SessionServer` starts the `REFRESHED`
+  write on the control stream and proceeds immediately to `OnCredentialRefreshed`, the live-stream re-judge (streams
+  judged one after another, each within `rejudgeDeadline`), and the scope refresh hook, then awaits the `REFRESHED`
+  write before releasing held calls/patches. A client that withholds flow-control credit on the control stream on
+  WebTransport can no longer keep demoted streams or client channels open until expiry plus grace.
+- When `OnCredentialRefreshed` throws or the scope refresh hook fails or times out while `REFRESHED` is still stalled,
+  the wait before closing `internal-error` is bounded by `TerminalWriteDeadline` (the closest existing server write
+  bound, default 5 s, ceiling 30 s) so a stalled control stream cannot keep the session open until expiry plus grace.
+  Spec OT-SES-260 defines no deadline for a stalled `REFRESHED` write; a dedicated control-write rule belongs in the
+  spec.
+- Updated `SessionOptions.OnCredentialRefreshed` remarks, `docs/adoption.md`, and `samples/Notes` comments to reflect
+  that the hook runs after the `REFRESHED` write starts and may run before it completes.
+
 ### Hub inheritance of `[OpenTransportOperation]` and `[OpenTransportPush]` (`OpenTransport.Server.Generator`; #276)
 
 - Concrete `[OpenTransportHub]` classes now inherit public `[OpenTransportOperation]` and non-partial

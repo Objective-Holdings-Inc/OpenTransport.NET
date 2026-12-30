@@ -2170,6 +2170,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             return;
         }
 
+        Task? refreshedWrite = null;
         try
         {
             var microseconds = left.Ticks / TimeSpan.TicksPerMicrosecond;
@@ -2179,23 +2180,62 @@ public sealed partial class SessionServer : IAsyncDisposable
                 (codec, output) =>
                     ProtocolCodec.WriteRefreshed(codec, output, new Refreshed(microseconds))
             );
-            await WriteControlAsync(refreshed, cancellationToken).ConfigureAwait(false);
-            // The hook is informative (appendix A). OT-SES-260: a throw does not undo the
-            // credential. The re-judge of OT-SES-253 still runs, then the session closes
-            // internal-error with the code name only. Closing first would skip the stream PROBLEM
-            // (OT-SES-241); a control PROBLEM after REFRESHED would be a second answer
-            // (OT-SES-251).
+            // Start REFRESHED without awaiting it before the hook, re-judge, and scope hook: on
+            // WebTransport a peer can withhold flow-control credit on the control stream alone,
+            // so waiting on the write first would keep demoted streams open until expiry plus
+            // grace (OT-SES-253).
+            refreshedWrite = WriteControlAsync(refreshed, cancellationToken).AsTask();
+
+            // Keep OnCredentialRefreshed before the re-judge (matching main and
+            // CancelUnderWriteTests), without awaiting REFRESHED first. The hook is informative
+            // (appendix A). OT-SES-260: a throw does not undo the credential. The re-judge of
+            // OT-SES-253 still runs, then the session closes internal-error with the code name
+            // only. Closing first would skip the stream PROBLEM (OT-SES-241); a control PROBLEM
+            // after REFRESHED would be a second answer (OT-SES-251).
             var hookFailed = InvokeRefreshedHook(incoming);
 
             // The re-judge runs before the scope hook: it does not depend on a callback
-            // (OT-SES-260), and a slow hook must not keep a stream open for a principal that lost
-            // it.
+            // (OT-SES-260), and a slow scope hook must not keep a stream open for a principal that
+            // lost it.
             await RejudgeLiveAsync(live, incoming, cancellationToken).ConfigureAwait(false);
             var scopeFault =
                 scopeRefresh is not null && !IsEnding()
                     ? await InvokeScopeRefreshedAsync(scopeRefresh, incoming, cancellationToken)
                         .ConfigureAwait(false)
                     : null;
+
+            if ((hookFailed || scopeFault is not null) && !refreshedWrite.IsCompleted)
+            {
+                using var closeWriteDeadline = new CancellationTokenSource(
+                    _options.TerminalWriteDeadline,
+                    _options.TimeProvider
+                );
+                using var closeWriteLink = CancellationTokenSource.CreateLinkedTokenSource(
+                    cancellationToken,
+                    closeWriteDeadline.Token
+                );
+                try
+                {
+                    await refreshedWrite.WaitAsync(closeWriteLink.Token).ConfigureAwait(false);
+                    refreshedWrite = null;
+                }
+                catch (OperationCanceledException)
+                    when (closeWriteDeadline.IsCancellationRequested
+                        && !cancellationToken.IsCancellationRequested
+                    )
+                {
+                    // Reuse TerminalWriteDeadline (OT-SES-944) so a stalled REFRESHED write after
+                    // a failed hook cannot hold the session open until expiry plus grace. Spec
+                    // OT-SES-260 defines no bound for this case; a dedicated rule is a maintainer
+                    // decision.
+                }
+            }
+            else
+            {
+                await refreshedWrite.ConfigureAwait(false);
+                refreshedWrite = null;
+            }
+
             if (scopeFault is { } fault)
             {
                 await CloseForScopeFaultAsync(fault.Kind, fault.Exception, cancellationToken)
@@ -2216,6 +2256,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
         finally
         {
+            if (refreshedWrite is not null)
+            {
+                Observe(refreshedWrite);
+            }
+
             // After the close of a failed refresh, or with the run already cancelled, so that a
             // held call finds the session ending and never runs.
             if (scopeRefreshPending is not null)
