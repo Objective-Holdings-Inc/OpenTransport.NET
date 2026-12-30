@@ -84,13 +84,39 @@ public static class SessionBaseAddress
     }
 
     /// <summary>
+    /// Refuses an IPv6 literal carrying a zone identifier (percent-encoded, raw or empty) for every scheme before
+    /// <see cref="RefusePlainWsOffLoopback"/> (OT-SES-032; RFC 3986 section 3.2.2, RFC 9844). Judged on the address
+    /// text and on <see cref="Uri.IdnHost"/> so neither empty zones nor backslash-separated authorities are missed.
+    /// The message names the fault class, never the host, a token or user info.
+    /// </summary>
+    internal static void RefuseIPv6ZoneIdentifier(Uri address, string source)
+    {
+        if (
+            HasIPv6ZoneIdentifier(address.OriginalString)
+            || (
+                address.HostNameType == UriHostNameType.IPv6
+                && address.IdnHost.Contains('%', StringComparison.Ordinal)
+            )
+        )
+        {
+            throw ZoneIdentifierError(source);
+        }
+    }
+
+    private static InvalidOperationException ZoneIdentifierError(string source) =>
+        new(
+            $"{source} has an IPv6 zone identifier, which the host of a URI cannot hold (RFC 3986 section 3.2.2, RFC 9844)."
+        );
+
+    /// <summary>
     /// Refuses a host that no connector connects to, judged on <see cref="Uri.IdnHost"/>, the form a connector connects
-    /// to: a host with no IDN form, an IPv6 zone identifier (the host of a URI holds none: RFC 3986 section 3.2.2, and
-    /// RFC 9844 obsoletes the RFC 6874 syntax that added one) and a wildcard address. Resolution and both connectors
-    /// call it.
+    /// to: an IPv6 zone identifier (OT-SES-032), a host with no IDN form, and a wildcard address. Resolution and both
+    /// connectors call it.
     /// </summary>
     internal static void RefuseUnconnectableHost(Uri address, string source)
     {
+        RefuseIPv6ZoneIdentifier(address, source);
+
         string connected;
         try
         {
@@ -105,16 +131,6 @@ public static class SessionBaseAddress
         if (address.HostNameType != UriHostNameType.IPv6 && !Ascii.IsValid(connected))
         {
             throw new InvalidOperationException($"{source} has a host with no IDN form.");
-        }
-
-        if (
-            address.HostNameType == UriHostNameType.IPv6
-            && connected.Contains('%', StringComparison.Ordinal)
-        )
-        {
-            throw new InvalidOperationException(
-                $"{source} has an IPv6 zone identifier, which the host of a URI cannot hold (RFC 3986 section 3.2.2, RFC 9844)."
-            );
         }
 
         // An IPv4-mapped address is its IPv4 address (RFC 4291 section 2.5.5.2), so ::ffff:0.0.0.0 is 0.0.0.0, which is
@@ -169,6 +185,23 @@ public static class SessionBaseAddress
 
         return string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
             && string.Equals(address.Host, "localhost", StringComparison.OrdinalIgnoreCase);
+    }
+
+    // OT-SES-032: an IPv6 literal carrying a zone identifier (percent-encoded, raw or empty) is refused for every
+    // scheme before OT-SES-031, judged on the literal in the address text so an empty zone is never silently dropped.
+    private static bool HasIPv6ZoneIdentifier(string text)
+    {
+        var start = text.IndexOf("://", StringComparison.Ordinal);
+        if (start <= 0)
+        {
+            return false;
+        }
+
+        var host = HostText(text);
+        return host.Length > 1
+            && host[0] == '['
+            && host[^1] == ']'
+            && host.Contains('%', StringComparison.Ordinal);
     }
 
     // The host of the authority of an absolute address: after the scheme and "//", before the path, query or fragment,
@@ -233,8 +266,14 @@ public static class SessionBaseAddress
 
     private static Uri Parse(string text, string source)
     {
-        if (!Uri.TryCreate(text.Trim(), UriKind.Absolute, out var parsed))
+        var trimmed = text.Trim();
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var parsed))
         {
+            if (HasIPv6ZoneIdentifier(trimmed))
+            {
+                throw ZoneIdentifierError(source);
+            }
+
             throw new InvalidOperationException($"{source} is not an absolute URI.");
         }
 
@@ -247,6 +286,8 @@ public static class SessionBaseAddress
         {
             throw new InvalidOperationException($"{source} is not an absolute URI.");
         }
+
+        RefuseIPv6ZoneIdentifier(address, source);
 
         if (
             !string.Equals(address.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)

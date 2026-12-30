@@ -131,6 +131,8 @@ public static class WebSocketSessionConnector
             );
         }
 
+        SessionBaseAddress.RefuseIPv6ZoneIdentifier(uri, "The session URL");
+
         var ws = string.Equals(uri.Scheme, "ws", StringComparison.OrdinalIgnoreCase);
         var wss = string.Equals(uri.Scheme, "wss", StringComparison.OrdinalIgnoreCase);
         if (!ws && !wss)

@@ -4,6 +4,15 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### IPv6 zone-identifier refusal ordering and empty-zone coverage (`OpenTransport.Session`, `OpenTransport.Session.WebSocket`, `OpenTransport.Session.WebTransport`; #315)
+
+- Implements OT-SES-032 (depends on `OpenTransport#143`): `SessionBaseAddress.Resolve`,
+  `WebSocketSessionConnector.ConnectAsync`, and `WebTransportSessionConnector.ConnectAsync` now refuse IPv6 zone
+  identifiers (percent-encoded, raw, or empty) before scheme checks and before OT-SES-031 for every scheme (`wss`,
+  `https`, `ws`, `http`), naming the zone-identifier fault class and leaking neither the host nor user info.
+- Wires `client.json::client-ipv6-zone-identifier` into the session conformance slice and walks every refused
+  `open-session` address of that scenario.
+
 ### Streamed file upload and download and anonymous hubs (`OpenTransport.Session`, `OpenTransport.Session.Rest`, generators, `OpenTransport.OpenApi`; #279, #336, #351)
 
 - Catalog shapes `file-download` and `file-upload` (format `1.1`, OT-CAT-065 to 069): `TransferFile`, untagged `FileHead`

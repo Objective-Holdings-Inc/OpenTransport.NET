@@ -217,10 +217,14 @@ public static class WebTransportSessionConnector
 
     private static void RefuseTarget(Uri uri, WebTransportClientOptions transportOptions)
     {
-        if (
-            !uri.IsAbsoluteUri
-            || !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
-        )
+        if (!uri.IsAbsoluteUri)
+        {
+            throw new InvalidOperationException("The session URL must be an absolute https URL.");
+        }
+
+        SessionBaseAddress.RefuseIPv6ZoneIdentifier(uri, "The session URL");
+
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException("The session URL must be an absolute https URL.");
         }

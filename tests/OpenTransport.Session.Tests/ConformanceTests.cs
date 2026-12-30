@@ -544,6 +544,26 @@ internal sealed class ConformanceTests
         "rest-file-upload-without-progress-is-503",
     };
 
+    // client.json::client-ipv6-zone-identifier runs in ClientIpv6ZoneIdentifierScenarioTests (OT-SES-032; #315).
+    private static readonly HashSet<string> ClientInSlice = new(System.StringComparer.Ordinal)
+    {
+        "client-ipv6-zone-identifier",
+    };
+
+    private static readonly HashSet<string> ClientLaterSlice = new(System.StringComparer.Ordinal)
+    {
+        "client-asks-no-proxy-for-a-cleartext-loopback-connection",
+        "client-channel-reset-internal-error-is-opened-again",
+        "client-cleartext-addresses",
+        "client-follows-no-redirect-off-its-origin",
+    };
+
+    [Test]
+    public void OtSes_ClientJsonInSliceIdsAreKnown()
+    {
+        AssertFile("client.json", ClientInSlice, ClientLaterSlice);
+    }
+
     [Test]
     public void OtSes_LimitsJsonInSliceIdsAreKnown()
     {

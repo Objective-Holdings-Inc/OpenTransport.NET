@@ -180,18 +180,81 @@ internal sealed class SessionBaseAddressTests
     public void AnAddressWhoseHostIsNotTheOneJudgedLoopbackIsRefused(string text) =>
         Throws(() => SessionBaseAddress.Resolve(null, text, NoEnvironment));
 
-    // RFC 3986 section 3.2.2 has no zone identifier in a host, and RFC 9844 obsoletes the syntax of RFC 6874.
+    // OT-SES-032: an IPv6 literal carrying a zone identifier (percent-encoded, raw or empty) is refused for every
+    // scheme before OT-SES-031, naming the zone-identifier fault class and never as a remote host (RFC 3986 section
+    // 3.2.2, RFC 9844).
     [Test]
+    [Arguments("wss://[::1%25lo]/")]
+    [Arguments("wss://[fe80::1%25eth0]/")]
+    [Arguments("wss://[fe80::1%25eth0]/m")]
+    [Arguments("wss://[fe80::1%eth0]/")]
+    [Arguments("wss://[fe80::1%25]/")]
+    [Arguments("wss://[fe80::1%]/")]
+    [Arguments("https://[::1%25lo]/")]
+    [Arguments("https://[fe80::1%25eth0]/")]
+    [Arguments("https://[::1%lo]/")]
     [Arguments("https://[fe80::1%eth0]/m")]
     [Arguments("https://[fe80::1%3]/m")]
-    [Arguments("wss://[fe80::1%25eth0]/m")]
+    [Arguments("https://[fe80::1%25]/")]
+    [Arguments("https://[fe80::1%]/")]
+    [Arguments("ws://[::1%25lo]/")]
+    [Arguments("ws://[::1%lo]/")]
+    [Arguments("ws://[::1%25]/")]
+    [Arguments("ws://[::1%]/")]
+    [Arguments("ws:\\\\[::1%25lo]/")]
+    [Arguments("http://[::1%25lo]/")]
+    [Arguments("http://[::1%lo]/")]
+    [Arguments("http://[::1%25]/")]
+    [Arguments("http://[::1%]/")]
+    [Arguments("http:\\\\[::1%25lo]/")]
     public void AnIPv6ZoneIdentifierIsRefused(string text)
     {
         var error = Throws(() => SessionBaseAddress.Resolve(null, text, NoEnvironment));
         Expect.That(
-            error.Message.Contains("zone identifier", StringComparison.Ordinal),
+            error.Message.Contains("zone identifier", StringComparison.Ordinal)
+                && !error.Message.Contains("remote host", StringComparison.Ordinal),
             error.Message
         );
+
+        if (Uri.TryCreate(text, UriKind.Absolute, out var explicitUri))
+        {
+            var explicitError = Throws(() => SessionBaseAddress.Resolve(explicitUri));
+            Expect.That(
+                explicitError.Message.Contains("zone identifier", StringComparison.Ordinal)
+                    && !explicitError.Message.Contains("remote host", StringComparison.Ordinal),
+                explicitError.Message
+            );
+        }
+    }
+
+    // OT-SES-032: refusing an address with user info and an IPv6 zone identifier leaks neither the secret nor the host
+    // in the failure message or any inner exception.
+    [Test]
+    [Arguments("wss://user:secret@[fe80::1%25eth0]/")]
+    [Arguments("wss://user:secret@[fe80::1%eth0]/")]
+    public void AnIPv6ZoneIdentifierRefusalDoesNotLeakHostOrUserInfo(string text)
+    {
+        var error = Throws(() => SessionBaseAddress.Resolve(null, text, NoEnvironment));
+        AssertNoZoneLeak(error);
+
+        if (Uri.TryCreate(text, UriKind.Absolute, out var explicitUri))
+        {
+            var explicitError = Throws(() => SessionBaseAddress.Resolve(explicitUri));
+            AssertNoZoneLeak(explicitError);
+        }
+    }
+
+    private static void AssertNoZoneLeak(Exception error)
+    {
+        for (Exception? current = error; current is not null; current = current.InnerException)
+        {
+            var combined = current.Message + "\n" + current;
+            Expect.That(
+                !combined.Contains("secret", StringComparison.OrdinalIgnoreCase)
+                    && !combined.Contains("fe80", StringComparison.OrdinalIgnoreCase),
+                combined
+            );
+        }
     }
 
     // U+FF10 is a full-width zero: the IDN form of the host, which a connector connects to, is 0.0.0.0.

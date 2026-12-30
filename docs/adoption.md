@@ -707,10 +707,11 @@ reader. It returns the injected address as a `Uri`, with no host, port or path a
 `OT_BASE_ADDRESS` counts as not set and falls through to the configuration value; a non-blank one
 that is invalid fails and does not fall through. When none is set it throws `InvalidOperationException`
 naming all three sources. Each of these is refused, and the message names the source that supplied
-it: a value that is not an absolute `https`, `wss` or `ws` URI, a `ws` URI whose host is not a loopback
-address (the token travels in `AUTHENTICATE`, so plain `ws` never leaves the machine), port 0, a
-wildcard host (`0.0.0.0`, `::`, `::ffff:0.0.0.0`), a host with no IDN form, an IPv6 zone identifier (the host of a URI holds
-none: RFC 3986 section 3.2.2 and RFC 9844), and a query, a fragment or user info (OT-SES-005). That is the union of
+it: a value that is not an absolute `https`, `wss` or `ws` URI, an IPv6 zone identifier (percent-encoded, raw or empty,
+judged before OT-SES-031 for every scheme: OT-SES-032, RFC 3986 section 3.2.2 and RFC 9844), a `ws` URI whose host is
+not a loopback address (the token travels in `AUTHENTICATE`, so plain `ws` never leaves the machine), port 0, a
+wildcard host (`0.0.0.0`, `::`, `::ffff:0.0.0.0`), a host with no IDN form, and a query, a fragment or user info
+(OT-SES-005). That is the union of
 what the two connectors accept: `WebTransportSessionConnector` takes `https` only and
 `WebSocketSessionConnector` takes `ws` and `wss`. The core library has no configuration dependency:
 read the config key with your own host's configuration and pass the string.
