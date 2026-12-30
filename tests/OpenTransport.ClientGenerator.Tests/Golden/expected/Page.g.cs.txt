@@ -91,7 +91,7 @@ public sealed partial record Page<T>
 
         for (var i = 0; i < a.Count; i++)
         {
-            if (!global::System.Collections.Generic.EqualityComparer<T>.Default.Equals(a[i], b[i]))
+            if (!(typeof(T) == typeof(global::System.Uri) ? global::System.StringComparer.Ordinal.Equals(((global::System.Uri?)(object?)a[i])?.OriginalString, ((global::System.Uri?)(object?)b[i])?.OriginalString) : global::System.Collections.Generic.EqualityComparer<T>.Default.Equals(a[i], b[i])))
             {
                 return false;
             }
@@ -111,7 +111,7 @@ public sealed partial record Page<T>
         hash.Add(a.Count);
         for (var i = 0; i < a.Count; i++)
         {
-            hash.Add(a[i]);
+            if (typeof(T) == typeof(global::System.Uri)) { hash.Add(((global::System.Uri?)(object?)a[i])?.OriginalString, global::System.StringComparer.Ordinal); } else { hash.Add(a[i]); }
         }
 
         return hash.ToHashCode();

@@ -22,6 +22,15 @@ internal sealed class ItemwiseEquality
 
     private readonly Dictionary<string, int> _index = new(System.StringComparer.Ordinal);
     private readonly List<TypeExpr> _shapes = [];
+    private readonly IReadOnlySet<string> _typeParameters;
+
+    public ItemwiseEquality(IReadOnlySet<string>? typeParameters = null) =>
+        _typeParameters = typeParameters ?? new HashSet<string>(System.StringComparer.Ordinal);
+
+    /// <summary>True when the type is one of the enclosing record's own type parameters (OT-WIRE-420).</summary>
+    public bool IsTypeParameter(TypeExpr type) =>
+        CSharpTypes.WithoutNullable(type) is NamedExpr { Args.Count: 0 } named
+        && _typeParameters.Contains(named.Name);
 
     /// <summary>The expression that is true when <paramref name="left"/> and <paramref name="right"/>, both of type <paramref name="type"/>, are equal.</summary>
     public string Equal(TypeExpr type, string left, string right) =>
@@ -29,6 +38,8 @@ internal sealed class ItemwiseEquality
             ? $"_Equals{Shape(CSharpTypes.WithoutNullable(type))}({left}, {right})"
         : CSharpTypes.IsUri(type)
             ? $"{ORDINAL}.Equals({left}?.OriginalString, {right}?.OriginalString)"
+        : IsTypeParameter(type)
+            ? $"(typeof({CSharpTypes.Map(CSharpTypes.WithoutNullable(type))}) == typeof(global::System.Uri) ? {ORDINAL}.Equals(((global::System.Uri?)(object?){left})?.OriginalString, ((global::System.Uri?)(object?){right})?.OriginalString) : {COMPARER}<{CSharpTypes.Map(type)}>.Default.Equals({left}, {right}))"
         : $"{COMPARER}<{CSharpTypes.Map(type)}>.Default.Equals({left}, {right})";
 
     /// <summary>The statement that adds <paramref name="value"/> of type <paramref name="type"/> to the <c>HashCode</c> named <paramref name="hash"/>.</summary>
@@ -36,6 +47,8 @@ internal sealed class ItemwiseEquality
         CSharpTypes.IsDeep(type)
             ? $"{hash}.Add(_Hash{Shape(CSharpTypes.WithoutNullable(type))}({value}));"
         : CSharpTypes.IsUri(type) ? $"{hash}.Add({value}?.OriginalString, {ORDINAL});"
+        : IsTypeParameter(type)
+            ? $"if (typeof({CSharpTypes.Map(CSharpTypes.WithoutNullable(type))}) == typeof(global::System.Uri)) {{ {hash}.Add(((global::System.Uri?)(object?){value})?.OriginalString, {ORDINAL}); }} else {{ {hash}.Add({value}); }}"
         : $"{hash}.Add({value});";
 
     /// <summary>

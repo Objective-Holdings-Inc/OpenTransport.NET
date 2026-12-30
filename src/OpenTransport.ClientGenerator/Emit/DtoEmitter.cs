@@ -585,7 +585,8 @@ internal static class DtoEmitter
             !o.Abstract,
             o.Parent is not null,
             budget,
-            enums
+            enums,
+            o.Parameters
         );
         return code.ToString();
     }
@@ -613,7 +614,8 @@ internal static class DtoEmitter
             false,
             false,
             budget,
-            enums
+            enums,
+            []
         );
         return code.ToString();
     }
@@ -630,7 +632,8 @@ internal static class DtoEmitter
         bool isSealed,
         bool hasParent,
         SizeBudget budget,
-        IReadOnlyDictionary<string, EnumDecl> enums
+        IReadOnlyDictionary<string, EnumDecl> enums,
+        IReadOnlyList<string> typeParameters
     )
     {
         if (members.Count == 0)
@@ -640,7 +643,11 @@ internal static class DtoEmitter
         }
 
         var ordered = members.OrderBy(m => m.Position).ToList();
-        var equality = new ItemwiseEquality();
+        var equality = new ItemwiseEquality(
+            typeParameters.Count == 0
+                ? null
+                : new HashSet<string>(typeParameters, StringComparer.Ordinal)
+        );
         var types = ordered.ToDictionary(
             m => m.Name,
             m => TypeExpressions.TryParse(m.Type, out _)!,
@@ -695,7 +702,13 @@ internal static class DtoEmitter
             }
         }
 
-        if (ordered.Any(m => CSharpTypes.IsDeep(types[m.Name]) || CSharpTypes.IsUri(types[m.Name])))
+        if (
+            ordered.Any(m =>
+                CSharpTypes.IsDeep(types[m.Name])
+                || CSharpTypes.IsUri(types[m.Name])
+                || equality.IsTypeParameter(types[m.Name])
+            )
+        )
         {
             code.Line();
             WriteEquals(code, ordered, types, equality, typeName, isSealed, hasParent);

@@ -444,28 +444,19 @@ internal sealed class EmitTests
                 "Moments",
                 "Money",
                 "Box",
+                "Pair",
                 "Uses",
             }
         )
         {
             Expect.That(
                 files[name + ".g.cs"].Contains("GetHashCode", StringComparison.Ordinal),
-                name + " has a collection member"
+                name + " has a collection member or a type parameter (uri equality, #111)"
             );
         }
 
         foreach (
-            var name in new[]
-            {
-                "Tick",
-                "Circle",
-                "Square",
-                "Tree",
-                "Stamp",
-                "Started",
-                "Pair",
-                "Note",
-            }
+            var name in new[] { "Tick", "Circle", "Square", "Tree", "Stamp", "Started", "Note" }
         )
         {
             Expect.That(
