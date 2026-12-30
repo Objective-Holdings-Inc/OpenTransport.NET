@@ -420,6 +420,40 @@ internal sealed class RestScenarioTests
         Expect.That(BytesEqual.Of(answer.Body, Wires.JsonString("welcome")), "welcome");
     }
 
+    /// <summary>Scenario <c>rest.json::rest-anonymous-hub-server-stream</c>.</summary>
+    [Test]
+    public async Task RestAnonymousHubServerStream()
+    {
+        await using var host = await RestHost.StartAsync().ConfigureAwait(false);
+        host.Tracking.Returns["v1/lounge/feed"] = Wires.Tick(SessionCodecKind.Json, 1);
+        var answer = await RestHttp
+            .SendAsync(
+                host.Client,
+                "POST",
+                "/v1/lounge/feed",
+                headers: new Dictionary<string, string>
+                {
+                    ["content-type"] = "application/json",
+                    ["accept"] = "application/vnd.opentransport.json-frames",
+                },
+                body: "{}"u8.ToArray()
+            )
+            .ConfigureAwait(false);
+        Expect.That(answer.Status == 200, "status " + answer.Status);
+        Expect.That(
+            answer.Header("Content-Type") == "application/vnd.opentransport.json-frames",
+            answer.Header("Content-Type")
+        );
+        var frames = ReadFrames(answer.Body);
+        Expect.That(frames.Count == 2, "frames " + frames.Count);
+        Expect.That(frames[0].Type == FrameType.Message, frames[0].Type.ToString());
+        Expect.That(
+            BytesEqual.Of(frames[0].Payload.ToArray(), Wires.Tick(SessionCodecKind.Json, 1)),
+            "tick"
+        );
+        Expect.That(frames[1].Type == FrameType.End, frames[1].Type.ToString());
+    }
+
     [Test]
     public async Task RestAnonymousOperationRefusedToken()
     {
@@ -865,6 +899,9 @@ internal sealed class RestScenarioTests
     [Arguments("rest-overlap-preflight")]
     [Arguments("rest-overlap-not-projected-hides-placeholder")]
     [Arguments("rest-cors-vary-on-actual-responses")]
+    [Arguments("rest-anonymous-service")]
+    [Arguments("rest-anonymous-hub")]
+    [Arguments("rest-anonymous-hub-refused-token")]
     public async Task SharedScenario(string id)
     {
         await using var host = await RestHost.StartAsync().ConfigureAwait(false);

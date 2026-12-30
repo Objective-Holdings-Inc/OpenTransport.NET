@@ -619,7 +619,13 @@ internal static partial class ServerDispatchEmitter
             return parent.Roles;
         }
 
-        return root?.Roles ?? [];
+        // A present root with Roles null is anonymous; only an absent root falls through to deny-all [].
+        if (root is not null)
+        {
+            return root.Roles;
+        }
+
+        return [];
     }
 
     private static string RolesLiteral(IReadOnlyList<string>? roles) =>

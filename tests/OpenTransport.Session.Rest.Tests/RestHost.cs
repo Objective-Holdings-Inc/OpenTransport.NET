@@ -250,6 +250,48 @@ internal sealed class RestHost : IAsyncDisposable
             Op("v1/public/welcome", CallShape.Unary, [], null, []),
             Wires.JsonString("welcome")
         );
+        MapCounted(
+            app,
+            options,
+            tracking,
+            "GET",
+            "v1/lounge/hello",
+            Op("v1/lounge/hello", CallShape.Unary, [], null, []),
+            Wires.JsonString("hello")
+        );
+        MapCounted(
+            app,
+            options,
+            tracking,
+            "GET",
+            "v1/lounge/members",
+            Op("v1/lounge/members", CallShape.Unary, [], ["member"], [401, 403]),
+            Wires.JsonString("members")
+        );
+        tracking.Calls["v1/lounge/feed"] = 0;
+        tracking.Returns["v1/lounge/feed"] = Wires.Tick(SessionCodecKind.Json, 1);
+        Map(
+            app,
+            options,
+            "POST",
+            "v1/lounge/feed",
+            Op("v1/lounge/feed", CallShape.ServerStream, [], null, []),
+            (invocation, _) =>
+            {
+                tracking.Calls["v1/lounge/feed"]++;
+                invocation.CompleteServerStream(LoungeFeedAsync(tracking));
+                return ValueTask.CompletedTask;
+            }
+        );
+        MapCounted(
+            app,
+            options,
+            tracking,
+            "GET",
+            "porch/hello",
+            Op("porch/hello", CallShape.Unary, [], null, []),
+            Wires.JsonString("hello")
+        );
         MapEntries(app, options, tracking);
         Map(
             app,
@@ -433,6 +475,14 @@ internal sealed class RestHost : IAsyncDisposable
         }
 
         yield return Wires.Tick(invocation.Codec, 2);
+        await Task.CompletedTask.ConfigureAwait(false);
+    }
+
+    private static async IAsyncEnumerable<ReadOnlyMemory<byte>> LoungeFeedAsync(
+        TrackingHub tracking
+    )
+    {
+        yield return tracking.Returns["v1/lounge/feed"];
         await Task.CompletedTask.ConfigureAwait(false);
     }
 }

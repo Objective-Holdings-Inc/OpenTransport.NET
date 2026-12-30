@@ -93,13 +93,17 @@ internal sealed class ScriptableHandler : IOperationHandler
     }
 
     /// <summary>The <c>MESSAGE</c> payload of <c>v1/public/welcome</c> in <paramref name="codec"/>: the string <c>welcome</c>.</summary>
-    internal static ReadOnlyMemory<byte> WelcomePayload(SessionCodecKind codec)
+    internal static ReadOnlyMemory<byte> WelcomePayload(SessionCodecKind codec) =>
+        StringPayload(codec, "welcome");
+
+    /// <summary>A root string <c>MESSAGE</c> payload in <paramref name="codec"/>.</summary>
+    internal static ReadOnlyMemory<byte> StringPayload(SessionCodecKind codec, string value)
     {
         var payload = new ArrayBufferWriter<byte>();
         var reason =
             codec == SessionCodecKind.MessagePack
-                ? new MessagePackWriter(payload).WriteString("welcome")
-                : new JsonWriter(payload).WriteString("welcome");
+                ? new MessagePackWriter(payload).WriteString(value)
+                : new JsonWriter(payload).WriteString(value);
         Expect.That(reason == WireReason.None, $"WriteString: {reason}");
         return payload.WrittenMemory;
     }
@@ -253,10 +257,26 @@ internal sealed class ScriptableHandler : IOperationHandler
             return;
         }
 
-        if (operation.Operation.Key is "v1/public/welcome" or "v1/items/audit")
+        if (
+            operation.Operation.Key
+            is "v1/public/welcome"
+                or "v1/items/audit"
+                or "v1/lounge/hello"
+                or "v1/lounge/members"
+                or "porch/hello"
+        )
         {
+            var text =
+                operation.Operation.Key is "v1/lounge/hello" or "porch/hello" ? "hello"
+                : operation.Operation.Key == "v1/lounge/members" ? "members"
+                : null;
             await operation
-                .WriteMessageAsync(WelcomePayload(operation.Codec), cancellationToken)
+                .WriteMessageAsync(
+                    text is null
+                        ? WelcomePayload(operation.Codec)
+                        : StringPayload(operation.Codec, text),
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
             await operation.WriteEndAsync(cancellationToken).ConfigureAwait(false);
             Interlocked.Increment(ref CompletedCalls);

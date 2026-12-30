@@ -208,7 +208,7 @@ internal sealed class RefusedCatalogTests
             failures.Count == 0,
             failures.Count + " cases:\n" + string.Join("\n", failures)
         );
-        Expect.That(count == 497, "refusals.json holds " + count + " cases");
+        Expect.That(count == 572, "refusals.json holds " + count + " cases");
     }
 
     private static string FirstFrames(Exception e) =>

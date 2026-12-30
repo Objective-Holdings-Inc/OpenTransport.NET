@@ -129,6 +129,17 @@ internal sealed class DeskCatalog : IOperationCatalog
                 null
             ),
             ["v1/public/lobby/chat"] = Op("v1/public/lobby/chat", CallShape.Duplex, [], null),
+            ["v1/lounge/feed"] = Op("v1/lounge/feed", CallShape.ServerStream, [], null),
+            ["v1/lounge/hello"] = Op("v1/lounge/hello", CallShape.Unary, [], null),
+            ["v1/lounge/members"] = Op(
+                "v1/lounge/members",
+                CallShape.Unary,
+                [],
+                ["member"],
+                problems: [401, 403]
+            ),
+            ["v1/lounge/talk"] = Op("v1/lounge/talk", CallShape.Duplex, [], null),
+            ["porch/hello"] = Op("porch/hello", CallShape.Unary, [], null),
         };
     }
 

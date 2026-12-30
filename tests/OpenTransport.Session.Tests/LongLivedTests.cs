@@ -187,6 +187,39 @@ internal sealed class LongLivedTests
         Expect.That(end is { Type: FrameType.End }, $"got {end?.Type}");
     }
 
+    /// <summary>
+    /// Scenario <c>refresh.json::refresh-demotes-keeps-inherited-null-roles-stream</c>: a server stream that inherits
+    /// <c>roles: null</c> from its hub survives demotion.
+    /// </summary>
+    [Test]
+    public async Task OtSes253_316_DemoteEndsMemberChannelAndKeepsInheritedNullRolesStream()
+    {
+        await using var harness = SessionHarness.StartReady();
+        harness.Handler.Holds["v1/lounge/feed"] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        await harness.HandshakeAsync("member").ConfigureAwait(false);
+        var items = await OpenReadyChannelAsync(harness, "v1/items/client").ConfigureAwait(false);
+        var feed = await harness.OpenOperationAsync("v1/lounge/feed").ConfigureAwait(false);
+        await harness.Handler.Entered.Task.WaitAsync(Wait).ConfigureAwait(false);
+        var feedRead = harness.ReadStreamAsync(feed);
+        var rejudged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Server.OnRejudgeFinished = () => rejudged.TrySetResult();
+        harness.Time.Advance(TimeSpan.FromMilliseconds(150_000));
+        await harness.WriteRefreshAsync("member-demoted").ConfigureAwait(false);
+        var refreshed = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(refreshed is { Type: FrameType.Refreshed }, $"got {refreshed?.Type}");
+        await rejudged.Task.WaitAsync(Wait).ConfigureAwait(false);
+        await ExpectProblemAsync(harness, items, 403, "forbidden").ConfigureAwait(false);
+        Expect.That(
+            !feedRead.IsCompleted,
+            "the inherited null-roles server-stream was ended on refresh"
+        );
+        harness.Handler.Holds["v1/lounge/feed"].TrySetResult();
+        var end = await feedRead.WaitAsync(Wait).ConfigureAwait(false);
+        Expect.That(end is { Type: FrameType.End }, $"got {end?.Type}");
+    }
+
     [Test]
     public async Task OtSes253_RecordReadCheckOnRefreshEndsForbidden()
     {

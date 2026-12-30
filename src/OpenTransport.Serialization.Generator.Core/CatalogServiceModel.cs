@@ -8,8 +8,8 @@ namespace OpenTransport.Serialization.Generator;
 
 /// <summary>
 /// The unified three-state <c>security.roles</c> specification on a service, hub or operation (OT-CAT-120 to 122).
-/// <see cref="Roles"/> is <see langword="null"/> for anonymous (allowed on operations only), empty for deny-all,
-/// or a non-empty list of role names.
+/// <see cref="Roles"/> is <see langword="null"/> for anonymous (an operation, and in format <c>1.1</c> a hub or a
+/// service), empty for deny-all, or a non-empty list of role names.
 /// </summary>
 public sealed class CatalogSecurityInput
 {

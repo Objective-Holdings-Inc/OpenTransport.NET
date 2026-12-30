@@ -60,6 +60,12 @@ internal sealed class ConformanceTests
         "anonymous-operation",
         "anonymous-operation-on-authenticated-session",
         "anonymous-expiry-from-authenticated",
+        "anonymous-hub",
+        "anonymous-hub-streams",
+        // OT-SES-266: walked in HeldCallTests / RateLimiterTests / transport HeldInputTests.
+        "held-input-deadline-zero-refused",
+        "held-input-deadline-above-30-seconds-refused",
+        "held-input-deadline-30-seconds-accepted",
         "connect-over-the-session-cap-is-503",
         "connect-while-the-host-drains-is-503",
         "max-sessions-below-one-refused",
@@ -112,6 +118,7 @@ internal sealed class ConformanceTests
         "refresh-during-record-stream",
         "refresh-demotes-ends-stream",
         "refresh-demotes-keeps-null-roles-stream",
+        "refresh-demotes-keeps-inherited-null-roles-stream",
         "refresh-demote-unary-finishes",
         "refresh-websocket-fallback",
         "refresh-validation-deadline-expires",
@@ -133,7 +140,17 @@ internal sealed class ConformanceTests
         "client-automatic-refresh-answered-with-a-local-problem-closes",
     };
 
-    private static readonly HashSet<string> RefreshLaterSlice = new(System.StringComparer.Ordinal);
+    // File-download / REST file-download refresh rows wait for OpenTransport.NET#279 (C34).
+    private static readonly HashSet<string> RefreshLaterSlice = new(System.StringComparer.Ordinal)
+    {
+        "file-download-demoted-ends",
+        "file-download-session-expires",
+        "refresh-demotes-keeps-null-roles-download",
+        "rest-file-download-aborted-at-expiry",
+        "rest-file-download-aborted-at-the-capped-expiry",
+        "rest-file-download-aborted-on-revocation",
+        "rest-file-download-anonymous-operation-with-a-token-aborted-at-expiry",
+    };
 
     private static readonly HashSet<string> HubsInSlice = new(System.StringComparer.Ordinal)
     {
@@ -218,11 +235,45 @@ internal sealed class ConformanceTests
         "ws-partial-message-is-no-activity",
     };
 
-    // Every scenario of websocket.json is implemented (the reset rules in 2c-1, the charge of held frames in 2c-2, the close
-    // and write bounds in 2c-3).
-    private static readonly HashSet<string> WebSocketLaterSlice = new(
-        System.StringComparer.Ordinal
-    );
+    // OT-SES-266 held-input / close-delivery websocket rows on this pin; walked when that work lands.
+    private static readonly HashSet<string> WebSocketLaterSlice = new(System.StringComparer.Ordinal)
+    {
+        "ws-client-close-after-end-completes-the-request-stream",
+        "ws-client-close-cuts-an-upload",
+        "ws-client-close-gives-the-handler-the-received-items",
+        "ws-close-after-a-complete-response-returns-it",
+        "ws-close-after-a-received-problem-keeps-the-problem",
+        "ws-close-after-a-response-without-end-fails-the-call",
+        "ws-close-after-a-whole-download-returns-the-file",
+        "ws-close-before-the-handler-started-still-runs-it",
+        "ws-close-cuts-a-download",
+        "ws-close-delivers-the-received-items",
+        "ws-close-delivers-the-received-pushes",
+        "ws-close-delivers-the-received-record",
+        "ws-close-does-not-run-a-call-without-its-end",
+        "ws-close-does-not-run-a-refused-call",
+        "ws-close-during-a-re-judge-gives-the-handler-nothing",
+        "ws-expiry-after-the-close-starts-no-handler",
+        "ws-handler-write-after-the-client-close-fails",
+        "ws-held-input-is-dropped-at-its-deadline",
+        "ws-held-input-is-given-before-its-deadline",
+        "ws-lost-client-connection-gives-the-handler-the-received-items",
+        "ws-lost-connection-delivers-the-received-items",
+        "ws-own-protocol-violation-close-delivers-nothing",
+        "ws-own-protocol-violation-close-gives-the-handler-nothing",
+        "ws-own-revocation-close-gives-the-handler-nothing",
+        "ws-own-revocation-close-starts-no-handler",
+        "ws-own-stalled-write-close-delivers-nothing",
+        "ws-protocol-violation-after-end-fails-the-request-stream",
+        "ws-protocol-violation-close-delivers-nothing",
+        "ws-protocol-violation-close-gives-the-handler-nothing",
+        "ws-re-judge-after-end-fails-the-request-stream",
+        "ws-revocation-after-end-fails-the-request-stream",
+        "ws-revocation-after-the-close-gives-the-handler-nothing",
+        "ws-revocation-after-the-close-starts-no-handler",
+        "ws-session-slot-is-free-while-input-is-held",
+        "ws-unstarted-call-is-dropped-at-its-deadline",
+    };
 
     // limits.json: the scenario of a MESSAGE over the operation's limit is run against the generated dispatcher, with the
     // length header of the WebTransport framing, in OpenTransport.ClientGenerator.Tests
@@ -247,6 +298,9 @@ internal sealed class ConformanceTests
         "control-frame-too-large",
         "response-over-client-limit",
         "too-many-streams",
+        "file-message-limit-at-the-floor-accepted",
+        "file-message-limit-below-the-floor-refused",
+        "file-upload-message-over-the-operation-limit",
     };
 
     [Test]

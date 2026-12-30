@@ -31,7 +31,8 @@ public sealed class OpenTransportHubAttribute : Attribute
 
     /// <summary>
     /// Optional roles override for this hub and its client channel (OT-CAT-121).
-    /// Omitting this property inherits the owning service's roles; setting it to <see langword="null"/> is refused (OT-CAT-120).
+    /// Omitting this property inherits the owning service's roles; setting it to <see langword="null"/> marks the hub
+    /// anonymous (format <c>1.1</c>, OT-CAT-120): refused when the hub declares a <c>push</c> or is a record hub.
     /// </summary>
     [SuppressMessage(
         "Performance",

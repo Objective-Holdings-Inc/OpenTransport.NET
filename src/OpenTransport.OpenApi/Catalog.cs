@@ -371,30 +371,31 @@ internal sealed class Catalog
 
     private static CatalogService ReadService(JsonObject o, bool namespaced)
     {
-        IReadOnlyList<string> serviceRoles = TryReadSecurity(
+        IReadOnlyList<string>? serviceRoles = TryReadSecurity(
             o,
             "service",
-            allowNull: false,
+            allowNull: namespaced,
             out var explicitServiceRoles
         )
-            ? explicitServiceRoles!
+            ? explicitServiceRoles
             : [];
         var hubs = new List<CatalogHub>();
         foreach (var h in Array(o["hubs"]))
         {
             var hub = Entry(h, "a hub");
             var read = ReadHub(hub, serviceRoles, namespaced);
-            CheckAnonymous(read.Operations, IsRecordHub(hub, namespaced));
+            CheckAnonymousHub(hub, serviceRoles, read);
             hubs.Add(read);
         }
 
         var operations = new List<CatalogOperation>();
         foreach (var op in Array(o["operations"]))
         {
-            operations.Add(ReadOperation(Entry(op, "an operation"), serviceRoles, namespaced));
+            var entry = Entry(op, "an operation");
+            CheckAnonymousOperation(entry, recordHub: false);
+            operations.Add(ReadOperation(entry, serviceRoles, namespaced));
         }
 
-        CheckAnonymous(operations, recordHub: false);
         return new CatalogService
         {
             Id = Required(o, "id"),
@@ -409,23 +410,26 @@ internal sealed class Catalog
 
     private static CatalogHub ReadHub(
         JsonObject o,
-        IReadOnlyList<string> serviceRoles,
+        IReadOnlyList<string>? serviceRoles,
         bool namespaced
     )
     {
-        // The effective roles are the hub's own, even when empty, else the service's (catalog.md 8.2).
-        IReadOnlyList<string> hubRoles = TryReadSecurity(
+        // The effective roles are the hub's own, even when null or empty, else the service's (catalog.md 8.2).
+        IReadOnlyList<string>? hubRoles = TryReadSecurity(
             o,
             "hub",
-            allowNull: false,
+            allowNull: namespaced,
             out var explicitHubRoles
         )
-            ? explicitHubRoles!
+            ? explicitHubRoles
             : serviceRoles;
+        var recordHub = IsRecordHub(o, namespaced);
         var operations = new List<CatalogOperation>();
         foreach (var op in Array(o["operations"]))
         {
-            operations.Add(ReadOperation(Entry(op, "an operation"), hubRoles, namespaced));
+            var entry = Entry(op, "an operation");
+            CheckAnonymousOperation(entry, recordHub);
+            operations.Add(ReadOperation(entry, hubRoles, namespaced));
         }
 
         return new CatalogHub
@@ -440,7 +444,7 @@ internal sealed class Catalog
 
     private static CatalogOperation ReadOperation(
         JsonObject o,
-        IReadOnlyList<string> inheritedRoles,
+        IReadOnlyList<string>? inheritedRoles,
         bool namespaced
     )
     {
@@ -498,28 +502,72 @@ internal sealed class Catalog
         };
     }
 
-    /// <summary>
-    /// OT-CAT-120: an anonymous operation (<c>security.roles: null</c>) is no push and no operation of a record hub.
-    /// </summary>
-    private static void CheckAnonymous(IReadOnlyList<CatalogOperation> operations, bool recordHub)
-    {
-        foreach (var operation in operations.Where(o => o.Roles is null))
-        {
-            if (operation.Shape == "push")
-            {
-                throw new OpenApiException(
-                    "anonymous-on-push",
-                    $"the push '{operation.Name}' is marked anonymous (OT-CAT-120)"
-                );
-            }
+    /// <summary>True when the element carries <c>security: { "roles": null }</c>; an absent <c>security</c> inherits.</summary>
+    private static bool HasNullRoles(JsonObject element) =>
+        element.TryGetPropertyValue("security", out var security)
+        && security is JsonObject gate
+        && gate.TryGetPropertyValue("roles", out var rolesNode)
+        && rolesNode is null;
 
-            if (recordHub)
-            {
-                throw new OpenApiException(
-                    "anonymous-on-record",
-                    $"'{operation.Name}' of a record hub is marked anonymous (OT-CAT-120)"
-                );
-            }
+    /// <summary>
+    /// OT-CAT-120: a hub whose effective <c>security.roles</c> is <c>null</c> holds no push and is no record hub.
+    /// Reported at the hub (not at each inheriting operation).
+    /// </summary>
+    private static void CheckAnonymousHub(
+        JsonObject hub,
+        IReadOnlyList<string>? serviceRoles,
+        CatalogHub read
+    )
+    {
+        var own = HasNullRoles(hub);
+        if (!own && !(hub["security"] is null && serviceRoles is null))
+        {
+            return;
+        }
+
+        if (read.Operations.Any(o => o.Shape == "push"))
+        {
+            throw new OpenApiException(
+                "anonymous-on-push",
+                $"the hub '{read.Id}' declares a push operation: its client channel is never anonymous (OT-CAT-120)"
+            );
+        }
+
+        if (hub["record"] is not null)
+        {
+            throw new OpenApiException(
+                "anonymous-on-record",
+                $"the hub '{read.Id}' is a record hub and cannot be anonymous (OT-CAT-120)"
+            );
+        }
+    }
+
+    /// <summary>
+    /// OT-CAT-120: an operation that states <c>security.roles: null</c> is no push and no operation of a record hub.
+    /// Inherited null is judged at the hub (see <see cref="CheckAnonymousHub"/>).
+    /// </summary>
+    private static void CheckAnonymousOperation(JsonObject operation, bool recordHub)
+    {
+        if (!HasNullRoles(operation))
+        {
+            return;
+        }
+
+        var name = Required(operation, "name");
+        if (Required(operation, "shape") == "push")
+        {
+            throw new OpenApiException(
+                "anonymous-on-push",
+                $"the push '{name}' is marked anonymous (OT-CAT-120)"
+            );
+        }
+
+        if (recordHub)
+        {
+            throw new OpenApiException(
+                "anonymous-on-record",
+                $"'{name}' of a record hub is marked anonymous (OT-CAT-120)"
+            );
         }
     }
 

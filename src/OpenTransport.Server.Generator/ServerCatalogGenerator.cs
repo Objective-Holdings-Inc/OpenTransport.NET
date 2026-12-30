@@ -465,6 +465,10 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
                 continue;
             }
 
+            // The attribute defaults Roles to []: an omitted named argument states deny-all, so the catalog always
+            // carries service security in format 1.1 (OT-CAT-121 roles-missing).
+            security ??= new CatalogSecurityInput([]);
+
             serviceMap[serviceType] = new ServiceBuilder(
                 id,
                 pattern,

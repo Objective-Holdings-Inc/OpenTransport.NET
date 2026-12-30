@@ -146,6 +146,9 @@ internal sealed class CatalogProofTests
             "Acme.Defaults"
         );
         var fixture = System.Text.Json.Nodes.JsonNode.Parse(fixtureText)!.AsObject();
+        // The writer emits format 1.1; the fixture services are format 1.0 (no security). Keep the spliced
+        // catalog at 1.0 so CatalogCheck does not apply roles-missing (OT-CAT-121, format 1.1 only).
+        written["format"] = "1.0";
         written["services"] = fixture["services"]!.DeepClone();
         var spliced = written.ToJsonString();
         var (exit, output) = CatalogCheckTool.Check(spliced);

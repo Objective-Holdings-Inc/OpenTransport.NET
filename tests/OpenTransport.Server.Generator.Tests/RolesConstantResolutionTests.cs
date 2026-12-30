@@ -431,12 +431,36 @@ internal sealed class RolesConstantResolutionTests
                     [OpenTransportOperation("Get", "x", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.All)]
                     public Task<Ack> GetAsync(CancellationToken cancellationToken) =>
                         Task.FromResult(new Ack { Message = "ok" });
+
+                    [OpenTransportOperation("Inherit", "y", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.All)]
+                    public Task<Ack> InheritAsync(CancellationToken cancellationToken) =>
+                        Task.FromResult(new Ack { Message = "ok" });
                 }
                 """,
             properties: catalogOff
         );
-        AssertHasErrorDiagnostic(hubNullRolesRun, "OTS0039", "sets security.roles to null");
-        AssertNoCatalogOrDispatchGenerated(hubNullRolesRun);
+        Expect.That(
+            hubNullRolesRun.GeneratorDiagnostics.All(d => d.Id != "OTS0039"),
+            string.Join("\n", hubNullRolesRun.GeneratorDiagnostics)
+        );
+        Expect.That(
+            hubNullRolesRun
+                .Files["DemoCatalog.g.cs"]
+                .Contains(
+                    "[Op_Desk_Get] = new(Op_Desk_Get, global::OpenTransport.Session.CallShape.Unary, [], null",
+                    StringComparison.Ordinal
+                ),
+            "Session OperationDescriptor for Desk.Get must inherit null hub roles"
+        );
+        Expect.That(
+            hubNullRolesRun
+                .Files["DemoCatalog.g.cs"]
+                .Contains(
+                    "[Op_Desk_Inherit] = new(Op_Desk_Inherit, global::OpenTransport.Session.CallShape.Unary, [], null",
+                    StringComparison.Ordinal
+                ),
+            "Session OperationDescriptor for Desk.Inherit must inherit null hub roles"
+        );
 
         var serviceNullRolesRun = ServerHarness.GenerateCatalog(
             SharedContracts
@@ -454,8 +478,19 @@ internal sealed class RolesConstantResolutionTests
                 """,
             properties: catalogOff
         );
-        AssertHasErrorDiagnostic(serviceNullRolesRun, "OTS0039", "sets security.roles to null");
-        AssertNoCatalogOrDispatchGenerated(serviceNullRolesRun);
+        Expect.That(
+            serviceNullRolesRun.GeneratorDiagnostics.All(d => d.Id != "OTS0039"),
+            string.Join("\n", serviceNullRolesRun.GeneratorDiagnostics)
+        );
+        Expect.That(
+            serviceNullRolesRun
+                .Files["DemoCatalog.g.cs"]
+                .Contains(
+                    "[Op_Get] = new(Op_Get, global::OpenTransport.Session.CallShape.Unary, [], null",
+                    StringComparison.Ordinal
+                ),
+            "Session OperationDescriptor for Get must inherit null service roles"
+        );
 
         var emptyRun = ServerHarness.GenerateCatalog(
             SharedContracts

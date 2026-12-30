@@ -122,7 +122,7 @@ internal sealed partial class CatalogRules
             CheckMount(service, mounts, mountRoutes);
             CheckSecurity(
                 service.Security,
-                allowNull: false,
+                allowNull: true,
                 isPush: false,
                 isRecordHub: false,
                 service.Symbol,
@@ -134,6 +134,7 @@ internal sealed partial class CatalogRules
             var serviceClientName = CatalogPath.Pascal(service.Id) + "Client";
             foreach (var op in service.Operations)
             {
+                CheckStatedRoles(op, service, hub: null);
                 if (
                     CheckOperation(
                         op,
@@ -408,14 +409,17 @@ internal sealed partial class CatalogRules
             hubRoots[foldedRoot] = hub.Id;
         }
 
+        var hasPush = hub.Operations.Any(o => o.Shape == "push");
         CheckSecurity(
             hub.Security,
-            allowNull: false,
+            allowNull: true,
             isPush: false,
             isRecordHub: false,
             hub.Symbol,
             "hub '" + hub.Id + "'"
         );
+        CheckAnonymousHub(hub, service);
+        CheckStatedChannelRoles(hub, service, hasPush);
 
         if (hub.Operations.Count == 0)
         {
@@ -429,9 +433,13 @@ internal sealed partial class CatalogRules
 
         var opNames = new HashSet<string>(StringComparer.Ordinal);
         var hubClientName = CatalogPath.Pascal(hub.Id) + "HubClient";
-        var hasPush = hub.Operations.Any(o => o.Shape == "push");
         foreach (var op in hub.Operations)
         {
+            if (hub.Security is null)
+            {
+                CheckStatedRoles(op, service, hub);
+            }
+
             if (
                 CheckOperation(
                     op,
@@ -1071,6 +1079,85 @@ internal sealed partial class CatalogRules
                     "role '" + role + "' is repeated on " + label + " (OT-CAT-122)"
                 );
             }
+        }
+    }
+
+    /// <summary>OT-CAT-121: an operation with no <c>security</c> needs one on its hub or service.</summary>
+    private void CheckStatedRoles(CatalogOperation op, CatalogService service, CatalogHub? hub)
+    {
+        if (op.Security is not null)
+        {
+            return;
+        }
+
+        if (hub?.Security is not null || service.Security is not null)
+        {
+            return;
+        }
+
+        Fault(
+            OtsDiagnostics.CatalogSecurity,
+            op.Symbol,
+            "roles-missing",
+            "operation '"
+                + op.Name
+                + "' states no roles, and neither does its hub or service: state an array, or null for anonymous (OT-CAT-121)"
+        );
+    }
+
+    /// <summary>OT-CAT-121: a hub with a push needs roles on the hub or its service for the client channel.</summary>
+    private void CheckStatedChannelRoles(CatalogHub hub, CatalogService service, bool hasPush)
+    {
+        if (!hasPush || hub.Security is not null || service.Security is not null)
+        {
+            return;
+        }
+
+        Fault(
+            OtsDiagnostics.CatalogSecurity,
+            hub.Symbol,
+            "roles-missing",
+            "hub '"
+                + hub.Id
+                + "' declares a push operation and states no roles for its client channel, and neither does its service (OT-CAT-121)"
+        );
+    }
+
+    /// <summary>
+    /// OT-CAT-120: a hub whose effective roles are <c>null</c> (its own or its service's) holds no push and is no
+    /// record hub.
+    /// </summary>
+    private void CheckAnonymousHub(CatalogHub hub, CatalogService service)
+    {
+        var own = hub.Security is { Roles: null };
+        var inherited = hub.Security is null && service.Security is { Roles: null };
+        if (!own && !inherited)
+        {
+            return;
+        }
+
+        if (hub.Operations.Any(o => o.Shape == "push"))
+        {
+            Fault(
+                OtsDiagnostics.CatalogSecurity,
+                hub.Symbol,
+                "anonymous-on-push",
+                "hub '"
+                    + hub.Id
+                    + "' declares a push operation: its client channel takes the roles of the hub and is never anonymous (OT-CAT-120)"
+            );
+        }
+
+        if (hub.Record is not null)
+        {
+            Fault(
+                OtsDiagnostics.CatalogSecurity,
+                hub.Symbol,
+                "anonymous-on-record",
+                "hub '"
+                    + hub.Id
+                    + "' is a record hub: every read and write of a record is judged against the principal of the session, which an anonymous caller has none of (OT-CAT-120)"
+            );
         }
     }
 

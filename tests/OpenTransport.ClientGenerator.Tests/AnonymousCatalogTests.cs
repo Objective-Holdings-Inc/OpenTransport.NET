@@ -24,6 +24,8 @@ internal sealed class AnonymousCatalogTests
 
     private static byte[] Fixture() => Workspace.SpecCatalog("anonymous");
 
+    private static byte[] HubFixture() => Workspace.SpecCatalog("anonymous-hub");
+
     [Test]
     public void TheFixtureIsAcceptedByCatalogCheckAndTheReaderAndTheGenerator()
     {
@@ -38,6 +40,29 @@ internal sealed class AnonymousCatalogTests
         Expect.That(
             findings.Count == 0,
             string.Join("; ", findings.Select(f => f.Code + " " + f.Path + " " + f.Message))
+        );
+    }
+
+    [Test]
+    public void TheAnonymousHubFixtureIsAcceptedAndItsInheritedOperationsAreAnonymous()
+    {
+        var (exit, output) = CatalogCheckTool.Check(Encoding.UTF8.GetString(HubFixture()));
+        Expect.That(exit == 0, output);
+        var read = CatalogReader.Read(HubFixture());
+        Expect.That(
+            read.Model is not null && read.Findings.Count == 0,
+            string.Join("; ", read.Findings.Select(f => f.Code + " " + f.Path))
+        );
+        var files = Workspace.GenerateServices(HubFixture(), NAMESPACE);
+        var front = files.Single(f => f.Name == "FrontCatalog.g.cs").Text;
+        Expect.That(
+            front.Contains("Op_Lobby_Chat", StringComparison.Ordinal)
+                && front.Contains(", [], null", StringComparison.Ordinal),
+            "Chat must inherit null hub roles: " + front
+        );
+        Expect.That(
+            front.Contains("[\"Admin\"]", StringComparison.Ordinal),
+            "Report keeps its own roles"
         );
     }
 

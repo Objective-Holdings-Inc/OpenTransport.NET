@@ -31,7 +31,8 @@ public sealed class OpenTransportServiceAttribute : Attribute
 
     /// <summary>
     /// The roles allowed to call operations of this service by default (OT-CAT-121).
-    /// Empty (the default) is fail-closed deny-all; <see langword="null"/> is refused by the generator (OT-CAT-120).
+    /// Empty (the default) is fail-closed deny-all; <see langword="null"/> marks the service anonymous (format
+    /// <c>1.1</c>, OT-CAT-120).
     /// </summary>
     [SuppressMessage(
         "Performance",

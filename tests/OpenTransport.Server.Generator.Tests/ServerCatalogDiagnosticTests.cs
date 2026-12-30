@@ -44,7 +44,7 @@ internal sealed class ServerCatalogDiagnosticTests
         """;
 
     [Test]
-    public void NullRolesRefusedOnServiceHubAndRecordHubOperation()
+    public void NullRolesOnServiceAndHubAreAnonymous_RecordHubAndPushStayRefused()
     {
         var serviceRun = ServerHarness.GenerateCatalog(
             BASE_TYPES
@@ -59,12 +59,18 @@ internal sealed class ServerCatalogDiagnosticTests
                 }
                 """
         );
-        AssertHasDiagnostic(serviceRun, "OTS0039", "schema");
+        Expect.That(
+            !serviceRun.GeneratorDiagnostics.Any(d => d.Id == "OTS0039"),
+            string.Join(
+                "; ",
+                serviceRun.GeneratorDiagnostics.Select(d => d.Id + " " + d.GetMessage(null))
+            )
+        );
 
         var hubRun = ServerHarness.GenerateCatalog(
             BASE_TYPES
                 + """
-                [OpenTransportService("svc", mount: "svc/s")]
+                [OpenTransportService("svc", mount: "svc/s", Roles = ["User"])]
                 public sealed class Svc { }
 
                 [OpenTransportHub(typeof(Svc), "h", "h", Roles = null)]
@@ -75,7 +81,32 @@ internal sealed class ServerCatalogDiagnosticTests
                 }
                 """
         );
-        AssertHasDiagnostic(hubRun, "OTS0039", "schema");
+        Expect.That(
+            !hubRun.GeneratorDiagnostics.Any(d => d.Id == "OTS0039"),
+            string.Join(
+                "; ",
+                hubRun.GeneratorDiagnostics.Select(d => d.Id + " " + d.GetMessage(null))
+            )
+        );
+
+        var pushHubRun = ServerHarness.GenerateCatalog(
+            BASE_TYPES
+                + """
+                [OpenTransportService("svc", mount: "svc/s", Roles = ["User"])]
+                public sealed class Svc { }
+
+                [OpenTransportHub(typeof(Svc), "h", "h", Roles = null)]
+                public sealed partial class Hub
+                {
+                    [OpenTransportOperation("Op", "op", Transports = OpenTransportTransports.Session)]
+                    public Task<Empty> OpAsync() => throw new NotImplementedException();
+
+                    [OpenTransportPush("Notify", "notify")]
+                    public partial ValueTask<ClientPushResult> NotifyAsync(Empty payload, CancellationToken cancellationToken);
+                }
+                """
+        );
+        AssertHasDiagnostic(pushHubRun, "OTS0039", "anonymous-on-push");
 
         var recordRun = ServerHarness.GenerateCatalog(
             BASE_TYPES
@@ -99,6 +130,29 @@ internal sealed class ServerCatalogDiagnosticTests
                 """
         );
         AssertHasDiagnostic(recordRun, "OTS0039", "anonymous-on-record");
+
+        var nullRecordHubRun = ServerHarness.GenerateCatalog(
+            BASE_TYPES
+                + """
+                [OpenTransportService("svc", mount: "svc/s", Roles = ["User"])]
+                public sealed class Svc { }
+
+                [OpenTransportHub(typeof(Svc), "notes", "notes", Roles = null)]
+                [OpenTransportRecordHub(typeof(Note), typeof(NotePatch))]
+                public sealed class NotesHub : IRecordHubHandler<NotePatch, Note>
+                {
+                    [OpenTransportOperation("Open", "open/{id}", Transports = OpenTransportTransports.Session)]
+                    public IAsyncEnumerable<Note> OpenAsync(Guid id, IAsyncEnumerable<NotePatch> patches) => throw new NotImplementedException();
+
+                    public ValueTask<RecordOpenResult<Note>> OpenAsync(Guid? id, SessionPrincipal principal, CancellationToken cancellationToken) => throw new NotImplementedException();
+
+                    public ValueTask<RecordApplyResult<Note>> ApplyAsync(Guid id, NotePatch request, SessionPrincipal principal, CancellationToken cancellationToken) => throw new NotImplementedException();
+
+                    public bool MayRead(Guid id, SessionPrincipal principal) => true;
+                }
+                """
+        );
+        AssertHasDiagnostic(nullRecordHubRun, "OTS0039", "anonymous-on-record");
     }
 
     [Test]

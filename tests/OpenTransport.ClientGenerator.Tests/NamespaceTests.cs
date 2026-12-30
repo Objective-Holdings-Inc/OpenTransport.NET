@@ -54,6 +54,7 @@ internal sealed class NamespaceTests
               "id": "items",
               "pattern": "v1",
               "mount": "items/session",
+              "security": { "roles": [] },
               "hubs": [],
               "operations": [
                 {
@@ -383,6 +384,7 @@ internal sealed class NamespaceTests
                   "id": "svc",
                   "pattern": "v1",
                   "mount": "svc/session",
+                  "security": { "roles": [] },
                   "hubs": [],
                   "operations": [
                     {
@@ -535,6 +537,7 @@ internal sealed class NamespaceTests
                   "id": "main",
                   "pattern": "v1",
                   "mount": "main/session",
+                  "security": { "roles": [] },
                   "hubs": [],
                   "operations": [
                     {

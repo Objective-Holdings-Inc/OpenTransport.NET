@@ -507,7 +507,7 @@ internal sealed partial class CatalogShape
                     Text(value, 1);
                     break;
                 case "security":
-                    Security(value, allowNull: false);
+                    Security(value, allowNull: _namespaced == true);
                     break;
                 case "hubs":
                     Array(value, 0, Hub);
@@ -525,7 +525,10 @@ internal sealed partial class CatalogShape
         }
     }
 
-    /// <summary>Unified <c>security</c> object: <c>{ "roles": [...] }</c>, or also <c>{ "roles": null }</c> on operations (OT-CAT-120).</summary>
+    /// <summary>
+    /// Unified <c>security</c> object: <c>{ "roles": [...] }</c>, or also <c>{ "roles": null }</c> on an operation and, in
+    /// format <c>1.1</c>, on a hub or a service (OT-CAT-120).
+    /// </summary>
     private void Security(JsonValue security, bool allowNull)
     {
         if (!Closed(security, ["roles"], out var keys))
@@ -583,7 +586,7 @@ internal sealed partial class CatalogShape
                     Text(value, 1, MAX_PATTERN_LENGTH);
                     break;
                 case "security":
-                    Security(value, allowNull: false);
+                    Security(value, allowNull: _namespaced == true);
                     break;
                 case "record":
                     Record(value);

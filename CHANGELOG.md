@@ -4,6 +4,18 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Null roles on a hub or a service are anonymous (OT-CAT-120, 121, C35, P141; #336)
+
+- Spec pin moves to `47ea5bd9` (`lockVersion` 18). Format `1.1` may carry `security: { "roles": null }` on a hub or a
+  service; operations that omit `security` inherit it and are anonymous. A null hub with a `push`, and a null record hub,
+  are refused at the hub (`anonymous-on-push`, `anonymous-on-record`). Format `1.1` refuses roles stated nowhere
+  (`roles-missing`). Format `1.0` keeps the prior refusals.
+- The server writer always states service roles: an omitted `[OpenTransportService] Roles` writes `[]` (the attribute
+  default). `Roles = null` on a service or hub is anonymous. `refusals.json` is 572 cases; `anonymous-hub.catalog.json`
+  and the lounge / porch scenarios are covered.
+- This pin also holds C34 file-transfer fixtures and vectors (`files.catalog.json`, 59 file refusal cases, file MESSAGE
+  vectors). Those stay deferred until OpenTransport.NET#279; the C35 work does not implement file shapes.
+
 ### Licence metadata of `OpenTransport.ClientGenerator`
 
 - The package declares `LICENSE.md` as its licence, like every other package, in place of `MIT AND Unicode-3.0`. The

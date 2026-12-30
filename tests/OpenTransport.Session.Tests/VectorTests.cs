@@ -21,13 +21,23 @@ internal sealed class VectorTests
         );
         var catalog = new DeskCatalog();
         var ran = 0;
+        var deferred = 0;
         foreach (var element in document.RootElement.GetProperty("cases").EnumerateArray())
         {
+            var id = element.GetProperty("id").GetString()!;
+            // C34 / D22 file-part vectors (OpenTransport.NET#279): file-head and file-chunk MESSAGE values.
+            if (id.Contains("file-", StringComparison.Ordinal))
+            {
+                deferred++;
+                continue;
+            }
+
             RunCase(element, catalog);
             ran++;
         }
 
-        Expect.That(ran == 83, $"expected 83 session.json cases, ran {ran}");
+        Expect.That(ran == 83, $"expected 83 non-file session.json cases, ran {ran}");
+        Expect.That(deferred == 25, $"expected 25 deferred file-part cases, deferred {deferred}");
     }
 
     [Test]

@@ -236,6 +236,7 @@ internal sealed partial class ServiceRules
         var operations = service.Get("operations")!.Items;
         for (var j = 0; j < operations.Count; j++)
         {
+            CheckStatedRoles(operations[j], $"{path}/operations/{Ordinal(j)}", service);
             sessionOperations += CheckOperation(
                 operations[j],
                 $"{path}/operations/{Ordinal(j)}",
@@ -313,10 +314,21 @@ internal sealed partial class ServiceRules
             }
 
             CheckRolesOrder(hub, hubPath);
+            CheckAnonymousHub(hub, service, hubPath, hubId);
+            CheckStatedChannelRoles(hub, service, hubPath, hubId);
             var hubNames = new Dictionary<string, string>(StringComparer.Ordinal);
             var hubOperations = hub.Get("operations")!.Items;
             for (var j = 0; j < hubOperations.Count; j++)
             {
+                if (hub.Get("security") is null)
+                {
+                    CheckStatedRoles(
+                        hubOperations[j],
+                        $"{hubPath}/operations/{Ordinal(j)}",
+                        service
+                    );
+                }
+
                 sessionOperations += CheckOperation(
                     hubOperations[j],
                     $"{hubPath}/operations/{Ordinal(j)}",
@@ -448,10 +460,79 @@ internal sealed partial class ServiceRules
         }
     }
 
+    /// <summary>True when the element carries <c>security: { "roles": null }</c>; an absent <c>security</c> inherits.</summary>
+    private static bool HasNullRoles(JsonValue element) =>
+        element.Get("security")?.Get("roles") is { Kind: JsonValueKind.Null };
+
+    /// <summary>OT-CAT-121: in format 1.1, an operation with no <c>security</c> needs one on its hub or service.</summary>
+    private void CheckStatedRoles(JsonValue operation, string path, JsonValue service)
+    {
+        if (_namespaced && operation.Get("security") is null && service.Get("security") is null)
+        {
+            Add(
+                "roles-missing",
+                path,
+                "no roles are stated on the operation, its hub or its service: state an array, or null for anonymous (OT-CAT-121)"
+            );
+        }
+    }
+
+    /// <summary>OT-CAT-121: in format 1.1, the client channel of a hub needs roles stated on the hub or its service.</summary>
+    private void CheckStatedChannelRoles(JsonValue hub, JsonValue service, string path, string id)
+    {
+        if (
+            !_namespaced
+            || hub.Get("security") is not null
+            || service.Get("security") is not null
+            || !hub.Get("operations")!.Items.Any(o => o.Get("shape")!.Text == "push")
+        )
+        {
+            return;
+        }
+
+        Add(
+            "roles-missing",
+            path,
+            $"the hub '{id}' declares a push operation and states no roles for its client channel, and neither does its service (OT-CAT-121)"
+        );
+    }
+
+    /// <summary>
+    /// OT-CAT-120: a hub whose effective <c>security.roles</c> is <c>null</c>, its own or its service's (format 1.1),
+    /// holds no push and is no record hub.
+    /// </summary>
+    private void CheckAnonymousHub(JsonValue hub, JsonValue service, string path, string id)
+    {
+        var own = HasNullRoles(hub);
+        if (!own && !(hub.Get("security") is null && HasNullRoles(service)))
+        {
+            return;
+        }
+
+        var marker = own ? path + "/security/roles" : path;
+        if (hub.Get("operations")!.Items.Any(o => o.Get("shape")!.Text == "push"))
+        {
+            Add(
+                "anonymous-on-push",
+                marker,
+                $"the hub '{id}' declares a push operation: its client channel takes the roles of the hub and is never anonymous (OT-CAT-120)"
+            );
+        }
+
+        if (hub.Get("record") is not null)
+        {
+            Add(
+                "anonymous-on-record",
+                marker,
+                $"the hub '{id}' is a record hub: every read and write of a record is judged against the principal of the session, which an anonymous caller has none of (OT-CAT-120)"
+            );
+        }
+    }
+
     /// <summary>OT-CAT-120: <c>security.roles: null</c> marks an operation anonymous and is never on a push or a record hub.</summary>
     private void CheckAnonymous(JsonValue operation, string path, bool recordHub)
     {
-        if (operation.Get("security")?.Get("roles") is not { Kind: JsonValueKind.Null })
+        if (!HasNullRoles(operation))
         {
             return;
         }

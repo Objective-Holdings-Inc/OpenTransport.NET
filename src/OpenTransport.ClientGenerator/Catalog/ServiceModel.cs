@@ -40,7 +40,7 @@ internal sealed record HubDecl(
     string Id,
     string Pattern,
     string ComposedPath,
-    IReadOnlyList<string> Roles,
+    IReadOnlyList<string>? Roles,
     IReadOnlyList<OperationDecl> Operations,
     RecordDecl? Record,
     string? Description,
@@ -56,7 +56,7 @@ internal sealed record ServiceDecl(
     string Id,
     string? Pattern,
     string? Mount,
-    IReadOnlyList<string> Roles,
+    IReadOnlyList<string>? Roles,
     IReadOnlyList<HubDecl> Hubs,
     IReadOnlyList<OperationDecl> Operations,
     string? Description,
@@ -82,7 +82,8 @@ internal static class ServiceModel
     {
         var id = service.Get("id")!.Text;
         var pattern = service.Get("pattern")?.Text;
-        var roles = RolesOf(service) ?? [];
+        // Absent service.security is deny-all []; stated null is anonymous (format 1.1, OT-CAT-121).
+        var roles = TryRolesOf(service, out var stated) ? stated : [];
         var hubs = service.Get("hubs")!.Items.Select(hub => ReadHub(hub, pattern, roles)).ToList();
         var operations = service
             .Get("operations")!
@@ -103,12 +104,12 @@ internal static class ServiceModel
     private static HubDecl ReadHub(
         JsonValue hub,
         string? servicePattern,
-        IReadOnlyList<string> serviceRoles
+        IReadOnlyList<string>? serviceRoles
     )
     {
         var pattern = hub.Get("pattern")!.Text;
         var composed = Join(servicePattern, pattern);
-        var roles = RolesOf(hub) ?? serviceRoles;
+        var roles = TryRolesOf(hub, out var stated) ? stated : serviceRoles;
         var operations = hub.Get("operations")!
             .Items.Select(op => ReadOperation(op, servicePattern, pattern, roles))
             .ToList();
@@ -131,7 +132,7 @@ internal static class ServiceModel
         JsonValue operation,
         string? servicePattern,
         string? hubPattern,
-        IReadOnlyList<string> inheritedRoles
+        IReadOnlyList<string>? inheritedRoles
     )
     {
         var pattern = operation.Get("pattern")!.Text;
@@ -169,10 +170,21 @@ internal static class ServiceModel
         );
     }
 
-    /// <summary>The listed roles, or null when <c>security</c> is absent (inherit).</summary>
-    private static IReadOnlyList<string>? RolesOf(JsonValue node)
+    /// <summary>
+    /// True when <c>security</c> is present. <paramref name="roles"/> is then <see langword="null"/> for
+    /// <c>{ "roles": null }</c> (anonymous) or the listed roles. False when <c>security</c> is absent (inherit).
+    /// </summary>
+    private static bool TryRolesOf(JsonValue node, out IReadOnlyList<string>? roles)
     {
         var security = node.Get("security");
-        return security is null ? null : [.. security.Get("roles")!.Items.Select(r => r.Text)];
+        if (security is null)
+        {
+            roles = null;
+            return false;
+        }
+
+        var value = security.Get("roles")!;
+        roles = value.Kind == JsonValueKind.Null ? null : [.. value.Items.Select(r => r.Text)];
+        return true;
     }
 }

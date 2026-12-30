@@ -61,7 +61,7 @@ internal sealed class ServiceCatalogDiagnosticTests
     }
 
     [Test]
-    public void AnonymousRolesOnServiceRaiseOts0039()
+    public void NullRolesOnServiceAreAnonymousAndDoNotRaiseOts0039()
     {
         var (compilation, ack) = CompileAck();
         var services = new[]
@@ -82,13 +82,17 @@ internal sealed class ServiceCatalogDiagnosticTests
                         null,
                         ack,
                         [],
-                        new CatalogSecurityInput(["User"])
+                        security: null
                     ),
                 ],
                 new CatalogSecurityInput(null)
             ),
         };
-        AssertId(Generate(compilation, ack, services), "OTS0039", "schema");
+        var result = Generate(compilation, ack, services);
+        Expect.That(
+            result.Diagnostics.All(d => d.Id != "OTS0039"),
+            string.Join("; ", result.Diagnostics.Select(d => d.Id + ": " + d.GetMessage(null)))
+        );
     }
 
     [Test]
