@@ -42,6 +42,7 @@ OpenTransport.Session.ClientPushResult.Closed = 2 -> OpenTransport.Session.Clien
 OpenTransport.Session.ClientPushResult.Queued = 0 -> OpenTransport.Session.ClientPushResult
 OpenTransport.Session.ClientPushResult.Refused = 1 -> OpenTransport.Session.ClientPushResult
 OpenTransport.Session.ClientPushWrite
+OpenTransport.Session.ClientPushWrite<TPush>
 OpenTransport.Session.CredentialExpiry
 OpenTransport.Session.CredentialValidation
 OpenTransport.Session.CredentialValidation.Accepted.get -> bool
@@ -113,6 +114,13 @@ OpenTransport.Session.FrameType.Push = 20 -> OpenTransport.Session.FrameType
 OpenTransport.Session.FrameType.Refresh = 5 -> OpenTransport.Session.FrameType
 OpenTransport.Session.FrameType.Refreshed = 6 -> OpenTransport.Session.FrameType
 OpenTransport.Session.FrameType.Reset = 32 -> OpenTransport.Session.FrameType
+OpenTransport.Session.GroupManager<THub>
+OpenTransport.Session.GroupManager<THub>.AddToGroupAsync(string! groupName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.GroupManager<THub>.BindSession(OpenTransport.Session.SessionServer! server) -> void
+OpenTransport.Session.GroupManager<THub>.Dispose() -> void
+OpenTransport.Session.GroupManager<THub>.DisposeAsync() -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.GroupManager<THub>.GroupManager(OpenTransport.Session.HubContext<THub>! context) -> void
+OpenTransport.Session.GroupManager<THub>.RemoveFromGroupAsync(string! groupName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.HandshakeFailedException
 OpenTransport.Session.HandshakeFailedException.CloseCode.get -> OpenTransport.Session.SessionCloseCode?
 OpenTransport.Session.HandshakeFailedException.HandshakeFailedException(OpenTransport.Session.Problem! problem) -> void
@@ -123,6 +131,14 @@ OpenTransport.Session.Hello.Hello(string! version) -> void
 OpenTransport.Session.Hello.IsVersionWellFormed.get -> bool
 OpenTransport.Session.Hello.Major.get -> int
 OpenTransport.Session.Hello.Version.get -> string!
+OpenTransport.Session.HubContext<THub>
+OpenTransport.Session.HubContext<THub>.Clients.get -> OpenTransport.Session.IHubClients<THub>!
+OpenTransport.Session.HubContext<THub>.DisposeAsync() -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.HubContext<THub>.HubContext(OpenTransport.Session.IOpenTransportBackplane! backplane, OpenTransport.Session.IOpenTransportHubGroupDescriptor<THub>! descriptor) -> void
+OpenTransport.Session.HubContext<THub>.HubKey.get -> string!
+OpenTransport.Session.HubContext<THub>.Reconnected -> System.Action?
+OpenTransport.Session.IClientProxy<THub>
+OpenTransport.Session.IClientProxy<THub>.SendAsync(string! operationKey, OpenTransport.Session.ClientPushWrite! write, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.ICredentialValidator
 OpenTransport.Session.ICredentialValidator.ValidateAsync(string! token, System.DateTimeOffset now, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.CredentialValidation!>
 OpenTransport.Session.IDuplexSession
@@ -145,16 +161,35 @@ OpenTransport.Session.IDuplexStream.ReadAsync(System.Threading.CancellationToken
 OpenTransport.Session.IDuplexStream.ResetAsync(OpenTransport.Session.StreamResetCode code, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.IDuplexStream.StopSendingAsync(OpenTransport.Session.StreamResetCode code, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.IDuplexStream.WriteAsync(System.ReadOnlyMemory<byte> frame, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.IGroupManager<THub>
+OpenTransport.Session.IGroupManager<THub>.AddToGroupAsync(string! groupName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.IGroupManager<THub>.RemoveFromGroupAsync(string! groupName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.IHubClients<THub>
+OpenTransport.Session.IHubClients<THub>.Group(string! groupName) -> OpenTransport.Session.IClientProxy<THub>!
+OpenTransport.Session.IHubContext<THub>
+OpenTransport.Session.IHubContext<THub>.Clients.get -> OpenTransport.Session.IHubClients<THub>!
+OpenTransport.Session.IHubContext<THub>.Reconnected -> System.Action?
 OpenTransport.Session.IOpenTransportAuthorizer
 OpenTransport.Session.IOpenTransportAuthorizer.AuthorizeAsync(OpenTransport.Session.SessionPrincipal? principal, OpenTransport.Session.OperationDescriptor! operation, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
+OpenTransport.Session.IOpenTransportBackplane
+OpenTransport.Session.IOpenTransportBackplane.PublishAsync(string! channel, System.ReadOnlyMemory<byte> message, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.IOpenTransportBackplane.SubscribeAsync(string! channel, OpenTransport.Session.IOpenTransportBackplaneSubscriber! subscriber, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<System.IAsyncDisposable!>
+OpenTransport.Session.IOpenTransportBackplaneSubscriber
+OpenTransport.Session.IOpenTransportBackplaneSubscriber.OnMessage(System.ReadOnlyMemory<byte> message) -> void
+OpenTransport.Session.IOpenTransportBackplaneSubscriber.OnReconnected() -> void
 OpenTransport.Session.IOpenTransportCallScopeInitializer
 OpenTransport.Session.IOpenTransportCallScopeInitializer.InitializeAsync(System.IServiceProvider! services, OpenTransport.Session.CallContext! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.IOpenTransportExceptionMapper
 OpenTransport.Session.IOpenTransportExceptionMapper.MapAsync(System.Exception! exception, OpenTransport.Session.CallContext! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.Problem?>
+OpenTransport.Session.IOpenTransportHubGroupDescriptor<THub>
+OpenTransport.Session.IOpenTransportHubGroupDescriptor<THub>.HubKey.get -> string!
+OpenTransport.Session.IOpenTransportHubGroupDescriptor<THub>.TryDispatch(string! operationKey, System.ReadOnlySpan<byte> messagePackValue, OpenTransport.Session.IOpenTransportPushDelivery! delivery) -> bool
 OpenTransport.Session.IOpenTransportHubOperationHook
 OpenTransport.Session.IOpenTransportHubOperationHook.BeforeOperationAsync(System.IServiceProvider! services, OpenTransport.Session.CallContext! context, OpenTransport.Session.OperationDescriptor! operation, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.IOpenTransportOriginPolicy
 OpenTransport.Session.IOpenTransportOriginPolicy.IsAllowedAsync(OpenTransport.Session.SessionConnectRequest! request, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
+OpenTransport.Session.IOpenTransportPushDelivery
+OpenTransport.Session.IOpenTransportPushDelivery.Deliver<TPush>(string! operationKey, TPush value, OpenTransport.Session.ClientPushWrite<TPush>! write) -> void
 OpenTransport.Session.IOpenTransportPushHub
 OpenTransport.Session.IOpenTransportPushHub.BindOpenTransportSession(OpenTransport.Session.SessionServer! server) -> void
 OpenTransport.Session.IOpenTransportRateLimiter
@@ -180,6 +215,10 @@ OpenTransport.Session.IRefreshPolicy
 OpenTransport.Session.IRefreshPolicy.Accept(OpenTransport.Session.SessionPrincipal! previous, OpenTransport.Session.SessionPrincipal! incoming) -> bool
 OpenTransport.Session.IRequestValidator<TRequest>
 OpenTransport.Session.IRequestValidator<TRequest>.ValidateAsync(TRequest request, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<OpenTransport.Session.ProblemError!>?>
+OpenTransport.Session.InMemoryBackplane
+OpenTransport.Session.InMemoryBackplane.InMemoryBackplane() -> void
+OpenTransport.Session.InMemoryBackplane.PublishAsync(string! channel, System.ReadOnlyMemory<byte> message, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.InMemoryBackplane.SubscribeAsync(string! channel, OpenTransport.Session.IOpenTransportBackplaneSubscriber! subscriber, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<System.IAsyncDisposable!>
 OpenTransport.Session.MemoryDuplexPair
 OpenTransport.Session.MemoryDuplexPair.Client.get -> OpenTransport.Session.IDuplexSession!
 OpenTransport.Session.MemoryDuplexPair.MemoryDuplexPair(OpenTransport.Session.SessionTransportKind transport = OpenTransport.Session.SessionTransportKind.WebTransport, OpenTransport.Session.SessionCodecKind codec = OpenTransport.Session.SessionCodecKind.MessagePack) -> void
@@ -871,6 +910,7 @@ static OpenTransport.Session.WebsocketMessage.TryRead(System.ReadOnlySpan<byte> 
 static OpenTransport.Session.WebsocketMessage.Write(System.Buffers.IBufferWriter<byte>! output, ulong streamId, OpenTransport.Session.SessionFrame! frame) -> void
 virtual OpenTransport.Session.AccessTokenProvider.Invoke(bool forceRefresh, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<string?>
 virtual OpenTransport.Session.ClientPushWrite.Invoke(OpenTransport.Session.SessionCodecKind codec, System.Buffers.IBufferWriter<byte>! output) -> OpenTransport.Serialization.WireReason
+virtual OpenTransport.Session.ClientPushWrite<TPush>.Invoke(OpenTransport.Session.SessionCodecKind codec, System.Buffers.IBufferWriter<byte>! output, TPush value) -> OpenTransport.Serialization.WireReason
 virtual OpenTransport.Session.FilePart.EqualityContract.get -> System.Type!
 virtual OpenTransport.Session.FilePart.Equals(OpenTransport.Session.FilePart? other) -> bool
 virtual OpenTransport.Session.FilePart.PrintMembers(System.Text.StringBuilder! builder) -> bool

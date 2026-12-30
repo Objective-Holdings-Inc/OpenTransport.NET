@@ -1072,6 +1072,11 @@ internal static partial class ServerDispatchEmitter
                 "Microsoft.Extensions.DependencyInjection.IServiceCollection"
             );
 
+        internal INamedTypeSymbol? ServiceCollectionDescriptorExtensions { get; } =
+            compilation.GetTypeByMetadataName(
+                "Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions"
+            );
+
         internal INamedTypeSymbol? ServiceProvider { get; } =
             compilation.GetTypeByMetadataName("System.IServiceProvider");
 

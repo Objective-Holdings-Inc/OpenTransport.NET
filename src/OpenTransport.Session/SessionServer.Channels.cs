@@ -4,6 +4,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
 using OpenTransport.Serialization;
@@ -226,6 +227,52 @@ public sealed partial class SessionServer
             }
 
             PulseChannel(box);
+        }
+    }
+
+    /// <summary>
+    /// Resets the open client channel of <paramref name="hubKey"/> with <c>internal-error</c> so the client
+    /// reopens and reloads (OT-SES-612, OT-SES-613). Safe to call when no channel is open or one is already ending.
+    /// </summary>
+    /// <param name="hubKey">The hub path, the catalog key without <c>/client</c>.</param>
+    internal void ResetClientChannel(string hubKey)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(hubKey);
+        LiveStream? found;
+        lock (_gate)
+        {
+            if (
+                !_channels.TryGetValue(hubKey, out found)
+                || found.Channel is not { } box
+                || box.Stopped
+            )
+            {
+                return;
+            }
+
+            box.Stopped = true;
+            ReleaseChannelLocked(box);
+            PulseChannel(box);
+        }
+
+        _ = ResetClientChannelFireAndForgetAsync(found);
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "Resetting a client channel from group delivery must not throw back to the backplane subscriber; transport failures during teardown are observed here."
+    )]
+    private async Task ResetClientChannelFireAndForgetAsync(LiveStream live)
+    {
+        try
+        {
+            await AbandonAndStopWebSocketClientSendingAsync(live, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // The stream is already stopped and released; a transport failure during reset cannot be surfaced to the subscriber.
         }
     }
 

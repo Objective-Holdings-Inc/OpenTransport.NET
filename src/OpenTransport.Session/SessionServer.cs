@@ -561,6 +561,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>The close code when the session has closed.</summary>
     public SessionCloseCode? CloseCode => _transport.CloseCode;
 
+    internal SessionCodecKind Codec => _transport.Codec;
+
     // Completes when the write of AUTHENTICATED has completed. An operation stream is not read before (OT-SES-223).
     private readonly TaskCompletionSource _authenticatedWritten = new(
         TaskCreationOptions.RunContinuationsAsynchronously

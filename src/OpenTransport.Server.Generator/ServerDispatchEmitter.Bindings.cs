@@ -199,6 +199,15 @@ internal static partial class ServerDispatchEmitter
 
         code.Close();
 
+        var boundSessionPushHubs = service
+            .Hubs.Where(h =>
+                HubHasPush(h)
+                && h.Symbol is INamedTypeSymbol { IsStatic: false } hubType
+                && boundPushHubs.Contains(hubType, SymbolEqualityComparer.Default)
+            )
+            .OrderBy(h => h.Id, StringComparer.Ordinal)
+            .ToList();
+
         foreach (var hub in service.Hubs.OrderBy(h => h.Id, StringComparer.Ordinal))
         {
             if (HubHasPush(hub))
@@ -224,6 +233,8 @@ internal static partial class ServerDispatchEmitter
             );
         }
 
+        WriteGroupExtensions(code, catalogName, access, boundSessionPushHubs);
+
         if (di.ServiceCollection is not null)
         {
             WriteAddHelper(
@@ -235,6 +246,8 @@ internal static partial class ServerDispatchEmitter
                 restOps,
                 records,
                 boundPushHubs,
+                boundSessionPushHubs,
+                di,
                 mapsRest: di.RestHost is not null && di.EndpointRouteBuilder is not null,
                 registersCors: di.CorsRegistration is not null
             );
@@ -250,6 +263,7 @@ internal static partial class ServerDispatchEmitter
                 dispatchable,
                 records,
                 boundPushHubs,
+                boundSessionPushHubs,
                 hubNames,
                 useDiScopeFactory,
                 hasHubOps
@@ -261,6 +275,7 @@ internal static partial class ServerDispatchEmitter
                 dispatchable,
                 records,
                 boundPushHubs,
+                boundSessionPushHubs,
                 useDiScopeFactory,
                 hasHubOps
             );
@@ -304,6 +319,121 @@ internal static partial class ServerDispatchEmitter
         return code.ToString();
     }
 
+    private static void WriteGroupExtensions(
+        CodeWriter code,
+        string catalogName,
+        string access,
+        List<CatalogHubInput> pushHubs
+    )
+    {
+        foreach (var hub in pushHubs)
+        {
+            var hubType = (INamedTypeSymbol)hub.Symbol!;
+            var hubTypeName = TypeName(hubType);
+            var descriptorName = HubGroupDescriptorName(hub.Id);
+            var ops = hub
+                .Operations.Where(o => o.Shape == "push" && OnSession(o))
+                .OrderBy(o => o.Name, StringComparer.Ordinal)
+                .ToList();
+            foreach (var op in ops)
+            {
+                var payloadType = TypeName(
+                    op.Response
+                        ?? throw new InvalidOperationException(
+                            "A push operation carries a payload type."
+                        )
+                );
+                var methodName = Ident(CatalogPath.Pascal(op.Name)) + "Async";
+                var keyExpr = catalogName + "." + ConstName(hub.Id, op.Name);
+                code.Line(
+                    $"/// <summary>Publishes the <c>{op.Name}</c> push to the target group (OT-SES-601, OT-SES-611).</summary>"
+                );
+                code.Open(
+                    $"{access} static {Tasks}.ValueTask {methodName}(this {S}.IClientProxy<{hubTypeName}> clients, {payloadType} value, {Threading}.CancellationToken cancellationToken = default)"
+                );
+                code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(clients);");
+                code.Line($"{payloadType} captured = value;");
+                code.Line(
+                    $"return clients.SendAsync({keyExpr}, (codec, output) => Write(codec, output, captured), cancellationToken);"
+                );
+                code.Close();
+            }
+
+            code.Open(
+                $"private sealed class {descriptorName} : {S}.IOpenTransportHubGroupDescriptor<{hubTypeName}>"
+            );
+            code.Line($"internal static readonly {descriptorName} Instance = new();");
+            code.Line($"public string HubKey => {catalogName}.{HubPathConst(hub.Id)};");
+            code.Open(
+                $"public bool TryDispatch(string operationKey, {Sys}.ReadOnlySpan<byte> messagePackValue, {S}.IOpenTransportPushDelivery delivery)"
+            );
+            foreach (var op in ops)
+            {
+                var payloadType = TypeName(
+                    op.Response
+                        ?? throw new InvalidOperationException(
+                            "A push operation carries a payload type."
+                        )
+                );
+                var keyExpr = catalogName + "." + ConstName(hub.Id, op.Name);
+                code.Open(
+                    $"if (string.Equals(operationKey, {keyExpr}, {Sys}.StringComparison.Ordinal))"
+                );
+                code.Line(
+                    $"var otReason = Read({S}.SessionCodecKind.MessagePack, messagePackValue, out {payloadType} otValue);"
+                );
+                code.Open($"if (otReason != {Ser}.WireReason.None)");
+                code.Line("return false;");
+                code.Close();
+                code.Line(
+                    $"delivery.Deliver<{payloadType}>(operationKey, otValue, static (codec, output, item) => Write(codec, output, item));"
+                );
+                code.Line("return true;");
+                code.Close();
+            }
+
+            code.Line("return false;");
+            code.Close();
+            code.Close();
+        }
+    }
+
+    private static string HubGroupDescriptorName(string hubId) =>
+        "GroupDescriptor_" + CatalogPath.Pascal(hubId);
+
+    private static string WriteGroupManagerAttach(
+        CodeWriter code,
+        string provider,
+        string createdVar,
+        List<CatalogHubInput> pushHubs
+    )
+    {
+        for (var i = 0; i < pushHubs.Count; i++)
+        {
+            var hubTypeName = TypeName((INamedTypeSymbol)pushHubs[i].Symbol!);
+            code.Line(
+                $"var otGroup{i} = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<{S}.IGroupManager<{hubTypeName}>>({provider});"
+            );
+        }
+
+        code.Line($"var otBaseAttach = {createdVar}.Attach;");
+        code.Line($"{Sys}.Action<{S}.SessionServer> otBindAttach = otServer =>");
+        code.Line("{");
+        code.Indented(() =>
+        {
+            code.Line("otBaseAttach?.Invoke(otServer);");
+            for (var i = 0; i < pushHubs.Count; i++)
+            {
+                var hubTypeName = TypeName((INamedTypeSymbol)pushHubs[i].Symbol!);
+                code.Open($"if (otGroup{i} is {S}.GroupManager<{hubTypeName}> otBoundGroup{i})");
+                code.Line($"otBoundGroup{i}.BindSession(otServer);");
+                code.Close();
+            }
+        });
+        code.Line("};");
+        return "otBindAttach";
+    }
+
     private static void WriteAddHelper(
         CodeWriter code,
         CatalogServiceInput service,
@@ -313,6 +443,8 @@ internal static partial class ServerDispatchEmitter
         IReadOnlyList<SessionOp> restOps,
         IReadOnlyList<RecordAdapter> records,
         IReadOnlyList<INamedTypeSymbol> boundPushHubs,
+        List<CatalogHubInput> pushHubs,
+        DiSymbols di,
         bool mapsRest,
         bool registersCors
     )
@@ -361,6 +493,37 @@ internal static partial class ServerDispatchEmitter
             {
                 code.Line(
                     $"global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddScoped<{TypeName(hubType)}>(services);"
+                );
+            }
+        }
+
+        if (pushHubs.Count > 0 && di.ServiceCollectionDescriptorExtensions is not null)
+        {
+            const string desc =
+                "global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions";
+            const string prov =
+                "global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions";
+            code.Line(
+                $"{desc}.TryAddSingleton<{S}.IOpenTransportBackplane>(services, static _ => new {S}.InMemoryBackplane());"
+            );
+            foreach (var hub in pushHubs)
+            {
+                var hubTypeName = TypeName((INamedTypeSymbol)hub.Symbol!);
+                var descriptorName = HubGroupDescriptorName(hub.Id);
+                code.Line(
+                    $"{desc}.TryAddSingleton<{S}.IOpenTransportHubGroupDescriptor<{hubTypeName}>>(services, {descriptorName}.Instance);"
+                );
+                code.Line(
+                    $"{desc}.TryAddSingleton<{S}.HubContext<{hubTypeName}>>(services, static sp => new {S}.HubContext<{hubTypeName}>({prov}.GetRequiredService<{S}.IOpenTransportBackplane>(sp), {prov}.GetRequiredService<{S}.IOpenTransportHubGroupDescriptor<{hubTypeName}>>(sp)));"
+                );
+                code.Line(
+                    $"{desc}.TryAddSingleton<{S}.IHubContext<{hubTypeName}>>(services, static sp => {prov}.GetRequiredService<{S}.HubContext<{hubTypeName}>>(sp));"
+                );
+                code.Line(
+                    $"{desc}.TryAddScoped<{S}.GroupManager<{hubTypeName}>>(services, static sp => new {S}.GroupManager<{hubTypeName}>({prov}.GetRequiredService<{S}.HubContext<{hubTypeName}>>(sp)));"
+                );
+                code.Line(
+                    $"{desc}.TryAddScoped<{S}.IGroupManager<{hubTypeName}>>(services, static sp => {prov}.GetRequiredService<{S}.GroupManager<{hubTypeName}>>(sp));"
                 );
             }
         }
@@ -620,6 +783,7 @@ internal static partial class ServerDispatchEmitter
         IReadOnlyList<SessionOp> dispatchable,
         IReadOnlyList<RecordAdapter> records,
         IReadOnlyList<INamedTypeSymbol> boundPushHubs,
+        List<CatalogHubInput> boundSessionPushHubs,
         HubNames hubNames,
         bool useDiScopeFactory,
         bool hasHubOps
@@ -676,7 +840,23 @@ internal static partial class ServerDispatchEmitter
             args.Count == 0
                 ? $"CreateScope({tail})"
                 : $"CreateScope({string.Join(", ", args)}, {tail})";
-        code.Line("return " + call + ";");
+        if (boundSessionPushHubs.Count == 0)
+        {
+            code.Line("return " + call + ";");
+        }
+        else
+        {
+            code.Line("var otCreated = " + call + ";");
+            var attachExpr = WriteGroupManagerAttach(
+                code,
+                "provider",
+                "otCreated",
+                boundSessionPushHubs
+            );
+            code.Line(
+                $"return new {S}.SessionHandlerScope(otCreated.Handler, otCreated.RecordHubs, otCreated.Owner, {attachExpr});"
+            );
+        }
         code.Close();
         code.Open("catch");
         code.Line("scope.DisposeAsync().AsTask().GetAwaiter().GetResult();");
@@ -740,6 +920,7 @@ internal static partial class ServerDispatchEmitter
         IReadOnlyList<SessionOp> dispatchable,
         IReadOnlyList<RecordAdapter> records,
         IReadOnlyList<INamedTypeSymbol> boundPushHubs,
+        List<CatalogHubInput> boundSessionPushHubs,
         bool useDiScopeFactory,
         bool hasHubOps
     )
@@ -818,8 +999,19 @@ internal static partial class ServerDispatchEmitter
                 ? $"CreateScope({tail})"
                 : $"CreateScope({string.Join(", ", args)}, {tail})";
         code.Line("var otCreated = " + call + ";");
+        var attachExpr = "otCreated.Attach";
+        if (boundSessionPushHubs.Count > 0)
+        {
+            attachExpr = WriteGroupManagerAttach(
+                code,
+                "otProvider",
+                "otCreated",
+                boundSessionPushHubs
+            );
+        }
+
         code.Line(
-            $"return new {S}.SessionHandlerScope(otCreated.Handler, otCreated.RecordHubs, otCreated.Owner, otCreated.Attach)"
+            $"return new {S}.SessionHandlerScope(otCreated.Handler, otCreated.RecordHubs, otCreated.Owner, {attachExpr})"
         );
         code.Line("{");
         code.Indented(() =>
