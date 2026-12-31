@@ -3,6 +3,7 @@
 // Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -302,6 +303,109 @@ internal sealed class HardeningTests
     }
 
     [Test]
+    public void DeepNamespacesExhaustTheFolderBudgetAndAreRefusedThroughTheCli()
+    {
+        // Each type sits in its own namespace of 121 segments, so it adds 121 output folders. Each folder is charged
+        // FOLDER_BUDGET_COST plus its path, about 46 thousand characters per type: 2,000 types exceed the 64 Mi budget on
+        // folders alone. The text of the 2,000 types would be about 1.98 MB (1,976,000 bytes, decimal), scaled from 988 bytes
+        // per type measured on 100 such types. The control has the same types in one-segment namespaces, writes 1,066,710
+        // bytes (1.07 MB, decimal) and must be written, so the refusal comes from the folder charge and not from the text.
+        // The old child-process test refused the `check` command with the same code, so both commands are asserted.
+        var folder = Workspace.TempFolder("folder-budget");
+        try
+        {
+            File.WriteAllText(
+                Path.Combine(folder, "deep.json"),
+                NamespacedCatalog(2_000, depth: 120)
+            );
+            var refused = Run(
+                folder,
+                "generate",
+                "--catalog",
+                "deep.json",
+                "--output",
+                "deep",
+                "--namespace",
+                "A"
+            );
+            Expect.That(
+                refused.Exit == GeneratorCli.REFUSED
+                    && refused.Error.Contains(
+                        "error OTG0007: output-too-large:",
+                        StringComparison.Ordinal
+                    ),
+                $"expected a refusal with OTG0007, got exit {refused.Exit}: {refused.Error}"
+            );
+            Expect.That(!Directory.Exists(Path.Combine(folder, "deep")), "files were written");
+            var checkRefused = Run(
+                folder,
+                "check",
+                "--catalog",
+                "deep.json",
+                "--output",
+                "deep",
+                "--namespace",
+                "A"
+            );
+            Expect.That(
+                checkRefused.Exit == GeneratorCli.REFUSED
+                    && checkRefused.Error.Contains(
+                        "error OTG0007: output-too-large:",
+                        StringComparison.Ordinal
+                    ),
+                $"expected the check command to refuse with OTG0007, got exit {checkRefused.Exit}: {checkRefused.Error}"
+            );
+
+            File.WriteAllText(
+                Path.Combine(folder, "shallow.json"),
+                NamespacedCatalog(2_000, depth: 0)
+            );
+            var written = Run(
+                folder,
+                "generate",
+                "--catalog",
+                "shallow.json",
+                "--output",
+                "shallow",
+                "--namespace",
+                "A"
+            );
+            Expect.That(
+                written.Exit == GeneratorCli.OK,
+                $"the control of the same types in one-segment namespaces was refused: exit {written.Exit}: {written.Error}"
+            );
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    private static string NamespacedCatalog(int types, int depth)
+    {
+        var suffix = string.Concat(Enumerable.Repeat(".A", depth));
+        var sb = new StringBuilder();
+        sb.Append(
+            """{ "format": "1.1", "info": { "title": "FolderBudget", "version": "1.0" }, "types": ["""
+        );
+        for (var i = 0; i < types; i++)
+        {
+            if (i > 0)
+            {
+                sb.Append(',');
+            }
+
+            sb.Append(
+                CultureInfo.InvariantCulture,
+                $$"""{ "namespace": "T{{i}}{{suffix}}", "name": "Item", "entry": "object", "members": [] }"""
+            );
+        }
+
+        sb.Append("""], "services": [] }""");
+        return sb.ToString();
+    }
+
+    [Test]
     public void AManifestEntryThatIsNotAPlainFileNameIsRefusedAndNothingOutsideTheFolderIsDeleted()
     {
         var folder = Project("manifest");
@@ -468,61 +572,38 @@ internal sealed class HardeningTests
                 Path.Combine(folder, "c.json"),
                 $$"""{ "format": "1.0", "info": { "title": "t", "version": "1.0" }, "types": [ {{types}} ], "services": [] }"""
             );
-            // A child process, so that its own peak is what is measured (the other tests share this one).
-            var configuration = new DirectoryInfo(
-                AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)
-            )
-                .Parent!
-                .Name;
-            var tool = Path.Combine(
-                Workspace.Root(),
-                "src",
-                "OpenTransport.ClientGenerator",
-                "bin",
-                configuration,
-                "net11.0",
-                "OpenTransport.ClientGenerator.dll"
+            // In process, measured by the bytes this thread allocates: the count the runtime keeps, which does not depend
+            // on the collector's timing or on the process's working set (the old child-process peak did, and varied by host).
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var result = Run(
+                folder,
+                "generate",
+                "--catalog",
+                "c.json",
+                "--output",
+                "out",
+                "--namespace",
+                "A"
             );
-            var start = new System.Diagnostics.ProcessStartInfo(
-                "dotnet",
-                [tool, "generate", "--catalog", "c.json", "--output", "out", "--namespace", "A"]
-            )
-            {
-                WorkingDirectory = folder,
-                RedirectStandardError = true,
-                RedirectStandardOutput = true,
-            };
-            using var process = System.Diagnostics.Process.Start(start)!;
-            var error = process.StandardError.ReadToEndAsync();
-            _ = process.StandardOutput.ReadToEndAsync();
-            long peak = 0;
-            while (!process.HasExited)
-            {
-                try
-                {
-                    process.Refresh();
-                    peak = Math.Max(peak, process.PeakWorkingSet64);
-                }
-                catch (InvalidOperationException)
-                {
-                    break; // the process ended between the two calls
-                }
-
-                System.Threading.Thread.Sleep(10);
-            }
-
-            process.WaitForExit();
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
             Expect.That(
-                process.ExitCode == GeneratorCli.REFUSED
-                    && error.Result.Contains(
+                result.Exit == GeneratorCli.REFUSED
+                    && result.Error.Contains(
                         "error OTG0007: output-too-large:",
                         StringComparison.Ordinal
                     ),
-                process.ExitCode + error.Result
+                result.Exit + result.Error
             );
             Expect.That(!Directory.Exists(Path.Combine(folder, "out")), "files were written");
-            // 300 types are about 1.5 GiB of text; writing stops at 64 Mi characters, so the peak is a few hundred MiB at most.
-            Expect.That(peak < 600L * 1024 * 1024, $"the run peaked at {peak / (1024 * 1024)} MiB");
+            // Measured in Debug and in Release, on Windows and on Linux, each run alone and in the full project: between
+            // 3,136,264,384 and 3,136,701,032 bytes (2.92 GiB). The bound is 3.5 GiB, about 1.2 times the largest of those.
+            // A mutant in which the size budget never reports itself spent emits to the end and allocates 4,719,470,432
+            // bytes, which fails this bound (the refusal itself still holds, so only the bound catches it).
+            const long maxBytes = 3_758_096_384L;
+            Expect.That(
+                allocated < maxBytes,
+                $"the refused run allocated {allocated} bytes (limit {maxBytes} bytes)"
+            );
         }
         finally
         {

@@ -557,15 +557,67 @@ internal sealed class NamespaceTests
         );
     }
 
+    /// <summary>
+    /// The namespace check (OT-CAT-097) keeps one dictionary entry per namespace segment, keyed by the parent entry
+    /// (<c>TypeRules.NamespaceTrie</c>), so the memory the reader allocates grows linearly with the text of the namespaces.
+    /// A trie keyed by whole prefixes also allocates every prefix of every namespace, which grows with the square of the
+    /// depth. The test first reads a catalog of 1,000 types at depth 8, to load the types and compile the reader. It then
+    /// reads three catalogs of 1,000 types, each built anew for its depth (30, 60 and 120), on this thread. Each step is the
+    /// difference of two reads, so the reader's fixed allocation cancels in it; the value compared is
+    /// (second step - first step) / second step, the share of the second step's per-segment allocation that the first
+    /// step's per-segment allocation does not account for. Measured, that share is 2.24% to 2.39% for linear code in twelve
+    /// runs (Windows and Linux, Debug and Release, each run alone) and 25.7% for a trie keyed by prefixes (Debug, both
+    /// systems). Allocated bytes are counted by the runtime for this thread. A second bound caps the bytes of the deepest
+    /// read at 60 MiB. Linear code allocates at most about 41 million bytes there, so the bound has a margin of about 1.5
+    /// times; it catches a rise in the cost of every segment, which the ratio cannot see when every segment is made dearer
+    /// by the same factor.
+    /// </summary>
     [Test]
     public void DeepNamespacesCheckLinearlyInTrie()
     {
+        const int TYPES = 1_000;
+        // The depth-8 read loads the types and compiles the reader: that cost is not the growth being measured.
+        _ = AllocatedByRead(TrieCatalog(TYPES, 8));
+        var at30 = AllocatedByRead(TrieCatalog(TYPES, 30));
+        var at60 = AllocatedByRead(TrieCatalog(TYPES, 60));
+        var at120 = AllocatedByRead(TrieCatalog(TYPES, 120));
+        var firstStep = (double)(at60 - at30) / 30;
+        var secondStep = (double)(at120 - at60) / 60;
+        var excess = (secondStep - firstStep) / secondStep;
+        var shown = excess.ToString("P1", CultureInfo.InvariantCulture);
+        Expect.That(
+            excess < 0.10,
+            $"the share of the second step's per-segment allocation (depth 60-120) that the first step (depth 30-60) does not explain is {shown}, limit 10% (bytes at depths 30, 60, 120: {at30}, {at60}, {at120}); linear code gives about 2%, a trie keyed by prefixes about 26%"
+        );
+        // The ratio cannot see a regression that raises the cost of every segment by the same factor, so the bytes of the
+        // deepest read are bounded as well.
+        const long maxBytes = 60L * 1024 * 1024;
+        Expect.That(
+            at120 < maxBytes,
+            $"reading {TYPES} types at depth 120 allocated {at120} bytes (limit {maxBytes} bytes)"
+        );
+    }
+
+    private static long AllocatedByRead(byte[] catalog)
+    {
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var result = CatalogReader.Read(catalog);
+        var after = GC.GetAllocatedBytesForCurrentThread();
+        Expect.That(
+            result.Model is not null,
+            "the catalog was refused: " + string.Join("; ", result.Findings.Select(f => f.Message))
+        );
+        return after - before;
+    }
+
+    private static byte[] TrieCatalog(int types, int depth)
+    {
+        var deep = string.Join('.', Enumerable.Repeat("A", depth));
         var sb = new StringBuilder();
         sb.Append(
             """{ "format": "1.1", "info": { "title": "Trie", "version": "1.0" }, "types": ["""
         );
-        var deepNs = string.Join('.', Enumerable.Repeat("A", 120));
-        for (var i = 0; i < 30_000; i++)
+        for (var i = 0; i < types; i++)
         {
             if (i > 0)
             {
@@ -574,74 +626,12 @@ internal sealed class NamespaceTests
 
             sb.Append(
                 CultureInfo.InvariantCulture,
-                $$$"""{ "namespace": "N{{{i}}}.{{{deepNs}}}", "name": "Item", "entry": "object", "members": [] }"""
+                $$"""{ "namespace": "N{{i}}.{{deep}}", "name": "Item", "entry": "object", "members": [] }"""
             );
         }
 
         sb.Append("""], "services": [] }""");
-        var folder = Workspace.TempFolder("namespace-trie-memory");
-        try
-        {
-            File.WriteAllText(Path.Combine(folder, "c.json"), sb.ToString());
-            var tool = Workspace.ToolDll();
-            Expect.That(File.Exists(tool), "tool DLL missing: " + tool);
-            var start = new System.Diagnostics.ProcessStartInfo(
-                "dotnet",
-                [tool, "check", "--catalog", "c.json", "--output", "out", "--namespace", "A"]
-            )
-            {
-                WorkingDirectory = folder,
-                RedirectStandardError = true,
-                RedirectStandardOutput = true,
-            };
-            using var process = System.Diagnostics.Process.Start(start)!;
-            var error = process.StandardError.ReadToEndAsync();
-            var output = process.StandardOutput.ReadToEndAsync();
-            long peak = 0;
-            while (!process.HasExited)
-            {
-                try
-                {
-                    process.Refresh();
-                    peak = Math.Max(peak, process.PeakWorkingSet64);
-                }
-                catch (InvalidOperationException)
-                {
-                    break;
-                }
-
-                System.Threading.Thread.Sleep(10);
-            }
-
-            process.WaitForExit();
-            var stderr = error.GetAwaiter().GetResult();
-            var stdout = output.GetAwaiter().GetResult();
-            Expect.That(
-                process.ExitCode == GeneratorCli.REFUSED
-                    && stderr.Contains(
-                        "error OTG0007: output-too-large:",
-                        StringComparison.Ordinal
-                    ),
-                $"exit {process.ExitCode}\nstdout: {stdout}\nstderr: {stderr}"
-            );
-            // On macOS, .NET's ProcessManager.OSX.cs does not populate PeakWorkingSet64 (always 0).
-            if (!OperatingSystem.IsMacOS())
-            {
-                Expect.That(peak > 0, "expected a positive peak working set sample");
-                // Peak measured before the folder-budget charge (at 8c0e5701) on net11.0/x64 Linux for
-                // 30,000 x 120-segment namespaces was 1,072,332,800 bytes (~1.00 GiB); 950 MiB was written
-                // before running and was too tight. Re-measure after the build hold lifts.
-                const long limitBytes = 1200L * 1024 * 1024;
-                Expect.That(
-                    peak < limitBytes,
-                    $"peak working set {peak} bytes exceeded {limitBytes} bytes for 30,000 deep namespaces"
-                );
-            }
-        }
-        finally
-        {
-            Workspace.DeleteTempFolder(folder);
-        }
+        return Encoding.UTF8.GetBytes(sb.ToString());
     }
 
     [Test]
