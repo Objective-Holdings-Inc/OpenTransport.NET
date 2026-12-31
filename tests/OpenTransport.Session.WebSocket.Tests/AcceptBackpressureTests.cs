@@ -116,10 +116,6 @@ internal sealed class AcceptBackpressureTests
         }
 
         Expect.That(server.CloseCode is null, $"closed {server.CloseCode}");
-        Expect.That(
-            server.BufferedBytes == before,
-            $"budget {server.BufferedBytes}, baseline {before}"
-        );
 
         // What is accepted now is the one stream that was not reset.
         await raw.SendBinaryAsync(
@@ -138,6 +134,15 @@ internal sealed class AcceptBackpressureTests
         Expect.That(
             ((WebSocketDuplex.WebSocketMuxStream)accepted.Current).Id == Resets + 1,
             "a stream the peer had reset was accepted"
+        );
+
+        // The budget is read only here, after the accept. The server reads the peer's frames in order, and each RESET's
+        // answer, its budget charge released after the write, is finished before the next frame is read. So once the
+        // last stream is accepted every earlier reset is settled, and the only charge left is the accepted stream's queued
+        // frame. Reading it right after a reset's answer raced that release.
+        Expect.That(
+            server.BufferedBytes == before + SessionLimits.HeldFrameCharge(Frames.Get()),
+            $"budget {server.BufferedBytes}, expected baseline {before} plus the accepted stream's frame"
         );
     }
 
