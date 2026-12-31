@@ -8,6 +8,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Security;
+using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
@@ -44,6 +45,13 @@ internal sealed class RestHttp3Tests
         var host = RestHost.Start(new RestHostOptions(new Validator(), clock));
         await using var hostLifetime = host.ConfigureAwait(false);
         using var certificate = LoopbackCertificate.Create();
+        // macOS only (issue #297): Kestrel's QUIC listener binds a port-0 dual-mode socket, which macOS can give a port that
+        // an IPv4 socket holds, so datagrams to 127.0.0.1 go to that socket. Here the port comes from a single-shot IPv4 UDP
+        // socket reservation that stays open until Kestrel has bound it, following the same mechanism as OpenTransport.Quic on
+        // macOS (QuicListener.cs StartOnMacOS, docs/listeners-and-ports.md) but without StartOnPortOfIPv4Socket's retry loop
+        // for IPv6-only collisions. It narrows that window, not closes it. Other systems keep port 0.
+        using var portReservation = OperatingSystem.IsMacOS() ? ReserveIPv4Port() : null;
+        var port = portReservation is null ? 0 : ((IPEndPoint)portReservation.LocalEndPoint!).Port;
         var builder = WebApplication.CreateBuilder();
         builder.Services.AddOpenTransportRest();
         builder.Logging.ClearProviders();
@@ -52,7 +60,7 @@ internal sealed class RestHttp3Tests
         builder.WebHost.UseKestrel(kestrel =>
             kestrel.Listen(
                 IPAddress.Loopback,
-                0,
+                port,
                 listen =>
                 {
                     listen.Protocols = HttpProtocols.Http3;
@@ -88,6 +96,7 @@ internal sealed class RestHttp3Tests
             host
         );
         await app.StartAsync().ConfigureAwait(false);
+        portReservation?.Dispose();
 
         using var handler = new SocketsHttpHandler
         {
@@ -131,6 +140,22 @@ internal sealed class RestHttp3Tests
         Expect.That(!aborted.Task.IsCompleted, "aborted before the deadline");
         clock.Advance(TimeSpan.FromSeconds(5));
         await aborted.Task.WaitAsync(Patience).ConfigureAwait(false);
+    }
+
+    // A bound IPv4 UDP socket on a port no IPv4 socket holds (a port-0 bind of an IPv4 socket is never given one).
+    private static Socket ReserveIPv4Port()
+    {
+        var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        try
+        {
+            socket.Bind(new IPEndPoint(IPAddress.Any, 0));
+            return socket;
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
     }
 
     private static async IAsyncEnumerable<ReadOnlyMemory<byte>> WatchAsync(
