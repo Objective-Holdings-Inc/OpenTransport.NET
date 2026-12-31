@@ -315,6 +315,31 @@ internal sealed partial class RestExpiryTests
     }
 
     [Test]
+    public async Task TheNextItemIsAskedForOnlyAfterTheWriteOfTheLastOneIsTaken()
+    {
+        var rig = new Rig();
+        using var exchange = rig.Watch("member");
+        exchange.Hold();
+        rig.Items.Writer.TryWrite(1);
+        rig.Items.Writer.TryWrite(2);
+        var serving = rig.ServeAsync(exchange);
+        var waiting = rig.Waiting;
+        await exchange.WriteHeld.Task.WaitAsync(Patience).ConfigureAwait(false);
+        // The stream's iterator runs synchronously up to its next yield, so a runtime that asked for the next item
+        // before writing this one would already have taken item 2 from the channel. Item 2 must still be there, and
+        // nothing may be taken yet.
+        Expect.That(
+            rig.Items.Reader.TryPeek(out var next) && next == 2 && exchange.Taken.Length == 0,
+            "the next item was asked for before the write of the first was taken"
+        );
+        exchange.Release();
+        await waiting.WaitAsync(Patience).ConfigureAwait(false);
+        ExpectMessagesOnly(exchange.Taken, 2);
+        rig.Items.Writer.Complete();
+        await serving.WaitAsync(Patience).ConfigureAwait(false);
+    }
+
+    [Test]
     [Arguments(true)]
     [Arguments(false)]
     public async Task AProblemFrameIsAbortedWhenNotTakenByTheDeadline(bool taken)

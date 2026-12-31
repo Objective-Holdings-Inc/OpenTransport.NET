@@ -43,9 +43,15 @@ internal sealed class GeneratedRestExpiryTests
             [OpenTransportEndpoint(typeof(DemoService), "Watch", "watch", Method = OpenTransportMethod.Post, Transports = OpenTransportTransports.All)]
             public sealed class WatchEndpoint
             {
+                private readonly TaskCompletionSource _firstItemWritten;
+
+                public WatchEndpoint(TaskCompletionSource firstItemWritten) => _firstItemWritten = firstItemWritten;
+
                 public async IAsyncEnumerable<Item> HandleAsync(Item request, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
                 {
                     yield return request;
+                    // The runtime asks for the next item only after the write of this one has completed.
+                    _firstItemWritten.TrySetResult();
                     await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
                 }
             }
@@ -59,9 +65,13 @@ internal sealed class GeneratedRestExpiryTests
         Expect.That(run.CompileProblems.Count == 0, string.Join("\n", run.CompileProblems));
 
         var assembly = run.Load();
+        var firstItemWritten = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
+        builder.Services.AddSingleton(firstItemWritten);
         assembly
             .GetType("Demo.DemoBindings")!
             .GetMethod("AddDemo", BindingFlags.Public | BindingFlags.Static)!
@@ -87,16 +97,48 @@ internal sealed class GeneratedRestExpiryTests
             .ConfigureAwait(false);
         Expect.That(response.StatusCode == HttpStatusCode.OK, "status " + response.StatusCode);
         Expect.That(host.CountBySubject("alice", "https://issuer.example") == 1, "count");
+
+        // Revoke only once the first item is written, so the revocation does not land inside that write (an
+        // in-flight write is aborted by design; AMessageTheTransportHasNotTakenIsAbortedAtOnce covers that).
+        using var bodyCancel = new CancellationTokenSource();
+        using var waitTimeout = new CancellationTokenSource();
+        var body = response.Content.ReadAsByteArrayAsync(bodyCancel.Token);
+        await Task.WhenAny(
+                firstItemWritten.Task,
+                body,
+                Task.Delay(TimeSpan.FromSeconds(30), waitTimeout.Token)
+            )
+            .ConfigureAwait(false);
+        await waitTimeout.CancelAsync().ConfigureAwait(false);
+        if (!firstItemWritten.Task.IsCompleted)
+        {
+            // Observe the body before the test fails: it is read to its end, or canceled if it is still open.
+            var ended = body.IsCompleted;
+            await bodyCancel.CancelAsync().ConfigureAwait(false);
+            var outcome = await body.ContinueWith(
+                    static task =>
+                        task.IsCanceled ? "canceled"
+                        : task.IsFaulted ? task.Exception!.GetBaseException().ToString()
+                        : "a body of " + task.Result.Length + " bytes",
+                    TaskScheduler.Default
+                )
+                .ConfigureAwait(false);
+            Expect.That(
+                false,
+                (
+                    ended
+                        ? "the response ended before its first item was written: "
+                        : "no first item was written within 30 s; the open response was canceled: "
+                ) + outcome
+            );
+        }
+
         var revoked = await host.RevokeBySubjectAsync("alice", "https://issuer.example")
             .ConfigureAwait(false);
+        var bytes = await body.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
         Expect.That(revoked == 1, "revoked " + revoked);
-
-        var body = await response
-            .Content.ReadAsByteArrayAsync()
-            .WaitAsync(TimeSpan.FromSeconds(30))
-            .ConfigureAwait(false);
         Expect.That(
-            Encoding.UTF8.GetString(body).Contains("unauthenticated", StringComparison.Ordinal),
+            Encoding.UTF8.GetString(bytes).Contains("unauthenticated", StringComparison.Ordinal),
             "no PROBLEM"
         );
     }
