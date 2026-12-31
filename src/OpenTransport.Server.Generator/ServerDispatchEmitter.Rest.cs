@@ -21,7 +21,8 @@ internal static partial class ServerDispatchEmitter
         IReadOnlyList<SessionOp> restOps,
         INamedTypeSymbol? callContext,
         INamedTypeSymbol? cancellationToken,
-        bool includeAdd
+        bool includeAdd,
+        bool registersCors
     )
     {
         var code = new CodeWriter();
@@ -36,7 +37,7 @@ internal static partial class ServerDispatchEmitter
         code.Open($"{access} static class {serviceName}Rest");
         if (includeAdd)
         {
-            WriteRestAddHelper(code, serviceName, access, restOps);
+            WriteRestAddHelper(code, service, serviceName, access, restOps, registersCors);
         }
 
         code.Line(
@@ -47,17 +48,25 @@ internal static partial class ServerDispatchEmitter
         );
         code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(endpoints);");
         code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(host);");
+        if (registersCors)
+        {
+            code.Line(
+                $"var boundCorsPolicyName = global::OpenTransport.Session.AspNetCore.OpenTransportCorsServiceCollectionExtensions.GetOpenTransportCorsPolicyName(endpoints.ServiceProvider, {Quote(service.Id)});"
+            );
+        }
+
+        var corsArg = registersCors ? ", boundCorsPolicyName" : string.Empty;
         foreach (var op in restOps.OrderBy(o => o.ComposedPath, StringComparer.Ordinal))
         {
             code.Line(
-                $"{RestNs}.RestEndpointRouteBuilderExtensions.MapOpenTransportRest(endpoints, new {RestNs}.RestOperation({Quote(op.Operation.Method!)}, {Quote(op.ComposedPath)}, {RestDescriptor(op)}, Invoke_{op.Constant}), host);"
+                $"{RestNs}.RestEndpointRouteBuilderExtensions.MapOpenTransportRest(endpoints, new {RestNs}.RestOperation({Quote(op.Operation.Method!)}, {Quote(op.ComposedPath)}, {RestDescriptor(op)}, Invoke_{op.Constant}), host{corsArg});"
             );
         }
 
         foreach (var path in notAllowed)
         {
             code.Line(
-                $"{RestNs}.RestEndpointRouteBuilderExtensions.MapOpenTransportNotAllowed(endpoints, {Quote(path)}, host);"
+                $"{RestNs}.RestEndpointRouteBuilderExtensions.MapOpenTransportNotAllowed(endpoints, {Quote(path)}, host{corsArg});"
             );
         }
 
@@ -80,17 +89,20 @@ internal static partial class ServerDispatchEmitter
 
     private static void WriteRestAddHelper(
         CodeWriter code,
+        CatalogServiceInput service,
         string serviceName,
         string access,
-        IReadOnlyList<SessionOp> restOps
+        IReadOnlyList<SessionOp> restOps,
+        bool registersCors
     )
     {
         code.Line(
             "/// <summary>Registers the single endpoint classes and hub types this REST host resolves.</summary>"
         );
-        code.Open(
-            $"{access} static {Di}.IServiceCollection Add{serviceName}(this {Di}.IServiceCollection services)"
-        );
+        var addSignature = registersCors
+            ? $"{access} static {Di}.IServiceCollection Add{serviceName}(this {Di}.IServiceCollection services, string? corsPolicyName = null)"
+            : $"{access} static {Di}.IServiceCollection Add{serviceName}(this {Di}.IServiceCollection services)";
+        code.Open(addSignature);
         code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(services);");
         var registered = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
         foreach (
@@ -105,6 +117,20 @@ internal static partial class ServerDispatchEmitter
                     $"{Di}.ServiceCollectionServiceExtensions.AddScoped<{TypeName(handlerType)}>(services);"
                 );
             }
+        }
+
+        if (registersCors)
+        {
+            code.Open("if (corsPolicyName is null)");
+            code.Line(
+                "global::OpenTransport.Session.AspNetCore.OpenTransportCorsServiceCollectionExtensions.AddOpenTransportCors(services);"
+            );
+            code.Close();
+            code.Open("else");
+            code.Line(
+                $"global::OpenTransport.Session.AspNetCore.OpenTransportCorsServiceCollectionExtensions.BindOpenTransportCorsPolicy(services, {Quote(service.Id)}, corsPolicyName);"
+            );
+            code.Close();
         }
 
         code.Line(RestRegistration);

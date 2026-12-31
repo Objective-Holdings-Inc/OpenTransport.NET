@@ -246,7 +246,8 @@ internal static partial class ServerDispatchEmitter
                             restOps,
                             callContext,
                             cancellationToken,
-                            includeAdd: di.ServiceCollection is not null
+                            includeAdd: di.ServiceCollection is not null,
+                            registersCors: di.CorsRegistration is not null
                         )
                     )
                 );
@@ -367,7 +368,8 @@ internal static partial class ServerDispatchEmitter
                         restOps,
                         callContext,
                         cancellationToken,
-                        includeAdd: false
+                        includeAdd: false,
+                        registersCors: di.CorsRegistration is not null
                     )
                 )
             );
@@ -1018,6 +1020,11 @@ internal static partial class ServerDispatchEmitter
         internal INamedTypeSymbol? WebSocketHost { get; } =
             compilation.GetTypeByMetadataName(
                 "OpenTransport.Session.WebSocket.WebSocketSessionHost"
+            );
+
+        internal INamedTypeSymbol? CorsRegistration { get; } =
+            compilation.GetTypeByMetadataName(
+                "OpenTransport.Session.AspNetCore.OpenTransportCorsServiceCollectionExtensions"
             );
 
         internal INamedTypeSymbol? WebTransportHost { get; } =

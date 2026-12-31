@@ -115,4 +115,11 @@ internal static partial class RestLog
         string operationKey,
         Exception exception
     );
+
+    [LoggerMessage(
+        EventId = 11,
+        Level = LogLevel.Error,
+        Message = "The origin policy of a REST request failed; the request was refused with 403."
+    )]
+    internal static partial void OriginPolicyFailed(ILogger logger, Exception exception);
 }

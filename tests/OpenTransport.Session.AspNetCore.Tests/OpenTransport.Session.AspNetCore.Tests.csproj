@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <RootNamespace>OpenTransport.Session.AspNetCore.Tests</RootNamespace>
+    <NoWarn>$(NoWarn);CA2007;CA1822</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="TUnit" Version="1.90.0" />
+    <ProjectReference Include="../../src/OpenTransport.Session.AspNetCore/OpenTransport.Session.AspNetCore.csproj" />
+    <ProjectReference Include="../../src/OpenTransport.Session/OpenTransport.Session.csproj" />
+    <Compile
+      Include="../OpenTransport.Session.Tests/ManualTimeProvider.cs"
+      Link="ManualTimeProvider.cs"
+    />
+    <Compile Include="../OpenTransport.Session.Rest.Tests/Expect.cs" Link="Expect.cs" />
+  </ItemGroup>
+</Project>

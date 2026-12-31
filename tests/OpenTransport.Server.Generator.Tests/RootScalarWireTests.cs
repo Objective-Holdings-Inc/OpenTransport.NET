@@ -723,9 +723,7 @@ internal sealed class RootScalarWireTests
         builder.Logging.ClearProviders();
         InvokeAddLoop(assembly, builder.Services);
         var app = builder.Build();
-        var options = RestHost.Start(
-            new RestHostOptions(["https://app.example"], new AllowUserValidator())
-        );
+        var options = RestHost.Start(new RestHostOptions(new AllowUserValidator()));
         var restType = RequireType(assembly, "Demo.LoopRest");
         var mapMethod = restType.GetMethod(
             "MapLoopRest",
@@ -1005,9 +1003,9 @@ internal sealed class RootScalarWireTests
         var addMethod = bindings.GetMethod(
             "AddLoop",
             BindingFlags.Public | BindingFlags.Static,
-            [typeof(IServiceCollection)]
+            [typeof(IServiceCollection), typeof(string)]
         )!;
-        _ = addMethod.Invoke(null, [services]);
+        _ = addMethod.Invoke(null, [services, null]);
     }
 
     private static async Task<byte[]> CallSessionUnaryAsync(

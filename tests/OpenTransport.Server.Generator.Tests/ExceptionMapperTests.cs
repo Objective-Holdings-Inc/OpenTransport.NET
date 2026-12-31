@@ -25,7 +25,6 @@ namespace OpenTransport.Server.Generator.Tests;
 internal sealed class ExceptionMapperTests
 {
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(5);
-    private static readonly string[] AllowedOrigins = ["https://app.example"];
 
     [Test]
     public async Task GeneratedDispatchers_RouteUnhandledAndSpuriousCancelThroughExceptionMapper()
@@ -119,7 +118,7 @@ internal sealed class ExceptionMapperTests
         assembly
             .GetType("Demo.DemoBindings")!
             .GetMethod("AddDemo", BindingFlags.Public | BindingFlags.Static)!
-            .Invoke(null, [services]);
+            .Invoke(null, [services, null]);
         var provider = services.BuildServiceProvider(
             new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true }
         );
@@ -194,13 +193,11 @@ internal sealed class ExceptionMapperTests
         assembly
             .GetType("Demo.DemoBindings")!
             .GetMethod("AddDemo", BindingFlags.Public | BindingFlags.Static)!
-            .Invoke(null, [builder.Services]);
+            .Invoke(null, [builder.Services, null]);
         builder.Services.AddSingleton<IOpenTransportExceptionMapper>(mapper);
         var app = builder.Build();
         await using var appLifetime = app.ConfigureAwait(false);
-        var restOptions = RestHost.Start(
-            new RestHostOptions(["https://app.example"], new AllowUserValidator())
-        );
+        var restOptions = RestHost.Start(new RestHostOptions(new AllowUserValidator()));
         assembly
             .GetType("Demo.DemoRest")!
             .GetMethod("MapDemoRest", BindingFlags.Public | BindingFlags.Static)!
@@ -300,7 +297,7 @@ internal sealed class ExceptionMapperTests
         assembly
             .GetType("Demo.DemoBindings")!
             .GetMethod("AddDemo", BindingFlags.Public | BindingFlags.Static)!
-            .Invoke(null, [services]);
+            .Invoke(null, [services, null]);
         services.AddSingleton<IOpenTransportExceptionMapper>(diMapper);
         var provider = services.BuildServiceProvider();
         await using var providerLifetime = provider.ConfigureAwait(false);
@@ -319,12 +316,12 @@ internal sealed class ExceptionMapperTests
                     null,
                     [
                         listener,
-                        AllowedOrigins,
                         options,
                         new AllowUserValidator(),
                         1,
                         provider,
                         CancellationToken.None,
+                        null,
                     ]
                 )!;
         await start.WaitAsync(Wait).ConfigureAwait(false);
@@ -465,7 +462,7 @@ internal sealed class ExceptionMapperTests
         assembly
             .GetType("Demo.DemoBindings")!
             .GetMethod("AddDemo", BindingFlags.Public | BindingFlags.Static)!
-            .Invoke(null, [services]);
+            .Invoke(null, [services, null]);
         services.AddScoped(assembly.GetType("Demo.SessionAmbient")!);
         services.AddScoped(
             typeof(IOpenTransportSessionScopeInitializer),
@@ -486,12 +483,12 @@ internal sealed class ExceptionMapperTests
                     null,
                     [
                         listener,
-                        AllowedOrigins,
                         new OpenTransport.Session.SessionOptions(),
                         new AllowUserValidator(),
                         1,
                         provider,
                         CancellationToken.None,
+                        null,
                     ]
                 )!;
         await start.WaitAsync(Wait).ConfigureAwait(false);
@@ -702,7 +699,7 @@ internal sealed class ExceptionMapperTests
         assembly
             .GetType("Demo.DemoBindings")!
             .GetMethod("AddDemo", BindingFlags.Public | BindingFlags.Static)!
-            .Invoke(null, [sessionServices]);
+            .Invoke(null, [sessionServices, null]);
         var sessionProvider = sessionServices.BuildServiceProvider(
             new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true }
         );
@@ -771,16 +768,14 @@ internal sealed class ExceptionMapperTests
         assembly
             .GetType("Demo.DemoBindings")!
             .GetMethod("AddDemo", BindingFlags.Public | BindingFlags.Static)!
-            .Invoke(null, [builder.Services]);
+            .Invoke(null, [builder.Services, null]);
         builder.Services.AddSingleton<IOpenTransportExceptionMapper>(mapper);
         var validatorServiceType = typeof(IRequestValidator<>).MakeGenericType(
             assembly.GetType("Demo.Chunk")!
         );
         var app = builder.Build();
         await using var appLifetime = app.ConfigureAwait(false);
-        var restOptions = RestHost.Start(
-            new RestHostOptions(["https://app.example"], new AllowUserValidator())
-        );
+        var restOptions = RestHost.Start(new RestHostOptions(new AllowUserValidator()));
         assembly
             .GetType("Demo.DemoRest")!
             .GetMethod("MapDemoRest", BindingFlags.Public | BindingFlags.Static)!
@@ -856,7 +851,7 @@ internal sealed class ExceptionMapperTests
         assembly
             .GetType("Demo.DemoBindings")!
             .GetMethod("AddDemo", BindingFlags.Public | BindingFlags.Static)!
-            .Invoke(null, [validatingRestBuilder.Services]);
+            .Invoke(null, [validatingRestBuilder.Services, null]);
         validatingRestBuilder.Services.AddSingleton<IOpenTransportExceptionMapper>(mapper);
         validatingRestBuilder.Services.AddSingleton(
             validatorServiceType,
@@ -920,7 +915,7 @@ internal sealed class ExceptionMapperTests
         assembly
             .GetType("Demo.DemoBindings")!
             .GetMethod("AddDemo", BindingFlags.Public | BindingFlags.Static)!
-            .Invoke(null, [validatingServices]);
+            .Invoke(null, [validatingServices, null]);
         validatingServices.AddSingleton(
             validatorServiceType,
             Activator.CreateInstance(assembly.GetType("Demo.ThrowingChunkValidator")!)!
@@ -1082,7 +1077,7 @@ internal sealed class ExceptionMapperTests
         assembly
             .GetType("Demo.DemoBindings")!
             .GetMethod("AddDemo", BindingFlags.Public | BindingFlags.Static)!
-            .Invoke(null, [services]);
+            .Invoke(null, [services, null]);
         services.AddSingleton(
             typeof(IRequestValidator<>).MakeGenericType(assembly.GetType("Demo.Chunk")!),
             Activator.CreateInstance(assembly.GetType("Demo.ProblemChunkValidator")!)!
@@ -1224,7 +1219,7 @@ internal sealed class ExceptionMapperTests
         assembly
             .GetType("Demo.DemoBindings")!
             .GetMethod("AddDemo", BindingFlags.Public | BindingFlags.Static)!
-            .Invoke(null, [services]);
+            .Invoke(null, [services, null]);
         var provider = services.BuildServiceProvider(
             new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true }
         );
@@ -1464,7 +1459,7 @@ internal sealed class ExceptionMapperTests
         assembly
             .GetType("Demo.DemoBindings")!
             .GetMethod("AddDemo", BindingFlags.Public | BindingFlags.Static)!
-            .Invoke(null, [services]);
+            .Invoke(null, [services, null]);
         var provider = services.BuildServiceProvider(
             new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true }
         );

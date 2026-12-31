@@ -12,6 +12,7 @@
     <Project Path="src/OpenTransport.Server.Generator/OpenTransport.Server.Generator.csproj" />
     <Project Path="src/OpenTransport.Serialization/OpenTransport.Serialization.csproj" />
     <Project Path="src/OpenTransport.Session/OpenTransport.Session.csproj" />
+    <Project Path="src/OpenTransport.Session.AspNetCore/OpenTransport.Session.AspNetCore.csproj" />
     <Project Path="src/OpenTransport.Session.WebTransport/OpenTransport.Session.WebTransport.csproj" />
     <Project Path="src/OpenTransport.Session.WebSocket/OpenTransport.Session.WebSocket.csproj" />
     <Project Path="src/OpenTransport.Session.Rest/OpenTransport.Session.Rest.csproj" />
@@ -43,6 +44,7 @@
     <Project Path="tests/OpenTransport.Session.WebTransport.Tests/OpenTransport.Session.WebTransport.Tests.csproj" />
     <Project Path="tests/OpenTransport.Session.WebSocket.Tests/OpenTransport.Session.WebSocket.Tests.csproj" />
     <Project Path="tests/OpenTransport.Session.Rest.Tests/OpenTransport.Session.Rest.Tests.csproj" />
+    <Project Path="tests/OpenTransport.Session.AspNetCore.Tests/OpenTransport.Session.AspNetCore.Tests.csproj" />
     <Project Path="tests/AotSmoke.SessionWebSocket/AotSmoke.SessionWebSocket.csproj" />
     <Project Path="tests/AotSmoke.SessionRest/AotSmoke.SessionRest.csproj" />
   </Folder>

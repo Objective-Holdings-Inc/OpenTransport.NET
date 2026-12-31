@@ -69,6 +69,8 @@ internal sealed class Loopback : IAsyncDisposable
 
     internal int ActiveSessions => _host.ActiveSessions;
 
+    internal int QueuedSessions => _host.QueuedSessions;
+
     internal int CountBySubject(string subject, string issuer) =>
         _host.CountBySubject(subject, issuer);
 

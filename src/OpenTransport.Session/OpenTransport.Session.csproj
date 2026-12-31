@@ -29,6 +29,8 @@
     <InternalsVisibleTo Include="OpenTransport.Session.WebSocket.Tests" />
     <InternalsVisibleTo Include="OpenTransport.Session.Rest" />
     <InternalsVisibleTo Include="OpenTransport.Session.Rest.Tests" />
+    <InternalsVisibleTo Include="OpenTransport.Session.AspNetCore" />
+    <InternalsVisibleTo Include="OpenTransport.Session.AspNetCore.Tests" />
     <InternalsVisibleTo Include="OpenTransport.ClientGenerator.Tests" />
     <InternalsVisibleTo Include="OpenTransport.Server.Generator.Tests" />
     <None Include="..\..\README.md" Pack="true" PackagePath="\" />

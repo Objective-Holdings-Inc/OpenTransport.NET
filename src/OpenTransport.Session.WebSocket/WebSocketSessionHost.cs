@@ -13,8 +13,10 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using OpenTransport.Session;
+using OpenTransport.Session.AspNetCore;
 
 namespace OpenTransport.Session.WebSocket;
 
@@ -25,7 +27,6 @@ namespace OpenTransport.Session.WebSocket;
 public sealed class WebSocketSessionHost : IAsyncDisposable
 {
     private readonly string _mount;
-    private readonly string[] _allowedOrigins;
     private readonly SessionOptions _options;
     private readonly ICredentialValidator _validator;
     private readonly IOperationCatalog _catalog;
@@ -38,6 +39,7 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         ValueTask<SessionHandlerScope>
     >? _asyncScopeFactory;
     private readonly int _maxSessions;
+    private readonly string? _corsPolicyName;
     private readonly Channel<WebSocketServerSession> _accepted;
     private readonly List<WebSocketServerSession> _tracked = [];
     private readonly HeldSessions _held = new();
@@ -49,7 +51,6 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
 
     private WebSocketSessionHost(
         string mount,
-        string[] allowedOrigins,
         SessionOptions options,
         ICredentialValidator validator,
         IOperationCatalog catalog,
@@ -61,11 +62,11 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
             CancellationToken,
             ValueTask<SessionHandlerScope>
         >? asyncScopeFactory,
-        int maxSessions
+        int maxSessions,
+        string? corsPolicyName = null
     )
     {
         _mount = mount;
-        _allowedOrigins = allowedOrigins;
         _options = options;
         _validator = validator;
         _catalog = catalog;
@@ -74,6 +75,7 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
         _scopeFactory = scopeFactory;
         _asyncScopeFactory = asyncScopeFactory;
         _maxSessions = maxSessions;
+        _corsPolicyName = corsPolicyName;
         _accepted = Channel.CreateBounded<WebSocketServerSession>(
             new BoundedChannelOptions(16)
             {
@@ -216,29 +218,29 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
 
     internal static WebSocketSessionHost Create(
         string mount,
-        IReadOnlyList<string> allowedOrigins,
         SessionOptions options,
         ICredentialValidator validator,
         IOperationCatalog catalog,
         IOperationHandler? handler,
         IReadOnlyList<IRecordHub>? recordHubs,
-        int maxSessions
+        int maxSessions,
+        string? corsPolicyName = null
     ) =>
         Create(
             mount,
-            allowedOrigins,
             options,
             validator,
             catalog,
             handler,
             recordHubs,
             scopeFactory: null,
-            maxSessions
+            maxSessions,
+            asyncScopeFactory: null,
+            corsPolicyName
         );
 
     internal static WebSocketSessionHost Create(
         string mount,
-        IReadOnlyList<string> allowedOrigins,
         SessionOptions options,
         ICredentialValidator validator,
         IOperationCatalog catalog,
@@ -250,25 +252,23 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
             SessionScopeContext,
             CancellationToken,
             ValueTask<SessionHandlerScope>
-        >? asyncScopeFactory = null
+        >? asyncScopeFactory = null,
+        string? corsPolicyName = null
     )
     {
         ArgumentNullException.ThrowIfNull(mount);
-        ArgumentNullException.ThrowIfNull(allowedOrigins);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(validator);
         ArgumentNullException.ThrowIfNull(catalog);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxSessions, 1);
-        options.Validate();
-        var origins = new string[allowedOrigins.Count];
-        for (var i = 0; i < allowedOrigins.Count; i++)
+        if (corsPolicyName is not null)
         {
-            origins[i] = allowedOrigins[i];
+            ArgumentException.ThrowIfNullOrWhiteSpace(corsPolicyName);
         }
 
+        options.Validate();
         return new WebSocketSessionHost(
             mount,
-            origins,
             options,
             validator,
             catalog,
@@ -276,8 +276,59 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
             recordHubs,
             scopeFactory,
             asyncScopeFactory,
-            maxSessions
+            maxSessions,
+            corsPolicyName
         );
+    }
+
+    // The origin policy of this request: SessionOptions.OriginPolicy when set, else the configured allowed-origin list
+    // of the CORS registration for this host's named policy (or default when null). With neither, a browser origin is
+    // refused.
+    private IOpenTransportOriginPolicy? OriginPolicyFor(HttpContext context)
+    {
+        if (_options.OriginPolicy is { } policy)
+        {
+            return policy;
+        }
+
+        var source = context.RequestServices.GetService<OpenTransportOriginSource>();
+        return source is null
+            ? null
+            : new OpenTransportOriginPolicy(source, context, _corsPolicyName);
+    }
+
+    // A policy that throws is a fault, not an answer: it is recorded and the upgrade is refused with 403 (design section 5).
+    private async Task<SessionConnectResponse> JudgeAsync(
+        HttpContext context,
+        SessionConnectRequest connect
+    )
+    {
+        try
+        {
+            return await SessionConnect
+                .AcceptAsync(
+                    connect,
+                    _mount,
+                    [],
+                    OriginPolicyFor(context),
+                    TakingSessions,
+                    context.RequestAborted
+                )
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception)
+            when (exception is not OperationCanceledException
+                || !context.RequestAborted.IsCancellationRequested
+            )
+        {
+            SessionTelemetry.RecordAcceptFault(
+                SessionTransportKind.WebSocket,
+                context.Request.Protocol == "HTTP/2" ? "2" : "1",
+                SessionTelemetry.OriginPolicyFaultStage,
+                exception
+            );
+            return new SessionConnectResponse(StatusCodes.Status403Forbidden, null);
+        }
     }
 
     internal async Task HandleAsync(HttpContext context)
@@ -289,15 +340,24 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
             return;
         }
 
-        var origin = context.Request.Headers.Origin.ToString();
+        var originHeaders = context.Request.Headers.Origin;
+        if (originHeaders.Count > 1)
+        {
+            // Several Origin headers are not one origin (design section 5): refused before the list is consulted.
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
+
+        var origin = originHeaders.Count == 0 ? null : originHeaders[0];
         var connect = new SessionConnectRequest(
             SessionTransportKind.WebSocket,
             context.Request.Path + context.Request.QueryString,
             [.. context.WebSockets.WebSocketRequestedProtocols],
-            origin.Length == 0 ? null : origin,
-            context.Request.Headers.Authorization.Count > 0
+            origin,
+            context.Request.Headers.Authorization.Count > 0,
+            RequestOrigin.OwnOrigin(context)
         );
-        var response = SessionConnect.Accept(connect, _mount, _allowedOrigins, TakingSessions);
+        var response = await JudgeAsync(context, connect).ConfigureAwait(false);
         if (!response.Accepted || response.Protocol is null || response.Codec is not { } codec)
         {
             context.Response.StatusCode = response.Status;
@@ -631,7 +691,6 @@ public static class WebSocketSessionEndpointRouteBuilderExtensions
     /// </summary>
     /// <param name="endpoints">The endpoint route builder.</param>
     /// <param name="mount">The service mount, without a leading slash.</param>
-    /// <param name="allowedOrigins">Origins a browser may use. A request without Origin is not refused for it.</param>
     /// <param name="options">The session options. Validated before the route is mapped.</param>
     /// <param name="validator">The credential validator.</param>
     /// <param name="catalog">The operations of this service.</param>
@@ -644,31 +703,43 @@ public static class WebSocketSessionEndpointRouteBuilderExtensions
     /// </param>
     /// <param name="handler">The application handler. Omit when the caller only handshakes.</param>
     /// <param name="recordHubs">Record operations this host drives. Omit when none are registered.</param>
+    /// <param name="corsPolicyName">Optional named CORS policy for this host; defaults to the default policy when null.</param>
     /// <returns>The host. Dispose it to drop sessions the caller has not disposed.</returns>
     public static WebSocketSessionHost MapOpenTransportWebSocket(
         this IEndpointRouteBuilder endpoints,
         string mount,
-        IReadOnlyList<string> allowedOrigins,
         SessionOptions options,
         ICredentialValidator validator,
         IOperationCatalog catalog,
         int maxSessions,
         IOperationHandler? handler = null,
-        IReadOnlyList<IRecordHub>? recordHubs = null
+        IReadOnlyList<IRecordHub>? recordHubs = null,
+        string? corsPolicyName = null
     )
     {
         ArgumentNullException.ThrowIfNull(endpoints);
+        if (corsPolicyName is not null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(corsPolicyName);
+            OpenTransportCorsServiceCollectionExtensions.RecordBoundPolicyName(
+                endpoints.ServiceProvider,
+                corsPolicyName
+            );
+        }
+
         var host = WebSocketSessionHost.Create(
             mount,
-            allowedOrigins,
             options,
             validator,
             catalog,
             handler,
             recordHubs,
-            maxSessions
+            maxSessions,
+            corsPolicyName
         );
-        endpoints.Map("/" + mount + "-ws", host.HandleAsync);
+        endpoints
+            .Map("/" + mount + "-ws", host.HandleAsync)
+            .WithMetadata(OpenTransportEndpointMarker.Instance);
         return host;
     }
 
@@ -679,7 +750,6 @@ public static class WebSocketSessionEndpointRouteBuilderExtensions
     /// </summary>
     /// <param name="endpoints">The endpoint route builder.</param>
     /// <param name="mount">The service mount, without a leading slash.</param>
-    /// <param name="allowedOrigins">Origins a browser may use. A request without Origin is not refused for it.</param>
     /// <param name="options">The session options. Validated before the route is mapped.</param>
     /// <param name="validator">The credential validator.</param>
     /// <param name="catalog">The operations of this service.</param>
@@ -692,28 +762,77 @@ public static class WebSocketSessionEndpointRouteBuilderExtensions
     public static WebSocketSessionHost MapOpenTransportWebSocket(
         this IEndpointRouteBuilder endpoints,
         string mount,
-        IReadOnlyList<string> allowedOrigins,
         SessionOptions options,
         ICredentialValidator validator,
         IOperationCatalog catalog,
         int maxSessions,
         Func<SessionHandlerScope> scopeFactory
+    ) =>
+        MapOpenTransportWebSocket(
+            endpoints,
+            mount,
+            options,
+            validator,
+            catalog,
+            maxSessions,
+            scopeFactory,
+            corsPolicyName: null
+        );
+
+    /// <summary>
+    /// Maps <c>/{mount}-ws</c> and builds one <see cref="SessionHandlerScope"/> per accepted session (OT-SES-600).
+    /// The pipeline must already call <c>UseWebSockets</c>. Credentials are not read from the URL, query or headers
+    /// (OT-SES-013).
+    /// </summary>
+    /// <param name="endpoints">The endpoint route builder.</param>
+    /// <param name="mount">The service mount, without a leading slash.</param>
+    /// <param name="options">The session options. Validated before the route is mapped.</param>
+    /// <param name="validator">The credential validator.</param>
+    /// <param name="catalog">The operations of this service.</param>
+    /// <param name="maxSessions">
+    /// The session cap: upgraded sessions whose transport has not ended. An upgrade over it is refused
+    /// with 503 before a session is built (OT-SES-005). At least 1.
+    /// </param>
+    /// <param name="scopeFactory">Creates the handler, record hubs and owner of one session. Disposed when the session ends.</param>
+    /// <param name="corsPolicyName">Optional named CORS policy for this host; defaults to the default policy when null.</param>
+    /// <returns>The host. Dispose it to drop sessions the caller has not disposed.</returns>
+    public static WebSocketSessionHost MapOpenTransportWebSocket(
+        this IEndpointRouteBuilder endpoints,
+        string mount,
+        SessionOptions options,
+        ICredentialValidator validator,
+        IOperationCatalog catalog,
+        int maxSessions,
+        Func<SessionHandlerScope> scopeFactory,
+        string? corsPolicyName
     )
     {
         ArgumentNullException.ThrowIfNull(endpoints);
         ArgumentNullException.ThrowIfNull(scopeFactory);
+        if (corsPolicyName is not null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(corsPolicyName);
+            OpenTransportCorsServiceCollectionExtensions.RecordBoundPolicyName(
+                endpoints.ServiceProvider,
+                corsPolicyName
+            );
+        }
+
         var host = WebSocketSessionHost.Create(
             mount,
-            allowedOrigins,
             options,
             validator,
             catalog,
             handler: null,
             recordHubs: null,
             scopeFactory,
-            maxSessions
+            maxSessions,
+            asyncScopeFactory: null,
+            corsPolicyName
         );
-        endpoints.Map("/" + mount + "-ws", host.HandleAsync);
+        endpoints
+            .Map("/" + mount + "-ws", host.HandleAsync)
+            .WithMetadata(OpenTransportEndpointMarker.Instance);
         return host;
     }
 
@@ -723,7 +842,6 @@ public static class WebSocketSessionEndpointRouteBuilderExtensions
     /// </summary>
     /// <param name="endpoints">The endpoint route builder.</param>
     /// <param name="mount">The service mount, without a leading slash.</param>
-    /// <param name="allowedOrigins">Origins a browser may use. A request without Origin is not refused for it.</param>
     /// <param name="options">The session options. Validated before the route is mapped.</param>
     /// <param name="validator">The credential validator.</param>
     /// <param name="catalog">The operations of this service.</param>
@@ -739,19 +857,66 @@ public static class WebSocketSessionEndpointRouteBuilderExtensions
     public static WebSocketSessionHost MapOpenTransportWebSocket(
         this IEndpointRouteBuilder endpoints,
         string mount,
-        IReadOnlyList<string> allowedOrigins,
         SessionOptions options,
         ICredentialValidator validator,
         IOperationCatalog catalog,
         int maxSessions,
         Func<SessionScopeContext, CancellationToken, ValueTask<SessionHandlerScope>> scopeFactory
+    ) =>
+        MapOpenTransportWebSocket(
+            endpoints,
+            mount,
+            options,
+            validator,
+            catalog,
+            maxSessions,
+            scopeFactory,
+            corsPolicyName: null
+        );
+
+    /// <summary>
+    /// Maps <c>/{mount}-ws</c> and builds one <see cref="SessionHandlerScope"/> per accepted session after
+    /// authentication completes (OT-SES-600).
+    /// </summary>
+    /// <param name="endpoints">The endpoint route builder.</param>
+    /// <param name="mount">The service mount, without a leading slash.</param>
+    /// <param name="options">The session options. Validated before the route is mapped.</param>
+    /// <param name="validator">The credential validator.</param>
+    /// <param name="catalog">The operations of this service.</param>
+    /// <param name="maxSessions">
+    /// The session cap: upgraded sessions whose transport has not ended. An upgrade over it is refused
+    /// with 503 before a session is built (OT-SES-005). At least 1.
+    /// </param>
+    /// <param name="scopeFactory">
+    /// Creates the handler, record hubs, refresh hook, and owner of one session after authentication completes.
+    /// Disposed when the session ends.
+    /// </param>
+    /// <param name="corsPolicyName">Optional named CORS policy for this host; defaults to the default policy when null.</param>
+    /// <returns>The host. Dispose it to drop sessions the caller has not disposed.</returns>
+    public static WebSocketSessionHost MapOpenTransportWebSocket(
+        this IEndpointRouteBuilder endpoints,
+        string mount,
+        SessionOptions options,
+        ICredentialValidator validator,
+        IOperationCatalog catalog,
+        int maxSessions,
+        Func<SessionScopeContext, CancellationToken, ValueTask<SessionHandlerScope>> scopeFactory,
+        string? corsPolicyName
     )
     {
         ArgumentNullException.ThrowIfNull(endpoints);
         ArgumentNullException.ThrowIfNull(scopeFactory);
+        if (corsPolicyName is not null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(corsPolicyName);
+            OpenTransportCorsServiceCollectionExtensions.RecordBoundPolicyName(
+                endpoints.ServiceProvider,
+                corsPolicyName
+            );
+        }
+
         var host = WebSocketSessionHost.Create(
             mount,
-            allowedOrigins,
             options,
             validator,
             catalog,
@@ -759,9 +924,12 @@ public static class WebSocketSessionEndpointRouteBuilderExtensions
             recordHubs: null,
             scopeFactory: null,
             maxSessions,
-            asyncScopeFactory: scopeFactory
+            asyncScopeFactory: scopeFactory,
+            corsPolicyName
         );
-        endpoints.Map("/" + mount + "-ws", host.HandleAsync);
+        endpoints
+            .Map("/" + mount + "-ws", host.HandleAsync)
+            .WithMetadata(OpenTransportEndpointMarker.Instance);
         return host;
     }
 }

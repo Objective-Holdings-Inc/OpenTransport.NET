@@ -34,7 +34,6 @@ internal sealed class AsyncScopeFactoryTests
         var options = new SessionOptions { TimeProvider = time };
         var host = app.MapOpenTransportWebSocket(
             "desk",
-            ["https://app.example"],
             options,
             new FixtureValidator(),
             new DeskCatalog(),
@@ -111,7 +110,6 @@ internal sealed class AsyncScopeFactoryTests
         app.UseWebSockets();
         var host = app.MapOpenTransportWebSocket(
             "desk",
-            ["https://app.example"],
             new SessionOptions { TimeProvider = time },
             new FixtureValidator(),
             new DeskCatalog(),
@@ -170,7 +168,6 @@ internal sealed class AsyncScopeFactoryTests
         app.UseWebSockets();
         var host = app.MapOpenTransportWebSocket(
             "desk",
-            ["https://app.example"],
             new SessionOptions { TimeProvider = time },
             new FixtureValidator(),
             new DeskCatalog(),
@@ -457,7 +454,6 @@ internal sealed class AsyncScopeFactoryTests
         app.UseWebSockets();
         var host = app.MapOpenTransportWebSocket(
             "desk",
-            ["https://app.example"],
             options,
             new FixtureValidator(),
             new DeskCatalog(),

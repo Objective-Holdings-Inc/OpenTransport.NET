@@ -3,6 +3,8 @@
 // Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 using System;
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace OpenTransport.Session;
 
@@ -19,12 +21,17 @@ public sealed class SessionConnectRequest
     /// <param name="offeredProtocols">The tokens the client offered, in preference order.</param>
     /// <param name="origin">The <c>Origin</c> header, or <see langword="null"/> when the client is not a browser.</param>
     /// <param name="hasAuthorizationHeader">Whether the request carries an <c>Authorization</c> header.</param>
+    /// <param name="ownOrigin">
+    /// The origin the server itself is served from (the page that opens the session), or <see langword="null"/> when it is
+    /// not known. A request whose <c>Origin</c> equals it is allowed without the policy.
+    /// </param>
     public SessionConnectRequest(
         SessionTransportKind transport,
         string target,
         IReadOnlyList<string> offeredProtocols,
         string? origin,
-        bool hasAuthorizationHeader
+        bool hasAuthorizationHeader,
+        string? ownOrigin = null
     )
     {
         ArgumentNullException.ThrowIfNull(target);
@@ -33,6 +40,7 @@ public sealed class SessionConnectRequest
         Target = target;
         OfferedProtocols = offeredProtocols;
         Origin = origin;
+        OwnOrigin = ownOrigin;
         HasAuthorizationHeader = hasAuthorizationHeader;
         SplitTarget(target, out var path, out var query, out var fragment);
         Path = path;
@@ -60,6 +68,9 @@ public sealed class SessionConnectRequest
 
     /// <summary>The <c>Origin</c>, or <see langword="null"/>.</summary>
     public string? Origin { get; }
+
+    /// <summary>The origin the server is served from, or <see langword="null"/> when it is not known (OT-SES-012).</summary>
+    public string? OwnOrigin { get; }
 
     /// <summary>Whether the request carries an <c>Authorization</c> header (OT-SES-013).</summary>
     public bool HasAuthorizationHeader { get; }
@@ -125,14 +136,22 @@ public static class SessionConnect
     /// <summary>Judges a CONNECT or upgrade against one service mount.</summary>
     /// <param name="request">The request.</param>
     /// <param name="mount">The service <c>mount</c>, without a leading slash.</param>
-    /// <param name="allowedOrigins">The origins a browser may use; a request without <c>Origin</c> is not refused for it.</param>
+    /// <param name="allowedOrigins">
+    /// The origins a browser may use. A request without <c>Origin</c> is not refused for it; a request whose origin is
+    /// neither the <see cref="SessionConnectRequest.OwnOrigin"/>, in this list, nor allowed by
+    /// <paramref name="originPolicy"/> is refused with 403.
+    /// </param>
+    /// <param name="originPolicy">The policy asked for an origin that is not already allowed; <see langword="null"/> for none.</param>
     /// <param name="takingSessions">Whether the server takes another session (false: 503).</param>
-    /// <returns>The response. A refusal has no body.</returns>
-    public static SessionConnectResponse Accept(
+    /// <param name="cancellationToken">Cancelled when the caller no longer wants the answer.</param>
+    /// <returns>The response. A refusal has no body. It completes synchronously unless the policy is asked.</returns>
+    public static ValueTask<SessionConnectResponse> AcceptAsync(
         SessionConnectRequest request,
         string mount,
         IReadOnlyList<string> allowedOrigins,
-        bool takingSessions = true
+        IOpenTransportOriginPolicy? originPolicy,
+        bool takingSessions,
+        CancellationToken cancellationToken
     )
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -141,7 +160,7 @@ public static class SessionConnect
 
         if (request.HasQuery || request.HasFragment || request.HasAuthorizationHeader)
         {
-            return new SessionConnectResponse(400, null);
+            return ValueTask.FromResult(new SessionConnectResponse(400, null));
         }
 
         string? chosen = null;
@@ -156,34 +175,85 @@ public static class SessionConnect
 
         if (chosen is null)
         {
-            return new SessionConnectResponse(400, null);
+            return ValueTask.FromResult(new SessionConnectResponse(400, null));
         }
 
         var expected =
             request.Transport == SessionTransportKind.WebSocket ? "/" + mount + "-ws" : "/" + mount;
         if (!string.Equals(request.Path, expected, StringComparison.Ordinal))
         {
-            return new SessionConnectResponse(404, null);
+            return ValueTask.FromResult(new SessionConnectResponse(404, null));
         }
 
-        if (request.Origin is not null)
+        if (request.Origin is not null && !IsStaticallyAllowed(request, allowedOrigins))
         {
-            var allowed = false;
-            foreach (var origin in allowedOrigins)
+            if (originPolicy is null)
             {
-                if (string.Equals(origin, request.Origin, StringComparison.Ordinal))
-                {
-                    allowed = true;
-                    break;
-                }
+                return ValueTask.FromResult(new SessionConnectResponse(403, null));
             }
 
-            if (!allowed)
+            return AwaitOriginAsync(
+                request,
+                chosen,
+                originPolicy,
+                takingSessions,
+                cancellationToken
+            );
+        }
+
+        return ValueTask.FromResult(Finish(request, chosen, takingSessions));
+    }
+
+    // The origin of the server itself and the configured list need no policy; both are exact, ordinal matches.
+    private static bool IsStaticallyAllowed(
+        SessionConnectRequest request,
+        IReadOnlyList<string> allowedOrigins
+    )
+    {
+        var origin = request.Origin;
+        if (origin is null)
+        {
+            return true;
+        }
+
+        if (request.OwnOrigin is { } own && string.Equals(own, origin, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        foreach (var candidate in allowedOrigins)
+        {
+            if (string.Equals(candidate, origin, StringComparison.Ordinal))
             {
-                return new SessionConnectResponse(403, null);
+                return true;
             }
         }
 
+        return false;
+    }
+
+    private static async ValueTask<SessionConnectResponse> AwaitOriginAsync(
+        SessionConnectRequest request,
+        string chosen,
+        IOpenTransportOriginPolicy originPolicy,
+        bool takingSessions,
+        CancellationToken cancellationToken
+    )
+    {
+        var allowed = await originPolicy
+            .IsAllowedAsync(request, cancellationToken)
+            .ConfigureAwait(false);
+        return allowed
+            ? Finish(request, chosen, takingSessions)
+            : new SessionConnectResponse(403, null);
+    }
+
+    private static SessionConnectResponse Finish(
+        SessionConnectRequest request,
+        string chosen,
+        bool takingSessions
+    )
+    {
         if (!takingSessions)
         {
             return new SessionConnectResponse(503, null);

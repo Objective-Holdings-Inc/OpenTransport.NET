@@ -175,42 +175,26 @@ internal sealed class RestClientStreamTests
     [Test]
     public void RestHostOptionsValidatesClientStreamLimitBounds()
     {
-        var defaults = new RestHostOptions(["https://app.example"], new RestValidator());
+        var defaults = new RestHostOptions(new RestValidator());
         Expect.That(
             defaults.ClientStreamLimit == RestHostOptions.DefaultClientStreamLimit,
             "default clientStreamLimit"
         );
 
-        var custom = new RestHostOptions(
-            ["https://app.example"],
-            new RestValidator(),
-            clientStreamLimit: 1
-        );
+        var custom = new RestHostOptions(new RestValidator(), clientStreamLimit: 1);
         Expect.That(custom.ClientStreamLimit == 1, "custom clientStreamLimit");
 
         Expect.Throws<ArgumentOutOfRangeException>(() =>
         {
-            _ = new RestHostOptions(
-                ["https://app.example"],
-                new RestValidator(),
-                clientStreamLimit: 0
-            );
+            _ = new RestHostOptions(new RestValidator(), clientStreamLimit: 0);
         });
         Expect.Throws<ArgumentOutOfRangeException>(() =>
         {
-            _ = new RestHostOptions(
-                ["https://app.example"],
-                new RestValidator(),
-                clientStreamLimit: -1
-            );
+            _ = new RestHostOptions(new RestValidator(), clientStreamLimit: -1);
         });
         Expect.Throws<ArgumentOutOfRangeException>(() =>
         {
-            _ = new RestHostOptions(
-                ["https://app.example"],
-                new RestValidator(),
-                clientStreamLimit: long.MaxValue
-            );
+            _ = new RestHostOptions(new RestValidator(), clientStreamLimit: long.MaxValue);
         });
     }
 
@@ -237,11 +221,7 @@ internal sealed class RestClientStreamTests
                 return ValueTask.CompletedTask;
             }
         );
-        var options = new RestHostOptions(
-            ["https://app.example"],
-            new RestValidator(),
-            clientStreamLimit: 64 * 1024
-        )
+        var options = new RestHostOptions(new RestValidator(), clientStreamLimit: 64 * 1024)
         {
             RateLimiter = limiter,
         };
@@ -302,11 +282,7 @@ internal sealed class RestClientStreamTests
                 return ValueTask.CompletedTask;
             }
         );
-        var options = new RestHostOptions(
-            ["https://app.example"],
-            new RestValidator(),
-            clientStreamLimit: 64 * 1024
-        );
+        var options = new RestHostOptions(new RestValidator(), clientStreamLimit: 64 * 1024);
 
         // 1. 401 unauthenticated -> zero body reads.
         using (var body401 = new ChunkedReadStream(BuildFrames(new byte[64], 1), maxChunk: 16))
@@ -775,7 +751,6 @@ internal sealed class RestClientStreamTests
             }
         );
         var options = new RestHostOptions(
-            ["https://app.example"],
             new RestValidator(),
             messageLimit: 256,
             clientStreamLimit: 4096
@@ -929,7 +904,6 @@ internal sealed class RestClientStreamTests
     public async Task RestBadHttpRequest413MapsToPayloadTooLargeInReadBodyAndAdvanceReader()
     {
         var options = new RestHostOptions(
-            ["https://app.example"],
             new RestValidator(),
             messageLimit: 256,
             clientStreamLimit: 4096
@@ -1244,7 +1218,6 @@ internal sealed class RestClientStreamTests
         var validator = new RestValidator();
         var app = builder.Build();
         var options = new RestHostOptions(
-            ["https://app.example"],
             validator,
             messageLimit: messageLimit,
             clientStreamLimit: clientStreamLimit

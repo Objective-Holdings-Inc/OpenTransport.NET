@@ -2,6 +2,7 @@ using System;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using OpenTransport.Session.AspNetCore;
 
 namespace OpenTransport.Session.Rest;
 
@@ -17,6 +18,7 @@ public static class RestServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(services);
         services.TryAddEnumerable(ServiceDescriptor.Singleton<MatcherPolicy, RestMatcherPolicy>());
+        services.AddOpenTransportCors();
         return services;
     }
 }

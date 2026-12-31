@@ -65,10 +65,10 @@ internal sealed class GeneratedRestExpiryTests
         assembly
             .GetType("Demo.DemoBindings")!
             .GetMethod("AddDemo", BindingFlags.Public | BindingFlags.Static)!
-            .Invoke(null, [builder.Services]);
+            .Invoke(null, [builder.Services, null]);
         var app = builder.Build();
         await using var appLifetime = app.ConfigureAwait(false);
-        var host = RestHost.Start(new RestHostOptions([], new AllowUserValidator()));
+        var host = RestHost.Start(new RestHostOptions(new AllowUserValidator()));
         assembly
             .GetType("Demo.DemoRest")!
             .GetMethod("MapDemoRest", BindingFlags.Public | BindingFlags.Static)!

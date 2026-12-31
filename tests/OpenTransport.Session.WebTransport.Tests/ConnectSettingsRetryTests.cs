@@ -18,6 +18,7 @@ namespace OpenTransport.Session.WebTransport.Tests;
 /// Bounded pre-session handshake retry on HTTP/3 <c>H3_SETTINGS_ERROR</c> (<c>265</c> / <c>0x109</c>)
 /// in <see cref="WebTransportSessionConnector"/>.
 /// </summary>
+[NotInParallel("session-webtransport")]
 internal sealed class ConnectSettingsRetryTests
 {
     private static readonly DateTimeOffset BaseTime = new(2026, 6, 1, 0, 0, 0, TimeSpan.Zero);
@@ -475,7 +476,6 @@ internal sealed class ConnectSettingsRetryTests
     }
 
     [Test]
-    [NotInParallel("session-webtransport")]
     public async Task ConnectAsync_LoopbackRetriesWhenFirstConnectStreamAbortsWithSettingsError()
     {
         using var certificate = LoopbackCertificate.Create();

@@ -4,6 +4,7 @@ using System.Net;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using OpenTransport.Tests.Shared;
 using TUnit.Core;
 
 namespace OpenTransport.Session.Tests;
@@ -614,6 +615,7 @@ internal sealed class RateLimiterTests
         var customMapper = new StubExceptionMapper();
         Action<SessionPrincipal> onRefreshed = _ => { };
         var holdAuth = Task.CompletedTask;
+        var originPolicy = OriginPolicyFakes.Exact("https://app.example");
 
         var original = new SessionOptions
         {
@@ -633,6 +635,7 @@ internal sealed class RateLimiterTests
             SessionBufferBytes = 1024 * 1024,
             RefreshPolicy = customPolicy,
             Authorizer = customAuthorizer,
+            OriginPolicy = originPolicy,
             RateLimiter = originalLimiter,
             ExceptionMapper = customMapper,
             AllowAnonymous = true,
@@ -664,6 +667,7 @@ internal sealed class RateLimiterTests
             nameof(SessionOptions.SessionBufferBytes),
             nameof(SessionOptions.RefreshPolicy),
             nameof(SessionOptions.Authorizer),
+            nameof(SessionOptions.OriginPolicy),
             nameof(SessionOptions.RateLimiter),
             nameof(SessionOptions.ExceptionMapper),
             nameof(SessionOptions.AllowAnonymous),

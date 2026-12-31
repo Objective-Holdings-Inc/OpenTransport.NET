@@ -51,7 +51,7 @@ internal sealed class RestProblemFilterParityTests
             builder.WebHost.UseTestServer();
             builder.Logging.ClearProviders();
             var app = builder.Build();
-            var options = new RestHostOptions(["https://app.example"], new RestValidator());
+            var options = new RestHostOptions(new RestValidator());
             FilterHost? holder = null;
 
             app.MapOpenTransportRest(
@@ -287,7 +287,7 @@ internal sealed class RestProblemFilterParityTests
                 new OperationDescriptor("v1/filter/unary", CallShape.Unary, [], ["member"]),
                 (_, _) => ValueTask.CompletedTask
             ),
-            RestHost.Start(new RestHostOptions(["https://app.example"], new CancelingValidator()))
+            RestHost.Start(new RestHostOptions(new CancelingValidator()))
         );
         await app.StartAsync().ConfigureAwait(false);
         using var client = app.GetTestClient();

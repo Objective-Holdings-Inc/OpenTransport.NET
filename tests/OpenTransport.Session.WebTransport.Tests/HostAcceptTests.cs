@@ -65,6 +65,17 @@ internal sealed class HostAcceptTests
                 clients.Add(await loop.ConnectClientAsync().ConfigureAwait(false));
             }
 
+            // A client can observe its 200 slightly before the off-worker start finishes enqueueing
+            // the session; wait until all 16 started sessions are queued.
+            using (var bound = new CancellationTokenSource(TestBounds.Limit))
+            {
+                while (loop.QueuedSessions < WebTransportSessionHost.AcceptQueueCapacity)
+                {
+                    bound.Token.ThrowIfCancellationRequested();
+                    await Task.Yield();
+                }
+            }
+
             var refused = await loop.StatusOfAsync("/desk").ConfigureAwait(false);
             Expect.That(refused == 503, $"full queue status {refused}");
             var malformed = await loop.StatusOfAsync("/desk?x=1").ConfigureAwait(false);

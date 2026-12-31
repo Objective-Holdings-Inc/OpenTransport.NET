@@ -144,6 +144,14 @@ public sealed class SessionOptions
         DefaultOpenTransportAuthorizer.Instance;
 
     /// <summary>
+    /// The policy that decides a browser origin the host does not already allow (OT-SES-012). When
+    /// <see langword="null"/> (the default), a session host uses the registration made by
+    /// <c>AddOpenTransportCors</c> in <c>OpenTransport.Session.AspNetCore</c>, if the host is ASP.NET, and otherwise
+    /// the origins it was given.
+    /// </summary>
+    public IOpenTransportOriginPolicy? OriginPolicy { get; init; }
+
+    /// <summary>
     /// Optional per-call rate limiter invoked on every operation stream after authentication and authorization,
     /// before handler execution. When <see langword="null"/> (the default), WebSocket hosts and generated
     /// <c>Start*WebTransport</c> hosts fall back to an <see cref="IOpenTransportRateLimiter"/> registered in DI;
@@ -201,11 +209,25 @@ public sealed class SessionOptions
     /// </summary>
     internal Action<SessionScopeFaultKind, Exception?>? OnSessionScopeFault { get; init; }
 
+    /// <summary>Returns a copy of these options with <see cref="OriginPolicy"/> set to <paramref name="originPolicy"/>.</summary>
+    /// <param name="originPolicy">The browser origin policy to attach, or <see langword="null"/> for none.</param>
+    /// <returns>A new <see cref="SessionOptions"/> carrying all other option values unchanged.</returns>
+    public SessionOptions WithOriginPolicy(IOpenTransportOriginPolicy? originPolicy) =>
+        Copy(
+            originPolicy,
+            RateLimiter,
+            ExceptionMapper,
+            OnExceptionMapped,
+            OnProblemDowngraded,
+            OnSessionScopeFault
+        );
+
     /// <summary>Returns a copy of these options with <see cref="RateLimiter"/> set to <paramref name="rateLimiter"/>.</summary>
     /// <param name="rateLimiter">The per-call rate limiter to attach, or <see langword="null"/> for none.</param>
     /// <returns>A new <see cref="SessionOptions"/> carrying all other option values unchanged.</returns>
     public SessionOptions WithRateLimiter(IOpenTransportRateLimiter? rateLimiter) =>
         Copy(
+            OriginPolicy,
             rateLimiter,
             ExceptionMapper,
             OnExceptionMapped,
@@ -218,6 +240,7 @@ public sealed class SessionOptions
     /// <returns>A new <see cref="SessionOptions"/> carrying all other option values unchanged.</returns>
     public SessionOptions WithExceptionMapper(IOpenTransportExceptionMapper? exceptionMapper) =>
         Copy(
+            OriginPolicy,
             RateLimiter,
             exceptionMapper,
             OnExceptionMapped,
@@ -231,6 +254,7 @@ public sealed class SessionOptions
         Action<SessionScopeFaultKind, Exception?> onSessionScopeFault
     ) =>
         Copy(
+            OriginPolicy,
             RateLimiter,
             ExceptionMapper,
             onExceptionMapped,
@@ -239,6 +263,7 @@ public sealed class SessionOptions
         );
 
     private SessionOptions Copy(
+        IOpenTransportOriginPolicy? originPolicy,
         IOpenTransportRateLimiter? rateLimiter,
         IOpenTransportExceptionMapper? exceptionMapper,
         Action<CallContext, Exception, ExceptionMappingOutcome>? onExceptionMapped,
@@ -263,6 +288,7 @@ public sealed class SessionOptions
             SessionBufferBytes = SessionBufferBytes,
             RefreshPolicy = RefreshPolicy,
             Authorizer = Authorizer,
+            OriginPolicy = originPolicy,
             RateLimiter = rateLimiter,
             ExceptionMapper = exceptionMapper,
             OnExceptionMapped = onExceptionMapped,

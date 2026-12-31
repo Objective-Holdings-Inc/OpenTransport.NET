@@ -24,7 +24,6 @@ try
     var app = builder.Build();
     _ = app.MapOpenTransportWebSocket(
         "desk",
-        [],
         new OpenTransport.Session.SessionOptions(),
         null!,
         null!,
@@ -32,7 +31,6 @@ try
     );
     _ = app.MapOpenTransportWebSocket(
         "desk",
-        [],
         new OpenTransport.Session.SessionOptions(),
         null!,
         null!,
@@ -74,7 +72,6 @@ var liveApp = live.Build();
 liveApp.UseWebSockets();
 var host = liveApp.MapOpenTransportWebSocket(
     "smoke",
-    ["https://app.example"],
     new OpenTransport.Session.SessionOptions { ExceptionMapper = new SmokeMapper() },
     new SmokeValidator(),
     new SmokeCatalog(),

@@ -51,6 +51,10 @@ internal sealed class RestApp : IAsyncDisposable
     {
         var builder = WebApplication.CreateBuilder();
         builder.Services.AddOpenTransportRest();
+        // The one allowed-origin list of this app (design section 1): the origin the scenarios send.
+        builder.Services.AddCors(options =>
+            options.AddDefaultPolicy(policy => policy.WithOrigins("https://app.example"))
+        );
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         var validator = new RestValidator();
@@ -60,12 +64,7 @@ internal sealed class RestApp : IAsyncDisposable
         builder.Services.AddScoped<PerRequestHub>();
         configure?.Invoke(builder.Services);
         var app = builder.Build();
-        var options = new RestHostOptions(
-            ["https://app.example"],
-            validator,
-            isDraining: draining,
-            authorizer: authorizer
-        );
+        var options = new RestHostOptions(validator, isDraining: draining, authorizer: authorizer);
         MapRest(app, options, tracking);
         MapNotAllowed(app);
         app.MapGet("/healthz", () => Results.Text("ok", "text/plain"));

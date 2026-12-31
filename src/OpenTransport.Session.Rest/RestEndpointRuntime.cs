@@ -11,9 +11,11 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using OpenTransport.Serialization;
 using OpenTransport.Session;
+using OpenTransport.Session.AspNetCore;
 
 namespace OpenTransport.Session.Rest;
 
@@ -87,7 +89,7 @@ public static class RestEndpointRuntime
 
     // A refusal before an operation is selected is application/problem+json whatever Accept says
     // (OT-SES-811). A preflight refused here carries no Access-Control-* header (OT-SES-832).
-    private static Task WriteRefusalAsync(
+    private static async Task WriteRefusalAsync(
         HttpContext context,
         Problem problem,
         List<RestHostOptions> hosts,
@@ -96,10 +98,11 @@ public static class RestEndpointRuntime
     {
         if (!RestRoute.IsPreflight(context.Request))
         {
-            _ = ApplyOrigin(context, hosts);
+            _ = await ApplyOriginAsync(context, hosts).ConfigureAwait(false);
         }
 
-        return WriteProblemAsync(context, problem, SessionCodecKind.Json, call: null, allow);
+        await WriteProblemAsync(context, problem, SessionCodecKind.Json, call: null, allow)
+            .ConfigureAwait(false);
     }
 
     [SuppressMessage(
@@ -111,10 +114,11 @@ public static class RestEndpointRuntime
         HttpContext context,
         RestOperation operation,
         RestHost host,
-        RestBuilderRoutes? builder
+        RestBuilderRoutes? builder,
+        RestHostOptions? effectiveOptions = null
     )
     {
-        var options = host.Options;
+        var options = effectiveOptions ?? host.Options;
         var cancellation = context.RequestAborted;
         // Cap the body to the operation ceiling (+1) when the host left Kestrel at 30 MiB.
         var maxBody = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
@@ -157,12 +161,13 @@ public static class RestEndpointRuntime
 
         if (RestRoute.IsPreflight(context.Request))
         {
-            WritePreflight(context, options, operation.Method);
+            await WritePreflightAsync(context, operation.Method, options.CorsPolicyName)
+                .ConfigureAwait(false);
             return;
         }
 
         // From here the response depends on Origin, and an allowed one can read it, a refusal too.
-        var originAllowed = ApplyOrigin(context, [options]);
+        var originAllowed = await ApplyOriginAsync(context, [options]).ConfigureAwait(false);
 
         // 2. Query (OT-SES-802). Decoded keys so access%5Ftoken is token-in-url.
         if (context.Request.QueryString.HasValue)
@@ -2129,24 +2134,60 @@ public static class RestEndpointRuntime
         return true;
     }
 
-    private static bool OriginAllowed(IReadOnlyList<string> allowed, string origin)
+    // The allowed-origin list (OT-SES-012, OT-SES-832) lives in the CORS registration, not in the host options. With no
+    // registration, every browser origin is refused.
+    private static async ValueTask<bool> OriginAllowedAsync(
+        HttpContext context,
+        string origin,
+        string? policyName
+    )
     {
-        foreach (var candidate in allowed)
+        var source = context.RequestServices.GetService<OpenTransportOriginSource>();
+        if (source is null)
         {
-            if (string.Equals(candidate, origin, StringComparison.Ordinal))
-            {
-                return true;
-            }
+            return false;
         }
 
-        return false;
+        try
+        {
+            return await source
+                .IsOriginAllowedAsync(
+                    origin,
+                    RequestOrigin.OwnOrigin(context),
+                    context,
+                    policyName,
+                    enforceTimeout: true,
+                    context.RequestAborted
+                )
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception)
+            when (exception is not OperationCanceledException
+                || !context.RequestAborted.IsCancellationRequested
+            )
+        {
+            // A policy that throws (or times out) refuses the request (design section 5); the fault is logged, not swallowed.
+            if (GetLogger(context) is { } logger)
+            {
+                RestLog.OriginPolicyFailed(logger, exception);
+            }
+
+            return false;
+        }
     }
 
-    private static void WritePreflight(HttpContext context, RestHostOptions options, string method)
+    private static async Task WritePreflightAsync(
+        HttpContext context,
+        string method,
+        string? policyName
+    )
     {
         var origin =
             context.Request.Headers.Origin.Count == 1 ? context.Request.Headers.Origin[0] : null;
-        if (origin is null || !OriginAllowed(options.AllowedOrigins, origin))
+        if (
+            origin is null
+            || !await OriginAllowedAsync(context, origin, policyName).ConfigureAwait(false)
+        )
         {
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
             return;
@@ -2161,8 +2202,11 @@ public static class RestEndpointRuntime
     }
 
     // Marks an actual response as dependent on Origin and attaches the CORS headers for an allowed
-    // one (OT-SES-832). False, with no CORS header, unless every one of the hosts allows the origin.
-    private static bool ApplyOrigin(HttpContext context, List<RestHostOptions> hosts)
+    // one (OT-SES-832). False, with no CORS header, unless every host's policy allows the origin.
+    private static async ValueTask<bool> ApplyOriginAsync(
+        HttpContext context,
+        List<RestHostOptions> hosts
+    )
     {
         context.Response.Headers.Append("Vary", "Origin");
         var origins = context.Request.Headers.Origin;
@@ -2176,9 +2220,25 @@ public static class RestEndpointRuntime
             return false;
         }
 
-        foreach (var host in hosts)
+        for (var i = 0; i < hosts.Count; i++)
         {
-            if (!OriginAllowed(host.AllowedOrigins, origin))
+            var policyName = hosts[i].CorsPolicyName;
+            var alreadyChecked = false;
+            for (var j = 0; j < i; j++)
+            {
+                if (string.Equals(hosts[j].CorsPolicyName, policyName, StringComparison.Ordinal))
+                {
+                    alreadyChecked = true;
+                    break;
+                }
+            }
+
+            if (alreadyChecked)
+            {
+                continue;
+            }
+
+            if (!await OriginAllowedAsync(context, origin, policyName).ConfigureAwait(false))
             {
                 return false;
             }

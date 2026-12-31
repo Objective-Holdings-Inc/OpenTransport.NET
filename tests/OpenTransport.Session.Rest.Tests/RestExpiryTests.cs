@@ -474,7 +474,7 @@ internal sealed partial class RestExpiryTests
     [Test]
     public void TheServerOptionsKeepTheirBounds()
     {
-        var options = new RestHostOptions([], new RestValidator());
+        var options = new RestHostOptions(new RestValidator());
         var host = RestHost.Start(options);
         Expect.That(host.MaximumCredentialLifetime == TimeSpan.FromHours(1), "lifetime");
         Expect.That(host.ExpiryGrace == TimeSpan.FromSeconds(5), "grace");
@@ -662,7 +662,7 @@ internal sealed partial class RestExpiryTests
         {
             _ignoresCancellation = ignoresCancellation;
             _payload = payload;
-            var options = new RestHostOptions([], this, Clock)
+            var options = new RestHostOptions(this, Clock)
             {
                 ExceptionMapper = mapper,
                 RateLimiter = this,

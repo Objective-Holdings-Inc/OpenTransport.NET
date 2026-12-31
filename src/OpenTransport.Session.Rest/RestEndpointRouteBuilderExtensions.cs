@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using OpenTransport.Session.AspNetCore;
 
 namespace OpenTransport.Session.Rest;
 
@@ -26,12 +27,25 @@ public static class RestEndpointRouteBuilderExtensions
         this IEndpointRouteBuilder endpoints,
         RestOperation operation,
         RestHost host
+    ) => MapOpenTransportRest(endpoints, operation, host, corsPolicyName: null);
+
+    /// <summary>
+    /// Maps <paramref name="operation"/> of <paramref name="host"/> with an optional bound CORS policy name from
+    /// <c>Add{Service}(corsPolicyName: ...)</c>. Throws <see cref="InvalidOperationException"/> when
+    /// <see cref="RestHostOptions.CorsPolicyName"/> is set to a different name than <paramref name="corsPolicyName"/>.
+    /// </summary>
+    public static IEndpointConventionBuilder MapOpenTransportRest(
+        this IEndpointRouteBuilder endpoints,
+        RestOperation operation,
+        RestHost host,
+        string? corsPolicyName
     )
     {
         ArgumentNullException.ThrowIfNull(endpoints);
         ArgumentNullException.ThrowIfNull(operation);
         ArgumentNullException.ThrowIfNull(host);
         EnsureRegistered(endpoints);
+        var options = ResolveHostOptions(host.Options, corsPolicyName);
         var builder = RestBuilderRoutes.Of(endpoints);
         return MapRoute(
             endpoints,
@@ -39,8 +53,8 @@ public static class RestEndpointRouteBuilderExtensions
             "/" + operation.Template,
             operation.Segments,
             operation.Invoke is null ? null : operation.Method,
-            host.Options,
-            context => RestEndpointRuntime.HandleAsync(context, operation, host, builder)
+            options,
+            context => RestEndpointRuntime.HandleAsync(context, operation, host, builder, options)
         );
     }
 
@@ -52,9 +66,8 @@ public static class RestEndpointRouteBuilderExtensions
     /// the client channel <c>{hub}/client</c> does.
     /// </summary>
     /// <remarks>
-    /// The path names no service. A refusal here carries the CORS headers only for an origin that
-    /// every <see cref="RestHost"/> mapped on this route builder for the request's host
-    /// allows, unless a route mapped with a host ranks above this one for the request path.
+    /// The path names no service. A refusal here carries the CORS headers only for an origin that the configured
+    /// allowed-origin list allows (the default policy, or each mapped service's named policy when bound).
     /// </remarks>
     /// <exception cref="ArgumentException">
     /// A segment is not a literal, <c>{name}</c> or a trailing <c>{**name}</c>.
@@ -80,8 +93,9 @@ public static class RestEndpointRouteBuilderExtensions
     /// <see cref="MapOpenTransportNotAllowed(IEndpointRouteBuilder, string)"/> does.
     /// </summary>
     /// <remarks>
-    /// A refusal here carries the CORS headers for an origin that <paramref name="host"/> allows,
-    /// never for one that only another service allows.
+    /// A refusal here carries the CORS headers only for an origin that this host's configured allowed-origin policy
+    /// allows (the default policy, or <see cref="RestHostOptions.CorsPolicyName"/> / the service's bound policy when
+    /// set).
     /// </remarks>
     /// <exception cref="ArgumentException">
     /// A segment is not a literal, <c>{name}</c> or a trailing <c>{**name}</c>.
@@ -96,12 +110,51 @@ public static class RestEndpointRouteBuilderExtensions
         this IEndpointRouteBuilder endpoints,
         string path,
         RestHost host
+    ) => MapOpenTransportNotAllowed(endpoints, path, host, corsPolicyName: null);
+
+    /// <summary>
+    /// Maps a known non-REST path of the service of <paramref name="host"/> with an optional bound CORS policy name
+    /// from <c>Add{Service}(corsPolicyName: ...)</c>. Throws <see cref="InvalidOperationException"/> when
+    /// <see cref="RestHostOptions.CorsPolicyName"/> is set to a different name than <paramref name="corsPolicyName"/>.
+    /// </summary>
+    public static IEndpointConventionBuilder MapOpenTransportNotAllowed(
+        this IEndpointRouteBuilder endpoints,
+        string path,
+        RestHost host,
+        string? corsPolicyName
     )
     {
         ArgumentNullException.ThrowIfNull(endpoints);
         ArgumentException.ThrowIfNullOrEmpty(path);
         ArgumentNullException.ThrowIfNull(host);
-        return MapNotAllowed(endpoints, path, host.Options);
+        var options = ResolveHostOptions(host.Options, corsPolicyName);
+        return MapNotAllowed(endpoints, path, options);
+    }
+
+    private static RestHostOptions ResolveHostOptions(
+        RestHostOptions options,
+        string? corsPolicyName
+    )
+    {
+        if (corsPolicyName is null)
+        {
+            return options;
+        }
+
+        ArgumentException.ThrowIfNullOrWhiteSpace(corsPolicyName);
+        if (options.CorsPolicyName is { } explicitName)
+        {
+            if (!string.Equals(explicitName, corsPolicyName, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    $"RestHostOptions.CorsPolicyName ('{explicitName}') conflicts with the service's bound CORS policy '{corsPolicyName}'."
+                );
+            }
+
+            return options;
+        }
+
+        return options.WithCorsPolicyName(corsPolicyName);
     }
 
     private static IEndpointConventionBuilder MapNotAllowed(
@@ -158,6 +211,7 @@ public static class RestEndpointRouteBuilderExtensions
             )
             .AllowAnonymous();
         builder.WithMetadata(new RestFallback(RestRoute.NextSequence()));
+        builder.WithMetadata(OpenTransportEndpointMarker.Instance);
         return builder;
     }
 
@@ -172,8 +226,17 @@ public static class RestEndpointRouteBuilderExtensions
     )
     {
         var sequence = RestRoute.NextSequence();
+        if (options?.CorsPolicyName is { } policyName)
+        {
+            OpenTransportCorsServiceCollectionExtensions.RecordBoundPolicyName(
+                endpoints.ServiceProvider,
+                policyName
+            );
+        }
+
         routes.Add(new RestRoute(template, method, options, sequence), pattern);
         var builder = endpoints.Map(pattern, handler).AllowAnonymous();
+        builder.WithMetadata(OpenTransportEndpointMarker.Instance);
         // After every convention, so the group prefix is on the endpoint.
         builder.Finally(endpoint =>
         {

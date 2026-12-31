@@ -876,7 +876,6 @@ internal sealed class Http2WebSocketTests
 
                 host = app.MapOpenTransportWebSocket(
                     "desk",
-                    ["https://app.example"],
                     options,
                     new FixtureValidator(),
                     new DeskCatalog(),

@@ -511,7 +511,6 @@ var sessions = app.MapGroup(string.Empty)
     .AllowAnonymous()
     .MapOpenTransportWebSocket(
         "notes",
-        ["https://app.example"],
         options,
         validator,
         catalog,
@@ -553,24 +552,101 @@ A host must not:
 
 #### Origin
 
-A browser always sends `Origin` on the upgrade. The server compares it with the `allowedOrigins`
-argument of `MapOpenTransportWebSocket` and refuses any other with 403 and no body
+A browser always sends `Origin` on the upgrade or the CONNECT. The server compares it with its allowed
+origins and refuses any other with 403 and no body
 ([OT-SES-012](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md),
-[OT-SES-005](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)):
+[OT-SES-832](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)):
 
 > A server MUST check the `Origin` of a CONNECT or upgrade that carries one against its allow list (its own origin and
 > the origins its deployment allows) and MUST refuse (403) any other. A request without `Origin` comes from a client that
 > is not a browser and is not refused for it.
 
-The list is the plain argument; there is no option object for it. Each entry is compared whole and
-case-sensitively with the header: scheme, host and, when it is not the default, port, with no path
-and no trailing slash (`https://app.example`, `https://app.example:8443`). There is no wildcard.
-The list is not extended with the server's own origin: name it when a page served by the same host
-opens the session. An empty list refuses every request that carries an `Origin`. A request without
-`Origin` is not refused for it, so the origin check does not authenticate anything: that request
-authenticates with `AUTHENTICATE` like every other. The origin check is what stops another site's
-page from using a user's network position; it is not a credential check. The REST CORS rule
-(OT-SES-832) is a separate route.
+There is one allowed-origin list for all three transports. It is ASP.NET Core's CORS policy, and
+REST, WebSocket and WebTransport all ask it. Register it with the generated `Add{Service}` (which
+calls `AddOpenTransportCors` through `AddOpenTransportRest`). A WebTransport-only application adds the
+`OpenTransport.Session.AspNetCore` package and calls `AddOpenTransportCors` itself, because the generated `Add{Service}`
+emits that call only when the package is referenced.
+
+**Static list.** Use ASP.NET Core's own configuration:
+
+```csharp
+builder.Services.AddCors(o => o.AddDefaultPolicy(p => p.WithOrigins("https://app.example")));
+```
+
+**Database list.** Build the list from a service, refreshed in the background:
+
+```csharp
+builder.Services.AddOpenTransportCors(async (services, policy, ct) =>
+{
+    var db = services.GetRequiredService<AppDb>();
+    policy.WithOrigins(await db.Apps.Select(a => a.Url).ToArrayAsync(ct));
+});
+```
+
+- The function runs in its own service scope, which is disposed when it returns.
+- A URL is reduced to its origin: `https://App.Example:443/login` becomes `https://app.example`. A row that is
+  not an http or https URL is logged and skipped.
+- The list is cached for the process and reloaded every 60 seconds (`refreshInterval` changes this). A reload
+  that fails or takes longer than 5 seconds keeps the last good list, with no time limit. Each failure is logged and
+  counted. With no good list yet, every browser origin is refused.
+- A new or removed origin takes effect after the next reload, so up to 60 seconds later.
+- The database list is also the application's default CORS policy, so `UseCors()` on its other endpoints uses the
+  same list.
+- Configuring the database list and a static default policy is a startup error. Put fixed origins inside the
+  function instead.
+
+**Own origin.** The server's own origin (the scheme and `Host` of the request) is allowed on REST and WebSocket
+without listing it. On WebTransport it is allowed only when the listener certificate names that host (exact DNS/IP SAN
+or RFC 6125 single-label left-most wildcard DNS SAN), so use `ListenAsync` with a `ServerCertificate` whose
+subjectAltName covers it; a `ServerCertificateSelector`, or `Start` with a `WebTransportListener`, allows no own origin.
+Over plain http, `localhost` (any case, any port) is trusted; any other `Host` header counts only when ASP.NET Core's
+`AllowedHosts` (app configuration) explicitly names it (not `*`). Behind a reverse proxy, set up forwarded headers so
+the scheme and host are the public ones.
+
+**Named policies (per service).** Multiple OpenTransport services in one host can use independent origin lists via
+`AddOpenTransportCors(policyName, configurePolicy, refreshInterval)` (or static `AddCors` named policies). Bind each
+service once with `Add{Service}(corsPolicyName: "...")`, `RestHostOptions.CorsPolicyName`, or the optional
+`corsPolicyName` parameter on `MapOpenTransportWebSocket` / `Map{Service}WebSocket` / `Start{Service}WebTransport`. An
+unknown non-null `corsPolicyName` fails fast at startup when no custom `ICorsPolicyProvider` is registered; when a
+custom provider is registered, it resolves the named policy.
+
+**Matching.** A static entry is compared exactly with the `Origin` header. A request origin must already be in the
+canonical form browsers send: lower case, no default port, no path, and an international name in the `xn--` form. Any
+other http or https origin is refused with 403. A database entry is reduced to that form when it is loaded, a literal
+`*` row (even as the sole row) is logged and skipped, and a wildcard row (`https://*.example.com`) keeps its wildcard.
+For programmatic allow-all, use static `AddCors(...)` with `AllowAnyOrigin()` or `policy.SetIsOriginAllowed(...)`.
+Wildcard subdomains, `AllowAnyOrigin()` and custom predicates are ASP.NET Core's CORS options and apply as they do
+there. With `AllowAnyOrigin()`, only canonical `http://` and `https://` origins are admitted (non-http origins such as
+`null` are refused), REST echoes the caller's validated origin and never sends `*`, and a session accepts any website's
+page too.
+
+**REST and WebSocket.** OpenTransport marks its endpoints so that ASP.NET Core's CORS middleware steps aside and
+OpenTransport answers every preflight and refusal itself: a refused preflight is 403 with no `Access-Control-*`
+header, an unknown path is 404, and a method the route does not offer is 405. Keep `UseCors()` in the pipeline if the
+rest of the application needs it.
+
+`UseCors(Action<CorsPolicyBuilder>)` with an inline policy cannot be detected at startup. That policy is captured inside the
+middleware, bypasses the provider, and would also answer OpenTransport preflights, so use `UseCors()` or a named policy.
+A `RequireCors`, `EnableCors` or `DisableCors` on an OpenTransport endpoint is refused at startup. A preflight for a path
+that no endpoint matches is answered by the application's CORS policy, not by OpenTransport; map
+`MapOpenTransportRestFallback` to have OpenTransport answer unknown paths.
+
+An application `ICorsPolicyProvider` may be registered by instance, factory or type, but before `AddOpenTransportCors`.
+One registered after it replaces the OpenTransport provider, and the application refuses to start.
+
+**WebTransport.** The host reads the origin policy from `SessionOptions.OriginPolicy` when it is set, otherwise from
+the registration. With a database list, the cached list answers. Without one, the application's CORS provider answers
+for a synthetic request to the server's own origin, in a scope of its own, so a custom provider sees scoped services.
+An origin check that waits on a list load does not hold a connect worker: at most 128 origin checks wait, and a further
+CONNECT is refused with 503 without the policy being called. A policy or provider call that runs over 6 seconds refuses
+the origin with 403 (giving a small grace above the 5-second database list load timeout); its place and DI scope are
+held until the call really ends. Requests with no `Origin`, matching own-origin, and entries in explicit
+`allowedOrigins` bypass `OriginWaitGate` before the policy is called, so they still succeed with 200 when all 128
+places are held.
+
+A request without `Origin` is not refused for it, so the origin check does not authenticate anything: that request
+authenticates with `AUTHENTICATE` like every other. The origin check is what stops another site's page from using a
+user's network position; it is not a credential check.
 
 #### Behind a reverse proxy
 
@@ -703,7 +779,7 @@ is how you revoke.
 
 ```csharp
 await using var rest = RestHost.Start(
-    new RestHostOptions(allowedOrigins, validator),
+    new RestHostOptions(validator),
     maximumCredentialLifetime: TimeSpan.FromHours(1),
     expiryGrace: TimeSpan.FromSeconds(5),
     terminalWriteDeadline: TimeSpan.FromSeconds(5),

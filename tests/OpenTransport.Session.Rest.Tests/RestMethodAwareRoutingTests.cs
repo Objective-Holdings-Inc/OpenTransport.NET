@@ -509,9 +509,14 @@ internal sealed class RestMethodAwareRoutingTests
     {
         var services = new ServiceCollection();
 
-        services.AddOpenTransportRest().AddOpenTransportRest();
+        services.AddOpenTransportRest();
+        var afterFirst = services.Count;
+        services.AddOpenTransportRest();
 
-        Expect.That(services.Count == 1, "registrations: " + services.Count);
+        Expect.That(
+            services.Count == afterFirst,
+            "registrations: " + afterFirst + " after one call, " + services.Count + " after two"
+        );
     }
 
     [Test]
@@ -724,16 +729,17 @@ internal sealed class RestMethodAwareRoutingTests
     }
 
     [Test]
-    [Arguments("/b/live", "https://a.example", null)]
-    [Arguments("/b/client", "https://a.example", null)]
-    [Arguments("/b/client/x/y", "https://a.example", null)]
-    [Arguments("/no/such/path", "https://a.example", null)]
-    [Arguments("/no/such/path", "https://b.example", null)]
+    [Arguments("/b/client", "https://a.example", "https://a.example")]
+    [Arguments("/b/client/x/y", "https://a.example", "https://a.example")]
+    [Arguments("/no/such/path", "https://a.example", "https://a.example")]
+    [Arguments("/no/such/path", "https://b.example", "https://b.example")]
     [Arguments("/b/live", "https://b.example", "https://b.example")]
     [Arguments("/b/client", "https://b.example", "https://b.example")]
     [Arguments("/b/live", AllowedOrigin, AllowedOrigin)]
     [Arguments("/no/such/path", AllowedOrigin, AllowedOrigin)]
-    public async Task ARefusalNeverCarriesAnotherServicesAllowList(
+    [Arguments("/b/live", "https://c.example", null)]
+    [Arguments("/no/such/path", "https://c.example", null)]
+    public async Task ARefusalCarriesOnlyTheListedOrigin(
         string path,
         string origin,
         string? allowed
@@ -754,7 +760,7 @@ internal sealed class RestMethodAwareRoutingTests
     }
 
     [Test]
-    public async Task AnUnknownPathIsJudgedByTheServicesOfItsHost()
+    public async Task AnUnknownPathAnswersTheOneListWhateverItsHost()
     {
         await using var app = await StartAsync(map: static endpoints =>
                 MapTwoServices(endpoints, secondHost: "second.example")
@@ -783,7 +789,19 @@ internal sealed class RestMethodAwareRoutingTests
             alone.Header("Access-Control-Allow-Origin") == "https://a.example",
             alone.Header("Access-Control-Allow-Origin")
         );
-        ExpectNoCors(shared);
+        Expect.That(
+            shared.Header("Access-Control-Allow-Origin") == "https://a.example",
+            shared.Header("Access-Control-Allow-Origin")
+        );
+        var unlisted = await RestHttp
+            .SendAsync(
+                client,
+                "GET",
+                "http://second.example/no/such/path",
+                headers: Origin("https://c.example")
+            )
+            .ConfigureAwait(false);
+        ExpectNoCors(unlisted);
     }
 
     // StartAsync maps one more fallback after those of the map, as a second service does.
@@ -813,7 +831,15 @@ internal sealed class RestMethodAwareRoutingTests
             shared.Header("Access-Control-Allow-Origin")
         );
         ExpectUnknown(partial);
-        ExpectNoCors(partial);
+        Expect.That(
+            partial.Header("Access-Control-Allow-Origin") == "https://b.example",
+            partial.Header("Access-Control-Allow-Origin")
+        );
+        var unlisted = await RestHttp
+            .SendAsync(client, "GET", path, headers: Origin("https://c.example"))
+            .ConfigureAwait(false);
+        ExpectUnknown(unlisted);
+        ExpectNoCors(unlisted);
     }
 
     [Test]
@@ -961,8 +987,8 @@ internal sealed class RestMethodAwareRoutingTests
     // Two services, each with its own allow list and one origin they share.
     private static void MapTwoServices(WebApplication endpoints, string? secondHost = null)
     {
-        var first = new RestHostOptions(["https://a.example", AllowedOrigin], new RestValidator());
-        var second = new RestHostOptions(["https://b.example", AllowedOrigin], new RestValidator());
+        var first = new RestHostOptions(new RestValidator());
+        var second = new RestHostOptions(new RestValidator());
         endpoints.MapOpenTransportRest(Operation("GET", "a/{name}"), RestHost.Start(first));
         IEndpointConventionBuilder[] others =
         [
@@ -1084,6 +1110,7 @@ internal sealed class RestMethodAwareRoutingTests
     {
         var builder = WebApplication.CreateBuilder();
         builder.Services.AddOpenTransportRest();
+        ListOrigins(builder.Services);
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         await using var app = builder.Build();
@@ -1155,8 +1182,23 @@ internal sealed class RestMethodAwareRoutingTests
     {
         var builder = WebApplication.CreateBuilder();
         builder.Services.AddOpenTransportRest();
+        ListOrigins(builder.Services);
         return builder.Build();
     }
+
+    // The one allowed-origin list (design section 1) of every app in this file. These are the origins the per-service
+    // lists used to hold: a listed origin is allowed on every route of the app, an unlisted one on none.
+    private static readonly string[] ListedOrigins =
+    [
+        AllowedOrigin,
+        "https://a.example",
+        "https://b.example",
+    ];
+
+    private static void ListOrigins(IServiceCollection services) =>
+        services.AddCors(options =>
+            options.AddDefaultPolicy(policy => policy.WithOrigins(ListedOrigins))
+        );
 
     private static async Task<WebApplication> StartAsync(
         bool reversed = false,
@@ -1169,6 +1211,7 @@ internal sealed class RestMethodAwareRoutingTests
     {
         var builder = WebApplication.CreateBuilder();
         builder.Services.AddOpenTransportRest();
+        ListOrigins(builder.Services);
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         if (pathBase is not null)
@@ -1258,7 +1301,7 @@ internal sealed class RestMethodAwareRoutingTests
         app.MapOpenTransportNotAllowed("client");
     }
 
-    private static RestHostOptions Options() => new([AllowedOrigin], new RestValidator());
+    private static RestHostOptions Options() => new(new RestValidator());
 
     private static RestOperation Operation(string method, string template)
     {

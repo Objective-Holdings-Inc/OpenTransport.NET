@@ -158,7 +158,7 @@ internal sealed class SessionProblemFilterParityTests
         assembly
             .GetType("Demo.DemoBindings")!
             .GetMethod("AddDemo", BindingFlags.Public | BindingFlags.Static)!
-            .Invoke(null, [services]);
+            .Invoke(null, [services, null]);
         var provider = services.BuildServiceProvider(
             new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true }
         );

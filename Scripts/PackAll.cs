@@ -234,6 +234,12 @@ string[] projects =
     Path.Combine(
         root,
         "src",
+        "OpenTransport.Session.AspNetCore",
+        "OpenTransport.Session.AspNetCore.csproj"
+    ),
+    Path.Combine(
+        root,
+        "src",
         "OpenTransport.ClientGenerator",
         "OpenTransport.ClientGenerator.csproj"
     ),

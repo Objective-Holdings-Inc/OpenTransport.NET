@@ -20,21 +20,4 @@ internal sealed class KestrelLimitsTests
             "body cap " + limits.MaxRequestBodySize
         );
     }
-
-    [Test]
-    public void RestHostOptionsRefuseWildcardOrigin()
-    {
-        Expect.Throws<ArgumentException>(() =>
-        {
-            _ = new RestHostOptions(["*"], new RestValidator());
-        });
-        Expect.Throws<ArgumentException>(() =>
-        {
-            _ = new RestHostOptions([null!], new RestValidator());
-        });
-        Expect.Throws<ArgumentException>(() =>
-        {
-            _ = new RestHostOptions([""], new RestValidator());
-        });
-    }
 }

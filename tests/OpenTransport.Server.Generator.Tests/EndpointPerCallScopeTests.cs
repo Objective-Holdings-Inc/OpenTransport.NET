@@ -1501,9 +1501,7 @@ internal sealed class EndpointPerCallScopeTests
         InvokeAddDemo(assembly, builder.Services);
         RegisterScopedDependencies(assembly, builder.Services);
         var app = builder.Build();
-        var options = RestHost.Start(
-            new RestHostOptions(["https://app.example"], new AllowUserValidator())
-        );
+        var options = RestHost.Start(new RestHostOptions(new AllowUserValidator()));
         InvokeMapDemoRest(assembly, app, options);
         await app.StartAsync().ConfigureAwait(false);
 
@@ -1619,9 +1617,7 @@ internal sealed class EndpointPerCallScopeTests
         InvokeAddDemo(assembly, builder.Services);
         RegisterScopedDependencies(assembly, builder.Services);
         var app = builder.Build();
-        var options = RestHost.Start(
-            new RestHostOptions(["https://app.example"], new AllowUserValidator())
-        );
+        var options = RestHost.Start(new RestHostOptions(new AllowUserValidator()));
         InvokeMapDemoRest(assembly, app, options);
         await app.StartAsync().ConfigureAwait(false);
 
@@ -2723,7 +2719,7 @@ internal sealed class EndpointPerCallScopeTests
     {
         var bindings = assembly.GetType("Demo.DemoBindings")!;
         var add = bindings.GetMethod("AddDemo", BindingFlags.Public | BindingFlags.Static)!;
-        add.Invoke(null, [services]);
+        add.Invoke(null, [services, null]);
     }
 
     private static void RegisterScopedDependencies(Assembly assembly, IServiceCollection services)

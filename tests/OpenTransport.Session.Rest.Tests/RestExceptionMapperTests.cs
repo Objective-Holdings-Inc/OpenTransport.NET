@@ -71,7 +71,7 @@ internal sealed class RestExceptionMapperTests
 
         await using var diHost = await StartHostAsync(
                 services => services.AddSingleton<IOpenTransportExceptionMapper>(diMapper),
-                new RestHostOptions([], new RestValidator())
+                new RestHostOptions(new RestValidator())
             )
             .ConfigureAwait(false);
 
@@ -172,7 +172,7 @@ internal sealed class RestExceptionMapperTests
         var diBefore = Volatile.Read(ref diCalls);
         await using var explicitHost = await StartHostAsync(
                 services => services.AddSingleton<IOpenTransportExceptionMapper>(diMapper),
-                new RestHostOptions([], new RestValidator()) { ExceptionMapper = explicitMapper }
+                new RestHostOptions(new RestValidator()) { ExceptionMapper = explicitMapper }
             )
             .ConfigureAwait(false);
         var answer = await SendAsync(
@@ -213,7 +213,7 @@ internal sealed class RestExceptionMapperTests
 
         await using var undeclaredHost = await StartHostAsync(
                 _ => { },
-                new RestHostOptions([], new RestValidator())
+                new RestHostOptions(new RestValidator())
                 {
                     ExceptionMapper = new ScriptableMapper(
                         (_, _, _) =>
@@ -246,7 +246,7 @@ internal sealed class RestExceptionMapperTests
 
         await using var throwingHost = await StartHostAsync(
                 _ => { },
-                new RestHostOptions([], new RestValidator())
+                new RestHostOptions(new RestValidator())
                 {
                     ExceptionMapper = new ScriptableMapper(
                         (_, _, _) =>
@@ -274,7 +274,7 @@ internal sealed class RestExceptionMapperTests
                     services.AddScoped<IOpenTransportExceptionMapper>(_ =>
                         throw new InvalidOperationException("di-ctor-secret")
                     ),
-                new RestHostOptions([], new RestValidator())
+                new RestHostOptions(new RestValidator())
             )
             .ConfigureAwait(false);
         var thrownDi = await SendAsync(
@@ -299,7 +299,7 @@ internal sealed class RestExceptionMapperTests
         await using (
             var host = await StartHostAsync(
                     services => services.AddSingleton<ILoggerProvider>(noMapperLogs),
-                    new RestHostOptions([], new RestValidator())
+                    new RestHostOptions(new RestValidator())
                 )
                 .ConfigureAwait(false)
         )
@@ -323,7 +323,7 @@ internal sealed class RestExceptionMapperTests
         await using (
             var host = await StartHostAsync(
                     services => services.AddSingleton<ILoggerProvider>(mappedLogs),
-                    new RestHostOptions([], new RestValidator())
+                    new RestHostOptions(new RestValidator())
                     {
                         ExceptionMapper = new ScriptableMapper(
                             (_, _, _) =>
@@ -361,7 +361,7 @@ internal sealed class RestExceptionMapperTests
         await using (
             var host = await StartHostAsync(
                     services => services.AddSingleton<ILoggerProvider>(throwingMapperLogs),
-                    new RestHostOptions([], new RestValidator())
+                    new RestHostOptions(new RestValidator())
                     {
                         ExceptionMapper = new ScriptableMapper(
                             (_, _, _) =>
@@ -395,7 +395,7 @@ internal sealed class RestExceptionMapperTests
         await using (
             var host = await StartHostAsync(
                     services => services.AddSingleton<ILoggerProvider>(validatorLogs),
-                    new RestHostOptions([], new ThrowingCredentialValidator())
+                    new RestHostOptions(new ThrowingCredentialValidator())
                 )
                 .ConfigureAwait(false)
         )
@@ -419,11 +419,7 @@ internal sealed class RestExceptionMapperTests
         await using (
             var host = await StartHostAsync(
                     services => services.AddSingleton<ILoggerProvider>(authLogs),
-                    new RestHostOptions(
-                        [],
-                        new RestValidator(),
-                        authorizer: new ThrowingAuthorizer()
-                    )
+                    new RestHostOptions(new RestValidator(), authorizer: new ThrowingAuthorizer())
                 )
                 .ConfigureAwait(false)
         )
@@ -446,7 +442,7 @@ internal sealed class RestExceptionMapperTests
         await using (
             var host = await StartHostAsync(
                     services => services.AddSingleton<ILoggerProvider>(rateLogs),
-                    new RestHostOptions([], new RestValidator())
+                    new RestHostOptions(new RestValidator())
                     {
                         RateLimiter = new ThrowingRateLimiter(),
                     }
@@ -496,7 +492,7 @@ internal sealed class RestExceptionMapperTests
         encodeBuilder.Logging.ClearProviders();
         var encodeApp = encodeBuilder.Build();
         await using var encodeLifetime = encodeApp.ConfigureAwait(false);
-        var encodeOptions = new RestHostOptions([], new RestValidator())
+        var encodeOptions = new RestHostOptions(new RestValidator())
         {
             ExceptionMapper = encodeMapper,
         };
@@ -629,7 +625,7 @@ internal sealed class RestExceptionMapperTests
         using var logs = new RecordingLoggerProvider();
         await using var host = await StartHostAsync(
                 services => services.AddSingleton<ILoggerProvider>(logs),
-                new RestHostOptions([], new RestValidator())
+                new RestHostOptions(new RestValidator())
                 {
                     ExceptionMapper = new ScriptableMapper(
                         (_, _, _) => new ValueTask<Problem?>(disallowed)
@@ -653,7 +649,7 @@ internal sealed class RestExceptionMapperTests
         using var logOnlyLogs = new RecordingLoggerProvider();
         await using var logOnlyHost = await StartHostAsync(
                 services => services.AddSingleton<ILoggerProvider>(logOnlyLogs),
-                new RestHostOptions([], new RestValidator())
+                new RestHostOptions(new RestValidator())
                 {
                     ExceptionMapper = new ScriptableMapper(
                         (_, _, _) => new ValueTask<Problem?>((Problem?)null)
@@ -682,7 +678,7 @@ internal sealed class RestExceptionMapperTests
         using var logs = new RecordingLoggerProvider();
         await using var host = await StartHostAsync(
                 services => services.AddSingleton<ILoggerProvider>(logs),
-                new RestHostOptions([], new TimingOutCredentialValidator())
+                new RestHostOptions(new TimingOutCredentialValidator())
             )
             .ConfigureAwait(false);
         var res = await SendAsync(
@@ -739,7 +735,7 @@ internal sealed class RestExceptionMapperTests
                 (_, _) => ValueTask.FromException(new InvalidOperationException("boom"))
             ),
             RestHost.Start(
-                new RestHostOptions([], new RestValidator())
+                new RestHostOptions(new RestValidator())
                 {
                     ExceptionMapper = new FixedMapper(mapped),
                 }
@@ -830,7 +826,7 @@ internal sealed class RestExceptionMapperTests
                     return ValueTask.CompletedTask;
                 }
             ),
-            RestHost.Start(new RestHostOptions([], new RestValidator()))
+            RestHost.Start(new RestHostOptions(new RestValidator()))
         );
         await app.StartAsync().ConfigureAwait(false);
         using var client = app.GetTestClient();
@@ -899,7 +895,7 @@ internal sealed class RestExceptionMapperTests
                     invocation.CompleteUnary(Wires.Tick(invocation.Codec, 1));
                     return ValueTask.FromException(fault);
                 },
-                new RestHostOptions([], new RestValidator())
+                new RestHostOptions(new RestValidator())
                 {
                     ExceptionMapper = new ScriptableMapper(
                         (ex, _, _) =>
@@ -1026,7 +1022,7 @@ internal sealed class RestExceptionMapperTests
                 }
             ),
             RestHost.Start(
-                new RestHostOptions([], new RestValidator())
+                new RestHostOptions(new RestValidator())
                 {
                     ExceptionMapper = new ScriptableMapper(
                         async (_, _, token) =>
@@ -1084,7 +1080,7 @@ internal sealed class RestExceptionMapperTests
 
                     return ValueTask.CompletedTask;
                 },
-                new RestHostOptions([], new RestValidator()),
+                new RestHostOptions(new RestValidator()),
                 logs,
                 clientStream ? "POST" : "GET"
             )
@@ -1148,7 +1144,7 @@ internal sealed class RestExceptionMapperTests
                 }
             ),
             RestHost.Start(
-                new RestHostOptions([], new RestValidator())
+                new RestHostOptions(new RestValidator())
                 {
                     ExceptionMapper = new ScriptableMapper(
                         (_, _, _) =>
@@ -1220,7 +1216,7 @@ internal sealed class RestExceptionMapperTests
                             )
                         )
                     ),
-                new RestHostOptions([], new RestValidator())
+                new RestHostOptions(new RestValidator())
                 {
                     ExceptionMapper = new ScriptableMapper(
                         (_, _, _) =>
@@ -1539,7 +1535,7 @@ internal sealed class RestExceptionMapperTests
     {
         await using var host = await StartHostAsync(
                 _ => { },
-                new RestHostOptions([], new RestValidator())
+                new RestHostOptions(new RestValidator())
                 {
                     ExceptionMapper = new ScriptableMapper(
                         (_, _, _) => new ValueTask<Problem?>(candidate)

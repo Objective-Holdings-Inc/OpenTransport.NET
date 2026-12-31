@@ -62,7 +62,6 @@ internal sealed class ExceptionMapperTests
         var catalog = new MapperCatalog();
         var host = app.MapOpenTransportWebSocket(
             "desk",
-            ["https://app.example"],
             new SessionOptions { TimeProvider = time },
             new FixtureValidator(),
             catalog,
@@ -440,7 +439,6 @@ internal sealed class ExceptionMapperTests
         var options = new SessionOptions { TimeProvider = time, ExceptionMapper = mapper };
         var host = WebSocketSessionHost.Create(
             "desk",
-            ["https://app.example"],
             options,
             new FixtureValidator(),
             catalog,
@@ -553,7 +551,6 @@ internal sealed class ExceptionMapperTests
         var catalog = new MapperCatalog(shape);
         var host = app.MapOpenTransportWebSocket(
             "desk",
-            ["https://app.example"],
             new SessionOptions { TimeProvider = time, ExceptionMapper = mapper },
             new FixtureValidator(),
             catalog,

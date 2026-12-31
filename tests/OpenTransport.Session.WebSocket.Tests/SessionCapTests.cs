@@ -552,7 +552,6 @@ internal sealed class SessionCapTests
         {
             _ = app.MapOpenTransportWebSocket(
                 "desk",
-                [],
                 new SessionOptions(),
                 new FixtureValidator(),
                 new DeskCatalog(),

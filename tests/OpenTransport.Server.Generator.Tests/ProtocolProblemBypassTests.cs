@@ -98,9 +98,7 @@ internal sealed class ProtocolProblemBypassTests
 
         var app = builder.Build();
         await using var appLifetime = app.ConfigureAwait(false);
-        var options = RestHost.Start(
-            new RestHostOptions(["https://app.example"], new AllowUserValidator())
-        );
+        var options = RestHost.Start(new RestHostOptions(new AllowUserValidator()));
         assembly
             .GetType("Demo.DemoRest")!
             .GetMethod("MapDemoRest", BindingFlags.Public | BindingFlags.Static)!
@@ -292,7 +290,7 @@ internal sealed class ProtocolProblemBypassTests
         assembly
             .GetType("Demo.DemoBindings")!
             .GetMethod("AddDemo", BindingFlags.Public | BindingFlags.Static)!
-            .Invoke(null, [services]);
+            .Invoke(null, [services, null]);
 
     private static async Task<Problem> PostAsync(HttpClient http, string json)
     {

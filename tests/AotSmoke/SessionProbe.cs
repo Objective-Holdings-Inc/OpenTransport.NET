@@ -3,6 +3,8 @@
 // Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 using System;
 using System.Buffers;
+using System.Threading;
+using System.Threading.Tasks;
 using OpenTransport.Serialization;
 using OpenTransport.Session;
 
@@ -11,6 +13,10 @@ namespace OpenTransport.AotSmoke;
 /// <summary>A Native AOT probe of the session frame codec: write and read one HELLO.</summary>
 internal static class SessionProbe
 {
+    // The origin is null, so no policy is consulted and the accept completes at once; IsCompleted is checked first.
+    private static int CompletedStatus(ValueTask<SessionConnectResponse> accept) =>
+        accept.IsCompleted ? accept.GetAwaiter().GetResult().Status : -1;
+
     internal static void Run(Action<string, bool> check)
     {
         var payload = new ArrayBufferWriter<byte>();
@@ -37,8 +43,8 @@ internal static class SessionProbe
         );
         check(
             "session connect exact mount",
-            SessionConnect
-                .Accept(
+            CompletedStatus(
+                SessionConnect.AcceptAsync(
                     new SessionConnectRequest(
                         SessionTransportKind.WebTransport,
                         "/desk/.well-known/desk",
@@ -47,9 +53,12 @@ internal static class SessionProbe
                         false
                     ),
                     "desk/.well-known/desk",
-                    []
+                    [],
+                    null,
+                    true,
+                    CancellationToken.None
                 )
-                .Status == 200
+            ) == 200
         );
         check(
             "session refresh schedule 300s",

@@ -199,7 +199,6 @@ internal sealed class RestClientStreamKestrelTests
         try
         {
             var options = new RestHostOptions(
-                ["https://app.example"],
                 new RestValidator(),
                 messageLimit: messageLimit,
                 clientStreamLimit: 4096
@@ -296,7 +295,6 @@ internal sealed class RestClientStreamKestrelTests
     private static void MapUpload(WebApplication app, int messageLimit, long clientStreamLimit)
     {
         var options = new RestHostOptions(
-            ["https://app.example"],
             new RestValidator(),
             messageLimit: messageLimit,
             clientStreamLimit: clientStreamLimit

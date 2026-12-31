@@ -167,4 +167,180 @@ internal sealed class SessionTelemetryTests
 
         Expect.That(counted == 1, $"{counted} measurements");
     }
+
+    [Test]
+    public void AnAcceptFaultIsCountedAndTracedWithExceptionAndStage()
+    {
+        var stopped = new List<Activity>();
+        using var activities = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == SessionTelemetry.Name,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) =>
+                ActivitySamplingResult.AllData,
+            ActivityStopped = activity => stopped.Add(activity),
+        };
+        ActivitySource.AddActivityListener(activities);
+
+        var counted =
+            new List<(
+                string Name,
+                string Unit,
+                long Value,
+                string? Transport,
+                string? Http,
+                string? Stage
+            )>();
+        using var meters = new MeterListener
+        {
+            InstrumentPublished = (instrument, listener) =>
+            {
+                if (instrument.Meter.Name == SessionTelemetry.Name)
+                {
+                    listener.EnableMeasurementEvents(instrument);
+                }
+            },
+        };
+        meters.SetMeasurementEventCallback<long>(
+            (instrument, value, tags, _) =>
+            {
+                string? transportTag = null;
+                string? httpTag = null;
+                string? stageTag = null;
+                foreach (var tag in tags)
+                {
+                    if (tag.Key == "transport")
+                    {
+                        transportTag = tag.Value as string;
+                    }
+                    else if (tag.Key == "http.version")
+                    {
+                        httpTag = tag.Value as string;
+                    }
+                    else if (tag.Key == "fault.stage")
+                    {
+                        stageTag = tag.Value as string;
+                    }
+                }
+
+                counted.Add(
+                    (instrument.Name, instrument.Unit ?? "", value, transportTag, httpTag, stageTag)
+                );
+            }
+        );
+        meters.Start();
+
+        var fault = new InvalidOperationException("accept-fault-detail");
+        SessionTelemetry.RecordAcceptFault(
+            SessionTransportKind.WebTransport,
+            "3",
+            SessionTelemetry.OriginPolicyFaultStage,
+            fault
+        );
+
+        Expect.That(counted.Count == 1, $"{counted.Count} measurements");
+        var one = counted[0];
+        Expect.That(one.Name == "opentransport.session.accept_faults", one.Name);
+        Expect.That(one.Unit == "{fault}", one.Unit);
+        Expect.That(one.Value == 1, $"{one.Value}");
+        Expect.That(one.Transport == "webtransport", one.Transport ?? "null");
+        Expect.That(one.Http == "3", one.Http ?? "null");
+        Expect.That(one.Stage == "origin_policy", one.Stage ?? "null");
+
+        Expect.That(stopped.Count == 1, $"{stopped.Count} fault activities");
+        var activity = stopped[0];
+        Expect.That(
+            activity.OperationName == "opentransport.session.accept_fault",
+            activity.OperationName
+        );
+        Expect.That(activity.Kind == ActivityKind.Server, $"{activity.Kind}");
+        Expect.That(activity.Status == ActivityStatusCode.Error, $"{activity.Status}");
+        Expect.That(
+            (string?)activity.GetTagItem("fault.stage") == "origin_policy",
+            $"{activity.GetTagItem("fault.stage")}"
+        );
+        var hasExceptionEvent = false;
+        foreach (var ev in activity.Events)
+        {
+            if (ev.Name == "exception")
+            {
+                foreach (var tag in ev.Tags)
+                {
+                    if (
+                        tag.Key == "exception.message"
+                        && tag.Value as string == "accept-fault-detail"
+                    )
+                    {
+                        hasExceptionEvent = true;
+                    }
+                }
+            }
+        }
+
+        Expect.That(hasExceptionEvent, "expected exception event with message on fault activity");
+    }
+
+    [Test]
+    public void AThrowingTelemetryListenerDoesNotEscapeRecordAcceptFault()
+    {
+        using var activities = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == SessionTelemetry.Name,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) =>
+                ActivitySamplingResult.AllData,
+            ActivityStarted = _ => throw new InvalidOperationException("activity-listener-boom"),
+        };
+        ActivitySource.AddActivityListener(activities);
+
+        using var meters = new MeterListener
+        {
+            InstrumentPublished = (instrument, listener) =>
+            {
+                if (instrument.Meter.Name == SessionTelemetry.Name)
+                {
+                    listener.EnableMeasurementEvents(instrument);
+                }
+            },
+        };
+        meters.SetMeasurementEventCallback<long>(
+            (_, _, _, _) => throw new InvalidOperationException("meter-listener-boom")
+        );
+        meters.Start();
+
+        SessionTelemetry.RecordAcceptFault(
+            SessionTransportKind.WebTransport,
+            "3",
+            SessionTelemetry.OriginPolicyFaultStage,
+            new InvalidOperationException("origin-boom")
+        );
+    }
+
+    [Test]
+    public void AThrowingActivityStoppedListenerDoesNotEscapeEnd()
+    {
+        using var outerSource = new ActivitySource("OpenTransport.Session.Tests.EndOuter");
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source =>
+                source.Name is "OpenTransport.Session.Tests.EndOuter" or SessionTelemetry.Name,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) =>
+                ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (activity.OperationName == "opentransport.session")
+                {
+                    throw new InvalidOperationException("activity-stopped-boom");
+                }
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        using var outer =
+            outerSource.StartActivity("request")
+            ?? throw new InvalidOperationException("no outer activity");
+        var session = SessionTelemetry.Establish(SessionTransportKind.WebTransport, "3");
+        Expect.That(session is not null, "expected session activity");
+
+        SessionTelemetry.End(session);
+        Expect.That(Activity.Current == outer, "outer activity must be restored after End");
+    }
 }

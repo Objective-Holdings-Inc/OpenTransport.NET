@@ -19,6 +19,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using OpenTransport.Session;
+using OpenTransport.Session.AspNetCore;
 
 namespace OpenTransport.Session.WebSocket.Tests;
 
@@ -125,6 +126,11 @@ internal sealed class Loopback : IAsyncDisposable
             }
         );
         builder.Logging.ClearProviders();
+        // One allowed-origin list for the harness: the clients send https://app.example (OT-SES-012).
+        builder.Services.AddCors(options =>
+            options.AddDefaultPolicy(policy => policy.WithOrigins("https://app.example"))
+        );
+        builder.Services.AddOpenTransportCors();
         builder.WebHost.UseKestrel(kestrel =>
             kestrel.Listen(
                 IPAddress.Loopback,
@@ -164,7 +170,6 @@ internal sealed class Loopback : IAsyncDisposable
         var host = scopeFactory is null
             ? endpoints.MapOpenTransportWebSocket(
                 "desk",
-                ["https://app.example"],
                 options,
                 validator ?? new FixtureValidator(),
                 new DeskCatalog(),
@@ -174,7 +179,6 @@ internal sealed class Loopback : IAsyncDisposable
             )
             : endpoints.MapOpenTransportWebSocket(
                 "desk",
-                ["https://app.example"],
                 options,
                 validator ?? new FixtureValidator(),
                 new DeskCatalog(),

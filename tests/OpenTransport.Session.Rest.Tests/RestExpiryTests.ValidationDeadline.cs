@@ -41,7 +41,7 @@ internal sealed partial class RestExpiryTests
         try
         {
             _ = RestHost.Start(
-                new RestHostOptions([], rig, rig.Clock),
+                new RestHostOptions(rig, rig.Clock),
                 credentialValidationDeadline: TimeSpan.FromTicks(ticks)
             );
         }
@@ -61,7 +61,7 @@ internal sealed partial class RestExpiryTests
     {
         var rig = new Rig();
         var host = RestHost.Start(
-            new RestHostOptions([], rig, rig.Clock),
+            new RestHostOptions(rig, rig.Clock),
             credentialValidationDeadline: TimeSpan.FromTicks(ticks)
         );
         await using var lifetime = host.ConfigureAwait(false);

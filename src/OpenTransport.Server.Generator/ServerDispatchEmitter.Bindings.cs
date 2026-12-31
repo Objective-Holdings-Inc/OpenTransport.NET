@@ -222,7 +222,8 @@ internal static partial class ServerDispatchEmitter
                 restOps,
                 records,
                 boundPushHubs,
-                mapsRest: di.RestHost is not null && di.EndpointRouteBuilder is not null
+                mapsRest: di.RestHost is not null && di.EndpointRouteBuilder is not null,
+                registersCors: di.CorsRegistration is not null
             );
         }
 
@@ -252,12 +253,26 @@ internal static partial class ServerDispatchEmitter
 
         if (di.EndpointRouteBuilder is not null && di.WebSocketHost is not null && emitDiScope)
         {
-            WriteMapHelper(code, service, catalogName, access, di.HostLifetime is not null);
+            WriteMapHelper(
+                code,
+                service,
+                catalogName,
+                access,
+                di.HostLifetime is not null,
+                registersCors: di.CorsRegistration is not null
+            );
         }
 
         if (di.WebTransportHost is not null && di.ListenerOptions is not null && emitDiScope)
         {
-            WriteStartHelper(code, service, catalogName, access, di.HostLifetime is not null);
+            WriteStartHelper(
+                code,
+                service,
+                catalogName,
+                access,
+                di.HostLifetime is not null,
+                registersCors: di.CorsRegistration is not null
+            );
         }
 
         var pushTypes = service
@@ -278,16 +293,18 @@ internal static partial class ServerDispatchEmitter
         IReadOnlyList<SessionOp> restOps,
         IReadOnlyList<RecordAdapter> records,
         IReadOnlyList<INamedTypeSymbol> boundPushHubs,
-        bool mapsRest
+        bool mapsRest,
+        bool registersCors
     )
     {
         var serviceName = CatalogPath.Pascal(service.Id);
         code.Line(
             "/// <summary>Registers the catalog, single endpoint classes, and hub types of this service.</summary>"
         );
-        code.Open(
-            $"{access} static global::Microsoft.Extensions.DependencyInjection.IServiceCollection Add{serviceName}(this global::Microsoft.Extensions.DependencyInjection.IServiceCollection services)"
-        );
+        var addSignature = registersCors
+            ? $"{access} static global::Microsoft.Extensions.DependencyInjection.IServiceCollection Add{serviceName}(this global::Microsoft.Extensions.DependencyInjection.IServiceCollection services, string? corsPolicyName = null)"
+            : $"{access} static global::Microsoft.Extensions.DependencyInjection.IServiceCollection Add{serviceName}(this global::Microsoft.Extensions.DependencyInjection.IServiceCollection services)";
+        code.Open(addSignature);
         code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(services);");
         code.Line(
             $"global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddSingleton<{catalogName}>(services);"
@@ -328,6 +345,22 @@ internal static partial class ServerDispatchEmitter
             }
         }
 
+        if (registersCors)
+        {
+            // The allowed-origin list (OT-SES-012) is registered for every transport of this service, WebSocket and
+            // WebTransport included. When corsPolicyName is non-null, it binds this service to that named policy.
+            code.Open("if (corsPolicyName is null)");
+            code.Line(
+                "global::OpenTransport.Session.AspNetCore.OpenTransportCorsServiceCollectionExtensions.AddOpenTransportCors(services);"
+            );
+            code.Close();
+            code.Open("else");
+            code.Line(
+                $"global::OpenTransport.Session.AspNetCore.OpenTransportCorsServiceCollectionExtensions.BindOpenTransportCorsPolicy(services, {Quote(service.Id)}, corsPolicyName);"
+            );
+            code.Close();
+        }
+
         if (mapsRest)
         {
             code.Line(RestRegistration);
@@ -342,7 +375,8 @@ internal static partial class ServerDispatchEmitter
         CatalogServiceInput service,
         string catalogName,
         string access,
-        bool hasLifetime
+        bool hasLifetime,
+        bool registersCors
     )
     {
         var serviceName = CatalogPath.Pascal(service.Id);
@@ -351,15 +385,26 @@ internal static partial class ServerDispatchEmitter
             "/// <summary>Maps the WebSocket host and drains accepted sessions until the application stops.</summary>"
         );
         code.Open(
-            $"{access} static global::OpenTransport.Session.WebSocket.WebSocketSessionHost Map{serviceName}WebSocket(this global::Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints, {Coll}.IReadOnlyList<string> allowedOrigins, {S}.SessionOptions options, {S}.ICredentialValidator validator, int maxSessions)"
+            $"{access} static global::OpenTransport.Session.WebSocket.WebSocketSessionHost Map{serviceName}WebSocket(this global::Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints, {S}.SessionOptions options, {S}.ICredentialValidator validator, int maxSessions, string? corsPolicyName = null)"
         );
         code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(endpoints);");
         code.Line("var services = endpoints.ServiceProvider;");
+        if (registersCors)
+        {
+            code.Line(
+                $"var resolvedCorsPolicyName = corsPolicyName ?? global::OpenTransport.Session.AspNetCore.OpenTransportCorsServiceCollectionExtensions.GetOpenTransportCorsPolicyName(services, {Quote(service.Id)});"
+            );
+        }
+        else
+        {
+            code.Line("var resolvedCorsPolicyName = corsPolicyName;");
+        }
+
         code.Line(
             $"var catalog = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{catalogName}>(services);"
         );
         code.Line(
-            $"var host = global::OpenTransport.Session.WebSocket.WebSocketSessionEndpointRouteBuilderExtensions.MapOpenTransportWebSocket(endpoints, {Quote(mount)}, allowedOrigins, options, validator, catalog, maxSessions, (context, ct) => CreateScopeAsync(services, context, ct));"
+            $"var host = global::OpenTransport.Session.WebSocket.WebSocketSessionEndpointRouteBuilderExtensions.MapOpenTransportWebSocket(endpoints, {Quote(mount)}, options, validator, catalog, maxSessions, (context, ct) => CreateScopeAsync(services, context, ct), resolvedCorsPolicyName);"
         );
         if (hasLifetime)
         {
@@ -396,7 +441,8 @@ internal static partial class ServerDispatchEmitter
         CatalogServiceInput service,
         string catalogName,
         string access,
-        bool hasLifetime
+        bool hasLifetime,
+        bool registersCors
     )
     {
         var serviceName = CatalogPath.Pascal(service.Id);
@@ -405,7 +451,7 @@ internal static partial class ServerDispatchEmitter
             "/// <summary>Starts the WebTransport host and drains accepted sessions until the application stops.</summary>"
         );
         code.Open(
-            $"{access} static {Tasks}.Task<global::OpenTransport.Session.WebTransport.WebTransportSessionHost> Start{serviceName}WebTransport(global::OpenTransport.WebTransport.WebTransportListenerOptions listenerOptions, {Coll}.IReadOnlyList<string> allowedOrigins, {S}.SessionOptions options, {S}.ICredentialValidator validator, int maxSessions, {Sys}.IServiceProvider services, {Threading}.CancellationToken cancellationToken = default)"
+            $"{access} static {Tasks}.Task<global::OpenTransport.Session.WebTransport.WebTransportSessionHost> Start{serviceName}WebTransport(global::OpenTransport.WebTransport.WebTransportListenerOptions listenerOptions, {S}.SessionOptions options, {S}.ICredentialValidator validator, int maxSessions, {Sys}.IServiceProvider services, {Threading}.CancellationToken cancellationToken = default, string? corsPolicyName = null)"
         );
         code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(options);");
         code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(services);");
@@ -415,6 +461,27 @@ internal static partial class ServerDispatchEmitter
         );
         code.Open("if (rateLimiter is not null)");
         code.Line("options = options.WithRateLimiter(rateLimiter);");
+        code.Close();
+        code.Close();
+        code.Open("if (options.OriginPolicy is null)");
+        if (registersCors)
+        {
+            code.Line(
+                $"var resolvedCorsPolicyName = corsPolicyName ?? global::OpenTransport.Session.AspNetCore.OpenTransportCorsServiceCollectionExtensions.GetOpenTransportCorsPolicyName(services, {Quote(service.Id)});"
+            );
+            code.Line(
+                "var originPolicy = global::OpenTransport.Session.AspNetCore.OpenTransportCorsServiceCollectionExtensions.GetOpenTransportOriginPolicy(services, resolvedCorsPolicyName);"
+            );
+        }
+        else
+        {
+            code.Line(
+                $"var originPolicy = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<{S}.IOpenTransportOriginPolicy>(services);"
+            );
+        }
+
+        code.Open("if (originPolicy is not null)");
+        code.Line("options = options.WithOriginPolicy(originPolicy);");
         code.Close();
         code.Close();
         code.Open("if (options.ExceptionMapper is null)");
@@ -429,16 +496,16 @@ internal static partial class ServerDispatchEmitter
             $"var catalog = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{catalogName}>(services);"
         );
         code.Line(
-            $"return Start{serviceName}WebTransportCoreAsync(listenerOptions, allowedOrigins, options, validator, catalog, maxSessions, services, cancellationToken);"
+            $"return Start{serviceName}WebTransportCoreAsync(listenerOptions, options, validator, catalog, maxSessions, services, cancellationToken);"
         );
         code.Close();
         code.Open(
-            $"private static async {Tasks}.Task<global::OpenTransport.Session.WebTransport.WebTransportSessionHost> Start{serviceName}WebTransportCoreAsync(global::OpenTransport.WebTransport.WebTransportListenerOptions listenerOptions, {Coll}.IReadOnlyList<string> allowedOrigins, {S}.SessionOptions options, {S}.ICredentialValidator validator, {catalogName} catalog, int maxSessions, {Sys}.IServiceProvider services, {Threading}.CancellationToken cancellationToken)"
+            $"private static async {Tasks}.Task<global::OpenTransport.Session.WebTransport.WebTransportSessionHost> Start{serviceName}WebTransportCoreAsync(global::OpenTransport.WebTransport.WebTransportListenerOptions listenerOptions, {S}.SessionOptions options, {S}.ICredentialValidator validator, {catalogName} catalog, int maxSessions, {Sys}.IServiceProvider services, {Threading}.CancellationToken cancellationToken)"
         );
         code.Line(
             "var host = await global::OpenTransport.Session.WebTransport.WebTransportSessionHost.ListenAsync(listenerOptions, "
                 + Quote(mount)
-                + ", allowedOrigins, options, validator, catalog, maxSessions, (context, ct) => CreateScopeAsync(services, context, ct), cancellationToken).ConfigureAwait(false);"
+                + ", global::System.Array.Empty<string>(), options, validator, catalog, maxSessions, (context, ct) => CreateScopeAsync(services, context, ct), cancellationToken).ConfigureAwait(false);"
         );
         if (hasLifetime)
         {

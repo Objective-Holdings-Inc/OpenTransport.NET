@@ -29,6 +29,7 @@ namespace OpenTransport.Session.WebTransport.Tests;
 /// OT-SES-824 over HTTP/3. It is here, and not with the other REST tests, because it opens a QUIC listener: the CI leg
 /// without msquic leaves this project out.
 /// </summary>
+[NotInParallel("session-webtransport")]
 internal sealed class RestHttp3Tests
 {
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
@@ -40,7 +41,7 @@ internal sealed class RestHttp3Tests
         var aborted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         // Completed once the first message is written: the stream then has no write in flight.
         var written = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var host = RestHost.Start(new RestHostOptions([], new Validator(), clock));
+        var host = RestHost.Start(new RestHostOptions(new Validator(), clock));
         await using var hostLifetime = host.ConfigureAwait(false);
         using var certificate = LoopbackCertificate.Create();
         var builder = WebApplication.CreateBuilder();

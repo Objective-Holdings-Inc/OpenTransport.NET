@@ -391,7 +391,7 @@ internal sealed class RestCallScopeInitializerTests
         builder.Logging.ClearProviders();
         configureServices(builder.Services);
         var app = builder.Build();
-        var options = new RestHostOptions(["https://app.example"], new RestValidator());
+        var options = new RestHostOptions(new RestValidator());
         map(app, options);
         await app.StartAsync().ConfigureAwait(false);
         return new HostFixture(app, app.GetTestClient());

@@ -23,6 +23,7 @@
     <AdditionalFiles Include="PublicAPI.Shipped.txt" />
     <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
     <ProjectReference Include="../OpenTransport.Session/OpenTransport.Session.csproj" />
+    <ProjectReference Include="../OpenTransport.Session.AspNetCore/OpenTransport.Session.AspNetCore.csproj" />
     <InternalsVisibleTo Include="OpenTransport.Session.WebSocket.Tests" />
     <None Include="..\..\README.md" Pack="true" PackagePath="\" />
   </ItemGroup>

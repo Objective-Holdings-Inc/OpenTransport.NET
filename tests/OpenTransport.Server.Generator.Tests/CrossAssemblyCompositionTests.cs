@@ -304,9 +304,7 @@ internal sealed partial class CrossAssemblyCompositionTests
         InvokeAddDemo(hostAssembly, builder.Services);
         var app = builder.Build();
         await using var appLifetime = app.ConfigureAwait(false);
-        var restOptions = RestHost.Start(
-            new RestHostOptions(["https://app.example"], new AllowUserValidator())
-        );
+        var restOptions = RestHost.Start(new RestHostOptions(new AllowUserValidator()));
         InvokeMapDemoRest(hostAssembly, app, restOptions);
         await app.StartAsync().ConfigureAwait(false);
         try
@@ -1216,7 +1214,7 @@ internal sealed partial class CrossAssemblyCompositionTests
     {
         var bindings = assembly.GetType("Shared.Contracts.DemoBindings")!;
         var add = bindings.GetMethod("AddDemo", BindingFlags.Public | BindingFlags.Static)!;
-        add.Invoke(null, [services]);
+        add.Invoke(null, [services, null]);
     }
 
     private static IOperationCatalog CreateCatalog(Assembly assembly) =>

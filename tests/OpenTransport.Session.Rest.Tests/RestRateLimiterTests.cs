@@ -227,10 +227,7 @@ internal sealed class RestRateLimiterTests
                 return ValueTask.CompletedTask;
             }
         );
-        var options = new RestHostOptions(["https://app.example"], new RestValidator())
-        {
-            RateLimiter = limiter,
-        };
+        var options = new RestHostOptions(new RestValidator()) { RateLimiter = limiter };
 
         using var cts = new CancellationTokenSource();
         await cts.CancelAsync().ConfigureAwait(false);
@@ -327,7 +324,7 @@ internal sealed class RestRateLimiterTests
                 return ValueTask.CompletedTask;
             }
         );
-        var options = new RestHostOptions(["https://app.example"], new RestValidator())
+        var options = new RestHostOptions(new RestValidator())
         {
             RateLimiter = new TokenIgnoringAllowLimiter(),
         };
@@ -397,10 +394,7 @@ internal sealed class RestRateLimiterTests
             );
         }
 
-        var options = new RestHostOptions(["https://app.example"], validator)
-        {
-            RateLimiter = rateLimiter,
-        };
+        var options = new RestHostOptions(validator) { RateLimiter = rateLimiter };
         app.MapOpenTransportRest(
             new RestOperation(
                 "GET",

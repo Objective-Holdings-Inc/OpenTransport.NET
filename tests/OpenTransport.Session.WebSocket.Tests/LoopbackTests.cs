@@ -358,6 +358,43 @@ internal sealed class LoopbackTests
         Expect.That(status == 400, $"status {status}");
     }
 
+    // Design section 5 over the one list (https://app.example). Refusals are 403; no Origin is never refused for it.
+    [Test]
+    [Arguments(null, 101)]
+    [Arguments("", 403)]
+    [Arguments("null", 403)]
+    [Arguments("https://APP.example", 403)]
+    [Arguments("https://app.example:443", 403)]
+    [Arguments("capacitor://localhost", 403)]
+    [Arguments("https://app.example", 101)]
+    public async Task Section5Table_OverTheOneListOnWebSocket(string? origin, int expected)
+    {
+        await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
+        KeyValuePair<string, string>[] headers = origin is null ? [] : [new("Origin", origin)];
+        var status = await loop.StatusOfAsync("/desk-ws", true, headers)
+            .Bound()
+            .ConfigureAwait(false);
+        Expect.That(
+            status == expected,
+            $"origin '{origin ?? "(none)"}': expected {expected}, got {status}"
+        );
+    }
+
+    [Test]
+    public async Task SeveralOriginHeadersAreRefusedOnWebSocket()
+    {
+        await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
+        var status = await loop.StatusOfAsync(
+                "/desk-ws",
+                true,
+                new KeyValuePair<string, string>("Origin", "https://app.example"),
+                new KeyValuePair<string, string>("Origin", "https://app.example")
+            )
+            .Bound()
+            .ConfigureAwait(false);
+        Expect.That(status == 403, $"expected 403 for two Origin headers, got {status}");
+    }
+
     [Test]
     public async Task OtSes005_NotTakingSessionsIs503()
     {

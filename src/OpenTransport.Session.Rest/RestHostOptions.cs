@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using OpenTransport.Session;
 
 namespace OpenTransport.Session.Rest;
@@ -14,7 +13,6 @@ public sealed class RestHostOptions
     public const long DefaultClientStreamLimit = 64L * 1024 * 1024;
 
     /// <summary>Builds the options of one REST host.</summary>
-    /// <param name="allowedOrigins">The origins of OT-SES-012; a request without <c>Origin</c> is not refused for it.</param>
     /// <param name="validator">The same validator <see cref="SessionServer"/> uses.</param>
     /// <param name="timeProvider">The clock the validator sees; <see cref="TimeProvider.System"/> when omitted.</param>
     /// <param name="isDraining">When this returns <see langword="true"/>, step 8 answers 503 <c>unavailable</c>.</param>
@@ -27,7 +25,6 @@ public sealed class RestHostOptions
     /// <see cref="DefaultClientStreamLimit"/>. Must be positive and at most <see cref="long.MaxValue"/> - 1.
     /// </param>
     public RestHostOptions(
-        IReadOnlyList<string> allowedOrigins,
         ICredentialValidator validator,
         TimeProvider? timeProvider = null,
         Func<bool>? isDraining = null,
@@ -36,34 +33,11 @@ public sealed class RestHostOptions
         long clientStreamLimit = DefaultClientStreamLimit
     )
     {
-        ArgumentNullException.ThrowIfNull(allowedOrigins);
         ArgumentNullException.ThrowIfNull(validator);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(messageLimit);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(messageLimit, SessionLimits.MessagePayload);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(clientStreamLimit);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(clientStreamLimit, long.MaxValue - 1);
-        var copied = new string[allowedOrigins.Count];
-        for (var i = 0; i < copied.Length; i++)
-        {
-            var origin =
-                allowedOrigins[i]
-                ?? throw new ArgumentException(
-                    "An allowed origin must not be null.",
-                    nameof(allowedOrigins)
-                );
-            // OT-SES-832 never emits Access-Control-Allow-Origin: *; refuse a list entry that would.
-            if (origin.Length == 0 || string.Equals(origin, "*", StringComparison.Ordinal))
-            {
-                throw new ArgumentException(
-                    "An allowed origin must not be empty or '*'.",
-                    nameof(allowedOrigins)
-                );
-            }
-
-            copied[i] = origin;
-        }
-
-        AllowedOrigins = Array.AsReadOnly(copied);
         Validator = validator;
         TimeProvider = timeProvider ?? TimeProvider.System;
         IsDraining = isDraining;
@@ -71,9 +45,6 @@ public sealed class RestHostOptions
         Authorizer = authorizer ?? DefaultOpenTransportAuthorizer.Instance;
         ClientStreamLimit = clientStreamLimit;
     }
-
-    /// <summary>The origins a browser may use (OT-SES-012, OT-SES-832).</summary>
-    public IReadOnlyList<string> AllowedOrigins { get; }
 
     /// <summary>The credential validator (OT-SES-830).</summary>
     public ICredentialValidator Validator { get; }
@@ -109,4 +80,33 @@ public sealed class RestHostOptions
     /// or answers 500 <c>internal-error</c> when none is registered.
     /// </summary>
     public IOpenTransportExceptionMapper? ExceptionMapper { get; init; }
+
+    private readonly string? _corsPolicyName;
+
+    /// <summary>
+    /// Optional named ASP.NET Core CORS policy for this REST host. When <see langword="null"/>, the default policy is
+    /// used. When non-null and no custom <c>ICorsPolicyProvider</c> is registered, an unknown policy name fails fast at
+    /// startup.
+    /// </summary>
+    public string? CorsPolicyName
+    {
+        get => _corsPolicyName;
+        init
+        {
+            if (value is not null)
+            {
+                ArgumentException.ThrowIfNullOrWhiteSpace(value);
+            }
+
+            _corsPolicyName = value;
+        }
+    }
+
+    internal RestHostOptions WithCorsPolicyName(string policyName) =>
+        new(Validator, TimeProvider, IsDraining, MessageLimit, Authorizer, ClientStreamLimit)
+        {
+            RateLimiter = RateLimiter,
+            ExceptionMapper = ExceptionMapper,
+            CorsPolicyName = policyName,
+        };
 }

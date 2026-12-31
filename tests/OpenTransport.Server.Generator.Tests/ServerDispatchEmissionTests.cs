@@ -78,6 +78,14 @@ internal sealed class ServerDispatchEmissionTests
         var catalog = run.Files["DemoCatalog.g.cs"];
         Expect.That(catalog.Contains("Op_Ping", StringComparison.Ordinal), "ping constant");
         var bindings = run.Files["DemoBindings.g.cs"];
+        Expect.That(
+            bindings.Contains("string? corsPolicyName = null", StringComparison.Ordinal),
+            "generated Add{Service} accepts optional corsPolicyName"
+        );
+        Expect.That(
+            bindings.Contains("BindOpenTransportCorsPolicy", StringComparison.Ordinal),
+            "generated Add{Service} binds non-null corsPolicyName"
+        );
         Expect.That(bindings.Contains("CreateScope", StringComparison.Ordinal), "CreateScope");
         Expect.That(
             bindings.Contains("IServiceScopeFactory", StringComparison.Ordinal),
@@ -561,21 +569,21 @@ internal sealed class ServerDispatchEmissionTests
         var rest = run.Files["DemoRest.g.cs"];
         Expect.That(
             rest.Contains(
-                "MapOpenTransportNotAllowed(endpoints, \"api/desk/latest\", host)",
+                "MapOpenTransportNotAllowed(endpoints, \"api/desk/latest\", host, boundCorsPolicyName)",
                 StringComparison.Ordinal
             ),
             "session-only 405"
         );
         Expect.That(
             rest.Contains(
-                "MapOpenTransportNotAllowed(endpoints, \"api/desk/chat/{id}\", host)",
+                "MapOpenTransportNotAllowed(endpoints, \"api/desk/chat/{id}\", host, boundCorsPolicyName)",
                 StringComparison.Ordinal
             ),
             "duplex 405"
         );
         Expect.That(
             rest.Contains(
-                "MapOpenTransportNotAllowed(endpoints, \"api/desk/client/{**opentransportClientChannel}\", host)",
+                "MapOpenTransportNotAllowed(endpoints, \"api/desk/client/{**opentransportClientChannel}\", host, boundCorsPolicyName)",
                 StringComparison.Ordinal
             ),
             "hub client 405"
@@ -696,6 +704,14 @@ internal sealed class ServerDispatchEmissionTests
         Expect.That(run.CompileProblems.Count == 0, string.Join("\n", run.CompileProblems));
         var bindings = run.Files["DemoBindings.g.cs"];
         Expect.That(
+            bindings.Contains("string? corsPolicyName = null", StringComparison.Ordinal),
+            "generated Add{Service} accepts optional corsPolicyName"
+        );
+        Expect.That(
+            bindings.Contains("BindOpenTransportCorsPolicy", StringComparison.Ordinal),
+            "generated Add{Service} binds non-null corsPolicyName"
+        );
+        Expect.That(
             bindings.Contains("if (options.RateLimiter is null)", StringComparison.Ordinal),
             "generated StartWebTransport must check options.RateLimiter is null before DI fallback"
         );
@@ -706,6 +722,64 @@ internal sealed class ServerDispatchEmissionTests
         Expect.That(
             bindings.Contains("options.WithRateLimiter(", StringComparison.Ordinal),
             "generated StartWebTransport must attach DI limiter via SessionOptions.WithRateLimiter"
+        );
+        Expect.That(
+            bindings.Contains(
+                "GetOpenTransportOriginPolicy(services, resolvedCorsPolicyName)",
+                StringComparison.Ordinal
+            ),
+            "generated StartWebTransport must resolve the service's origin policy via GetOpenTransportOriginPolicy"
+        );
+        Expect.That(
+            bindings.Contains("options.WithOriginPolicy(", StringComparison.Ordinal),
+            "generated StartWebTransport must attach the DI origin policy via SessionOptions.WithOriginPolicy"
+        );
+    }
+
+    // B3: REST-only services emit Add{Service}(..., string? corsPolicyName = null) with BindOpenTransportCorsPolicy,
+    // and Map{Service}Rest resolves GetOpenTransportCorsPolicyName.
+    [Test]
+    public void RestOnlyServiceEmitsCorsPolicyNameOnAddAndResolvesItInMapRest()
+    {
+        const string source = """
+            namespace Demo;
+
+            [DataContract]
+            public sealed record Ack
+            {
+                [DataMember]
+                public required int Code { get; init; }
+            }
+
+            [OpenTransportService("billing", "billing", "billing/.well-known/ot")]
+            public sealed class BillingService { }
+
+            [OpenTransportEndpoint(typeof(BillingService), "Health", "health", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.Rest)]
+            public sealed class HealthEndpoint
+            {
+                public ValueTask<Ack> HandleAsync(CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(new Ack { Code = 1 });
+            }
+            """;
+
+        var run = ServerHarness.GenerateCatalog(source);
+        Expect.That(
+            run.GeneratorDiagnostics.Length == 0,
+            string.Join("\n", run.GeneratorDiagnostics)
+        );
+        Expect.That(run.CompileProblems.Count == 0, string.Join("\n", run.CompileProblems));
+        var rest = run.Files["BillingRest.g.cs"];
+        Expect.That(
+            rest.Contains("string? corsPolicyName = null", StringComparison.Ordinal),
+            "REST-only Add{Service} must accept optional corsPolicyName"
+        );
+        Expect.That(
+            rest.Contains("BindOpenTransportCorsPolicy", StringComparison.Ordinal),
+            "REST-only Add{Service} must bind non-null corsPolicyName"
+        );
+        Expect.That(
+            rest.Contains("GetOpenTransportCorsPolicyName", StringComparison.Ordinal),
+            "Map{Service}Rest must resolve the service's bound CORS policy name"
         );
     }
 }

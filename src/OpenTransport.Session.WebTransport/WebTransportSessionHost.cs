@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
@@ -34,15 +35,24 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
         CancellationToken,
         ValueTask<SessionHandlerScope>
     >? _asyncScopeFactory;
+    private static readonly TimeSpan AcceptTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan RefusalTimeout = TimeSpan.FromSeconds(5);
+
     private readonly CancellationTokenSource _run = new();
     private readonly Channel<WebTransportServerSession> _accepted;
     private readonly List<WebTransportServerSession> _tracked = [];
+    private readonly HashSet<Task> _pending = [];
+    private readonly Lock _capacityLock = new();
     private readonly HeldSessions _held = new();
-    private readonly Task _loop;
+    private readonly Task[] _workers;
     private readonly int _maxSessions;
     private volatile bool _takingSessions = true;
+    private int _runningWorkers;
     private int _sessions;
+    private int _queuedAccepted;
     private int _disposed;
+    private readonly OriginWaitPlaces _originPlaces = new();
+    private readonly ListenerCertificateNames? _certificateNames;
 
     private WebTransportSessionHost(
         WebTransportListener listener,
@@ -59,7 +69,8 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
             SessionScopeContext,
             CancellationToken,
             ValueTask<SessionHandlerScope>
-        >? asyncScopeFactory = null
+        >? asyncScopeFactory = null,
+        ListenerCertificateNames? certificateNames = null
     )
     {
         _listener = listener;
@@ -67,21 +78,22 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
         _mount = mount;
         _allowedOrigins = allowedOrigins;
         _options = options;
+        _certificateNames = certificateNames;
         _validator = validator;
         _catalog = catalog;
         _handler = handler;
         _recordHubs = recordHubs;
         _scopeFactory = scopeFactory;
         _asyncScopeFactory = asyncScopeFactory;
-        _accepted = Channel.CreateBounded<WebTransportServerSession>(
-            new BoundedChannelOptions(AcceptQueueCapacity)
-            {
-                FullMode = BoundedChannelFullMode.Wait,
-                SingleReader = true,
-                SingleWriter = true,
-            }
+        _accepted = Channel.CreateUnbounded<WebTransportServerSession>(
+            new UnboundedChannelOptions { SingleReader = true, SingleWriter = false }
         );
-        _loop = Task.Run(() => ServeAsync(_run.Token));
+        _runningWorkers = ConnectWorkerCount;
+        _workers = new Task[ConnectWorkerCount];
+        for (var i = 0; i < _workers.Length; i++)
+        {
+            _workers[i] = Task.Run(() => ServeWorkerAsync(_run.Token));
+        }
     }
 
     /// <summary>
@@ -89,6 +101,16 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
     /// instead of waiting on this queue.
     /// </summary>
     internal const int AcceptQueueCapacity = 16;
+
+    /// <summary>
+    /// Fixed number of workers that read CONNECT requests from the listener and judge them before
+    /// handing refusals and accepts off to tracked background tasks. Bounds concurrent origin-policy
+    /// predicate calls so a blocking predicate backs up in the listener's bounded queues.
+    /// </summary>
+    internal const int ConnectWorkerCount = 4;
+
+    /// <summary>CONNECTs that may wait on an origin load at once (design section 4); the listener's default queue depth.</summary>
+    internal const int OriginWaitCapacity = 128;
 
     /// <summary>The listener this host accepts from. Disposing the host does not dispose it.</summary>
     public WebTransportListener Listener => _listener;
@@ -101,7 +123,28 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
     }
 
     /// <summary>Places taken under the session cap: sessions accepted and not yet closed.</summary>
-    internal int ActiveSessions => Volatile.Read(ref _sessions);
+    internal int ActiveSessions
+    {
+        get
+        {
+            lock (_capacityLock)
+            {
+                return _sessions;
+            }
+        }
+    }
+
+    /// <summary>Started sessions currently queued in the accept channel waiting for <see cref="AcceptAsync"/>.</summary>
+    internal int QueuedSessions
+    {
+        get
+        {
+            lock (_capacityLock)
+            {
+                return _queuedAccepted;
+            }
+        }
+    }
 
     /// <summary>Sessions still referenced because they have not ended. Tests assert a long-lived host drops them.</summary>
     internal int TrackedSessions
@@ -167,16 +210,18 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
             .ConfigureAwait(false);
         try
         {
-            return Start(
+            return new WebTransportSessionHost(
                 listener,
                 mount,
-                allowedOrigins,
+                [.. allowedOrigins],
                 options,
                 validator,
                 catalog,
-                maxSessions,
                 handler,
-                recordHubs
+                recordHubs,
+                scopeFactory: null,
+                maxSessions,
+                certificateNames: ListenerCertificateNames.Of(listenerOptions.ServerCertificate)
             );
         }
         catch
@@ -256,7 +301,11 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
     /// The session cap: accepted sessions alive at once, until their transport closed. A CONNECT over it is refused
     /// with 503 before a session is built (OT-SES-005). At least 1.
     /// </param>
-    /// <param name="scopeFactory">Creates the handler, record hubs and owner of one session. Disposed when the session ends.</param>
+    /// <param name="scopeFactory">
+    /// Creates the handler, record hubs and owner of one session. Disposed when the session ends.
+    /// Runs off the accept loop and may be invoked concurrently across incoming sessions (along with
+    /// <see cref="SessionHandlerScope.Attach"/>), matching <c>WebSocketSessionHost</c>.
+    /// </param>
     /// <param name="cancellationToken">Cancels the listen.</param>
     /// <returns>The host. The caller disposes <see cref="Listener"/>.</returns>
     [SuppressMessage(
@@ -292,15 +341,19 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
             .ConfigureAwait(false);
         try
         {
-            return Start(
+            return new WebTransportSessionHost(
                 listener,
                 mount,
-                allowedOrigins,
+                [.. allowedOrigins],
                 options,
                 validator,
                 catalog,
+                handler: null,
+                recordHubs: null,
+                scopeFactory: scopeFactory,
                 maxSessions,
-                scopeFactory
+                asyncScopeFactory: null,
+                certificateNames: ListenerCertificateNames.Of(listenerOptions.ServerCertificate)
             );
         }
         catch
@@ -324,7 +377,11 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
     /// The session cap: accepted sessions alive at once, until their transport closed. A CONNECT over it is refused
     /// with 503 before a session is built (OT-SES-005). At least 1.
     /// </param>
-    /// <param name="scopeFactory">Creates the handler, record hubs and owner of one session. Disposed when the session ends.</param>
+    /// <param name="scopeFactory">
+    /// Creates the handler, record hubs and owner of one session. Disposed when the session ends.
+    /// Runs off the accept loop and may be invoked concurrently across incoming sessions (along with
+    /// <see cref="SessionHandlerScope.Attach"/>), matching <c>WebSocketSessionHost</c>.
+    /// </param>
     /// <returns>The host.</returns>
     public static WebTransportSessionHost Start(
         WebTransportListener listener,
@@ -425,15 +482,19 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
             .ConfigureAwait(false);
         try
         {
-            return Start(
+            return new WebTransportSessionHost(
                 listener,
                 mount,
-                allowedOrigins,
+                [.. allowedOrigins],
                 options,
                 validator,
                 catalog,
+                handler: null,
+                recordHubs: null,
+                scopeFactory: null,
                 maxSessions,
-                scopeFactory
+                asyncScopeFactory: scopeFactory,
+                certificateNames: ListenerCertificateNames.Of(listenerOptions.ServerCertificate)
             );
         }
         catch
@@ -518,8 +579,19 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
     {
         while (await _accepted.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
         {
-            while (_accepted.Reader.TryRead(out var session))
+            while (true)
             {
+                WebTransportServerSession? session;
+                lock (_capacityLock)
+                {
+                    if (!_accepted.Reader.TryRead(out session))
+                    {
+                        break;
+                    }
+
+                    _queuedAccepted--;
+                }
+
                 yield return session;
             }
         }
@@ -571,6 +643,11 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
         );
 
     /// <summary>Stops accepting and disposes sessions the caller has not disposed. The listener stays open.</summary>
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "DisposeAsync must attempt every pending CONNECT task and every tracked session even if one throws, then rethrow any failure."
+    )]
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -578,32 +655,85 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
             return;
         }
 
-        await _run.CancelAsync().ConfigureAwait(false);
-        _accepted.Writer.TryComplete();
+        List<Exception>? failures = null;
         try
         {
-            await _loop.ConfigureAwait(false);
+            await _run.CancelAsync().ConfigureAwait(false);
+            _accepted.Writer.TryComplete();
+            foreach (var worker in _workers)
+            {
+                try
+                {
+                    await worker.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // The connect workers end with dispose.
+                }
+                catch (Exception exception)
+                {
+                    (failures ??= []).Add(exception);
+                }
+            }
+
+            // A pending CONNECT can start another task (its accept or its refusal), so wait until none is left.
+            while (true)
+            {
+                Task[] pending;
+                lock (_pending)
+                {
+                    pending = [.. _pending];
+                }
+
+                if (pending.Length == 0)
+                {
+                    break;
+                }
+
+                try
+                {
+                    await Task.WhenAll(pending).ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    (failures ??= []).Add(exception);
+                }
+            }
+
+            WebTransportServerSession[] tracked;
+            lock (_tracked)
+            {
+                tracked = [.. _tracked];
+            }
+
+            foreach (var session in tracked)
+            {
+                try
+                {
+                    await session.DisposeAsync().ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    (failures ??= []).Add(exception);
+                }
+            }
         }
-        catch (OperationCanceledException)
+        finally
         {
-            // The accept loop ends with dispose.
+            _run.Dispose();
         }
 
-        WebTransportServerSession[] tracked;
-        lock (_tracked)
+        if (failures is { Count: 1 })
         {
-            tracked = [.. _tracked];
+            ExceptionDispatchInfo.Capture(failures[0]).Throw();
         }
-
-        foreach (var session in tracked)
+        else if (failures is { Count: > 1 })
         {
-            await session.DisposeAsync().ConfigureAwait(false);
+            throw new AggregateException(failures);
         }
-
-        _run.Dispose();
     }
 
-    private async Task ServeAsync(CancellationToken cancellationToken)
+    private async Task ServeWorkerAsync(CancellationToken cancellationToken)
     {
         try
         {
@@ -627,16 +757,19 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
                     return;
                 }
 
-                await AnswerAsync(request, cancellationToken).ConfigureAwait(false);
+                DispatchConnect(request, cancellationToken);
             }
         }
         finally
         {
-            _accepted.Writer.TryComplete();
+            if (Interlocked.Decrement(ref _runningWorkers) == 0)
+            {
+                _accepted.Writer.TryComplete();
+            }
         }
     }
 
-    private async Task AnswerAsync(
+    private void DispatchConnect(
         WebTransportSessionRequest request,
         CancellationToken cancellationToken
     )
@@ -646,53 +779,109 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
             request.Path,
             request.Protocols,
             request.Origin,
-            HasAuthorization(request.Headers)
+            HasAuthorization(request.Headers),
+            OwnOriginFor(request.Authority)
         );
-        var response = SessionConnect.Accept(connect, _mount, _allowedOrigins, TakingSessions);
+        var judged = JudgeConnect(connect, cancellationToken);
+        if (judged.IsCompletedSuccessfully)
+        {
+            Admit(request, judged.Result, cancellationToken);
+            return;
+        }
+
+        // The origin check is waiting on a load (OT-SES-012). The worker moves on at once. The policy call holds one of
+        // OriginWaitCapacity places while it runs; a CONNECT past them is refused with 503 before the policy is called.
+        TrackPending(async () =>
+        {
+            var response = await judged.ConfigureAwait(false);
+            Admit(request, response, cancellationToken);
+        });
+    }
+
+    // The own origin is allowed only when the listener's certificate names the authority's host (design section 2).
+    // A listener without a certificate in hand (Start with a WebTransportListener) counts no own origin.
+    private string? OwnOriginFor(string authority)
+    {
+        if (_certificateNames is null)
+        {
+            return null;
+        }
+
+        if (
+            !Uri.TryCreate("https://" + authority, UriKind.Absolute, out var uri)
+            || !_certificateNames.Matches(uri.DnsSafeHost)
+        )
+        {
+            return null;
+        }
+
+        return OriginText.OwnOriginOf("https", authority);
+    }
+
+    // Runs once the CONNECT checks have answered. The session slot is taken only after the origin is allowed.
+    private void Admit(
+        WebTransportSessionRequest request,
+        SessionConnectResponse response,
+        CancellationToken cancellationToken
+    )
+    {
         if (!response.Accepted || response.Protocol is null || response.Codec is not { } codec)
         {
-            try
-            {
-                await request
-                    .RejectAsync(response.Status, cancellationToken: cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            catch (WebTransportException)
-            {
-                // The client left before the refusal was written.
-            }
-
+            TrackPending(() => RejectRequestAsync(request, response.Status));
             return;
         }
 
-        // OT-SES-005: past the cap, or with the accept queue full, the CONNECT is 503 and no session is built.
-        // The place is taken with a compare-and-swap before the accept, and released once, when the session's
-        // transport closed or when it never started.
-        if (_accepted.Reader.Count >= AcceptQueueCapacity || !TryReserveSlot())
+        // If the host began stopping while the origin check ran, refuse cleanly with 503 before
+        // AcceptAsync marks the request answered.
+        if (cancellationToken.IsCancellationRequested)
         {
-            try
-            {
-                await request
-                    .RejectAsync(503, cancellationToken: cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            catch (WebTransportException)
-            {
-                // The client left before the refusal was written.
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                // The host is stopping.
-            }
-
+            TrackPending(() => RejectRequestAsync(request, 503));
             return;
         }
 
+        // OT-SES-005: past the session cap, or while AcceptQueueCapacity started sessions already
+        // wait in _accepted, the CONNECT is 503 and no session is built. Only the session slot is
+        // reserved here; the accept-queue count increments only when a started session is enqueued.
+        if (!TryReserveSlotIfQueueHasRoom())
+        {
+            TrackPending(() => RejectRequestAsync(request, 503));
+            return;
+        }
+
+        TrackPending(() =>
+            AcceptAndStartAsync(request, response.Protocol, codec, cancellationToken)
+        );
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "Accept-and-start tasks run off the connect workers and must observe every exception, release the reserved slot once, and report unexpected failures via SessionTelemetry."
+    )]
+    private async Task AcceptAndStartAsync(
+        WebTransportSessionRequest request,
+        string protocol,
+        SessionCodecKind codec,
+        CancellationToken cancellationToken
+    )
+    {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            ReleaseSlot();
+            await RejectRequestAsync(request, 503).ConfigureAwait(false);
+            return;
+        }
+
+        using var acceptTimeout = new CancellationTokenSource(AcceptTimeout);
         WebTransportSession session;
         try
         {
+            // Once AcceptAsync starts, use its own 5 s limit (not linked to the host's stop token):
+            // the QUIC layer marks the request answered before writing, so cancelling with the stop
+            // token would prevent a clean 503, while an unbounded wait would let a stalling peer
+            // hold a session slot and block host disposal indefinitely.
             session = await request
-                .AcceptAsync(response.Protocol, cancellationToken: cancellationToken)
+                .AcceptAsync(protocol, cancellationToken: acceptTimeout.Token)
                 .ConfigureAwait(false);
         }
         catch (WebTransportException)
@@ -701,84 +890,98 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
             ReleaseSlot();
             return;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (acceptTimeout.IsCancellationRequested)
         {
+            // The accept timed out waiting for the peer; do not call RejectRequestAsync because
+            // the QUIC layer already marked the request answered.
             ReleaseSlot();
-            throw;
+            return;
         }
         catch (ArgumentException)
         {
             ReleaseSlot();
+            await RejectRequestAsync(request, 400).ConfigureAwait(false);
+            return;
+        }
+        catch (Exception exception)
+        {
+            ReleaseSlot();
+            SessionTelemetry.RecordAcceptFault(
+                SessionTransportKind.WebTransport,
+                "3",
+                SessionTelemetry.SessionStartFaultStage,
+                exception
+            );
+            return;
+        }
+
+        var wrapped = await TryStartServerAsync(session, codec).ConfigureAwait(false);
+        if (wrapped is null)
+        {
+            return;
+        }
+
+        var enqueued = false;
+        if (!cancellationToken.IsCancellationRequested)
+        {
+            lock (_capacityLock)
+            {
+                if (_accepted.Writer.TryWrite(wrapped))
+                {
+                    _queuedAccepted++;
+                    enqueued = true;
+                }
+            }
+        }
+
+        if (!enqueued)
+        {
             try
             {
-                await request
-                    .RejectAsync(400, cancellationToken: cancellationToken)
-                    .ConfigureAwait(false);
+                await wrapped.DisposeAsync().ConfigureAwait(false);
             }
-            catch (WebTransportException)
+            catch (Exception exception)
             {
-                // The client left before the refusal was written.
+                SessionTelemetry.RecordAcceptFault(
+                    SessionTransportKind.WebTransport,
+                    "3",
+                    SessionTelemetry.SessionStartFaultStage,
+                    exception
+                );
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                // The host is stopping.
-            }
-
-            return;
-        }
-
-        WebTransportServerSession wrapped;
-        try
-        {
-            wrapped = StartServer(session, codec);
-        }
-        catch (ArgumentException)
-        {
-            // StartServer disposed the duplex, which disposed this session. The listener keeps reading.
-            ReleaseSlot();
-            return;
-        }
-
-        if (cancellationToken.IsCancellationRequested)
-        {
-            await wrapped.DisposeAsync().ConfigureAwait(false);
-            return;
-        }
-
-        if (!_accepted.Writer.TryWrite(wrapped))
-        {
-            await wrapped.DisposeAsync().ConfigureAwait(false);
         }
     }
 
     [SuppressMessage(
         "Reliability",
         "CA2000:Dispose objects before losing scope",
-        Justification = "WebTransportServerSession.DisposeAsync disposes the server and the duplex. A constructor failure disposes both before the exception leaves."
+        Justification = "WebTransportServerSession.DisposeAsync disposes the server and the duplex. A failure disposes everything it created and releases the reserved slot once."
     )]
     [SuppressMessage(
         "Design",
         "CA1031:Do not catch general exception types",
-        Justification = "A session that fails to start must release the duplex it already started. The exception still leaves this method."
+        Justification = "A session that fails to start must release its resources, queue place and slot, report every fault through SessionTelemetry, and never escape."
     )]
-    private WebTransportServerSession StartServer(
+    private async Task<WebTransportServerSession?> TryStartServerAsync(
         WebTransportSession session,
         SessionCodecKind codec
     )
     {
-        var duplex = WebTransportDuplex.ForServer(
-            session,
-            codec,
-            _options.TimeProvider,
-            _options.StreamResetDisposeTimeout,
-            _options.SessionBufferBytes
-        );
+        WebTransportDuplex? duplex = null;
         SessionServer? server = null;
         Activity? activity = null;
         SessionHandlerScope? scope = null;
         WebTransportServerSession? wrapped = null;
+        var tracked = false;
         try
         {
+            duplex = WebTransportDuplex.ForServer(
+                session,
+                codec,
+                _options.TimeProvider,
+                _options.StreamResetDisposeTimeout,
+                _options.SessionBufferBytes
+            );
             // The activity of the session runs until its transport closes (SessionTelemetry). WebTransport runs over
             // HTTP/3.
             activity = SessionTelemetry.Establish(SessionTransportKind.WebTransport, "3");
@@ -823,6 +1026,7 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
             lock (_tracked)
             {
                 _tracked.Add(wrapped);
+                tracked = true;
             }
 
             duplex.AttachClosed(() =>
@@ -834,29 +1038,281 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
             wrapped.Server.Start();
             return wrapped;
         }
-        catch
+        catch (Exception exception)
         {
-            SessionTelemetry.End(activity);
+            SessionTelemetry.RecordAcceptFault(
+                SessionTransportKind.WebTransport,
+                "3",
+                SessionTelemetry.SessionStartFaultStage,
+                exception
+            );
+            await CleanupFailedStartAsync(
+                    wrapped,
+                    server,
+                    scope,
+                    duplex,
+                    session,
+                    activity,
+                    tracked
+                )
+                .ConfigureAwait(false);
+            return null;
+        }
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "Each failed-start cleanup step is guarded independently so one failure does not skip the next or escape the teardown task; every cleanup exception is reported via SessionTelemetry."
+    )]
+    private async Task CleanupFailedStartAsync(
+        WebTransportServerSession? wrapped,
+        SessionServer? server,
+        SessionHandlerScope? scope,
+        WebTransportDuplex? duplex,
+        WebTransportSession session,
+        Activity? activity,
+        bool tracked
+    )
+    {
+        try
+        {
             if (wrapped is not null)
             {
-                wrapped.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                try
+                {
+                    await wrapped.DisposeAsync().ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    SessionTelemetry.RecordAcceptFault(
+                        SessionTransportKind.WebTransport,
+                        "3",
+                        SessionTelemetry.SessionStartFaultStage,
+                        exception
+                    );
+                }
             }
             else
             {
                 if (server is not null)
                 {
-                    server.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                    try
+                    {
+                        await server.DisposeAsync().ConfigureAwait(false);
+                    }
+                    catch (Exception exception)
+                    {
+                        SessionTelemetry.RecordAcceptFault(
+                            SessionTransportKind.WebTransport,
+                            "3",
+                            SessionTelemetry.SessionStartFaultStage,
+                            exception
+                        );
+                    }
                 }
 
                 if (scope is not null)
                 {
-                    scope.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                    try
+                    {
+                        await scope.DisposeAsync().ConfigureAwait(false);
+                    }
+                    catch (Exception exception)
+                    {
+                        SessionTelemetry.RecordAcceptFault(
+                            SessionTransportKind.WebTransport,
+                            "3",
+                            SessionTelemetry.SessionStartFaultStage,
+                            exception
+                        );
+                    }
                 }
 
-                duplex.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                if (duplex is not null)
+                {
+                    try
+                    {
+                        await duplex.DisposeAsync().ConfigureAwait(false);
+                    }
+                    catch (Exception exception)
+                    {
+                        SessionTelemetry.RecordAcceptFault(
+                            SessionTransportKind.WebTransport,
+                            "3",
+                            SessionTelemetry.SessionStartFaultStage,
+                            exception
+                        );
+                    }
+                }
+                else
+                {
+                    try
+                    {
+                        await session.DisposeAsync().ConfigureAwait(false);
+                    }
+                    catch (Exception exception)
+                    {
+                        SessionTelemetry.RecordAcceptFault(
+                            SessionTransportKind.WebTransport,
+                            "3",
+                            SessionTelemetry.SessionStartFaultStage,
+                            exception
+                        );
+                    }
+                }
+            }
+        }
+        finally
+        {
+            if (!tracked)
+            {
+                ReleaseSlot();
             }
 
-            throw;
+            SessionTelemetry.End(activity);
+        }
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "A background refusal teardown must observe all exceptions so none escape unobserved."
+    )]
+    private static async Task RejectRequestAsync(WebTransportSessionRequest request, int status)
+    {
+        using var timeout = new CancellationTokenSource(RefusalTimeout);
+        try
+        {
+            await request
+                .RejectAsync(status, cancellationToken: timeout.Token)
+                .ConfigureAwait(false);
+        }
+        catch (WebTransportException)
+        {
+            // The client left before the refusal was written.
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            // The refusal timed out waiting for the peer.
+        }
+        catch (Exception exception)
+        {
+            SessionTelemetry.RecordAcceptFault(
+                SessionTransportKind.WebTransport,
+                "3",
+                SessionTelemetry.ConnectRefusalFaultStage,
+                exception
+            );
+        }
+    }
+
+    /// <summary>
+    /// The places this host's origin checks hold: <see cref="OriginWaitCapacity"/> at once. A check takes one when it
+    /// reaches the policy, and gives it back when the policy call really ends.
+    /// </summary>
+    private sealed class OriginWaitPlaces
+    {
+        private int _taken;
+
+        internal bool TryTake()
+        {
+            if (Interlocked.Increment(ref _taken) > OriginWaitCapacity)
+            {
+                Interlocked.Decrement(ref _taken);
+                return false;
+            }
+
+            return true;
+        }
+
+        internal void Give() => Interlocked.Decrement(ref _taken);
+    }
+
+    /// <summary>
+    /// Wraps the application's origin policy for one CONNECT. A policy call holds one of the host's places while it runs.
+    /// A call that finds no place is refused without calling the policy, and <see cref="OverCapacity"/> says so. A call
+    /// that outlasts <see cref="OriginPolicyTimeout"/> is refused (403, through the caller's fault path), and its place is
+    /// given back only when the call really ends, so the number of running policy calls stays bounded.
+    /// </summary>
+    private sealed class OriginWaitGate(IOpenTransportOriginPolicy inner, OriginWaitPlaces places)
+        : IOpenTransportOriginPolicy
+    {
+        // Grace above OriginListCache.LoadTimeout (5s) so a slow DB reload settles and returns the last good list
+        // before the WebTransport waiter gate times out with 403.
+        private static readonly TimeSpan OriginPolicyTimeout = TimeSpan.FromSeconds(6);
+
+        /// <summary>True when this CONNECT found no place, so the policy was not called and the CONNECT is refused with 503.</summary>
+        internal bool OverCapacity { get; private set; }
+
+        public ValueTask<bool> IsAllowedAsync(
+            SessionConnectRequest request,
+            CancellationToken cancellationToken
+        )
+        {
+            if (!places.TryTake())
+            {
+                OverCapacity = true;
+                return ValueTask.FromResult(false);
+            }
+
+            ValueTask<bool> call;
+            try
+            {
+                call = inner.IsAllowedAsync(request, cancellationToken);
+            }
+            catch
+            {
+                places.Give();
+                throw;
+            }
+
+            if (call.IsCompleted)
+            {
+                places.Give();
+                return call;
+            }
+
+            var pending = call.AsTask();
+            _ = pending.ContinueWith(
+                static (task, state) =>
+                {
+                    if (task.IsFaulted)
+                    {
+                        _ = task.Exception;
+                    }
+
+                    ((OriginWaitPlaces)state!).Give();
+                },
+                places,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default
+            );
+            return new ValueTask<bool>(pending.WaitAsync(OriginPolicyTimeout, cancellationToken));
+        }
+    }
+
+    private void TrackPending(Func<Task> work)
+    {
+        lock (_pending)
+        {
+            Task task = null!;
+            task = Task.Run(async () =>
+            {
+                try
+                {
+                    await work().ConfigureAwait(false);
+                }
+                finally
+                {
+                    lock (_pending)
+                    {
+                        _pending.Remove(task);
+                    }
+                }
+            });
+            _pending.Add(task);
         }
     }
 
@@ -875,25 +1331,75 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
         }
     }
 
-    /// <summary>Takes a place under the cap, or false when every place is held. No check-then-add race.</summary>
-    private bool TryReserveSlot()
+    /// <summary>Reserves a session slot when under the cap and fewer than <see cref="AcceptQueueCapacity"/> started sessions are queued.</summary>
+    private bool TryReserveSlotIfQueueHasRoom()
     {
-        var held = Volatile.Read(ref _sessions);
-        while (held < _maxSessions)
+        lock (_capacityLock)
         {
-            var seen = Interlocked.CompareExchange(ref _sessions, held + 1, held);
-            if (seen == held)
+            if (_queuedAccepted >= AcceptQueueCapacity || _sessions >= _maxSessions)
             {
-                return true;
+                return false;
             }
 
-            held = seen;
+            _sessions++;
+            return true;
         }
-
-        return false;
     }
 
-    private void ReleaseSlot() => Interlocked.Decrement(ref _sessions);
+    private void ReleaseSlot()
+    {
+        lock (_capacityLock)
+        {
+            _sessions--;
+        }
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "A host origin-policy predicate that throws must fail closed with 403 (OT-SES-005), report the exception through SessionTelemetry, and keep the accept loop running."
+    )]
+    private async ValueTask<SessionConnectResponse> JudgeConnect(
+        SessionConnectRequest connect,
+        CancellationToken cancellationToken
+    )
+    {
+        var gate = _options.OriginPolicy is { } policy
+            ? new OriginWaitGate(policy, _originPlaces)
+            : null;
+        try
+        {
+            var response = await SessionConnect
+                .AcceptAsync(
+                    connect,
+                    _mount,
+                    _allowedOrigins,
+                    gate,
+                    TakingSessions,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            // OriginWaitCapacity origin checks already wait: the policy was not called, and the CONNECT is 503, not 403.
+            return gate is { OverCapacity: true }
+                ? new SessionConnectResponse(503, null)
+                : response;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The host is stopping while the origin check waits: refuse with 503, as a stopping host does.
+            return new SessionConnectResponse(503, null);
+        }
+        catch (Exception exception)
+        {
+            SessionTelemetry.RecordAcceptFault(
+                SessionTransportKind.WebTransport,
+                "3",
+                SessionTelemetry.OriginPolicyFaultStage,
+                exception
+            );
+            return new SessionConnectResponse(403, null);
+        }
+    }
 
     private static bool HasAuthorization(IReadOnlyList<KeyValuePair<string, string>> headers)
     {

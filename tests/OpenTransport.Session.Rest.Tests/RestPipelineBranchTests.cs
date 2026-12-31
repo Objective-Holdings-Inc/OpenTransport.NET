@@ -212,7 +212,7 @@ internal sealed class RestPipelineBranchTests
         return app;
     }
 
-    private static RestHostOptions Options() => new([], new RestValidator());
+    private static RestHostOptions Options() => new(new RestValidator());
 
     private static RestOperation Operation(string method, string template)
     {

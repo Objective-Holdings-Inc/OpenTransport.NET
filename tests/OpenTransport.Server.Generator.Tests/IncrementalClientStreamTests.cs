@@ -827,9 +827,7 @@ internal sealed class IncrementalClientStreamTests
         var app = builder.Build();
         try
         {
-            var options = RestHost.Start(
-                new RestHostOptions(["https://app.example"], new AllowUserValidator())
-            );
+            var options = RestHost.Start(new RestHostOptions(new AllowUserValidator()));
             var restType = assembly.GetType("Demo.DemoRest")!;
             restType
                 .GetMethod("MapDemoRest", BindingFlags.Public | BindingFlags.Static)!
@@ -949,7 +947,6 @@ internal sealed class IncrementalClientStreamTests
         {
             var options = RestHost.Start(
                 new RestHostOptions(
-                    ["https://app.example"],
                     new AllowUserValidator(),
                     messageLimit: 256,
                     clientStreamLimit: 4096
@@ -2069,9 +2066,7 @@ internal sealed class IncrementalClientStreamTests
         var app = builder.Build();
         try
         {
-            var options = RestHost.Start(
-                new RestHostOptions(["https://app.example"], new AllowUserValidator())
-            );
+            var options = RestHost.Start(new RestHostOptions(new AllowUserValidator()));
             assembly
                 .GetType("Demo.DemoRest")!
                 .GetMethod("MapDemoRest", BindingFlags.Public | BindingFlags.Static)!
@@ -2769,7 +2764,7 @@ internal sealed class IncrementalClientStreamTests
         var bindings = assembly.GetType("Demo.DemoBindings")!;
         bindings
             .GetMethod("AddDemo", BindingFlags.Public | BindingFlags.Static)!
-            .Invoke(null, [services]);
+            .Invoke(null, [services, null]);
     }
 
     private static IOperationCatalog CreateCatalog(Assembly assembly) =>

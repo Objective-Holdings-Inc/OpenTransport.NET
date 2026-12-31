@@ -29,7 +29,6 @@ namespace OpenTransport.Server.Generator.Tests;
 internal sealed class ScopeInitializerTests
 {
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(5);
-    private static readonly string[] AllowedOrigins = ["https://app.example"];
 
     [Test]
     public async Task GeneratedSingleEndpoints_RunCallScopeInitializerAcrossAllFourShapesAndRest()
@@ -275,7 +274,7 @@ internal sealed class ScopeInitializerTests
         assembly
             .GetType("Demo.DemoBindings")!
             .GetMethod("AddDemo", BindingFlags.Public | BindingFlags.Static)!
-            .Invoke(null, [services]);
+            .Invoke(null, [services, null]);
         services.AddScoped(assembly.GetType("Demo.AmbientIdentity")!);
         services.AddScoped(assembly.GetType("Demo.ScopedGuard")!);
         services.AddScoped(
@@ -404,7 +403,7 @@ internal sealed class ScopeInitializerTests
         assembly
             .GetType("Demo.DemoBindings")!
             .GetMethod("AddDemo", BindingFlags.Public | BindingFlags.Static)!
-            .Invoke(null, [builder.Services]);
+            .Invoke(null, [builder.Services, null]);
         builder.Services.AddScoped(assembly.GetType("Demo.AmbientIdentity")!);
         builder.Services.AddScoped(assembly.GetType("Demo.ScopedGuard")!);
         builder.Services.AddScoped(
@@ -417,9 +416,7 @@ internal sealed class ScopeInitializerTests
         );
         var app = builder.Build();
         await using var appLifetime = app.ConfigureAwait(false);
-        var restOptions = RestHost.Start(
-            new RestHostOptions(["https://app.example"], new TestUserValidator())
-        );
+        var restOptions = RestHost.Start(new RestHostOptions(new TestUserValidator()));
         assembly
             .GetType("Demo.DemoRest")!
             .GetMethod("MapDemoRest", BindingFlags.Public | BindingFlags.Static)!
@@ -521,7 +518,7 @@ internal sealed class ScopeInitializerTests
         assembly
             .GetType("Demo.DemoBindings")!
             .GetMethod("AddDemo", BindingFlags.Public | BindingFlags.Static)!
-            .Invoke(null, [services]);
+            .Invoke(null, [services, null]);
         services.AddScoped<IOpenTransportCallScopeInitializer>(_ => new FaultingInitializer(() =>
             fault
         ));
@@ -719,7 +716,7 @@ internal sealed class ScopeInitializerTests
         assembly
             .GetType("Demo.DemoBindings")!
             .GetMethod("AddDemo", BindingFlags.Public | BindingFlags.Static)!
-            .Invoke(null, [services]);
+            .Invoke(null, [services, null]);
         services.AddScoped(assembly.GetType("Demo.SessionAmbient")!);
         services.AddScoped(assembly.GetType("Demo.SessionScopeGuard")!);
         services.AddScoped(
@@ -775,7 +772,7 @@ internal sealed class ScopeInitializerTests
         assembly
             .GetType("Demo.DemoBindings")!
             .GetMethod("AddDemo", BindingFlags.Public | BindingFlags.Static)!
-            .Invoke(null, [plainServices]);
+            .Invoke(null, [plainServices, null]);
         plainServices.AddScoped(assembly.GetType("Demo.SessionAmbient")!);
         var plainProvider = plainServices.BuildServiceProvider(
             new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true }
@@ -1106,13 +1103,7 @@ internal sealed class ScopeInitializerTests
             .GetMethod("MapDemoRest", BindingFlags.Public | BindingFlags.Static)!
             .Invoke(
                 null,
-                [
-                    app,
-                    RestHost.Start(
-                        new RestHostOptions(["https://app.example"], new TokenSubjectValidator())
-                    ),
-                    true,
-                ]
+                [app, RestHost.Start(new RestHostOptions(new TokenSubjectValidator())), true]
             );
         await app.StartAsync().ConfigureAwait(false);
         using var restClient = app.GetTestClient();
@@ -1150,10 +1141,10 @@ internal sealed class ScopeInitializerTests
                     null,
                     [
                         app,
-                        AllowedOrigins,
                         new OpenTransport.Session.SessionOptions(),
                         new TestUserValidator(),
                         8,
+                        null,
                     ]
                 )!;
         await using var hostLifetime = host.ConfigureAwait(false);
@@ -1286,7 +1277,7 @@ internal sealed class ScopeInitializerTests
         assembly
             .GetType("Demo.DemoBindings")!
             .GetMethod("AddDemo", BindingFlags.Public | BindingFlags.Static)!
-            .Invoke(null, [services]);
+            .Invoke(null, [services, null]);
         services.AddScoped(assembly.GetType("Demo.ScopedGuard")!);
         services.AddScoped(
             typeof(IOpenTransportSessionScopeInitializer),
@@ -1353,7 +1344,7 @@ internal sealed class ScopeInitializerTests
         assembly
             .GetType("Demo.DemoBindings")!
             .GetMethod("AddDemo", BindingFlags.Public | BindingFlags.Static)!
-            .Invoke(null, [services]);
+            .Invoke(null, [services, null]);
         services.AddScoped(assembly.GetType("Demo.SessionAmbient")!);
         services.AddScoped(assembly.GetType("Demo.CallAmbient")!);
         services.AddScoped(assembly.GetType("Demo.ScopedGuard")!);

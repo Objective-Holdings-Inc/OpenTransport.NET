@@ -69,7 +69,7 @@ catch (ArgumentNullException)
 
 try
 {
-    _ = new RestHostOptions(["https://app.example"], null!);
+    _ = new RestHostOptions(null!);
     return 1;
 }
 catch (ArgumentNullException)
@@ -77,10 +77,7 @@ catch (ArgumentNullException)
     // RestHostOptions is in the binary.
 }
 
-var options = new RestHostOptions(["https://app.example"], new SmokeValidator())
-{
-    RateLimiter = new SmokeRateLimiter(),
-};
+var options = new RestHostOptions(new SmokeValidator()) { RateLimiter = new SmokeRateLimiter() };
 var operation = new RestOperation(
     "GET",
     "v1/items/{id}",
@@ -179,10 +176,7 @@ live.WebHost.UseUrls("http://127.0.0.1:0");
 using var probe = new CollapseProbe("OpenTransport.Session.Rest", 7);
 live.Logging.AddProvider(probe);
 var liveApp = live.Build();
-var liveOptions = new RestHostOptions([], new SmokeValidator())
-{
-    ExceptionMapper = new SmokeMapper(),
-};
+var liveOptions = new RestHostOptions(new SmokeValidator()) { ExceptionMapper = new SmokeMapper() };
 var faulting = RestHost.Start(liveOptions);
 foreach (var (path, fault) in SmokeFaults.All)
 {
@@ -198,7 +192,7 @@ foreach (var (path, fault) in SmokeFaults.All)
 }
 
 // The published binary ends a stream whose subject is revoked (OT-SES-824).
-var watching = RestHost.Start(new RestHostOptions([], new SmokeValidator()));
+var watching = RestHost.Start(new RestHostOptions(new SmokeValidator()));
 _ = liveApp.MapOpenTransportRest(
     new RestOperation(
         "GET",

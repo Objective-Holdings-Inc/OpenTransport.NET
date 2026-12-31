@@ -371,9 +371,10 @@ OpenTransport.Session.SessionConnectRequest.HasFragment.get -> bool
 OpenTransport.Session.SessionConnectRequest.HasQuery.get -> bool
 OpenTransport.Session.SessionConnectRequest.OfferedProtocols.get -> System.Collections.Generic.IReadOnlyList<string!>!
 OpenTransport.Session.SessionConnectRequest.Origin.get -> string?
+OpenTransport.Session.SessionConnectRequest.OwnOrigin.get -> string?
 OpenTransport.Session.SessionConnectRequest.Path.get -> string!
 OpenTransport.Session.SessionConnectRequest.Query.get -> string?
-OpenTransport.Session.SessionConnectRequest.SessionConnectRequest(OpenTransport.Session.SessionTransportKind transport, string! target, System.Collections.Generic.IReadOnlyList<string!>! offeredProtocols, string? origin, bool hasAuthorizationHeader) -> void
+OpenTransport.Session.SessionConnectRequest.SessionConnectRequest(OpenTransport.Session.SessionTransportKind transport, string! target, System.Collections.Generic.IReadOnlyList<string!>! offeredProtocols, string? origin, bool hasAuthorizationHeader, string? ownOrigin = null) -> void
 OpenTransport.Session.SessionConnectRequest.Target.get -> string!
 OpenTransport.Session.SessionConnectRequest.Transport.get -> OpenTransport.Session.SessionTransportKind
 OpenTransport.Session.SessionConnectResponse
@@ -420,6 +421,7 @@ OpenTransport.Session.SessionOptions.MaximumCredentialLifetime.get -> System.Tim
 OpenTransport.Session.SessionOptions.MaximumCredentialLifetime.init -> void
 OpenTransport.Session.SessionOptions.OnCredentialRefreshed.get -> System.Action<OpenTransport.Session.SessionPrincipal!>?
 OpenTransport.Session.SessionOptions.OnCredentialRefreshed.init -> void
+OpenTransport.Session.SessionOptions.OriginPolicy.init -> void
 OpenTransport.Session.SessionOptions.RateLimiter.get -> OpenTransport.Session.IOpenTransportRateLimiter?
 OpenTransport.Session.SessionOptions.RateLimiter.init -> void
 OpenTransport.Session.SessionOptions.RefreshPolicy.get -> OpenTransport.Session.IRefreshPolicy!
@@ -678,7 +680,6 @@ static OpenTransport.Session.RefreshSchedule.Backoff(int refusalCount) -> System
 static OpenTransport.Session.RefreshSchedule.Delay(System.TimeSpan lifetime, System.TimeSpan refreshBeforeExpiration) -> System.TimeSpan
 static OpenTransport.Session.SessionCloseCodeExtensions.IsDefined(this OpenTransport.Session.SessionCloseCode code) -> bool
 static OpenTransport.Session.SessionCloseCodeExtensions.ToReason(this OpenTransport.Session.SessionCloseCode code) -> string!
-static OpenTransport.Session.SessionConnect.Accept(OpenTransport.Session.SessionConnectRequest! request, string! mount, System.Collections.Generic.IReadOnlyList<string!>! allowedOrigins, bool takingSessions = true) -> OpenTransport.Session.SessionConnectResponse!
 static OpenTransport.Session.SessionConnect.TryAcceptAnswer(System.Collections.Generic.IReadOnlyList<string!>! offered, string? answered, out OpenTransport.Session.SessionCodecKind codec) -> bool
 static OpenTransport.Session.SessionFrame.Drain.get -> OpenTransport.Session.SessionFrame!
 static OpenTransport.Session.SessionFrame.End.get -> OpenTransport.Session.SessionFrame!
@@ -707,3 +708,8 @@ OpenTransport.Session.OpenTransportImportAttribute
 OpenTransport.Session.OpenTransportImportAttribute.AssemblyMarker.get -> System.Type!
 OpenTransport.Session.OpenTransportImportAttribute.OpenTransportImportAttribute(System.Type! service, System.Type! assemblyMarker) -> void
 OpenTransport.Session.OpenTransportImportAttribute.Service.get -> System.Type!
+OpenTransport.Session.IOpenTransportOriginPolicy
+OpenTransport.Session.IOpenTransportOriginPolicy.IsAllowedAsync(OpenTransport.Session.SessionConnectRequest! request, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
+OpenTransport.Session.SessionOptions.OriginPolicy.get -> OpenTransport.Session.IOpenTransportOriginPolicy?
+OpenTransport.Session.SessionOptions.WithOriginPolicy(OpenTransport.Session.IOpenTransportOriginPolicy? originPolicy) -> OpenTransport.Session.SessionOptions!
+static OpenTransport.Session.SessionConnect.AcceptAsync(OpenTransport.Session.SessionConnectRequest! request, string! mount, System.Collections.Generic.IReadOnlyList<string!>! allowedOrigins, OpenTransport.Session.IOpenTransportOriginPolicy? originPolicy, bool takingSessions, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.SessionConnectResponse!>
