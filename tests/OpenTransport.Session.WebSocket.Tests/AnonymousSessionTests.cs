@@ -47,7 +47,7 @@ internal sealed class AnonymousSessionTests
             .Bound()
             .ConfigureAwait(false);
         await stream.WriteAsync(Frames.Get(), CancellationToken.None).Bound().ConfigureAwait(false);
-        await stream.WriteAsync(Frames.End(), CancellationToken.None).Bound().ConfigureAwait(false);
+        // No END after the OPEN, as in AuthorizerTests: the refusal's PROBLEM and RESET can arrive before a second write.
         var problem = Frames.Read(
             await stream.ReadAsync(CancellationToken.None).Bound().ConfigureAwait(false)
         );
@@ -125,6 +125,9 @@ internal sealed class WelcomeHandler : IOperationHandler
 
     public async ValueTask HandleAsync(OperationCall operation, CancellationToken cancellationToken)
     {
+        // Drain the client's END before answering (as ItemHandler does) so two-way END calls end cleanly without
+        // racing the WebSocket stop-sending RESET of OT-SES-332.
+        _ = await operation.Stream.ReadAsync(cancellationToken).ConfigureAwait(false);
         PrincipalWasNull = operation.Principal is null;
         _ = Interlocked.Increment(ref _calls);
         await operation.WriteMessageAsync(Payload, cancellationToken).ConfigureAwait(false);

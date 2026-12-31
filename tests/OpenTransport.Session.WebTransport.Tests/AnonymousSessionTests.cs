@@ -41,7 +41,8 @@ internal sealed class AnonymousSessionTests
             .Bound()
             .ConfigureAwait(false);
         await stream.WriteAsync(Frames.Get(), CancellationToken.None).Bound().ConfigureAwait(false);
-        await stream.WriteAsync(Frames.End(), CancellationToken.None).Bound().ConfigureAwait(false);
+        // No END after the OPEN, as in AuthorizerTests: the refusal answers from it and stops the client's sending, so
+        // a later write races that stop.
         var problem = Frames.Read(
             await stream.ReadAsync(CancellationToken.None).Bound().ConfigureAwait(false)
         );

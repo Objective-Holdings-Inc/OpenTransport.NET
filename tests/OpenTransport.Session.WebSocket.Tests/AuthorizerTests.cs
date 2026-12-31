@@ -42,7 +42,8 @@ internal sealed class AuthorizerTests
             .Bound()
             .ConfigureAwait(false);
         await stream.WriteAsync(Frames.Get(), CancellationToken.None).Bound().ConfigureAwait(false);
-        await stream.WriteAsync(Frames.End(), CancellationToken.None).Bound().ConfigureAwait(false);
+        // No END after the OPEN: the refusal's PROBLEM and RESET can reach the client before a second write, and a write
+        // after the client's own RESET is refused (OT-SES-332), so an END written here races the refusal.
         var problem = Frames.Read(
             await stream.ReadAsync(CancellationToken.None).Bound().ConfigureAwait(false)
         );
