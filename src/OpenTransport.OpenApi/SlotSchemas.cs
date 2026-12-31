@@ -70,6 +70,12 @@ internal static class SlotSchemas
         JsonNode.Parse(LeafJson[kind])
         ?? throw new InvalidOperationException("slot schema for " + kind + " is empty");
 
+    /// <summary>
+    /// The bytes of the compact JSON of a leaf kind, as the emitter writes it before the writer's indentation. The literals
+    /// are ASCII, so a character is a byte.
+    /// </summary>
+    internal static int LeafBytes(string kind) => LeafJson[kind].Length;
+
     /// <summary>Whether <paramref name="kind"/> is one of the 27 leaf kinds.</summary>
     public static bool IsLeaf(string kind) => LeafJson.ContainsKey(kind);
 

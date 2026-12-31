@@ -153,6 +153,58 @@ internal static class TypeExpressions
         return count;
     }
 
+    /// <summary>
+    /// The length of <see cref="TypeExpr.Text"/> of an expression, counted by walking it: the text itself is not built. The
+    /// walk visits the same nodes as <see cref="Parts"/> and adds the characters each node writes around its children. It
+    /// stops once the length passes <paramref name="limit"/>, so the caller refuses a text too long for its budget before
+    /// the walk goes further. Names are ASCII, so a character is a byte.
+    /// </summary>
+    public static long TextLength(TypeExpr expression, long limit)
+    {
+        long length = 0;
+        var pending = new Stack<TypeExpr>();
+        pending.Push(expression);
+        while (pending.Count > 0 && length <= limit)
+        {
+            switch (pending.Pop())
+            {
+                case KindExpr kind:
+                    length += kind.Kind.Length;
+                    break;
+                case NamedExpr { Args.Count: 0 } bare:
+                    length += bare.Name.Length;
+                    break;
+                case NamedExpr named:
+                    // The name, '<', '>' and a comma between each two arguments.
+                    length += named.Name.Length + 2 + named.Args.Count - 1;
+                    foreach (var argument in named.Args)
+                    {
+                        pending.Push(argument);
+                    }
+
+                    break;
+                case ListExpr list:
+                    length += "list<>".Length;
+                    pending.Push(list.Item);
+                    break;
+                case MapExpr { UuidKeys: true } uuidMap:
+                    length += "map<uuid,>".Length;
+                    pending.Push(uuidMap.Value);
+                    break;
+                case MapExpr map:
+                    length += "map<>".Length;
+                    pending.Push(map.Value);
+                    break;
+                case NullableExpr nullable:
+                    length += "nullable<>".Length;
+                    pending.Push(nullable.Inner);
+                    break;
+            }
+        }
+
+        return length;
+    }
+
     public static TypeExpr Substitute(
         TypeExpr expression,
         IReadOnlyDictionary<string, TypeExpr> map
@@ -278,5 +330,102 @@ internal static class TypeExpressions
                     : null
                 : new NamedExpr(name, arguments);
         }
+    }
+}
+
+/// <summary>
+/// The structural equality of type expressions: a closed use is found by its structure, never by its text. The text of a
+/// closing can be millions of characters long (a thousand arguments, each a name of four thousand), and building it for
+/// every reach would allocate it again and again. The walk is an explicit stack, so the depth of an expression costs no stack.
+/// </summary>
+internal sealed class StructuralComparer : IEqualityComparer<TypeExpr>
+{
+    /// <summary>The one instance.</summary>
+    public static readonly StructuralComparer Instance = new();
+
+    /// <inheritdoc/>
+    public bool Equals(TypeExpr? x, TypeExpr? y)
+    {
+        var pending = new Stack<(TypeExpr, TypeExpr)>();
+        pending.Push((x!, y!));
+        while (pending.Count > 0)
+        {
+            var (a, b) = pending.Pop();
+            if (ReferenceEquals(a, b))
+            {
+                continue;
+            }
+
+            switch (a, b)
+            {
+                case (KindExpr ka, KindExpr kb)
+                    when string.Equals(ka.Kind, kb.Kind, StringComparison.Ordinal):
+                    break;
+                case (ListExpr la, ListExpr lb):
+                    pending.Push((la.Item, lb.Item));
+                    break;
+                case (NullableExpr na, NullableExpr nb):
+                    pending.Push((na.Inner, nb.Inner));
+                    break;
+                case (MapExpr ma, MapExpr mb) when ma.UuidKeys == mb.UuidKeys:
+                    pending.Push((ma.Value, mb.Value));
+                    break;
+                case (NamedExpr na, NamedExpr nb)
+                    when string.Equals(na.Name, nb.Name, StringComparison.Ordinal)
+                        && na.Args.Count == nb.Args.Count:
+                    for (var i = 0; i < na.Args.Count; i++)
+                    {
+                        pending.Push((na.Args[i], nb.Args[i]));
+                    }
+
+                    break;
+                default:
+                    return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <inheritdoc/>
+    public int GetHashCode(TypeExpr obj)
+    {
+        var hash = new HashCode();
+        var pending = new Stack<TypeExpr>();
+        pending.Push(obj);
+        while (pending.Count > 0)
+        {
+            switch (pending.Pop())
+            {
+                case KindExpr kind:
+                    hash.Add(1);
+                    hash.Add(kind.Kind, StringComparer.Ordinal);
+                    break;
+                case ListExpr list:
+                    hash.Add(2);
+                    pending.Push(list.Item);
+                    break;
+                case NullableExpr nullable:
+                    hash.Add(3);
+                    pending.Push(nullable.Inner);
+                    break;
+                case MapExpr map:
+                    hash.Add(map.UuidKeys ? 5 : 4);
+                    pending.Push(map.Value);
+                    break;
+                case NamedExpr named:
+                    hash.Add(6);
+                    hash.Add(named.Name, StringComparer.Ordinal);
+                    hash.Add(named.Args.Count);
+                    foreach (var argument in named.Args)
+                    {
+                        pending.Push(argument);
+                    }
+
+                    break;
+            }
+        }
+
+        return hash.ToHashCode();
     }
 }

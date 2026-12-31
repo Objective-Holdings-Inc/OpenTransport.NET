@@ -27,10 +27,15 @@
 // 2. Banned terms: product, tenant or personal names of the organisation that sponsors the repo. The
 //    terms are not stored here: they come from the OT_BANNED_TERMS environment variable (a regular
 //    expression), set from the repository variable BANNED_TERMS in CI and from the maintainer's own
-//    environment locally. A file is skipped only when its extension is a known binary one (binaryExtensions)
-//    and it holds a NUL byte; every other file is scanned, NUL bytes and all. A line is tested as it is and again
+//    environment locally. A file is skipped only when its extension is a known binary one (binaryExtensions),
+//    it holds a NUL byte and it does not start with a UTF-16 or UTF-32 byte order mark; every other file is
+//    scanned, NUL bytes and all. A line is tested as it is and again
 //    with its NUL bytes removed, so a NUL byte cannot split a term, and a UTF-16 file without a byte order mark
-//    (one NUL byte between the characters) is found too (#177).
+//    (one NUL byte between the characters) is found too (#177). A file that starts with a UTF-16 or UTF-32 byte
+//    order mark is scanned whatever its extension. A line is tested as each decoding of the file reads it: the
+//    reader's (UTF-8, or the encoding its byte order mark names), UTF-16 in both byte orders (first, for a file with
+//    NUL bytes and no byte order mark), and, for a file that is not valid UTF-8, Latin-1 and Windows-1252. The hit
+//    lines are those of the first decoding that hits, so a term is reported once with that decoding's line number.
 //
 //   dotnet Scripts/BannedTerms.cs                  both scans
 //   dotnet Scripts/BannedTerms.cs --packages-only  the package scan alone (CI runs it unconditionally)
@@ -45,6 +50,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
@@ -169,6 +175,10 @@ HashSet<string> binaryExtensions = new(StringComparer.OrdinalIgnoreCase)
     ".p12",
     ".der",
 };
+
+// Windows-1252 is not in the runtime's built-in encodings; the code pages provider ships with the shared framework.
+Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+var windows1252 = Encoding.GetEncoding(1252);
 var hits = 0;
 foreach (var name in names)
 {
@@ -177,28 +187,40 @@ foreach (var name in names)
         continue;
     }
 
-    if (IsBinaryFile(name, binaryExtensions))
+    var bytes = File.ReadAllBytes(name);
+    if (IsBinaryFile(name, bytes, binaryExtensions))
     {
         continue;
     }
 
-    var lineNumber = 0;
-    foreach (var line in File.ReadLines(name))
+    // The lines come from the first decoding that hits. Another decoding of the same bytes has other line breaks (a UTF-16
+    // file with CRLF reads as UTF-8 with a line break on each of its CR and LF bytes), so its line numbers are not the
+    // file's, and a term would be reported once for each decoding that hits it.
+    var hitLines = new SortedSet<int>();
+    foreach (var text in Decodings(bytes, windows1252))
     {
-        lineNumber++;
-        // A NUL byte inside a term (forbidden\0term) hides it from the line as it is; a UTF-16 file without a byte order
-        // mark reads as one NUL byte between the characters. Both are found in the line with its NUL bytes removed.
-        if (
-            regex.IsMatch(line)
-            || (
-                line.Contains('\0', StringComparison.Ordinal)
-                && regex.IsMatch(line.Replace("\0", "", StringComparison.Ordinal))
-            )
-        )
+        var lineNumber = 0;
+        var lines = new SortedSet<int>();
+        foreach (var line in Lines(text))
         {
-            Console.WriteLine($"{name}:{lineNumber}: banned term");
-            hits++;
+            lineNumber++;
+            if (IsHit(regex, line))
+            {
+                lines.Add(lineNumber);
+            }
         }
+
+        if (lines.Count > 0)
+        {
+            hitLines = lines;
+            break;
+        }
+    }
+
+    foreach (var lineNumber in hitLines)
+    {
+        Console.WriteLine($"{name}:{lineNumber}: banned term");
+        hits++;
     }
 }
 
@@ -266,11 +288,78 @@ static bool IsPackageFile(string name) =>
     || name.EndsWith(".nuspec", StringComparison.OrdinalIgnoreCase)
     || name.EndsWith(".cs", StringComparison.OrdinalIgnoreCase);
 
-// A file the banned-terms scan skips: a known binary extension and a NUL byte. The extension alone decides nothing, so a
-// text file named notes.bin is still scanned (#177); a NUL byte alone does not skip a text file, so it cannot hide a term.
-static bool IsBinaryFile(string name, HashSet<string> extensions) =>
+// A file the banned-terms scan skips: a known binary extension, a NUL byte, and no UTF-16 or UTF-32 byte order mark. The
+// extension alone decides nothing, so a text file named notes.bin is still scanned (#177); a NUL byte alone does not skip
+// a text file, so it cannot hide a term; and a file that starts with a wide byte order mark is text, whatever its extension.
+static bool IsBinaryFile(string name, byte[] bytes, HashSet<string> extensions) =>
     extensions.Contains(Path.GetExtension(name))
-    && Array.IndexOf(File.ReadAllBytes(name), (byte)0) >= 0;
+    && !StartsWithWideByteOrderMark(bytes)
+    && Array.IndexOf(bytes, (byte)0) >= 0;
+
+// FE FF (UTF-16 big-endian), FF FE (UTF-16 little-endian, and UTF-32 little-endian, which begins with it) and 00 00 FE FF
+// (UTF-32 big-endian).
+static bool StartsWithWideByteOrderMark(byte[] bytes) =>
+    bytes is [0xFE, 0xFF, ..] or [0xFF, 0xFE, ..] or [0x00, 0x00, 0xFE, 0xFF, ..];
+
+// The text of a file in each decoding the term scan reads it as, in the order it is tried: the reader's first (UTF-8, or the
+// encoding that a byte order mark names), then UTF-16 in both byte orders, for a file without a byte order mark (one NUL byte
+// between the characters of ASCII), and, for a file that is not valid UTF-8, Latin-1 and Windows-1252. A file that has NUL
+// bytes and no byte order mark is read as UTF-16 first, since that is the likelier encoding. A decoding never fails: a byte
+// it cannot read is a replacement character, so no file is refused for its encoding.
+static IEnumerable<string> Decodings(byte[] bytes, Encoding windows1252)
+{
+    var wideFirst =
+        Array.IndexOf(bytes, (byte)0) >= 0
+        && !StartsWithWideByteOrderMark(bytes)
+        && !(bytes is [0xEF, 0xBB, 0xBF, ..]);
+    if (wideFirst)
+    {
+        yield return Encoding.Unicode.GetString(bytes);
+        yield return Encoding.BigEndianUnicode.GetString(bytes);
+    }
+
+    using (
+        var reader = new StreamReader(
+            new MemoryStream(bytes),
+            Encoding.UTF8,
+            detectEncodingFromByteOrderMarks: true
+        )
+    )
+    {
+        yield return reader.ReadToEnd();
+    }
+
+    if (!wideFirst)
+    {
+        yield return Encoding.Unicode.GetString(bytes);
+        yield return Encoding.BigEndianUnicode.GetString(bytes);
+    }
+
+    if (!System.Text.Unicode.Utf8.IsValid(bytes))
+    {
+        yield return Encoding.Latin1.GetString(bytes);
+        yield return windows1252.GetString(bytes);
+    }
+}
+
+// The lines of a text, split as a reader splits them: at a line feed, a carriage return or both.
+static IEnumerable<string> Lines(string text)
+{
+    using var reader = new StringReader(text);
+    string? line;
+    while ((line = reader.ReadLine()) is not null)
+    {
+        yield return line;
+    }
+}
+
+// A line is a hit as it is, and with its NUL bytes removed, so a NUL byte inside a term (forbidden\0term) cannot hide it.
+static bool IsHit(Regex regex, string line) =>
+    regex.IsMatch(line)
+    || (
+        line.Contains('\0', StringComparison.Ordinal)
+        && regex.IsMatch(line.Replace("\0", "", StringComparison.Ordinal))
+    );
 
 // The package ids a tracked file names, with the file and line, or the problem that stops the gate from reading a reference
 static IEnumerable<(string File, int Line, string Id, string? Problem)> References(

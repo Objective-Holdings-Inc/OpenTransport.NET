@@ -9,7 +9,10 @@
 #   the package scan (a hit still exits 1) nor passes a clean run (exit 2); --packages-only needs no pattern.
 #   the term cases: a term is a hit in a text file, with or without a NUL byte, in a file of a binary extension that
 #   holds no NUL byte, split by a NUL byte, and in UTF-16 with and without a byte order mark; a binary file with a NUL
-#   byte is skipped.
+#   byte is skipped, but a UTF-16 or UTF-32 file with its byte order mark is scanned whatever its extension; a non-ASCII
+#   term is a hit in Latin-1, in Windows-1252 and in UTF-16 without a byte order mark; a file that is not valid UTF-8 and
+#   holds no term passes; a UTF-16 file without a byte order mark and with CRLF line breaks reports its term once,
+#   on the line the term is on.
 # Usage: Scripts/banned-packages-selftest.sh     exit 0 when every case holds.
 set -u
 script="$(cd "$(dirname "$0")" && pwd)/BannedTerms.cs"
@@ -316,6 +319,53 @@ expect "a UTF-16 little-endian text file without a BOM is scanned" "$d" 1 "wide-
 d=$(new_repo utf16-be-no-bom)
 python3 -c 'import pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes("forbidden-selftest-token\n".encode("utf-16-be"))' "$d/wide-be.txt"
 expect "a UTF-16 big-endian text file without a BOM is scanned" "$d" 1 "wide-be.txt:1: banned term"
+
+d=$(new_repo wide-bom-png)
+python3 -c 'import pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes("forbidden-selftest-token\n".encode("utf-16"))' "$d/icon.png"
+expect "a UTF-16 file with a byte order mark is scanned whatever its binary extension" "$d" 1 "icon.png:1: banned term"
+
+d=$(new_repo utf32-bom-bin)
+python3 -c 'import pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes("forbidden-selftest-token\n".encode("utf-32"))' "$d/icon.bin"
+expect "a UTF-32 file with a byte order mark is scanned whatever its binary extension" "$d" 1 "icon.bin:1: banned term"
+
+d=$(new_repo utf16-be-bom-exe)
+python3 -c 'import pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes(b"\xfe\xff" + "forbidden-selftest-token\n".encode("utf-16-be"))' "$d/tool.exe"
+expect "a UTF-16 big-endian file with a byte order mark is scanned whatever its binary extension" "$d" 1 "tool.exe:1: banned term"
+
+export OT_BANNED_TERMS='forbidden-selftest-caf\u00e9'
+d=$(new_repo latin1)
+python3 -c 'import pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes("forbidden-selftest-café\n".encode("latin-1"))' "$d/latin1.txt"
+expect "a Latin-1 text file that is not valid UTF-8 is scanned" "$d" 1 "latin1.txt:1: banned term"
+
+export OT_BANNED_TERMS='forbidden-selftest-\u20ac'
+d=$(new_repo windows1252)
+python3 -c 'import pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes("forbidden-selftest-€\n".encode("cp1252"))' "$d/cp1252.txt"
+expect "a Windows-1252 text file that is not valid UTF-8 is scanned" "$d" 1 "cp1252.txt:1: banned term"
+
+export OT_BANNED_TERMS='forbidden-selftest-caf\u00e9'
+d=$(new_repo utf16-le-accent)
+python3 -c 'import pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes("forbidden-selftest-café\n".encode("utf-16-le"))' "$d/accent-le.txt"
+expect "a UTF-16 little-endian file without a BOM, with a non-ASCII term, is scanned" "$d" 1 "accent-le.txt:1: banned term"
+
+d=$(new_repo utf16-be-accent)
+python3 -c 'import pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes("forbidden-selftest-café\n".encode("utf-16-be"))' "$d/accent-be.txt"
+expect "a UTF-16 big-endian file without a BOM, with a non-ASCII term, is scanned" "$d" 1 "accent-be.txt:1: banned term"
+
+export OT_BANNED_TERMS='forbidden-selftest-token'
+d=$(new_repo crlf-utf16)
+python3 -c 'import pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes("one\r\nforbidden-selftest-token\r\nthree\r\n".encode("utf-16-le"))' "$d/crlf.txt"
+expect "a UTF-16 little-endian file without a BOM and with CRLF reports the term on line 2" "$d" 1 "crlf.txt:2: banned term"
+reports=$(cd "$d" && git add -A && dotnet Scripts/BannedTerms.cs 2>&1 | grep -c "crlf.txt:")
+if [ "$reports" = 1 ]; then
+  echo "ok   the CRLF file's term is reported once, not once per decoding"
+else
+  echo "FAIL the CRLF file's term is reported $reports times (want 1)"
+  failures=$((failures + 1))
+fi
+
+d=$(new_repo invalid-utf8-clean)
+python3 -c 'import pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes(b"bad \xc3\x28 bytes\n")' "$d/bad.txt"
+expect "a file that is not valid UTF-8 and holds no term still passes" "$d" 0 "banned-terms: ok"
 export OT_BANNED_TERMS='no-such-term-in-the-selftest'
 
 d=$(new_repo clean)

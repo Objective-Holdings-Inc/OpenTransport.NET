@@ -4,12 +4,28 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Security review of the document budget and the banned-terms scan (`OpenTransport.OpenApi`, `Scripts/BannedTerms.cs`)
+
+- Fixed: `emit-openapi` charges the closed-type ids, the generic arguments and their references, the schema keys, the
+  composed paths, the session keys and the operation ids to the 64 MiB text budget before it builds them. It checks the
+  parts of a substituted member before its text exists. A catalog of closings with no members, or of long paths, is
+  refused with `document-size-limit` after a few of them. The budget also charges each schema node the compact JSON it
+  writes, without indentation (a leaf such as `int32` is 138 bytes), so a document of many properties can now be refused
+  by the 64 MiB budget before the 1,048,576-property total. The writer's count of the written document is unchanged.
+  Inherited roles, operation fields, problem responses, parameters, tags and the second copy of an inline schema are
+  charged the same way, and a composed path is checked against the budget as a temporary and charged once per path key.
+- Fixed: the banned-terms scan reads a file that starts with a UTF-16 or UTF-32 byte order mark whatever its extension.
+  It also matches a non-ASCII term in Latin-1 and Windows-1252 files, and in UTF-16 without a byte order mark. A file
+  in one of those encodings that holds a banned term is now a hit, reported once, on the line of the decoding that hits
+  (a UTF-16 file with CRLF line breaks was reported on two lines).
+
 ### `emit-openapi` bounds the size of the document (`OpenTransport.OpenApi`, `OpenTransport.ClientGenerator`; #173)
 
 - `emit-openapi` refuses, as OTG0014, a document of more than 1,048,576 properties or with more than 64 MiB of text in its
   properties or as written (`document-size-limit`), and a document that closes more than 16,384 types
   (`generic-instantiation-limit`). A catalog that `emit-openapi` accepted before can now be refused by these emitter limits.
-  `docs/diagnostics.md` lists them.
+  `OpenApiEmitter.Emit` called directly on an unchecked catalog now refuses two operations that compose the same route
+  (`duplicate-path`, OT-CAT-070); before, the second overwrote or merged into the first.
 - Fixed: `--servers` is written as given. Its value was run through path resolution, which failed on Windows.
 
 ### Licence metadata of `OpenTransport.ClientGenerator`

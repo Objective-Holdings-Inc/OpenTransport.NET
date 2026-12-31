@@ -29,9 +29,17 @@ internal sealed class SchemaBuilder
     private readonly Catalog _catalog;
     private readonly Dictionary<string, JsonObject> _schemas = new(StringComparer.Ordinal);
     private readonly HashSet<string> _closed = new(StringComparer.Ordinal);
+
+    // The id of each closed use by its structure, so a reach or a reference of a closed type never builds its id again
+    // (review S1, #173). The text of a closing can be millions of characters long.
+    private readonly Dictionary<TypeExpr, string> _closedIds = new(StructuralComparer.Instance);
     private IReadOnlySet<string> _openParameters = new HashSet<string>(StringComparer.Ordinal);
 
-    public SchemaBuilder(Catalog catalog) => _catalog = catalog;
+    internal SchemaBuilder(Catalog catalog, long documentBytes)
+    {
+        _catalog = catalog;
+        _maxBytes = documentBytes;
+    }
 
     public JsonObject Components()
     {
@@ -87,6 +95,39 @@ internal sealed class SchemaBuilder
 
     public JsonNode SchemaOf(TypeExpr expression) => Inline(expression);
 
+    // Counts text the document will hold, before the text is built. A count past the emit's budget is refused as
+    // document-size-limit (#173). PathBuilder charges the paths, roles and operation ids it builds to the same budget.
+    internal void Charge(long bytes)
+    {
+        CheckRoom(bytes);
+        _documentBytes += bytes;
+    }
+
+    // Refuses, without charging, a text of the given bytes that would not fit the budget that is left. A temporary is
+    // checked this way before it is built, and only what the document keeps is charged.
+    internal void CheckRoom(long bytes)
+    {
+        if (bytes > _maxBytes - _documentBytes)
+        {
+            throw new OpenApiException(
+                "invalid-catalog",
+                "document-size-limit: the emitted document holds more than "
+                    + _maxBytes
+                    + " bytes of text"
+            );
+        }
+    }
+
+    // A schema that the document writes twice (application/json and application/msgpack, or the two frame media types).
+    // Inline charges the one tree it builds; the second copy the document holds is charged before it is made.
+    internal JsonObject SchemaWrittenTwice(TypeExpr expression)
+    {
+        var before = _documentBytes;
+        var schema = Inline(expression);
+        Charge(_documentBytes - before);
+        return schema;
+    }
+
     private void ReachOperation(CatalogOperation op)
     {
         foreach (var p in op.Parameters)
@@ -120,23 +161,63 @@ internal sealed class SchemaBuilder
     // (#173). The closed-type total repeats the catalog-wide closed-use bound of OT-CAT-022 (MAX_CLOSED_USES in
     // TypeRules.Generics.cs, 16,384) and is refused as generic-instantiation-limit. The property total and the byte total
     // are this emitter's own limits, refused as document-size-limit: OT-CAT-022 never counts the inherited members of
-    // ordinary types. The property total has the value of MAX_CLOSED_PARTS too, but it is a different bound. The copies
-    // are not shared because the generator project references this one, not the reverse.
+    // ordinary types. The property total has the value of MAX_CLOSED_PARTS too, but it is a different bound. The byte total
+    // is the text of the document, charged as it is built (_documentBytes, #173). The copies are not shared because the
+    // generator project references this one, not the reverse.
     private const int MaxTotalClosed = 16_384;
 
     private const int MaxTotalProperties = 1_048_576;
 
     // A closing is emitted from a worklist, not from the call that found it: a chain of closings, each in a member of the
-    // one before, would spend a frame for every link and every level between them.
-    private readonly Queue<NamedExpr> _pending = new();
+    // one before, would spend a frame for every link and every level between them. It is queued with its id, the name it is
+    // written under, so the id is built once.
+    private readonly Queue<(string Id, NamedExpr Named)> _pending = new();
     private bool _draining;
     private int _closedAtThisUse;
     private int _totalProperties;
 
-    // The text the properties have added so far, in UTF-8 bytes. The writer's count of the whole document is the exact
-    // bound; this one refuses before the nodes of a long description are built, and it counts the inherited text again for
-    // every subtype that copies it.
-    private long _propertyTextBytes;
+    // The text the document holds so far, in UTF-8 bytes, against the budget this emit was given (MaxDocumentBytes for the
+    // public entry points). Strings are charged before they are built and nodes before they are added, so a closing, a path
+    // or a long description that would pass the budget is refused before its text exists. A closed type's id is built once,
+    // after its text length is checked against the budget that is left (CheckRoom of TextLength), and kept in _closedIds;
+    // the id set charges it when the type first closes. A reference to a closed type is charged as Inline writes it, at the
+    // length of the kept id.
+    //
+    // A node is charged the compact JSON it writes around its text, without the indentation the writer adds: the skeletons
+    // below are the literals the emitter writes, and a leaf is charged its own compact JSON (SlotSchemas.LeafBytes). The
+    // writer counts the written document, indentation included, and that count stays the exact bound.
+    private readonly long _maxBytes;
+    private long _documentBytes;
+
+    private static readonly long ListBytes = Utf8Bytes(
+        "{\"type\":\"array\",\"items\":,\"x-opentransport-kind\":\"list\"}"
+    );
+
+    private static readonly long MapBytes = Utf8Bytes(
+        "{\"type\":\"object\",\"additionalProperties\":,\"x-opentransport-kind\":\"map\"}"
+    );
+
+    private static readonly long UuidKeysBytes =
+        Utf8Bytes(",\"propertyNames\":")
+        + Utf8Bytes(SlotSchemas.UuidPropertyNames().ToJsonString());
+
+    private static readonly long NullableBytes = Utf8Bytes("{\"anyOf\":[,{\"type\":\"null\"}]}");
+
+    private static readonly long RefBytes = Utf8Bytes("{\"$ref\":\"\"}");
+
+    private static readonly long DynamicRefBytes = Utf8Bytes("{\"$dynamicRef\":\"\"}");
+
+    private static readonly long ObjectBytes = Utf8Bytes(
+        "{\"type\":\"object\",\"properties\":{},\"required\":[],\"additionalProperties\":false,\"x-opentransport-member-order\":[]}"
+    );
+
+    private static readonly long GenericBytes = Utf8Bytes(
+        ",\"x-opentransport-generic\":{\"template\":\"\",\"args\":[]}"
+    );
+
+    private const string SchemaRef = "#/components/schemas/";
+
+    private static long Utf8Bytes(string json) => Encoding.UTF8.GetByteCount(json);
 
     // One use site: an expression of the catalog (a member, a parameter, a request, a response, a closed use). What its
     // closings reach in turn is part of it.
@@ -157,6 +238,22 @@ internal sealed class SchemaBuilder
         }
 
         _draining = false;
+    }
+
+    // The id of a closed use. A structure seen before has its id already, so nothing is built. A new one is built only after
+    // its length is checked against the budget that is left: TextLength is no shorter than the id (a list is written List_ and
+    // a map Map_, both shorter than their text), and it stops at the budget. The id is kept in _closedIds.
+    private string ClosedId(NamedExpr named)
+    {
+        if (_closedIds.TryGetValue(named, out var known))
+        {
+            return known;
+        }
+
+        CheckRoom(TypeExpressions.TextLength(named, _maxBytes - _documentBytes));
+        var id = SchemaNamer.Of(named);
+        _closedIds[named] = id;
+        return id;
     }
 
     private void ReachCore(TypeExpr expression)
@@ -186,7 +283,10 @@ internal sealed class SchemaBuilder
                     break;
                 }
 
-                var id = SchemaNamer.Of(named);
+                // ClosedId builds the id once per closed type, after checking its text length against the budget that is left:
+                // the text is no shorter than the id. The set records each closed type once, so a type that is reached again
+                // is not charged again.
+                var id = ClosedId(named);
                 if (_closed.Add(id))
                 {
                     if (++_closedAtThisUse > MaxClosed)
@@ -209,6 +309,9 @@ internal sealed class SchemaBuilder
                         );
                     }
 
+                    // Names are ASCII here: the parser admits letters, digits and dots only.
+                    Charge(id.Length);
+
                     // A closing that makes a closed member type nest more than 64 levels (a template whose member closes it
                     // again with a larger argument, Node<Box<T>>) is refused (OT-CAT-053).
                     if (TypeExpressions.Depth(named) > MaxNesting)
@@ -228,7 +331,7 @@ internal sealed class SchemaBuilder
                         ReachCore(arg);
                     }
 
-                    _pending.Enqueue(named);
+                    _pending.Enqueue((id, named));
                 }
 
                 break;
@@ -262,6 +365,7 @@ internal sealed class SchemaBuilder
 
     private void EmitDeclared(CatalogType type)
     {
+        Charge(Encoding.UTF8.GetByteCount(type.Name));
         _schemas[type.Name] = type.Entry switch
         {
             "enum" => EnumSchema(type),
@@ -274,8 +378,9 @@ internal sealed class SchemaBuilder
         };
     }
 
-    private void EmitClosed(NamedExpr named)
+    private void EmitClosed((string Id, NamedExpr Named) closed)
     {
+        var (id, named) = closed;
         if (!_catalog.ByName.TryGetValue(named.Name, out var type))
         {
             return;
@@ -288,11 +393,12 @@ internal sealed class SchemaBuilder
         }
 
         var schema = ObjectSchema(type, map, []);
+        Charge(GenericBytes + Encoding.UTF8.GetByteCount(type.Name));
         schema["x-opentransport-generic"] = Nodes.Obj(
             ("template", JsonValue.Create(type.Name)),
             ("args", ArgsArray(named.Args))
         );
-        _schemas[SchemaNamer.Of(named)] = schema;
+        _schemas[id] = schema;
     }
 
     private JsonArray ArgsArray(IReadOnlyList<TypeExpr> args)
@@ -312,6 +418,7 @@ internal sealed class SchemaBuilder
         IReadOnlyList<string> openParameters
     )
     {
+        Charge(ObjectBytes);
         var properties = new JsonObject();
         var required = new JsonArray();
         var order = new JsonArray();
@@ -346,6 +453,7 @@ internal sealed class SchemaBuilder
         );
         if (type.Description is not null)
         {
+            Charge(Encoding.UTF8.GetByteCount(type.Description));
             result["description"] = type.Description;
         }
 
@@ -473,23 +581,18 @@ internal sealed class SchemaBuilder
                 );
             }
 
+            // The name is written three times (the key, required, x-opentransport-member-order), each in quotes, and the
+            // description as it is. The type is charged where Inline writes it, so its text is not built here.
+            Charge(
+                3L * (Encoding.UTF8.GetByteCount(member.Name) + 2)
+                    + (
+                        member.Description is null
+                            ? 0
+                            : Encoding.UTF8.GetByteCount(member.Description)
+                    )
+            );
             var substituted = TypeExpressions.Substitute(member.Type, map);
-            // The name is written three times (the key, required, x-opentransport-member-order). The type text stands for the
-            // names the inlined schema writes, and the description is written as it is.
-            _propertyTextBytes +=
-                3L * Encoding.UTF8.GetByteCount(member.Name)
-                + Encoding.UTF8.GetByteCount(substituted.Text)
-                + (member.Description is null ? 0 : Encoding.UTF8.GetByteCount(member.Description));
-            if (_propertyTextBytes > OpenApiEmitter.MaxDocumentBytes)
-            {
-                throw new OpenApiException(
-                    "invalid-catalog",
-                    "document-size-limit: the properties of the emitted document hold more than "
-                        + OpenApiEmitter.MaxDocumentBytes
-                        + " bytes of text"
-                );
-            }
-
+            // Reach checks the parts of the type before anything walks or builds its text (a closed use of more than 1,024).
             Reach(substituted);
             var schema = Inline(substituted);
             if (member.Description is not null)
@@ -548,7 +651,7 @@ internal sealed class SchemaBuilder
         return schema;
     }
 
-    private static JsonObject UnionSchema(CatalogType type)
+    private JsonObject UnionSchema(CatalogType type)
     {
         var oneOf = new JsonArray();
         var mapping = new JsonObject();
@@ -556,7 +659,8 @@ internal sealed class SchemaBuilder
         foreach (var kase in type.Cases.OrderBy(c => c.Tag))
         {
             first ??= kase.Id;
-            var reference = "#/components/schemas/" + kase.Type;
+            Charge(RefBytes + SchemaRef.Length + Encoding.UTF8.GetByteCount(kase.Type));
+            var reference = SchemaRef + kase.Type;
             Nodes.Push(oneOf, Nodes.Obj(("$ref", JsonValue.Create(reference))));
             mapping[kase.Id] = reference;
         }
@@ -581,19 +685,23 @@ internal sealed class SchemaBuilder
         return schema;
     }
 
+    // Every node Inline writes is charged: its fixed cost, and the text of a reference, charged before the reference is built.
     private JsonObject Inline(TypeExpr expression)
     {
         switch (expression)
         {
             case KindExpr kind:
+                Charge(SlotSchemas.LeafBytes(kind.Kind));
                 return (JsonObject)SlotSchemas.Leaf(kind.Kind);
             case ListExpr list:
+                Charge(ListBytes);
                 return Nodes.Obj(
                     ("type", JsonValue.Create("array")),
                     ("items", Inline(list.Item)),
                     ("x-opentransport-kind", JsonValue.Create("list"))
                 );
             case MapExpr mapExpr:
+                Charge(MapBytes + (mapExpr.UuidKeys ? UuidKeysBytes : 0));
                 var mapped = Nodes.Obj(
                     ("type", JsonValue.Create("object")),
                     ("additionalProperties", Inline(mapExpr.Value)),
@@ -606,6 +714,7 @@ internal sealed class SchemaBuilder
 
                 return mapped;
             case NullableExpr nullable:
+                Charge(NullableBytes);
                 return Nodes.Obj(
                     (
                         "anyOf",
@@ -616,12 +725,21 @@ internal sealed class SchemaBuilder
                     )
                 );
             case NamedExpr named when named.Args.Count == 0 && _openParameters.Contains(named.Name):
+                Charge(DynamicRefBytes + 1 + named.Name.Length);
                 return Nodes.Obj(("$dynamicRef", JsonValue.Create("#" + named.Name)));
             case NamedExpr named when named.Args.Count > 0 && IsOpen(named):
-                return Nodes.Obj(("$ref", JsonValue.Create("#/components/schemas/" + named.Name)));
+                Charge(RefBytes + SchemaRef.Length + named.Name.Length);
+                return Nodes.Obj(("$ref", JsonValue.Create(SchemaRef + named.Name)));
             case NamedExpr named:
+                // A known id is charged at its length; a new one at most its text length, which is walked, not built.
+                _closedIds.TryGetValue(named, out var known);
+                Charge(
+                    RefBytes
+                        + SchemaRef.Length
+                        + (known?.Length ?? TypeExpressions.TextLength(named, _maxBytes))
+                );
                 return Nodes.Obj(
-                    ("$ref", JsonValue.Create("#/components/schemas/" + SchemaNamer.Of(named)))
+                    ("$ref", JsonValue.Create(SchemaRef + (known ?? ClosedId(named))))
                 );
             default:
                 throw new OpenApiException("invalid-catalog", "unknown type " + expression.Text);

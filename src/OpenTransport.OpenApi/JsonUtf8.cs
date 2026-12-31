@@ -12,14 +12,16 @@ namespace OpenTransport.OpenApi;
 /// <summary>UTF-8 JSON without a BOM, indent 2, <c>\n</c> endings, ordinal insertion order of the tree.</summary>
 internal static class JsonUtf8
 {
+    /// <summary>Writes the tree within <see cref="OpenApiEmitter.MaxDocumentBytes"/> bytes.</summary>
+    public static byte[] Write(JsonNode node) => Write(node, OpenApiEmitter.MaxDocumentBytes);
+
     /// <summary>
-    /// Writes the tree. Refuses, with <c>document-size-limit</c>, any document that would pass
-    /// <see cref="OpenApiEmitter.MaxDocumentBytes"/> bytes: the count is of the bytes written, so it holds whatever the
-    /// tree holds (#173).
+    /// Writes the tree. Refuses, with <c>document-size-limit</c>, any document that would pass <paramref name="maxBytes"/>
+    /// bytes: the count is of the bytes written, so it holds whatever the tree holds (#173).
     /// </summary>
-    public static byte[] Write(JsonNode node)
+    public static byte[] Write(JsonNode node, long maxBytes)
     {
-        var output = new BoundedBuffer(OpenApiEmitter.MaxDocumentBytes);
+        var output = new BoundedBuffer(maxBytes);
         using (
             var writer = new Utf8JsonWriter(
                 output,

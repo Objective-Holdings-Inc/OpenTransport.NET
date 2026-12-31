@@ -39,11 +39,23 @@ public static class OpenApiEmitter
     public static byte[] Emit(ReadOnlySpan<byte> catalogUtf8) => Emit(catalogUtf8, options: null);
 
     /// <summary>Emits the document from catalog UTF-8 bytes and emit options.</summary>
-    public static byte[] Emit(ReadOnlySpan<byte> catalogUtf8, OpenApiEmitOptions? options)
+    public static byte[] Emit(ReadOnlySpan<byte> catalogUtf8, OpenApiEmitOptions? options) =>
+        EmitWithin(catalogUtf8, options, MaxDocumentBytes);
+
+    // The emit with a given document budget. The public entry points use MaxDocumentBytes; a test reaches a limit that sits
+    // behind that budget (the property total) by giving the emit a larger one, and asserts the limit's own message.
+    internal static byte[] EmitWithBudget(string catalogJson, long documentBytes) =>
+        EmitWithin(Encoding.UTF8.GetBytes(catalogJson), options: null, documentBytes);
+
+    private static byte[] EmitWithin(
+        ReadOnlySpan<byte> catalogUtf8,
+        OpenApiEmitOptions? options,
+        long documentBytes
+    )
     {
         var catalog = Catalog.Parse(Encoding.UTF8.GetString(catalogUtf8));
         options ??= new OpenApiEmitOptions();
-        var schemas = new SchemaBuilder(catalog);
+        var schemas = new SchemaBuilder(catalog, documentBytes);
         var components = schemas.Components();
         var paths = new PathBuilder(catalog, schemas);
         var document = Nodes.Obj(
@@ -70,7 +82,7 @@ public static class OpenApiEmitter
         );
         try
         {
-            return JsonUtf8.Write(document);
+            return JsonUtf8.Write(document, documentBytes);
         }
         catch (InvalidOperationException e)
         {

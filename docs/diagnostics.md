@@ -599,17 +599,23 @@ Fix: Rename the operation, hub, or parameter.
 
 Fix: Emit from a catalog the serialization generator wrote (format 1.0 or 1.1).
 
+`OpenApiEmitter.Emit` called directly on a catalog the CLI has not checked (the CLI refuses a duplicate route earlier, through `CatalogReader`) refuses two operations whose composed paths are one route template, with `invalid-catalog`, `duplicate-path` (OT-CAT-070). It writes nothing.
+
 `emit-openapi` also refuses a catalog that exceeds the emitter's own limits. Each refusal is `invalid-catalog` with the message
 prefix shown, writes nothing and exits 1 (OTG0014):
 
 - `generic-instantiation-limit`: a closed use has more than 1,024 parts, one use site closes more than 512 types, or the
   document closes more than 16,384 types (the generic bounds of OT-CAT-022).
 - `type-nesting-too-deep`: a closed type nests more than 64 levels (OT-CAT-053).
-- `document-size-limit`: the document has more than 1,048,576 properties, or its properties hold more than 64 MiB (67,108,864
-  bytes) of text, or the document as written is more than 64 MiB. These are the emitter's own limits; OT-CAT-022 does not
-  count inherited members. Each type that copies an inherited member counts it again.
+- `document-size-limit`: the document has more than 1,048,576 properties, or the text it holds is more than 64 MiB (67,108,864
+  bytes), or the document as written is more than 64 MiB. The text counts the names, descriptions, schema ids and references,
+  generic arguments, paths, operation ids, roles, tags, parameters and problem responses as the emitter builds them, and the
+  compact JSON each schema node writes, without indentation (a leaf such as `int32` is 138 bytes). A composed path counts
+  once for its key. These are the emitter's own limits; OT-CAT-022 does not count inherited members. Each type that copies
+  an inherited member counts it again.
 
-Fix for `document-size-limit`: Shorten the descriptions, or move members out of a base type that many subtypes copy.
+Fix for `document-size-limit`: Shorten the descriptions, or move members out of a base type that many subtypes copy, or
+close fewer generic types with large arguments.
 
 OTG0009 also covers:
 

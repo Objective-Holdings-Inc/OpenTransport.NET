@@ -5,16 +5,68 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace OpenTransport.OpenApi;
 
-internal sealed class PathBuilder
+internal sealed partial class PathBuilder
 {
     private static readonly int[] ImpliedProblems = [400, 401, 403, 404, 413, 429, 500];
 
+    // The compact JSON each written node costs beyond its values: the keys, quotes, colons, commas and fixed literals the
+    // emitter writes for it. A value's text is charged with it, before the value is built or copied (#173).
+    private static readonly long TagBytes = Utf8("{\"name\":\"\"}");
+    private static readonly long OperationBytes = Utf8(
+        "{\"operationId\":\"\",\"tags\":[\"\"],\"responses\":{},\"security\":[],\"x-opentransport\":{}}"
+    );
+    private static readonly long BearerBytes = Utf8("\"security\":[{\"bearer\":[]}],");
+    private static readonly long XRolesBytes = Utf8("\"x-roles\":[],");
+    private static readonly long DeprecatedBytes = Utf8("\"deprecated\":true,");
+    private static readonly long ExtensionBytes = Utf8(
+        "{\"shape\":\"\",\"transports\":[],\"hub\":null,\"sessionKey\":null,\"service\":\"\"}"
+    );
+    private static readonly long ParameterBytes = Utf8(
+        "{\"name\":\"\",\"in\":\"path\",\"required\":true,\"schema\":,\"description\":\"\"}"
+    );
+    private static readonly long RequestBodyBytes = Utf8("{\"required\":true,\"content\":}");
+    private static readonly long SuccessBytes = Utf8(
+        "\"200\":{\"description\":\"success\",\"content\":}"
+    );
+    private static readonly long ProblemBytes = Utf8(
+        "\"\":{\"description\":\"problem \",\"content\":{\"application/problem+json\":{\"schema\":{\"$ref\":\"#/components/schemas/Problem\"}},\"application/problem+msgpack\":{\"schema\":{\"$ref\":\"#/components/schemas/Problem\"}}}}"
+    );
+    private static readonly long ContentBytes = Utf8(
+        "{\"application/json\":{\"schema\":},\"application/msgpack\":{\"schema\":}}"
+    );
+    private static readonly long FramesBytes = Utf8(
+        "{\"application/vnd.opentransport.json-frames\":{\"x-opentransport-frames\":{\"item\":}},\"application/vnd.opentransport.msgpack-frames\":{\"x-opentransport-frames\":{\"item\":}}}"
+    );
+
     private readonly Catalog _catalog;
     private readonly SchemaBuilder _schemas;
+
+    // The route templates of the operations written so far, with their parameter names removed (RouteKey.Normalize in
+    // OpenTransport.ClientGenerator, which this project does not reference).
+    private readonly HashSet<string> _routes = new(StringComparer.Ordinal);
+
+    // The content of a problem response, built once for the emit: each response is written with its own copy of it, since
+    // a JSON node has one parent (review N4, #173).
+    private readonly JsonObject _problemContent = Nodes.Obj(
+        (
+            "application/problem+json",
+            Nodes.Obj(
+                ("schema", Nodes.Obj(("$ref", JsonValue.Create("#/components/schemas/Problem"))))
+            )
+        ),
+        (
+            "application/problem+msgpack",
+            Nodes.Obj(
+                ("schema", Nodes.Obj(("$ref", JsonValue.Create("#/components/schemas/Problem"))))
+            )
+        )
+    );
 
     public PathBuilder(Catalog catalog, SchemaBuilder schemas)
     {
@@ -68,6 +120,7 @@ internal sealed class PathBuilder
         var tags = new JsonArray();
         foreach (var name in names)
         {
+            _schemas.Charge(TagBytes + Utf8(name));
             Nodes.Push(tags, Nodes.Obj(("name", JsonValue.Create(name))));
         }
 
@@ -95,9 +148,36 @@ internal sealed class PathBuilder
 
         var projected = op.Transports.Contains("rest", StringComparer.Ordinal);
 
+        // The composed path and the path with its slash are temporaries, built from the patterns: their length is checked
+        // against the budget that is left before either is built.
+        var patterns =
+            (long)(service.Pattern?.Length ?? 0)
+            + (hub?.Pattern?.Length ?? 0)
+            + op.Pattern.Length
+            + 2L;
+        _schemas.CheckRoom(2 * patterns + 1);
         var composed = CatalogPaths.Join(service.Pattern, hub?.Pattern, op.Pattern);
         var path = "/" + composed;
-        var item = paths[path] as JsonObject ?? new JsonObject();
+
+        // Two operations whose composed paths are one route template are refused, as the catalog refuses them (OT-CAT-070):
+        // the parameter names do not tell routes apart, and one operation would overwrite the other.
+        if (!_routes.Add(ParameterName().Replace(path, "{}")))
+        {
+            throw new OpenApiException(
+                "invalid-catalog",
+                "duplicate-path: the composed path '"
+                    + path
+                    + "' is written by more than one operation (OT-CAT-070)"
+            );
+        }
+
+        // The document keeps the path key, and the composed path as the session key of a session-only operation: both are
+        // charged before they are written.
+        _schemas.Charge(
+            Utf8(path) + 4 + (projected ? 0 : ExtensionText(service, hub, op, sessionKey: composed))
+        );
+
+        var item = new JsonObject();
         var parameters = PathParameters(op);
         if (parameters.Count > 0)
         {
@@ -121,6 +201,7 @@ internal sealed class PathBuilder
         var array = new JsonArray();
         foreach (var parameter in op.Parameters)
         {
+            _schemas.Charge(ParameterBytes + Utf8(parameter.Name) + Utf8(parameter.Description));
             Nodes.Push(
                 array,
                 Nodes.Obj(
@@ -148,12 +229,27 @@ internal sealed class PathBuilder
         string composed
     )
     {
+        // Each operation copies its service's id into its operation id, so the id is charged before it is built (#173).
+        _schemas.Charge(service.Id.Length + (hub?.Id.Length ?? 0) + op.Name.Length + 2);
         var operationId = hub is null
             ? SchemaNamer.Pascal(service.Id) + "_" + op.Name
             : SchemaNamer.Pascal(service.Id) + "_" + SchemaNamer.Pascal(hub.Id) + "_" + op.Name;
         var tag = hub?.Id ?? service.Id;
+
+        // The operation's own text, and each inherited role it copies, is charged before any of it is built: a service with
+        // many roles and many operations would otherwise copy the roles once per operation (review finding S2, #173).
+        var roles = op.Roles;
+        _schemas.Charge(
+            OperationBytes
+                + Utf8(tag)
+                + (op.Summary is null ? 0 : KeyValue("summary", op.Summary))
+                + (op.Description is null ? 0 : KeyValue("description", op.Description))
+                + (op.Obsolete ? DeprecatedBytes : 0)
+                + (roles is null ? 0 : BearerBytes + XRolesBytes + roles.Sum(r => Utf8(r) + 3))
+                + ExtensionText(service, hub, op, sessionKey: null)
+        );
         JsonArray? rolesNode = null;
-        if (op.Roles is { } roles)
+        if (roles is not null)
         {
             rolesNode = new JsonArray();
             foreach (var role in roles)
@@ -193,6 +289,7 @@ internal sealed class PathBuilder
 
         if (op.Shape == "client-stream")
         {
+            _schemas.Charge(RequestBodyBytes);
             return Nodes.Obj(
                 ("required", JsonValue.Create(true)),
                 ("content", FramesContent(op.Request!))
@@ -204,6 +301,7 @@ internal sealed class PathBuilder
             return null;
         }
 
+        _schemas.Charge(RequestBodyBytes);
         return Nodes.Obj(
             ("required", JsonValue.Create(true)),
             ("content", ValueContent(op.Request))
@@ -214,6 +312,7 @@ internal sealed class PathBuilder
     {
         var successContent =
             op.Shape == "server-stream" ? FramesContent(op.Response) : ValueContent(op.Response);
+        _schemas.Charge(SuccessBytes);
         var responses = new JsonObject
         {
             ["200"] = Nodes.Obj(
@@ -227,16 +326,14 @@ internal sealed class PathBuilder
             statuses.Add(status);
         }
 
-        var problem = Nodes.Obj(("$ref", JsonValue.Create("#/components/schemas/Problem")));
-        var problemContent = Nodes.Obj(
-            ("application/problem+json", Nodes.Obj(("schema", problem.DeepClone()))),
-            ("application/problem+msgpack", Nodes.Obj(("schema", problem.DeepClone())))
-        );
         foreach (var status in statuses)
         {
-            responses[status.ToString(CultureInfo.InvariantCulture)] = Nodes.Obj(
+            // Each response is a key and a description holding the status, and two copies of the problem content.
+            var text = status.ToString(CultureInfo.InvariantCulture);
+            _schemas.Charge(ProblemBytes + 2 * text.Length);
+            responses[text] = Nodes.Obj(
                 ("description", JsonValue.Create("problem " + status)),
-                ("content", problemContent.DeepClone())
+                ("content", _problemContent.DeepClone())
             );
         }
 
@@ -245,7 +342,8 @@ internal sealed class PathBuilder
 
     private JsonObject ValueContent(TypeExpr type)
     {
-        var schema = _schemas.SchemaOf(type);
+        _schemas.Charge(ContentBytes);
+        var schema = _schemas.SchemaWrittenTwice(type);
         return Nodes.Obj(
             ("application/json", Nodes.Obj(("schema", schema.DeepClone()))),
             ("application/msgpack", Nodes.Obj(("schema", schema.DeepClone())))
@@ -254,7 +352,8 @@ internal sealed class PathBuilder
 
     private JsonObject FramesContent(TypeExpr item)
     {
-        var schema = _schemas.SchemaOf(item);
+        _schemas.Charge(FramesBytes);
+        var schema = _schemas.SchemaWrittenTwice(item);
         JsonObject Media() =>
             Nodes.Obj(("x-opentransport-frames", Nodes.Obj(("item", schema.DeepClone()))));
         return Nodes.Obj(
@@ -262,6 +361,20 @@ internal sealed class PathBuilder
             ("application/vnd.opentransport.msgpack-frames", Media())
         );
     }
+
+    // The text an extension writes: its fixed keys, its shape, transports, hub and service ids, and the session key.
+    private static long ExtensionText(
+        CatalogService service,
+        CatalogHub? hub,
+        CatalogOperation op,
+        string? sessionKey
+    ) =>
+        ExtensionBytes
+        + Utf8(op.Shape)
+        + op.Transports.Sum(t => Utf8(t) + 3)
+        + Utf8(hub?.Id)
+        + Utf8(service.Id)
+        + Utf8(sessionKey);
 
     private static JsonObject Extension(
         CatalogService service,
@@ -286,6 +399,11 @@ internal sealed class PathBuilder
         );
     }
 
+    // The bytes of a key and its value written as a JSON member: the two quotes of each, a colon and a comma.
+    private static long KeyValue(string key, string value) => Utf8(key) + Utf8(value) + 6;
+
+    private static long Utf8(string? text) => text is null ? 0 : Encoding.UTF8.GetByteCount(text);
+
     private static string HttpMethod(string method) =>
         method switch
         {
@@ -303,4 +421,8 @@ internal sealed class PathBuilder
                 "unsupported HTTP method '" + method + "'"
             ),
         };
+
+    // The same pattern as RouteKey.Normalize: a parameter is a lower-case name in braces.
+    [GeneratedRegex(@"\{[a-z][A-Za-z0-9]*\}", RegexOptions.CultureInvariant)]
+    private static partial Regex ParameterName();
 }
