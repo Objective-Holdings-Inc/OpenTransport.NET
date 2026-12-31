@@ -479,11 +479,17 @@ internal sealed class HardeningTests
 
     private static void MakeFifo(string path)
     {
-        using var process = System.Diagnostics.Process.Start(
-            new System.Diagnostics.ProcessStartInfo("mkfifo", path) { RedirectStandardError = true }
-        )!;
-        process.WaitForExit();
-        Expect.That(process.ExitCode == 0, "mkfifo failed: " + process.StandardError.ReadToEnd());
+        var start = new System.Diagnostics.ProcessStartInfo("mkfifo")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        start.ArgumentList.Add(path);
+        using var process = ProbeProcess.Start(start);
+        var output = process.StandardOutput.ReadToEndAsync();
+        var error = process.StandardError.ReadToEndAsync();
+        ProbeProcess.Finish(process, output, error, "mkfifo");
+        Expect.That(process.ExitCode == 0, "mkfifo failed: " + error.Result);
     }
 
     [Test]

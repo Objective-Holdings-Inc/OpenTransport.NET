@@ -52,10 +52,10 @@ internal sealed class PackageTests
             start.ArgumentList.Add(argument);
         }
 
-        using var process = Process.Start(start)!;
+        using var process = ProbeProcess.Start(start);
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();
-        process.WaitForExit();
+        ProbeProcess.Finish(process, output, error, $"dotnet {string.Join(' ', arguments)}");
         var text = output.Result + error.Result;
         Expect.That(
             process.ExitCode == 0,
@@ -67,7 +67,8 @@ internal sealed class PackageTests
     [Test]
     public void TheGeneratorIsItsOwnAnalyzerOnlyPackageAndTheRuntimePackageCarriesNone()
     {
-        var root = Root();
+        // The packing and the consumer run in this process's copy of the repository, never in the repository itself.
+        var root = ProbeSources.Folder(Root());
         var version = File.ReadAllText(Path.Combine(root, "VERSION")).Trim();
         var packages = Path.Combine(root, "artifacts", "test-packages");
         var consumer = Path.Combine(root, "artifacts", "test-consumer");

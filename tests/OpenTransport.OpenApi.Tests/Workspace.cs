@@ -56,23 +56,7 @@ internal static class Workspace
         return folder;
     }
 
-    internal static string ToolDll()
-    {
-        var configuration = new DirectoryInfo(
-            AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)
-        )
-            .Parent!
-            .Name;
-        var dll = Path.Combine(
-            Root(),
-            "src",
-            "OpenTransport.ClientGenerator",
-            "bin",
-            configuration,
-            "net11.0",
-            "OpenTransport.ClientGenerator.dll"
-        );
-        Expect.That(File.Exists(dll), "the tool is not built: " + dll);
-        return dll;
-    }
+    /// <summary>The generator, built in this process's copy of the repository (see
+    /// <see cref="ProbeSources"/>).</summary>
+    internal static string ToolDll() => ProbeSources.GeneratorDll(Root());
 }

@@ -12,9 +12,10 @@ using OpenTransport.Serialization.Tests;
 namespace OpenTransport.ClientGenerator.Tests;
 
 /// <summary>
-/// The spec repository's <c>tools/CatalogCheck</c> as a process: the reference check of a whole catalog. It is built from a
-/// <c>git archive</c> of the committed spec checkout (found as the vectors are: <c>OPENTRANSPORT_SPEC</c>, else the sibling
-/// checkout) into the ignored <c>artifacts</c> folder of this repository, once per commit, and never inside the spec checkout.
+/// The spec repository's <c>tools/CatalogCheck</c> as a process: the reference check of a whole catalog. It is built
+/// once per test process, from a <c>git archive</c> of the committed spec checkout (found as the vectors are:
+/// <c>OPENTRANSPORT_SPEC</c>, else the sibling checkout). The build runs in this process's copy of the repository
+/// (<see cref="ProbeSources"/>), in its ignored artifacts folder. The spec checkout is only read.
 /// </summary>
 internal static class CatalogCheckTool
 {
@@ -43,7 +44,9 @@ internal static class CatalogCheckTool
         var commit = Run(spec, "git", "rev-parse", "HEAD");
         Expect.That(commit.Exit == 0, "git rev-parse HEAD in the spec checkout: " + commit.Output);
         var sha = commit.Output.Trim();
-        var folder = Path.Combine(Workspace.Root(), "artifacts", "catalogcheck", sha);
+        // In this process's copy of the repository: two test processes that built the same commit's tool in one
+        // shared folder would write its obj files at the same time.
+        var folder = Path.Combine(ProbeSources.Folder(Workspace.Root()), "catalogcheck", sha);
         var dll = FindDll(folder);
         if (dll is null)
         {
@@ -101,14 +104,10 @@ internal static class CatalogCheckTool
             start.ArgumentList.Add(argument);
         }
 
-        // Nothing may outlive the run: no reused build node and no build server.
-        start.Environment["MSBUILDDISABLENODEREUSE"] = "1";
-        start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
-        start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
-        using var process = Process.Start(start)!;
+        using var process = ProbeProcess.Start(start);
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();
-        process.WaitForExit();
+        ProbeProcess.Finish(process, output, error, $"{program} {string.Join(' ', arguments)}");
         return (process.ExitCode, output.Result + error.Result);
     }
 }

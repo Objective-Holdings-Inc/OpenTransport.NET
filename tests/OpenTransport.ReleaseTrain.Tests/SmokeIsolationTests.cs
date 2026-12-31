@@ -20,12 +20,12 @@ namespace OpenTransport.ReleaseTrain.Tests;
 [NotInParallel("dotnet-build")]
 internal sealed class SmokeIsolationTests
 {
-    private static readonly TimeSpan Limit = TimeSpan.FromMinutes(15);
-
     [Test]
     public void AStaleToolResolverCacheEntryOfTheOuterDotnetHomeDoesNotReachTheSmoke()
     {
-        var root = RepositoryRoot();
+        // The pack and the smoke run in this process's copy of the repository: the smoke writes its consumer under the
+        // repository's .artifacts folder, which another test process would delete and rebuild at the same time.
+        var root = ProbeSources.Folder(RepositoryRoot());
         var scratch = Path.Combine(
             Path.GetTempPath(),
             "ot-smoke-isolation-" + Guid.NewGuid().ToString("N")[..12]
@@ -145,19 +145,10 @@ internal sealed class SmokeIsolationTests
             start.Environment[name] = value;
         }
 
-        using var process = Process.Start(start)!;
+        using var process = ProbeProcess.Start(start);
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();
-        if (!process.WaitForExit(Limit))
-        {
-            process.Kill(entireProcessTree: true);
-            process.WaitForExit();
-            throw new TimeoutException(
-                $"dotnet {string.Join(' ', arguments)} ran longer than {Limit}."
-            );
-        }
-
-        process.WaitForExit();
+        ProbeProcess.Finish(process, output, error, $"dotnet {string.Join(' ', arguments)}");
         return (process.ExitCode, output.Result + error.Result);
     }
 }

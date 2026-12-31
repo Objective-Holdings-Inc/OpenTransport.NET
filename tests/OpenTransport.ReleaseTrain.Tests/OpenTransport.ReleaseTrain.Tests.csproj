@@ -13,5 +13,13 @@
   <ItemGroup>
     <PackageReference Include="TUnit" Version="1.90.0" />
     <Compile Include="../OpenTransport.Serialization.Tests/Expect.cs" Link="Expect.cs" />
+    <Compile
+      Include="../OpenTransport.Serialization.Tests/ProbeSources.cs"
+      Link="ProbeSources.cs"
+    />
+    <Compile
+      Include="../OpenTransport.Serialization.Tests/ProbeProcess.cs"
+      Link="ProbeProcess.cs"
+    />
   </ItemGroup>
 </Project>

@@ -18,17 +18,18 @@ namespace OpenTransport.ClientGenerator.Tests;
 [NotInParallel("dotnet-build")]
 internal sealed class CatalogTargetsTests
 {
-    private static readonly string _targets = Path.Combine(
-        Workspace.Root(),
-        "src",
-        "OpenTransport.Serialization.Generator",
-        "build",
-        "OpenTransport.Serialization.Generator.targets"
-    );
+    // The copy's targets: the repository's own would reach the repository's src in place.
+    private static string Targets() =>
+        Path.Combine(
+            ProbeSources.Src(Workspace.Root()),
+            "OpenTransport.Serialization.Generator",
+            "build",
+            "OpenTransport.Serialization.Generator.targets"
+        );
 
     private static string Project(string folder, string? frameworks = null, string extra = "")
     {
-        var root = Workspace.Root();
+        var src = ProbeSources.Src(Workspace.Root());
         File.WriteAllText(
             Path.Combine(folder, "Probe.csproj"),
             $"""
@@ -42,15 +43,13 @@ internal sealed class CatalogTargetsTests
               </PropertyGroup>
               <ItemGroup>
                 <ProjectReference Include="{Path.Combine(
-                root,
-                "src",
+                src,
                 "OpenTransport.Serialization",
                 "OpenTransport.Serialization.csproj"
             )}" />
                 <ProjectReference
                   Include="{Path.Combine(
-                root,
-                "src",
+                src,
                 "OpenTransport.Serialization.Generator",
                 "OpenTransport.Serialization.Generator.csproj"
             )}"
@@ -58,7 +57,7 @@ internal sealed class CatalogTargetsTests
                   ReferenceOutputAssembly="false"
                 />
               </ItemGroup>
-              <Import Project="{_targets}" />
+              <Import Project="{Targets()}" />
             </Project>
             """
         );

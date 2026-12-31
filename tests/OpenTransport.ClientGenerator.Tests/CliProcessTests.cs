@@ -20,26 +20,6 @@ namespace OpenTransport.ClientGenerator.Tests;
 [NotInParallel("dotnet-build")]
 internal sealed class CliProcessTests
 {
-    private static string ToolDll()
-    {
-        var configuration = new DirectoryInfo(
-            AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)
-        )
-            .Parent!
-            .Name;
-        var dll = Path.Combine(
-            Workspace.Root(),
-            "src",
-            "OpenTransport.ClientGenerator",
-            "bin",
-            configuration,
-            "net11.0",
-            "OpenTransport.ClientGenerator.dll"
-        );
-        Expect.That(File.Exists(dll), "the tool is not built: " + dll);
-        return dll;
-    }
-
     private static (int Exit, string Output) Dotnet(string folder, params string[] arguments)
     {
         var start = new ProcessStartInfo("dotnet")
@@ -53,14 +33,10 @@ internal sealed class CliProcessTests
             start.ArgumentList.Add(argument);
         }
 
-        // Nothing may outlive the run: no reused build node and no build server.
-        start.Environment["MSBUILDDISABLENODEREUSE"] = "1";
-        start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
-        start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
-        using var process = Process.Start(start)!;
+        using var process = ProbeProcess.Start(start);
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();
-        process.WaitForExit();
+        ProbeProcess.Finish(process, output, error, $"dotnet {string.Join(' ', arguments)}");
         return (process.ExitCode, output.Result + error.Result);
     }
 
@@ -78,7 +54,7 @@ internal sealed class CliProcessTests
                 Path.Combine(folder, "opentransport.generator.json"),
                 """{ "catalog": "notes.catalog.json", "output": "Contracts", "namespace": "Acme.Notes" }"""
             );
-            var tool = ToolDll();
+            var tool = Workspace.ToolDll();
             var first = Dotnet(folder, tool, "generate");
             Expect.That(first.Exit == 0, first.Output);
             var files = Directory
@@ -99,6 +75,7 @@ internal sealed class CliProcessTests
             );
 
             var root = Workspace.Root();
+            var src = ProbeSources.Src(root);
             File.WriteAllText(
                 Path.Combine(folder, "consumer.csproj"),
                 $"""
@@ -109,14 +86,12 @@ internal sealed class CliProcessTests
                   </PropertyGroup>
                   <ItemGroup>
                     <ProjectReference Include="{Path.Combine(
-                    root,
-                    "src",
+                    src,
                     "OpenTransport.Serialization",
                     "OpenTransport.Serialization.csproj"
                 )}" />
                     <ProjectReference Include="{Path.Combine(
-                    root,
-                    "src",
+                    src,
                     "OpenTransport.Serialization.Generator",
                     "OpenTransport.Serialization.Generator.csproj"
                 )}" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />

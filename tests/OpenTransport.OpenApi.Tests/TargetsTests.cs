@@ -3,6 +3,8 @@
 // Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 using System;
 using System.IO;
+using System.Linq;
+using System.Text.Json;
 using OpenTransport.Serialization.Tests;
 using TUnit.Core;
 
@@ -15,21 +17,22 @@ namespace OpenTransport.OpenApi.Tests;
 [NotInParallel("dotnet-build")]
 internal sealed class TargetsTests
 {
-    private static readonly string Targets = Path.Combine(
-        Workspace.Root(),
-        "src",
-        "OpenTransport.Serialization.Generator",
-        "build",
-        "OpenTransport.Serialization.Generator.targets"
-    );
+    // The copy's targets: the repository's own would reach the repository's src in place.
+    private static string Targets() =>
+        Path.Combine(
+            ProbeSources.Src(Workspace.Root()),
+            "OpenTransport.Serialization.Generator",
+            "build",
+            "OpenTransport.Serialization.Generator.targets"
+        );
 
-    private static readonly string ServerTargets = Path.Combine(
-        Workspace.Root(),
-        "src",
-        "OpenTransport.Server.Generator",
-        "build",
-        "OpenTransport.Server.Generator.targets"
-    );
+    private static string ServerTargets() =>
+        Path.Combine(
+            ProbeSources.Src(Workspace.Root()),
+            "OpenTransport.Server.Generator",
+            "build",
+            "OpenTransport.Server.Generator.targets"
+        );
 
     [Test]
     public void ABuildWritesTheCatalogAndTheOpenApiDocument()
@@ -73,7 +76,7 @@ internal sealed class TargetsTests
         var folder = Workspace.TempFolder("openapi-escape");
         try
         {
-            var root = Workspace.Root();
+            var src = ProbeSources.Src(Workspace.Root());
             File.WriteAllText(
                 Path.Combine(folder, "Probe.csproj"),
                 $"""
@@ -89,15 +92,13 @@ internal sealed class TargetsTests
                   </PropertyGroup>
                   <ItemGroup>
                     <ProjectReference Include="{Path.Combine(
-                    root,
-                    "src",
+                    src,
                     "OpenTransport.Serialization",
                     "OpenTransport.Serialization.csproj"
                 )}" />
                     <ProjectReference
                       Include="{Path.Combine(
-                    root,
-                    "src",
+                    src,
                     "OpenTransport.Serialization.Generator",
                     "OpenTransport.Serialization.Generator.csproj"
                 )}"
@@ -105,7 +106,7 @@ internal sealed class TargetsTests
                       ReferenceOutputAssembly="false"
                     />
                   </ItemGroup>
-                  <Import Project="{Targets}" />
+                  <Import Project="{Targets()}" />
                 </Project>
                 """
             );
@@ -160,10 +161,9 @@ internal sealed class TargetsTests
     {
         WriteProject(
             folder,
-            Targets,
+            Targets(),
             Path.Combine(
-                Workspace.Root(),
-                "src",
+                ProbeSources.Src(Workspace.Root()),
                 "OpenTransport.Serialization.Generator",
                 "OpenTransport.Serialization.Generator.csproj"
             ),
@@ -180,10 +180,9 @@ internal sealed class TargetsTests
     {
         WriteProject(
             folder,
-            ServerTargets,
+            ServerTargets(),
             Path.Combine(
-                Workspace.Root(),
-                "src",
+                ProbeSources.Src(Workspace.Root()),
                 "OpenTransport.Server.Generator",
                 "OpenTransport.Server.Generator.csproj"
             ),
@@ -200,7 +199,7 @@ internal sealed class TargetsTests
         string openApiOutput
     )
     {
-        var root = Workspace.Root();
+        var src = ProbeSources.Src(Workspace.Root());
         var catalogProperty = catalogOutput is null
             ? ""
             : $"\n                <OpenTransportCatalogOutput>{catalogOutput}</OpenTransportCatalogOutput>";
@@ -219,8 +218,7 @@ internal sealed class TargetsTests
               </PropertyGroup>
               <ItemGroup>
                 <ProjectReference Include="{Path.Combine(
-                root,
-                "src",
+                src,
                 "OpenTransport.Serialization",
                 "OpenTransport.Serialization.csproj"
             )}" />
@@ -265,8 +263,8 @@ internal sealed class TargetsTests
         return (result.Exit, result.Output);
     }
 
-    // OpenTransport.NET-archive#114: the servers and the output path are inputs of the emit: changing either with no catalog change
-    // runs the emit again, and the document matches.
+    // OpenTransport.NET-archive#114: the servers and the output path are inputs of the emit: changing either with no
+    // catalog change runs the emit again, and the document matches.
     [Test]
     public void ChangingTheServersOrTheOutputPathRewritesTheDocument()
     {
@@ -325,13 +323,15 @@ internal sealed class TargetsTests
             var getCatalog = GetTarget(folder, "GetOpenTransportCatalog");
             Expect.That(getCatalog.Exit == 0, getCatalog.Output);
             Expect.That(
-                getCatalog.Output.Contains(catalog, System.StringComparison.Ordinal),
+                ReturnedPaths(getCatalog.Stdout, "GetOpenTransportCatalog")
+                    .Contains(catalog, StringComparer.Ordinal),
                 "GetOpenTransportCatalog did not return the catalog: " + getCatalog.Output
             );
             var getOpenApi = GetTarget(folder, "GetOpenTransportOpenApi");
             Expect.That(getOpenApi.Exit == 0, getOpenApi.Output);
             Expect.That(
-                getOpenApi.Output.Contains(openapi, System.StringComparison.Ordinal),
+                ReturnedPaths(getOpenApi.Stdout, "GetOpenTransportOpenApi")
+                    .Contains(openapi, StringComparer.Ordinal),
                 "GetOpenTransportOpenApi did not return the OpenAPI document: " + getOpenApi.Output
             );
 
@@ -415,10 +415,11 @@ internal sealed class TargetsTests
             var get = GetTarget(folder, "GetOpenTransportOpenApi");
             Expect.That(get.Exit == 0, get.Output);
             Expect.That(
-                get.Output.Contains(
-                    Path.GetFullPath(Path.Combine(folder, "docs/openapi.json")),
-                    System.StringComparison.Ordinal
-                ),
+                ReturnedPaths(get.Stdout, "GetOpenTransportOpenApi")
+                    .Contains(
+                        Path.GetFullPath(Path.Combine(folder, "docs/openapi.json")),
+                        StringComparer.Ordinal
+                    ),
                 get.Output
             );
         }
@@ -641,7 +642,29 @@ internal sealed class TargetsTests
         }
     }
 
-    private static (int Exit, string Output) GetTarget(string folder, string target)
+    /// <summary>
+    /// The <c>FullPath</c> of each item a target returned, read from the JSON that
+    /// <c>dotnet msbuild -getTargetResult</c> prints. The JSON escapes every backslash of a Windows path, so the
+    /// path is compared as a parsed string, not as text.
+    /// </summary>
+    private static string[] ReturnedPaths(string output, string target)
+    {
+        using var document = JsonDocument.Parse(output);
+        var result = document.RootElement.GetProperty("TargetResults"u8).GetProperty(target);
+        Expect.That(
+            result.GetProperty("Result"u8).GetString() == "Success",
+            "the target did not succeed: " + output
+        );
+        return
+        [
+            .. result
+                .GetProperty("Items"u8)
+                .EnumerateArray()
+                .Select(item => item.GetProperty("FullPath"u8).GetString()!),
+        ];
+    }
+
+    private static (int Exit, string Output, string Stdout) GetTarget(string folder, string target)
     {
         var result = Proc.Run(
             folder,
@@ -653,6 +676,6 @@ internal sealed class TargetsTests
             "-t:" + target,
             "-getTargetResult:" + target
         );
-        return (result.Exit, result.Output);
+        return (result.Exit, result.Output, result.Stdout);
     }
 }

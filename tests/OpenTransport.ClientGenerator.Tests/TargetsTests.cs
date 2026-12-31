@@ -22,6 +22,10 @@ internal sealed class TargetsTests
     public void TheTargetsBuildAProjectInAnAwkwardFolderWithAWindowsStyleCatalogPath()
     {
         var root = Workspace.Root();
+        // The copy's targets and projects only: the repository's own tests/GenerateContracts.targets would build the
+        // repository's own src in place.
+        var copy = ProbeSources.Folder(root);
+        var src = Path.Combine(copy, "src");
         var temp = Workspace.TempFolder("targets");
         var folder = Path.Combine(temp, "odd dir (x86) o'neil & co");
         var data = Path.Combine(folder, "data");
@@ -42,22 +46,21 @@ internal sealed class TargetsTests
                     <ContractsCatalog>data\notes.catalog.json</ContractsCatalog>
                     <ContractsNamespace>Acme.Notes</ContractsNamespace>
                     <ContractsVisibility>internal</ContractsVisibility>
+                    <OpenTransportSpec>{SpecLocator.Find()}</OpenTransportSpec>
                   </PropertyGroup>
                   <ItemGroup>
                     <ProjectReference Include="{Path.Combine(
-                    root,
-                    "src",
+                    src,
                     "OpenTransport.Serialization",
                     "OpenTransport.Serialization.csproj"
                 )}" />
                     <ProjectReference Include="{Path.Combine(
-                    root,
-                    "src",
+                    src,
                     "OpenTransport.Serialization.Generator",
                     "OpenTransport.Serialization.Generator.csproj"
                 )}" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
                   </ItemGroup>
-                  <Import Project="{Path.Combine(root, "tests", "GenerateContracts.targets")}" />
+                  <Import Project="{Path.Combine(copy, "tests", "GenerateContracts.targets")}" />
                 </Project>
                 """
             );
@@ -89,12 +92,10 @@ internal sealed class TargetsTests
                 start.ArgumentList.Add(argument);
             }
 
-            start.Environment["MSBUILDDISABLENODEREUSE"] = "1";
-            start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
-            using var process = Process.Start(start)!;
+            using var process = ProbeProcess.Start(start);
             var output = process.StandardOutput.ReadToEndAsync();
             var error = process.StandardError.ReadToEndAsync();
-            process.WaitForExit();
+            ProbeProcess.Finish(process, output, error, "dotnet build probe.csproj");
             var text = output.Result + error.Result;
             Expect.That(
                 process.ExitCode == 0 && text.Contains("0 Warning(s)", StringComparison.Ordinal),

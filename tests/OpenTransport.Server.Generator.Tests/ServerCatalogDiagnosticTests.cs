@@ -674,17 +674,16 @@ internal sealed class ServerCatalogDiagnosticTests
     [Test]
     public void DoubleGeneratorReferenceEmitsOtsv0001InMsBuild()
     {
-        var repoRoot = FindRepoRoot();
+        // The copy's targets: the repository's own would reach the repository's src in place.
+        var src = ProbeSources.Src(FindRepoRoot());
         var serTargets = Path.Combine(
-            repoRoot,
-            "src",
+            src,
             "OpenTransport.Serialization.Generator",
             "build",
             "OpenTransport.Serialization.Generator.targets"
         );
         var srvTargets = Path.Combine(
-            repoRoot,
-            "src",
+            src,
             "OpenTransport.Server.Generator",
             "build",
             "OpenTransport.Server.Generator.targets"
@@ -724,10 +723,20 @@ internal sealed class ServerCatalogDiagnosticTests
                 RedirectStandardError = true,
                 UseShellExecute = false,
             };
-            using var proc = Process.Start(psi)!;
-            var stdout = proc.StandardOutput.ReadToEnd();
-            var stderr = proc.StandardError.ReadToEnd();
-            proc.WaitForExit();
+            // No NotInParallel key: this build writes only to its own temp project. It reads the copy's targets, and no
+            // other test in this assembly builds in or writes to the copy.
+            using var proc = ProbeProcess.Start(psi);
+            // Both pipes are drained at once, so the bounded wait below is the only wait on the process.
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
+            ProbeProcess.Finish(
+                proc,
+                stdoutTask,
+                stderrTask,
+                "the server catalog diagnostic build"
+            );
+            var stdout = stdoutTask.Result;
+            var stderr = stderrTask.Result;
 
             var combined = stdout + "\n" + stderr;
             Expect.That(

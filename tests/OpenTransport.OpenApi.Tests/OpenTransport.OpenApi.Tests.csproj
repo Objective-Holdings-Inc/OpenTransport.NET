@@ -23,6 +23,14 @@
       ReferenceOutputAssembly="false"
     />
     <Compile Include="../OpenTransport.Serialization.Tests/Expect.cs" Link="Expect.cs" />
+    <Compile
+      Include="../OpenTransport.Serialization.Tests/ProbeSources.cs"
+      Link="ProbeSources.cs"
+    />
+    <Compile
+      Include="../OpenTransport.Serialization.Tests/ProbeProcess.cs"
+      Link="ProbeProcess.cs"
+    />
     <Compile Include="../OpenTransport.Serialization.Tests/SpecLocator.cs" Link="SpecLocator.cs" />
     <Compile Include="../OpenTransport.Serialization.Tests/SpecPin.cs" Link="SpecPin.cs" />
     <None Include="Golden/**" CopyToOutputDirectory="PreserveNewest" />

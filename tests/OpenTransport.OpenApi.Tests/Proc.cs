@@ -3,12 +3,13 @@
 // Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 using System.Diagnostics;
 using System.Threading.Tasks;
+using OpenTransport.Serialization.Tests;
 
 namespace OpenTransport.OpenApi.Tests;
 
 internal static class Proc
 {
-    internal static (int Exit, string Output) Run(
+    internal static (int Exit, string Output, string Stdout) Run(
         string folder,
         string program,
         params string[] arguments
@@ -25,13 +26,10 @@ internal static class Proc
             start.ArgumentList.Add(argument);
         }
 
-        start.Environment["MSBUILDDISABLENODEREUSE"] = "1";
-        start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
-        start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
-        using var process = Process.Start(start)!;
+        using var process = ProbeProcess.Start(start);
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();
-        process.WaitForExit();
-        return (process.ExitCode, output.Result + error.Result);
+        ProbeProcess.Finish(process, output, error, $"{program} {string.Join(' ', arguments)}");
+        return (process.ExitCode, output.Result + error.Result, output.Result);
     }
 }

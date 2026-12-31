@@ -8,6 +8,7 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Text;
+using OpenTransport.Serialization.Tests;
 using TUnit.Core;
 
 namespace OpenTransport.ReleaseTrain.Tests;
@@ -141,7 +142,6 @@ internal sealed class Train : IDisposable
             start.ArgumentList.Add(argument);
         }
 
-        start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
         start.Environment.Remove("NUGET_API_KEY");
         if (environment is not null)
         {
@@ -151,10 +151,15 @@ internal sealed class Train : IDisposable
             }
         }
 
-        using var process = Process.Start(start)!;
+        using var process = ProbeProcess.Start(start);
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();
-        process.WaitForExit();
+        ProbeProcess.Finish(
+            process,
+            output,
+            error,
+            $"dotnet {Script} {string.Join(' ', arguments)}"
+        );
         return (process.ExitCode, output.Result + error.Result);
     }
 
@@ -219,10 +224,10 @@ internal sealed class Train : IDisposable
             start.ArgumentList.Add(argument);
         }
 
-        using var process = Process.Start(start)!;
+        using var process = ProbeProcess.Start(start);
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();
-        process.WaitForExit();
+        ProbeProcess.Finish(process, output, error, $"git {string.Join(' ', arguments)}");
         if (process.ExitCode != 0)
         {
             throw new InvalidOperationException(

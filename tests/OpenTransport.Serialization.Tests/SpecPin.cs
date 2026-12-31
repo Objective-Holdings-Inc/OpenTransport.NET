@@ -182,12 +182,12 @@ internal static class SpecPin
             start.ArgumentList.Add(argument);
         }
 
-        using var process = Process.Start(start)!;
+        using var process = ProbeProcess.Start(start);
 
         // Both pipes are drained at once, so a command that fills one while the other is read cannot block.
         var error = process.StandardError.ReadToEndAsync();
         var output = process.StandardOutput.ReadToEndAsync();
-        process.WaitForExit();
+        ProbeProcess.Finish(process, output, error, $"git {string.Join(' ', arguments)}");
         return (process.ExitCode, output.GetAwaiter().GetResult() + error.GetAwaiter().GetResult());
     }
 }

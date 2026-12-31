@@ -18,6 +18,14 @@
     <ProjectReference Include="../../src/OpenTransport.ClientGenerator/OpenTransport.ClientGenerator.csproj" />
     <ProjectReference Include="../../src/OpenTransport.OpenApi/OpenTransport.OpenApi.csproj" />
     <Compile Include="../OpenTransport.Serialization.Tests/Expect.cs" Link="Expect.cs" />
+    <Compile
+      Include="../OpenTransport.Serialization.Tests/ProbeSources.cs"
+      Link="ProbeSources.cs"
+    />
+    <Compile
+      Include="../OpenTransport.Serialization.Tests/ProbeProcess.cs"
+      Link="ProbeProcess.cs"
+    />
     <None
       Include="../../docs/diagnostics.md"
       Link="diagnostics.md.txt"
