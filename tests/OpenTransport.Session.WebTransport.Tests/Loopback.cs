@@ -102,7 +102,8 @@ internal sealed class Loopback : IAsyncDisposable
         IOpenTransportRateLimiter? rateLimiter = null,
         TimeProvider? serverTimeProvider = null,
         IOperationCatalog? catalog = null,
-        int fileMessageLimitBytes = SessionLimits.FileMessageLimitBytes
+        int fileMessageLimitBytes = SessionLimits.FileMessageLimitBytes,
+        Action<CallContext, Exception, ExceptionMappingOutcome>? onExceptionMapped = null
     )
     {
         var certificate = LoopbackCertificate.Create();
@@ -132,6 +133,7 @@ internal sealed class Loopback : IAsyncDisposable
                 Authorizer = authorizer ?? DefaultOpenTransportAuthorizer.Instance,
                 RateLimiter = rateLimiter,
                 FileMessageLimitBytes = fileMessageLimitBytes,
+                OnExceptionMapped = onExceptionMapped,
             };
             var host = await (
                 scopeFactory is null

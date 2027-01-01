@@ -25,6 +25,35 @@ internal sealed class ScriptableHandler : IOperationHandler
         TaskCreationOptions.RunContinuationsAsynchronously
     );
 
+    /// <summary>Per operation key: completes when that call's token is cancelled.</summary>
+    internal readonly Dictionary<string, TaskCompletionSource> Cancelled = new(
+        StringComparer.Ordinal
+    );
+
+    /// <summary>Per operation key: completes when that call enters the handler.</summary>
+    internal readonly Dictionary<string, TaskCompletionSource> EnteredByKey = new(
+        StringComparer.Ordinal
+    );
+
+    /// <summary>
+    /// Per operation key: a cancellation callback that throws this exception when the call token is cancelled.
+    /// </summary>
+    internal readonly Dictionary<string, Exception> ThrowOnCancel = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Per operation key: a cancellation callback that blocks on this task until the test releases it.
+    /// </summary>
+    internal readonly Dictionary<string, TaskCompletionSource> BlockOnCancel = new(
+        StringComparer.Ordinal
+    );
+
+    /// <summary>
+    /// Per operation key: completes when the blocking cancel callback has entered (before it waits).
+    /// </summary>
+    internal readonly Dictionary<string, TaskCompletionSource> BlockOnCancelEntered = new(
+        StringComparer.Ordinal
+    );
+
     internal int EnteredCount;
 
     internal int CompletedCalls;
@@ -36,6 +65,12 @@ internal sealed class ScriptableHandler : IOperationHandler
 
     /// <summary>After the call token fires, the handler throws a non-cancellation exception.</summary>
     internal bool ThrowAfterCancel { get; set; }
+
+    /// <summary>
+    /// Routes an <see cref="OperationCanceledException"/> that is not from the call token through
+    /// <see cref="OperationCall.WriteUnhandledExceptionAsync"/> (generated-handler path).
+    /// </summary>
+    internal bool WriteUnhandledOnNonTokenOce { get; set; }
 
     /// <summary>The handler throws this exception as soon as it is entered.</summary>
     internal Exception? ThrowOnEntry { get; set; }
@@ -142,6 +177,39 @@ internal sealed class ScriptableHandler : IOperationHandler
             throw new InvalidOperationException("The handler failed.");
         }
 
+        if (ThrowOnCancel.TryGetValue(operation.Operation.Key, out var cancelFault))
+        {
+            cancellationToken.Register(static state => throw (Exception)state!, cancelFault);
+        }
+
+        if (BlockOnCancel.TryGetValue(operation.Operation.Key, out var blockCancel))
+        {
+            BlockOnCancelEntered.TryGetValue(operation.Operation.Key, out var blockEntered);
+            cancellationToken.Register(
+                static state =>
+                {
+                    var (entered, block) = ((TaskCompletionSource?, TaskCompletionSource))state!;
+                    entered?.TrySetResult();
+                    block.Task.GetAwaiter().GetResult();
+                },
+                (blockEntered, blockCancel)
+            );
+        }
+
+        if (Cancelled.TryGetValue(operation.Operation.Key, out var cancelled))
+        {
+            cancellationToken.Register(
+                static state => ((TaskCompletionSource)state!).TrySetResult(),
+                cancelled
+            );
+        }
+
+        // EnteredByKey only after cancel callbacks are registered, so a demote cannot race past them.
+        if (EnteredByKey.TryGetValue(operation.Operation.Key, out var enteredKey))
+        {
+            enteredKey.TrySetResult();
+        }
+
         if (Holds.TryGetValue(operation.Operation.Key, out var hold))
         {
             if (IgnoreHoldCancellation)
@@ -153,6 +221,14 @@ internal sealed class ScriptableHandler : IOperationHandler
                 try
                 {
                     await hold.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException oce)
+                    when (WriteUnhandledOnNonTokenOce && !cancellationToken.IsCancellationRequested)
+                {
+                    await operation
+                        .WriteUnhandledExceptionAsync(oce, cancellationToken)
+                        .ConfigureAwait(false);
+                    return;
                 }
                 catch (OperationCanceledException) when (ThrowAfterCancel)
                 {
@@ -449,11 +525,11 @@ internal sealed class SessionHarness : IAsyncDisposable
         set => _controlGate.HeldStopSendingEntered = value;
     }
 
-    /// <summary>The next server operation write throws this exception, as a transport that failed would.</summary>
-    internal Exception? FailNextOperationWrite
+    /// <summary>The first accepted operation stream's next write throws this exception, as a transport that failed would.</summary>
+    internal Exception? FailFirstAcceptedOperationWrite
     {
-        get => _controlGate.FailNextOperationWrite;
-        set => _controlGate.FailNextOperationWrite = value;
+        get => _controlGate.FailFirstAcceptedOperationWrite;
+        set => _controlGate.FailFirstAcceptedOperationWrite = value;
     }
 
     /// <summary>
@@ -473,15 +549,32 @@ internal sealed class SessionHarness : IAsyncDisposable
         set => _controlGate.HeldOperationWriteEntered = value;
     }
 
-    /// <summary>The next server reset of an operation stream throws this exception, as a failed transport would.</summary>
-    internal Exception? FailNextOperationReset
+    /// <summary>The first accepted operation stream's next reset throws this exception, as a failed transport would.</summary>
+    internal Exception? FailFirstAcceptedOperationReset
     {
-        get => _controlGate.FailNextOperationReset;
-        set => _controlGate.FailNextOperationReset = value;
+        get => _controlGate.FailFirstAcceptedOperationReset;
+        set => _controlGate.FailFirstAcceptedOperationReset = value;
     }
 
     /// <summary>How many resets of an operation stream the server has attempted.</summary>
     internal int OperationResetCount => Volatile.Read(ref _controlGate.OperationResetCount);
+
+    /// <summary>
+    /// Holds the first <c>PROBLEM</c> write on the first accepted operation stream until released, ignoring the write
+    /// token so a re-judge deadline alone does not unblock it (M2 concurrent demote).
+    /// </summary>
+    internal TaskCompletionSource? HoldFirstAcceptedProblem
+    {
+        get => _controlGate.HoldFirstAcceptedProblem;
+        set => _controlGate.HoldFirstAcceptedProblem = value;
+    }
+
+    /// <summary>Completes when <see cref="HoldFirstAcceptedProblem"/> is reached.</summary>
+    internal TaskCompletionSource? FirstAcceptedProblemEntered
+    {
+        get => _controlGate.FirstAcceptedProblemEntered;
+        set => _controlGate.FirstAcceptedProblemEntered = value;
+    }
 
     internal static SessionHarness StartReady(
         IRefreshPolicy? policy = null,
@@ -841,13 +934,13 @@ internal sealed class ControlWriteGateSession : IDuplexSession, IDeliveringSessi
 
     internal TaskCompletionSource? OperationResetEntered;
 
-    internal Exception? FailNextOperationWrite;
+    internal Exception? FailFirstAcceptedOperationWrite;
 
     internal TaskCompletionSource? HoldNextOperationWrite;
 
     internal TaskCompletionSource? HeldOperationWriteEntered;
 
-    internal Exception? FailNextOperationReset;
+    internal Exception? FailFirstAcceptedOperationReset;
 
     internal TaskCompletionSource? HoldNextStopSending;
 
@@ -860,6 +953,17 @@ internal sealed class ControlWriteGateSession : IDuplexSession, IDeliveringSessi
     /// WebSocket and WebTransport streams do. The memory stream ignores it.
     /// </summary>
     internal bool OperationStreamsHonorCancellation;
+
+    /// <summary>
+    /// Holds the first <c>PROBLEM</c> write on the first accepted operation stream until this task completes; the wait
+    /// ignores the write token so a demote deadline alone does not release it.
+    /// </summary>
+    internal TaskCompletionSource? HoldFirstAcceptedProblem;
+
+    /// <summary>Completes when <see cref="HoldFirstAcceptedProblem"/> is reached.</summary>
+    internal TaskCompletionSource? FirstAcceptedProblemEntered;
+
+    private int _acceptedStreams;
 
     internal readonly object WriteGate = new();
 
@@ -894,7 +998,8 @@ internal sealed class ControlWriteGateSession : IDuplexSession, IDeliveringSessi
             var stream in _inner.AcceptStreamsAsync(cancellationToken).ConfigureAwait(false)
         )
         {
-            yield return new OperationWriteGateStream(stream, this);
+            var index = Interlocked.Increment(ref _acceptedStreams) - 1;
+            yield return new OperationWriteGateStream(stream, this, index);
         }
     }
 
@@ -927,11 +1032,17 @@ internal sealed class OperationWriteGateStream : IDuplexStream, IResetObservable
 {
     private readonly IDuplexStream _inner;
     private readonly ControlWriteGateSession _session;
+    private readonly int _acceptedIndex;
 
-    internal OperationWriteGateStream(IDuplexStream inner, ControlWriteGateSession session)
+    internal OperationWriteGateStream(
+        IDuplexStream inner,
+        ControlWriteGateSession session,
+        int acceptedIndex
+    )
     {
         _inner = inner;
         _session = session;
+        _acceptedIndex = acceptedIndex;
     }
 
     public StreamResetCode? PeerReset => _inner.PeerReset;
@@ -947,13 +1058,13 @@ internal sealed class OperationWriteGateStream : IDuplexStream, IResetObservable
         remove => ((IResetObservable)_inner).ResetObserved -= value;
     }
 
-    public async ValueTask WriteAsync(
+    private void TakeWriteHooks(
         ReadOnlyMemory<byte> frame,
-        CancellationToken cancellationToken
+        out TaskCompletionSource? block,
+        out Exception? fault,
+        out TaskCompletionSource? firstProblemHold
     )
     {
-        TaskCompletionSource? block;
-        Exception? fault;
         lock (_session.WriteGate)
         {
             block = _session.BlockOperationWrite;
@@ -962,13 +1073,41 @@ internal sealed class OperationWriteGateStream : IDuplexStream, IResetObservable
                 _session.BlockOperationWrite = null;
             }
 
-            fault = _session.FailNextOperationWrite;
-            _session.FailNextOperationWrite = null;
+            // First accepted stream only: concurrent re-judge races otherwise steal the one-shot fault from the
+            // stream the test pinned (OT-SES-253 failed-reset sibling).
+            fault = null;
+            if (_acceptedIndex == 0)
+            {
+                fault = _session.FailFirstAcceptedOperationWrite;
+                _session.FailFirstAcceptedOperationWrite = null;
+            }
+
+            firstProblemHold = null;
+            if (_acceptedIndex == 0 && frame.Length > 0 && frame.Span[0] == (byte)FrameType.Problem)
+            {
+                firstProblemHold = _session.HoldFirstAcceptedProblem;
+                _session.HoldFirstAcceptedProblem = null;
+            }
         }
+    }
+
+    public async ValueTask WriteAsync(
+        ReadOnlyMemory<byte> frame,
+        CancellationToken cancellationToken
+    )
+    {
+        TakeWriteHooks(frame, out var block, out var fault, out var firstProblemHold);
 
         if (fault is not null)
         {
             throw fault;
+        }
+
+        if (firstProblemHold is not null)
+        {
+            _session.FirstAcceptedProblemEntered?.TrySetResult();
+            // Ignore the write token: the sibling demote must finish while this PROBLEM stays held.
+            await firstProblemHold.Task.ConfigureAwait(false);
         }
 
         TaskCompletionSource? hold;
@@ -1022,8 +1161,12 @@ internal sealed class OperationWriteGateStream : IDuplexStream, IResetObservable
                 _session.BlockOperationReset = null;
             }
 
-            resetFault = _session.FailNextOperationReset;
-            _session.FailNextOperationReset = null;
+            resetFault = null;
+            if (_acceptedIndex == 0)
+            {
+                resetFault = _session.FailFirstAcceptedOperationReset;
+                _session.FailFirstAcceptedOperationReset = null;
+            }
         }
 
         Interlocked.Increment(ref _session.OperationResetCount);

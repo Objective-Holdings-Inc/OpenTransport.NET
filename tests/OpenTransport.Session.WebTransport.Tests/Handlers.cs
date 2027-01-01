@@ -226,8 +226,13 @@ internal sealed class GateHandler : IOperationHandler
             await operation.WriteEndAsync(cancellationToken).ConfigureAwait(false);
             Completed.TrySetResult();
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested
+                || operation.Stream.PeerReset is not null
+            )
         {
+            // Peer abort may mark Stopping and queue CancelCall on the pool before CallCts cancels
+            // (OT-SES-253/410); a write OCE in that window still ends as owner cancel, not a handler fault.
             ResetSeen = operation.Stream.PeerReset;
             Cancelled.TrySetResult();
             throw;
@@ -265,7 +270,10 @@ internal sealed class RaceHandler : IOperationHandler
             await operation.WriteEndAsync(cancellationToken).ConfigureAwait(false);
             call.End(RaceEnd.Completed, null);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested
+                || operation.Stream.PeerReset is not null
+            )
         {
             call.End(RaceEnd.Cancelled, null);
             throw;

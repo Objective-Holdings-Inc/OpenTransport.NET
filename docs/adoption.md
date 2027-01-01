@@ -128,6 +128,7 @@ when the client has not ended. A handler that wrote its own `END` or `PROBLEM`, 
 ([OT-SES-259](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
 The sample sets the default. Only streams that live on are re-judged: a running unary keeps the
 principal that started it ([OT-SES-253](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
+Their terminal writes run concurrently under each stream's deadline so one stalled `PROBLEM` cannot delay the others.
 
 `OnCredentialRefreshed` must not throw ([OT-SES-260](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
 A throw leaves the new credential in place. When `REFRESHED` has already been taken, the re-judge still runs and the
@@ -178,7 +179,7 @@ throws while `REFRESHED` is still untaken, the session closes `internal-error` a
 the 30 s control-stream bound (OT-SES-945). The authorizer and
 `IRecordHub.MayRead` get the refreshed principal directly, so they must not depend on state the method updates. New
 hub calls, client channel opens and record patches wait from the moment the refreshed principal is stored: through the
-`REFRESHED` write, the re-judging of the live streams (one `rejudgeDeadline` per stream, one stream after another) and
+`REFRESHED` write, the concurrent re-judging of the live streams (one `rejudgeDeadline` per stream) and
 the method itself. `refreshValidationDeadline` bounds the method only. If it fails or passes its deadline, the session
 closes `internal-error` and what was waiting does not run.
 

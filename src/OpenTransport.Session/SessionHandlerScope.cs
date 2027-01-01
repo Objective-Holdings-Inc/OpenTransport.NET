@@ -54,9 +54,9 @@ public sealed class SessionHandlerScope : IAsyncDisposable
     /// The re-judge does not wait for it, so <see cref="IRecordHub.MayRead"/> and the authorizer
     /// judge from the principal they are given, not from state this callback updates. New hub calls,
     /// record patches and client channels wait from the moment the refreshed principal is stored
-    /// until this callback has returned. That wait covers the <c>REFRESHED</c> write, the re-judge of
-    /// the live streams one after another (<see cref="SessionOptions.RejudgeDeadline"/> for each
-    /// stream) and this callback; <see cref="SessionOptions.RefreshValidationDeadline"/> bounds the
+    /// until this callback has returned. That wait covers the <c>REFRESHED</c> write, the concurrent
+    /// re-judge of the live streams (<see cref="SessionOptions.RejudgeDeadline"/> for each stream)
+    /// and this callback; <see cref="SessionOptions.RefreshValidationDeadline"/> bounds the
     /// callback only. A callback that waits for a new call of its own session therefore times out.
     /// A call already running keeps <see cref="OperationCall"/>'s principal, which is authoritative
     /// over scoped state. A failure or timeout closes the session <c>internal-error</c>.

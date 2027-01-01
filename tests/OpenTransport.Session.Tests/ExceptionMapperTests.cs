@@ -1732,7 +1732,7 @@ internal sealed class ExceptionMapperTests
 
         // The next operation write is the create's 403.
         hub.DenyRead = true;
-        harness.FailNextOperationWrite = new IOException("transport write failed");
+        harness.FailFirstAcceptedOperationWrite = new IOException("transport write failed");
         hub.OpenGate.SetResult();
 
         await harness

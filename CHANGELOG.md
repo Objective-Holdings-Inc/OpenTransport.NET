@@ -29,6 +29,17 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   completed after expiry is answered `503 unavailable`. A timeout during credential validation answers `503` (not
   `500`).
 
+### Concurrent demote re-judge (`OpenTransport.Session`; #345)
+
+- Security fix (OT-SES-253, OT-SES-259, OT-SES-266): after an accepted `REFRESH`, live-stream re-judge runs
+  concurrently (each branch on the pool, one writer per stream, each under `rejudgeDeadline`). Already-decided
+  role demotes mark `Stopping` and start `CallCts.Cancel` before `Task.Run` so pool pressure cannot leave
+  handlers writing or reading held input; authorizer and MayRead decisions stay inside each branch. `Stopping`
+  is marked at once and `CallCts.Cancel` is awaited under that same deadline (abandoned without a synchronous
+  Cancel on the reset path), so a stalled `PROBLEM` or a throwing/blocking cancellation callback on one stream
+  cannot delay the others or hang shutdown. A throwing callback resets the stream at once and ends the session
+  `internal-error` instead of faulting the run. Mirrors OpenTransport.Dart#181.
+
 ### IPv6 zone-identifier refusal ordering and empty-zone coverage (`OpenTransport.Session`, `OpenTransport.Session.WebSocket`, `OpenTransport.Session.WebTransport`; #315)
 
 - Implements OT-SES-032 (depends on `OpenTransport#143`): `SessionBaseAddress.Resolve`,
@@ -68,10 +79,10 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 ### Refresh re-judge and hooks no longer wait for `REFRESHED` write (`OpenTransport.Session`; #332)
 
 - Security fix (OT-SES-253, OT-SES-260): after storing an accepted `REFRESH`, `SessionServer` starts the `REFRESHED`
-  write on the control stream and proceeds immediately to `OnCredentialRefreshed`, the live-stream re-judge (streams
-  judged one after another, each within `rejudgeDeadline`), and the scope refresh hook, then awaits the `REFRESHED`
-  write before releasing held calls/patches. A client that withholds flow-control credit on the control stream on
-  WebTransport can no longer keep demoted streams or client channels open until expiry plus grace.
+  write on the control stream and proceeds immediately to `OnCredentialRefreshed`, the live-stream re-judge
+  (concurrent terminal writes, each within `rejudgeDeadline`; see #345), and the scope refresh hook, then awaits the
+  `REFRESHED` write before releasing held calls/patches. A client that withholds flow-control credit on the control
+  stream on WebTransport can no longer keep demoted streams or client channels open until expiry plus grace.
 - When `OnCredentialRefreshed` throws while `REFRESHED` is still not taken, close is immediate (`internal-error`); see
   the OT-SES-945 entry above (N18). A throw after `REFRESHED` is taken still re-judges, then closes `internal-error`.
 - Updated `SessionOptions.OnCredentialRefreshed` remarks, `docs/adoption.md`, and `samples/Notes` comments to reflect

@@ -342,6 +342,564 @@ internal sealed class RefreshTests
         Expect.That(harness.Server.CloseCode is null, "session closed");
     }
 
+    /// <summary>
+    /// Without concurrent re-judge, stream B waits for stream A's full <c>rejudgeDeadline</c> while
+    /// A's <c>PROBLEM</c> write is held (OT-SES-253, OT-SES-259, #345).
+    /// </summary>
+    [Test]
+    public async Task OtSes253_DemotedCallsCancelAtOnce_StalledProblemDoesNotDelaySibling()
+    {
+        var wait = TimeSpan.FromSeconds(2);
+        const string firstKey = "v1/items/chat/{id}";
+        const string secondKey = "v1/boards/open/{id}";
+        await using var harness = SessionHarness.StartReady();
+        harness.Handler.Holds[firstKey] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.Handler.Holds[secondKey] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.Handler.EnteredByKey[firstKey] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.Handler.EnteredByKey[secondKey] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.Handler.Cancelled[firstKey] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.Handler.Cancelled[secondKey] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var holdProblem = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var problemEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.HoldFirstAcceptedProblem = holdProblem;
+        harness.FirstAcceptedProblemEntered = problemEntered;
+        await harness.HandshakeAsync().ConfigureAwait(false);
+
+        var first = await harness
+            .OpenOperationAsync(
+                firstKey,
+                new OpenParameter("id", new SlotValue.UuidValue(SessionHarness.ItemId))
+            )
+            .ConfigureAwait(false);
+        await harness.Handler.EnteredByKey[firstKey].Task.WaitAsync(wait).ConfigureAwait(false);
+        var second = await harness
+            .OpenOperationAsync(
+                secondKey,
+                new OpenParameter("id", new SlotValue.UuidValue(SessionHarness.ItemId))
+            )
+            .ConfigureAwait(false);
+        await harness.Handler.EnteredByKey[secondKey].Task.WaitAsync(wait).ConfigureAwait(false);
+
+        harness.Time.Advance(TimeSpan.FromSeconds(150));
+        try
+        {
+            await harness.WriteRefreshAsync("member-demoted").ConfigureAwait(false);
+            await problemEntered.Task.WaitAsync(wait).ConfigureAwait(false);
+
+            await harness.Handler.Cancelled[firstKey].Task.WaitAsync(wait).ConfigureAwait(false);
+            await harness.Handler.Cancelled[secondKey].Task.WaitAsync(wait).ConfigureAwait(false);
+
+            var secondProblem = await harness
+                .ReadStreamAsync(second)
+                .WaitAsync(wait)
+                .ConfigureAwait(false);
+            Expect.That(secondProblem is { Type: FrameType.Problem }, $"got {secondProblem?.Type}");
+            var secondBody = harness.ReadProblem(secondProblem!);
+            Expect.That(
+                secondBody.Status == 403 && secondBody.Title == "forbidden",
+                secondBody.Title
+            );
+            Expect.That(!holdProblem.Task.IsCompleted, "first PROBLEM was released early");
+        }
+        finally
+        {
+            holdProblem.TrySetResult();
+        }
+
+        var firstProblem = await harness
+            .ReadStreamAsync(first)
+            .WaitAsync(wait)
+            .ConfigureAwait(false);
+        Expect.That(firstProblem is { Type: FrameType.Problem }, $"got {firstProblem?.Type}");
+        var firstBody = harness.ReadProblem(firstProblem!);
+        Expect.That(firstBody.Status == 403 && firstBody.Title == "forbidden", firstBody.Title);
+
+        var refreshed = await harness.ReadControlAsync().WaitAsync(wait).ConfigureAwait(false);
+        Expect.That(refreshed is { Type: FrameType.Refreshed }, $"got {refreshed?.Type}");
+        Expect.That(harness.Server.CloseCode is null, "session closed");
+    }
+
+    /// <summary>
+    /// A demoted client channel is re-judged in the same concurrent pass: a stalled sibling
+    /// <c>PROBLEM</c> must not delay its ending (OT-SES-253, #345).
+    /// </summary>
+    [Test]
+    public async Task OtSes253_DemotedCallsCancelAtOnce_StalledProblemDoesNotDelayClientChannel()
+    {
+        var wait = TimeSpan.FromSeconds(2);
+        const string firstKey = "v1/items/chat/{id}";
+        await using var harness = SessionHarness.StartReady();
+        harness.Handler.Holds[firstKey] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.Handler.EnteredByKey[firstKey] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.Handler.Cancelled[firstKey] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var holdProblem = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var problemEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.HoldFirstAcceptedProblem = holdProblem;
+        harness.FirstAcceptedProblemEntered = problemEntered;
+        await harness.HandshakeAsync("member-promoted").ConfigureAwait(false);
+
+        var first = await harness
+            .OpenOperationAsync(
+                firstKey,
+                new OpenParameter("id", new SlotValue.UuidValue(SessionHarness.ItemId))
+            )
+            .ConfigureAwait(false);
+        await harness.Handler.EnteredByKey[firstKey].Task.WaitAsync(wait).ConfigureAwait(false);
+
+        var channelReady = harness
+            .Server.WhenClientChannelReadyAsync("v1/alerts", CancellationToken.None)
+            .AsTask();
+        var channel = await harness.OpenOperationAsync("v1/alerts/client").ConfigureAwait(false);
+        await harness.WriteEndAsync(channel).ConfigureAwait(false);
+        Expect.That(await channelReady.WaitAsync(wait).ConfigureAwait(false), "channel not ready");
+
+        harness.Time.Advance(TimeSpan.FromSeconds(150));
+        try
+        {
+            await harness.WriteRefreshAsync("member-demoted").ConfigureAwait(false);
+            await problemEntered.Task.WaitAsync(wait).ConfigureAwait(false);
+            await harness.Handler.Cancelled[firstKey].Task.WaitAsync(wait).ConfigureAwait(false);
+
+            var channelProblem = await harness
+                .ReadStreamAsync(channel)
+                .WaitAsync(wait)
+                .ConfigureAwait(false);
+            Expect.That(
+                channelProblem is { Type: FrameType.Problem },
+                $"channel got {channelProblem?.Type}"
+            );
+            var channelBody = harness.ReadProblem(channelProblem!);
+            Expect.That(
+                channelBody.Status == 403 && channelBody.Title == "forbidden",
+                channelBody.Title
+            );
+            Expect.That(!holdProblem.Task.IsCompleted, "first PROBLEM was released early");
+        }
+        finally
+        {
+            holdProblem.TrySetResult();
+        }
+
+        var firstProblem = await harness
+            .ReadStreamAsync(first)
+            .WaitAsync(wait)
+            .ConfigureAwait(false);
+        Expect.That(firstProblem is { Type: FrameType.Problem }, $"got {firstProblem?.Type}");
+
+        var refreshed = await harness.ReadControlAsync().WaitAsync(wait).ConfigureAwait(false);
+        Expect.That(refreshed is { Type: FrameType.Refreshed }, $"got {refreshed?.Type}");
+        Expect.That(harness.Server.CloseCode is null, "session closed");
+    }
+
+    /// <summary>
+    /// A throwing cancellation callback on one demoted stream must not stop the sibling's re-judge
+    /// and must close the session <c>internal-error</c> instead of faulting the run (#345). The throwing
+    /// stream is reset <c>internal-error</c> before the concurrent re-judge <c>WhenAll</c> finishes, even
+    /// when a sibling's terminal write is stalled on the write lock (R2 N2 / R1 S1).
+    /// </summary>
+    [Test]
+    public async Task OtSes253_ThrowingCancelCallbackOnOneStreamStillRejudgesSiblingThenInternalError()
+    {
+        var wait = TimeSpan.FromSeconds(2);
+        const string firstKey = "v1/items/chat/{id}";
+        const string secondKey = "v1/boards/open/{id}";
+        await using var harness = SessionHarness.StartReady();
+        harness.Handler.Holds[firstKey] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.Handler.Holds[secondKey] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.Handler.EnteredByKey[firstKey] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.Handler.EnteredByKey[secondKey] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.Handler.ThrowOnCancel[firstKey] = new InvalidOperationException(
+            "cancel-callback-fault"
+        );
+        await harness.HandshakeAsync().ConfigureAwait(false);
+
+        var first = await harness
+            .OpenOperationAsync(
+                firstKey,
+                new OpenParameter("id", new SlotValue.UuidValue(SessionHarness.ItemId))
+            )
+            .ConfigureAwait(false);
+        await harness.Handler.EnteredByKey[firstKey].Task.WaitAsync(wait).ConfigureAwait(false);
+        var second = await harness
+            .OpenOperationAsync(
+                secondKey,
+                new OpenParameter("id", new SlotValue.UuidValue(SessionHarness.ItemId))
+            )
+            .ConfigureAwait(false);
+        await harness.Handler.EnteredByKey[secondKey].Task.WaitAsync(wait).ConfigureAwait(false);
+
+        var opWrite = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var opWriteEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.BlockOperationWrite = opWrite;
+        harness.OperationWriteEntered = opWriteEntered;
+
+        var rejudgeFinished = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var resetBeforeWhenAll = false;
+        harness.Server.OnRejudgeLiveFinished = () =>
+        {
+            resetBeforeWhenAll = first.PeerReset == StreamResetCode.InternalError;
+            rejudgeFinished.TrySetResult();
+        };
+
+        harness.Time.Advance(TimeSpan.FromSeconds(150));
+        await harness.WriteRefreshAsync("member-demoted").ConfigureAwait(false);
+
+        await opWriteEntered.Task.WaitAsync(wait).ConfigureAwait(false);
+        await harness
+            .WaitPeerResetAsync(first, StreamResetCode.InternalError)
+            .WaitAsync(wait)
+            .ConfigureAwait(false);
+        Expect.That(
+            !rejudgeFinished.Task.IsCompleted,
+            "re-judge WhenAll finished before the throwing stream was reset"
+        );
+
+        opWrite.TrySetResult();
+        await rejudgeFinished.Task.WaitAsync(wait).ConfigureAwait(false);
+        Expect.That(
+            resetBeforeWhenAll,
+            "throwing stream was not reset internal-error before re-judge WhenAll finished"
+        );
+
+        var secondProblem = await harness
+            .ReadStreamAsync(second)
+            .WaitAsync(wait)
+            .ConfigureAwait(false);
+        Expect.That(secondProblem is { Type: FrameType.Problem }, $"got {secondProblem?.Type}");
+        var secondBody = harness.ReadProblem(secondProblem!);
+        Expect.That(secondBody.Status == 403 && secondBody.Title == "forbidden", secondBody.Title);
+
+        await harness.WaitClosedAsync(SessionCloseCode.InternalError).ConfigureAwait(false);
+        Expect.That(
+            harness.Duplex.Server.CloseCode?.ToReason() == "internal-error",
+            harness.Duplex.Server.CloseCode?.ToReason() ?? "null"
+        );
+        // DisposeAsync awaits the run: completing this test means the run closed, not faulted.
+    }
+
+    /// <summary>
+    /// OT-SES-410: while <c>_cancelTask</c> is delayed on the pool, an <c>OperationCanceledException</c> from the
+    /// handler with <c>Stopping</c> already true must not invoke <c>OnExceptionMapped</c> as a handler fault.
+    /// </summary>
+    [Test]
+    public async Task OtSes410_DelayedCancelTaskDoesNotMapOwnerOceAsHandlerFault()
+    {
+        var wait = TimeSpan.FromSeconds(2);
+        const string key = "v1/boards/open/{id}";
+        var mapped = 0;
+        var cancelGate = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var cancelEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        await using var harness = SessionHarness.StartReady(
+            onExceptionMapped: (_, _, _) => Interlocked.Increment(ref mapped)
+        );
+        harness.Handler.Holds[key] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.Handler.EnteredByKey[key] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.Server.BeforeCancelCall = () =>
+        {
+            cancelEntered.TrySetResult();
+            cancelGate.Task.GetAwaiter().GetResult();
+        };
+        await harness.HandshakeAsync("member-promoted").ConfigureAwait(false);
+        var stream = await harness
+            .OpenOperationAsync(
+                key,
+                new OpenParameter("id", new SlotValue.UuidValue(SessionHarness.ItemId))
+            )
+            .ConfigureAwait(false);
+        await harness.Handler.EnteredByKey[key].Task.WaitAsync(wait).ConfigureAwait(false);
+
+        try
+        {
+            harness.Time.Advance(TimeSpan.FromSeconds(150));
+            await harness.WriteRefreshAsync("member-demoted").ConfigureAwait(false);
+            await cancelEntered.Task.WaitAsync(wait).ConfigureAwait(false);
+
+            // Stopping is set; CallCts is not cancelled yet. An owner-window OCE must not map as a handler fault.
+            // Re-judge is awaiting the delayed cancel task, so do not expect PROBLEM until the gate opens.
+            harness.Handler.Holds[key].TrySetException(new OperationCanceledException());
+            // Wait until RunOperationAsync's catch/finally finishes (slot released) before asserting.
+            await WaitUntilAsync(
+                    () => harness.Server.OpenOperations == 0,
+                    wait,
+                    "open operations drain after owner-caused OCE"
+                )
+                .ConfigureAwait(false);
+            Expect.That(
+                mapped == 0,
+                $"OnExceptionMapped invoked {mapped} time(s) for owner-caused OCE while cancel delayed"
+            );
+        }
+        finally
+        {
+            cancelGate.TrySetResult();
+        }
+
+        var problem = await harness.ReadStreamAsync(stream).WaitAsync(wait).ConfigureAwait(false);
+        Expect.That(problem is { Type: FrameType.Problem }, $"got {problem?.Type}");
+        var body = harness.ReadProblem(problem!);
+        Expect.That(body.Status == 403 && body.Title == "forbidden", body.Title);
+        await harness.ReadControlAsync().WaitAsync(wait).ConfigureAwait(false);
+        Expect.That(mapped == 0, $"OnExceptionMapped after release: {mapped}");
+    }
+
+    /// <summary>
+    /// Generated-handler path: an owner-window OCE routed through
+    /// <c>operation.WriteUnhandledExceptionAsync</c> under a delayed <c>BeforeCancelCall</c> must not
+    /// invoke <c>OnExceptionMapped</c> (OT-SES-410 via <c>ThrowIfEndedByOwner</c>).
+    /// </summary>
+    [Test]
+    public async Task OtSes410_WriteUnhandledExceptionUnderDelayedCancelDoesNotMapOwnerOce()
+    {
+        var wait = TimeSpan.FromSeconds(2);
+        const string key = "v1/boards/open/{id}";
+        var mapped = 0;
+        var cancelGate = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var cancelEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        await using var harness = SessionHarness.StartReady(
+            onExceptionMapped: (_, _, _) => Interlocked.Increment(ref mapped)
+        );
+        harness.Handler.WriteUnhandledOnNonTokenOce = true;
+        harness.Handler.Holds[key] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.Handler.EnteredByKey[key] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.Server.BeforeCancelCall = () =>
+        {
+            cancelEntered.TrySetResult();
+            cancelGate.Task.GetAwaiter().GetResult();
+        };
+        await harness.HandshakeAsync("member-promoted").ConfigureAwait(false);
+        var stream = await harness
+            .OpenOperationAsync(
+                key,
+                new OpenParameter("id", new SlotValue.UuidValue(SessionHarness.ItemId))
+            )
+            .ConfigureAwait(false);
+        await harness.Handler.EnteredByKey[key].Task.WaitAsync(wait).ConfigureAwait(false);
+
+        try
+        {
+            harness.Time.Advance(TimeSpan.FromSeconds(150));
+            await harness.WriteRefreshAsync("member-demoted").ConfigureAwait(false);
+            await cancelEntered.Task.WaitAsync(wait).ConfigureAwait(false);
+
+            harness.Handler.Holds[key].TrySetException(new OperationCanceledException());
+            await WaitUntilAsync(
+                    () => harness.Server.OpenOperations == 0,
+                    wait,
+                    "open operations drain after WriteUnhandledExceptionAsync owner OCE"
+                )
+                .ConfigureAwait(false);
+            Expect.That(
+                mapped == 0,
+                $"OnExceptionMapped invoked {mapped} time(s) for WriteUnhandledExceptionAsync owner OCE"
+            );
+        }
+        finally
+        {
+            cancelGate.TrySetResult();
+        }
+
+        var problem = await harness.ReadStreamAsync(stream).WaitAsync(wait).ConfigureAwait(false);
+        Expect.That(problem is { Type: FrameType.Problem }, $"got {problem?.Type}");
+        var body = harness.ReadProblem(problem!);
+        Expect.That(body.Status == 403 && body.Title == "forbidden", body.Title);
+        await harness.ReadControlAsync().WaitAsync(wait).ConfigureAwait(false);
+        Expect.That(mapped == 0, $"OnExceptionMapped after release: {mapped}");
+    }
+
+    /// <summary>
+    /// A blocking cancellation callback on one demoted stream is abandoned at <c>rejudgeDeadline</c>
+    /// without delaying the sibling's <c>PROBLEM</c> or hanging shutdown (OT-SES-259, #345).
+    /// </summary>
+    [Test]
+    public async Task OtSes253_BlockingCancelCallbackDoesNotDelaySiblingOrEscapeDeadline()
+    {
+        var wait = TimeSpan.FromSeconds(2);
+        const string firstKey = "v1/items/chat/{id}";
+        const string secondKey = "v1/boards/open/{id}";
+        await using var harness = SessionHarness.StartReady(
+            rejudgeDeadline: TimeSpan.FromSeconds(SessionLimits.RejudgeDeadlineSeconds)
+        );
+        harness.Handler.Holds[firstKey] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.Handler.Holds[secondKey] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.Handler.EnteredByKey[firstKey] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.Handler.EnteredByKey[secondKey] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var blockCancel = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var blockCancelEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.Handler.BlockOnCancel[firstKey] = blockCancel;
+        harness.Handler.BlockOnCancelEntered[firstKey] = blockCancelEntered;
+        try
+        {
+            await harness.HandshakeAsync().ConfigureAwait(false);
+
+            var first = await harness
+                .OpenOperationAsync(
+                    firstKey,
+                    new OpenParameter("id", new SlotValue.UuidValue(SessionHarness.ItemId))
+                )
+                .ConfigureAwait(false);
+            await harness.Handler.EnteredByKey[firstKey].Task.WaitAsync(wait).ConfigureAwait(false);
+            var second = await harness
+                .OpenOperationAsync(
+                    secondKey,
+                    new OpenParameter("id", new SlotValue.UuidValue(SessionHarness.ItemId))
+                )
+                .ConfigureAwait(false);
+            await harness
+                .Handler.EnteredByKey[secondKey]
+                .Task.WaitAsync(wait)
+                .ConfigureAwait(false);
+
+            harness.Time.Advance(TimeSpan.FromSeconds(150));
+            await harness.WriteRefreshAsync("member-demoted").ConfigureAwait(false);
+
+            // first has armed rejudgeDeadline and entered BlockOnCancel before any Advance of that deadline.
+            await blockCancelEntered.Task.WaitAsync(wait).ConfigureAwait(false);
+
+            var secondProblem = await harness
+                .ReadStreamAsync(second)
+                .WaitAsync(wait)
+                .ConfigureAwait(false);
+            Expect.That(secondProblem is { Type: FrameType.Problem }, $"got {secondProblem?.Type}");
+            var secondBody = harness.ReadProblem(secondProblem!);
+            Expect.That(
+                secondBody.Status == 403 && secondBody.Title == "forbidden",
+                secondBody.Title
+            );
+            Expect.That(!blockCancel.Task.IsCompleted, "blocking cancel was released early");
+
+            harness.Time.Advance(TimeSpan.FromSeconds(SessionLimits.RejudgeDeadlineSeconds));
+            await harness
+                .WaitPeerResetAsync(first, StreamResetCode.InternalError)
+                .WaitAsync(wait)
+                .ConfigureAwait(false);
+
+            var refreshed = await harness.ReadControlAsync().WaitAsync(wait).ConfigureAwait(false);
+            Expect.That(refreshed is { Type: FrameType.Refreshed }, $"got {refreshed?.Type}");
+            Expect.That(harness.Server.CloseCode is null, "session closed");
+        }
+        finally
+        {
+            blockCancel.TrySetResult();
+        }
+    }
+
+    /// <summary>
+    /// A custom authorizer that allows a principal <c>HoldsAny</c> would deny must keep the
+    /// long-lived stream across a demoting refresh (OT-SES-312 via authorizer, #345).
+    /// </summary>
+    [Test]
+    public async Task OtSes253_CustomAuthorizerAllowingRoleLessPrincipalKeepsLongLivedStream()
+    {
+        var wait = TimeSpan.FromSeconds(2);
+        const string key = "v1/boards/open/{id}";
+        var authorizer = new ScriptedAuthorizer((_, _, _) => new ValueTask<bool>(true));
+        await using var harness = SessionHarness.StartReady(authorizer: authorizer);
+        harness.Handler.Holds[key] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.Handler.EnteredByKey[key] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.Handler.Cancelled[key] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var rejudgeFinished = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.Server.OnRejudgeLiveFinished = () => rejudgeFinished.TrySetResult();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+
+        var stream = await harness
+            .OpenOperationAsync(
+                key,
+                new OpenParameter("id", new SlotValue.UuidValue(SessionHarness.ItemId))
+            )
+            .ConfigureAwait(false);
+        await harness.Handler.EnteredByKey[key].Task.WaitAsync(wait).ConfigureAwait(false);
+
+        harness.Time.Advance(TimeSpan.FromSeconds(150));
+        await harness.WriteRefreshAsync("member-demoted").ConfigureAwait(false);
+        var refreshed = await harness.ReadControlAsync().WaitAsync(wait).ConfigureAwait(false);
+        Expect.That(refreshed is { Type: FrameType.Refreshed }, $"got {refreshed?.Type}");
+        await rejudgeFinished.Task.WaitAsync(wait).ConfigureAwait(false);
+        Expect.That(
+            !harness.Handler.Cancelled[key].Task.IsCompleted,
+            "call was cancelled despite authorizer allow"
+        );
+
+        harness.Handler.Holds[key].TrySetResult();
+        var end = await harness.ReadStreamAsync(stream).WaitAsync(wait).ConfigureAwait(false);
+        Expect.That(end is { Type: FrameType.End }, $"got {end?.Type}");
+        Expect.That(harness.Server.CloseCode is null, "session closed");
+        Expect.That(authorizer.Calls >= 2, $"authorizer calls {authorizer.Calls}");
+    }
+
     [Test]
     public async Task OtSes260_ThrowingHookStillRejudgesThenClosesInternalError()
     {
@@ -896,5 +1454,19 @@ internal sealed class RefreshTests
         await harness.WaitClosedAsync(SessionCloseCode.Overloaded).ConfigureAwait(false);
         await drain.WaitAsync(wait).ConfigureAwait(false);
         write.TrySetResult();
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> ready, TimeSpan limit, string what)
+    {
+        var start = TimeProvider.System.GetTimestamp();
+        while (!ready())
+        {
+            if (TimeProvider.System.GetElapsedTime(start) > limit)
+            {
+                throw new TimeoutException(what);
+            }
+
+            await Task.Yield();
+        }
     }
 }

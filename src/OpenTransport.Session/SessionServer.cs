@@ -32,7 +32,7 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     // Under _gate. Set from the store of an accepted REFRESH until the scope refresh hook has
     // settled, so that no new hub call starts with the new principal over the old scoped state. The
-    // wait covers the REFRESHED write, the re-judge of the live streams one after another (one
+    // wait covers the REFRESHED write, the concurrent re-judge of the live streams (one
     // RejudgeDeadline per stream) and the hook; RefreshValidationDeadline bounds the hook only.
     private TaskCompletionSource? _scopeRefreshPending;
 
@@ -248,6 +248,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         bool transportWriteFault,
         bool willWriteProblem,
         IDuplexStream? peerStream,
+        bool ownerStopping,
         CancellationToken cancellationToken
     )
     {
@@ -274,7 +275,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             );
         }
 
-        ThrowIfEndedByOwner(exception, transportWriteFault, peerStream);
+        ThrowIfEndedByOwner(exception, transportWriteFault, peerStream, ownerStopping);
         if (transportWriteFault)
         {
             _options.OnExceptionMapped?.Invoke(
@@ -308,7 +309,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             // The mapper gave up on the cancelled token: the host still reports what it was given.
-            ThrowIfEndedByOwner(exception, transportWriteFault, peerStream);
+            ThrowIfEndedByOwner(exception, transportWriteFault, peerStream, ownerStopping);
             _options.OnExceptionMapped?.Invoke(
                 context,
                 exception,
@@ -327,7 +328,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             return ProblemCodes.InternalError;
         }
 
-        ThrowIfEndedByOwner(exception, transportWriteFault, peerStream);
+        ThrowIfEndedByOwner(exception, transportWriteFault, peerStream, ownerStopping);
         if (outcome.ShouldReport)
         {
             _options.OnExceptionMapped?.Invoke(context, exception, outcome);
@@ -357,10 +358,11 @@ public sealed partial class SessionServer : IAsyncDisposable
     private void ReportCallScopeInitializerFailure(
         CallContext context,
         Exception exception,
-        IDuplexStream peerStream
+        IDuplexStream peerStream,
+        bool ownerStopping
     )
     {
-        ThrowIfEndedByOwner(exception, transportWriteFault: false, peerStream);
+        ThrowIfEndedByOwner(exception, transportWriteFault: false, peerStream, ownerStopping);
         _options.OnExceptionMapped?.Invoke(
             context,
             exception,
@@ -374,17 +376,25 @@ public sealed partial class SessionServer : IAsyncDisposable
         );
     }
 
-    // A cancellation while the session is ending, or of a write the peer's reset stopped, is no
-    // handler failure: it goes on as the cancellation it is, unmapped and unreported.
+    // A cancellation while the session is ending, of a write the peer's reset stopped, or while the
+    // call is Stopping from an owner path before CallCts cancels, is no handler failure: it goes on
+    // as the cancellation it is, unmapped and unreported (OT-SES-410). ownerStopping is
+    // live.Stopping && !(transportWriteFault && live.TerminalWriteAbandoned) so OT-SES-944 abandoned
+    // terminal writes still report.
     private void ThrowIfEndedByOwner(
         Exception exception,
         bool transportWriteFault,
-        IDuplexStream? peerStream
+        IDuplexStream? peerStream,
+        bool ownerStopping
     )
     {
         if (
             exception is OperationCanceledException
-            && (IsEnding() || (transportWriteFault && peerStream?.PeerReset is not null))
+            && (
+                IsEnding()
+                || ownerStopping
+                || (transportWriteFault && peerStream?.PeerReset is not null)
+            )
         )
         {
             ExceptionDispatchInfo.Throw(exception);
@@ -590,6 +600,12 @@ public sealed partial class SessionServer : IAsyncDisposable
     internal Action? OnRejudgeFinished;
 
     /// <summary>
+    /// Tests observe that <see cref="RejudgeLiveAsync"/> has finished every branch of one refresh pass.
+    /// Production leaves it null.
+    /// </summary>
+    internal Action? OnRejudgeLiveFinished;
+
+    /// <summary>
     /// Tests run here once the credential is accepted and the handshake timer is disposed, before the pending
     /// server <c>HELLO</c> write is awaited (and before <see cref="IsReady"/>). Production leaves it null.
     /// </summary>
@@ -636,6 +652,12 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <c>_runCts</c>. Production leaves it null. The callback must not take the session lock.
     /// </summary>
     internal Action? BeforeDisposeCancel;
+
+    /// <summary>
+    /// Test hook: runs on the pool task started by <c>MarkStoppingAndEnsureCancelStarted</c> before
+    /// <c>CancelCall</c>, so a demote/reset can leave <c>Stopping</c> true while <c>CallCts</c> is still live.
+    /// </summary>
+    internal Action? BeforeCancelCall;
 
     /// <summary>
     /// Tests observe that the held write has entered. Production leaves it null. Copied onto the next stream only.
@@ -2458,7 +2480,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     [SuppressMessage(
         "Design",
         "CA1031:Do not catch general exception types",
-        Justification = "OT-SES-259, OT-SES-253: the re-judge of one stream ends on its own. A transport that failed an ending (a reset that throws) must not skip the streams after it, so the failure is observed here, the exception text is not a wire value, and the session closes internal-error after the last stream."
+        Justification = "OT-SES-259, OT-SES-253: the re-judge of one stream ends on its own. A transport that failed an ending (a reset that throws) must not skip the other streams, so the failure is observed here, the exception text is not a wire value, and the session closes internal-error after every stream has been judged."
     )]
     private async Task RejudgeLiveAsync(
         IReadOnlyList<LiveStream> live,
@@ -2466,7 +2488,15 @@ public sealed partial class SessionServer : IAsyncDisposable
         CancellationToken cancellationToken
     )
     {
-        var failed = false;
+        // Each stream keeps one writer (RejudgeOneAsync / WriteLock). OT-SES-259's "goes on to the
+        // next stream" means leaving a stalled stream after its own deadline, not starting demotes
+        // one after another. Each branch decides (role, authorizer, MayRead) and cancels where the
+        // sequential path did, on the pool so one stream's synchronous prelude cannot delay
+        // scheduling the others. Call cancellation is marked Stopping then awaited under
+        // rejudgeDeadline (like AuthorizeAsync / MayRead). Task count is bounded by the live
+        // snapshot (at most OperationStreams).
+        List<Task>? work = null;
+        var failed = 0;
         foreach (var stream in live)
         {
             bool stillLive;
@@ -2502,23 +2532,80 @@ public sealed partial class SessionServer : IAsyncDisposable
                 continue;
             }
 
-            try
+            // Pin before Task.Run (and before role-demote Cancel) so RunOperationAsync's finally cannot
+            // Dispose the gate before RejudgeOneAsync enters (OT-SES-253).
+            if (!stream.TryAddUser())
             {
-                await RejudgeOneAsync(stream, next, checkRead, runAuthorizer, cancellationToken)
-                    .ConfigureAwait(false);
+                continue;
             }
-            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+
+            var roleDemoteCancel = !runAuthorizer && !checkRead;
+            if (roleDemoteCancel)
             {
-                failed = true;
+                // Already-decided role demote: mark Stopping and start Cancel on the pool before Task.Run
+                // so handlers cannot pass RefuseWrite / read held input under pool pressure (OT-SES-253/266).
+                Observe(stream.MarkStoppingAndEnsureCancelStarted());
             }
+
+            work ??= [];
+            var captured = stream;
+            var capturedCheckRead = checkRead;
+            var capturedAuthorizer = runAuthorizer;
+            work.Add(
+                Task.Run(
+                    () =>
+                        RejudgeOneTrackedAsync(
+                            captured,
+                            next,
+                            capturedCheckRead,
+                            capturedAuthorizer,
+                            cancellationToken
+                        ),
+                    CancellationToken.None
+                )
+            );
         }
 
-        if (failed)
+        if (work is not null)
+        {
+            await Task.WhenAll(work).ConfigureAwait(false);
+        }
+
+        OnRejudgeLiveFinished?.Invoke();
+
+        if (failed != 0)
         {
             // A stream whose ending the transport refused may still be open for a principal that lost it. Every other
-            // stream has been judged; the session ends, since no other ending reaches that stream.
+            // stream has been judged; the session ends, since no other ending reaches that stream. A throwing
+            // cancellation callback on one CallCts is observed here as InternalError, not a faulted RunAsync.
             await CloseAsync(SessionCloseCode.InternalError, CancellationToken.None)
                 .ConfigureAwait(false);
+        }
+
+        async Task RejudgeOneTrackedAsync(
+            LiveStream stream,
+            SessionPrincipal principal,
+            bool readCheck,
+            bool authorizer,
+            CancellationToken token
+        )
+        {
+            try
+            {
+                await RejudgeOneAsync(
+                        stream,
+                        principal,
+                        readCheck,
+                        authorizer,
+                        token,
+                        userPinned: true
+                    )
+                    .ConfigureAwait(false);
+            }
+            catch (Exception) when (!token.IsCancellationRequested)
+            {
+                Interlocked.Exchange(ref failed, 1);
+            }
         }
     }
 
@@ -2551,11 +2638,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         SessionPrincipal next,
         bool checkRead,
         bool runAuthorizer,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool userPinned = false
     )
     {
-        BeforeRejudgeEntry?.Invoke();
-        if (!stream.TryAddUser())
+        if (!userPinned && !stream.TryAddUser())
         {
             return;
         }
@@ -2563,6 +2650,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         var holdLock = false;
         try
         {
+            BeforeRejudgeEntry?.Invoke();
             using var bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             using var timer = ArmRejudgeDeadline(bound);
             if (runAuthorizer)
@@ -2592,8 +2680,8 @@ public sealed partial class SessionServer : IAsyncDisposable
                         return;
                     }
 
-                    stream.StopAndCancel();
-                    await AbandonAndStopWebSocketClientSendingAsync(stream, bound.Token)
+                    StopAndObserveCancel(stream);
+                    await AbandonAndStopWebSocketClientSendingAsync(stream, cancellationToken)
                         .ConfigureAwait(false);
                     return;
                 }
@@ -2605,8 +2693,27 @@ public sealed partial class SessionServer : IAsyncDisposable
                         return;
                     }
 
-                    stream.StopAndCancel();
-                    await AbandonAndStopWebSocketClientSendingAsync(stream, bound.Token)
+                    try
+                    {
+                        await StopAndCancelBoundedAsync(stream, bound.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                        when (cancellationToken.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        // Cancel abandoned under the re-judge deadline; reset without waiting on it.
+                    }
+                    catch (Exception)
+                    {
+                        await AbandonAndStopWebSocketClientSendingAsync(stream, cancellationToken)
+                            .ConfigureAwait(false);
+                        throw;
+                    }
+
+                    await AbandonAndStopWebSocketClientSendingAsync(stream, cancellationToken)
                         .ConfigureAwait(false);
                     return;
                 }
@@ -2645,16 +2752,35 @@ public sealed partial class SessionServer : IAsyncDisposable
                 catch (OperationCanceledException)
                 {
                     Observe(read);
-                    stream.StopAndCancel();
-                    await AbandonAndStopWebSocketClientSendingAsync(stream, bound.Token)
+                    StopAndObserveCancel(stream);
+                    await AbandonAndStopWebSocketClientSendingAsync(stream, cancellationToken)
                         .ConfigureAwait(false);
                     return;
                 }
                 catch (Exception)
                 {
                     Observe(read);
-                    stream.StopAndCancel();
-                    await AbandonAndStopWebSocketClientSendingAsync(stream, bound.Token)
+                    try
+                    {
+                        await StopAndCancelBoundedAsync(stream, bound.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                        when (cancellationToken.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        // Cancel abandoned under the re-judge deadline; reset without waiting on it.
+                    }
+                    catch (Exception)
+                    {
+                        await AbandonAndStopWebSocketClientSendingAsync(stream, cancellationToken)
+                            .ConfigureAwait(false);
+                        throw;
+                    }
+
+                    await AbandonAndStopWebSocketClientSendingAsync(stream, cancellationToken)
                         .ConfigureAwait(false);
                     return;
                 }
@@ -2666,7 +2792,30 @@ public sealed partial class SessionServer : IAsyncDisposable
             }
 
             // Cancel before any wait on the write lock, so a write blocked on the call token releases it.
-            stream.StopAndCancel();
+            // Stopping is marked at once; CallCts.Cancel runs on the pool under the same rejudgeDeadline.
+            try
+            {
+                await StopAndCancelBoundedAsync(stream, bound.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (OperationCanceledException)
+            {
+                await AbandonAndStopWebSocketClientSendingAsync(stream, cancellationToken)
+                    .ConfigureAwait(false);
+                return;
+            }
+            catch (Exception)
+            {
+                // A throwing Cancel callback (AggregateException) must still reset the stream at once
+                // before RejudgeOneTrackedAsync records failed and WhenAll finishes (OT-SES-253).
+                await AbandonAndStopWebSocketClientSendingAsync(stream, cancellationToken)
+                    .ConfigureAwait(false);
+                throw;
+            }
+
             OnRejudgeWaiting?.Invoke();
 
             try
@@ -2682,7 +2831,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             {
                 if (!cancellationToken.IsCancellationRequested)
                 {
-                    await AbandonAndStopWebSocketClientSendingAsync(stream, bound.Token)
+                    await AbandonAndStopWebSocketClientSendingAsync(stream, cancellationToken)
                         .ConfigureAwait(false);
                 }
 
@@ -2703,7 +2852,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             }
             catch (OperationCanceledException)
             {
-                await AbandonAndStopWebSocketClientSendingAsync(stream, bound.Token)
+                await AbandonAndStopWebSocketClientSendingAsync(stream, cancellationToken)
                     .ConfigureAwait(false);
                 return;
             }
@@ -2712,7 +2861,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             {
                 if (stopClient)
                 {
-                    await StopWebSocketClientSendingAsync(stream, bound.Token)
+                    await StopWebSocketClientSendingAsync(stream, cancellationToken)
                         .ConfigureAwait(false);
                 }
 
@@ -2729,7 +2878,8 @@ public sealed partial class SessionServer : IAsyncDisposable
                 await stream
                     .WriteTerminalOnceAsync(bytes, OnTerminalWriteWaiting, bound.Token)
                     .ConfigureAwait(false);
-                await StopWebSocketClientSendingAsync(stream, bound.Token).ConfigureAwait(false);
+                await StopWebSocketClientSendingAsync(stream, cancellationToken)
+                    .ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -2738,14 +2888,14 @@ public sealed partial class SessionServer : IAsyncDisposable
             catch (OperationCanceledException)
             {
                 // The same deadline that armed `bound` expired while PROBLEM waited on a full stream.
-                await AbandonAndStopWebSocketClientSendingAsync(stream, bound.Token)
+                await AbandonAndStopWebSocketClientSendingAsync(stream, cancellationToken)
                     .ConfigureAwait(false);
             }
             catch (Exception)
             {
                 // The transport failed the write. The stream ends with the reset of OT-SES-259, and the failure does
                 // not reach the control loop (OT-SES-330, OT-SES-501).
-                await AbandonAndStopWebSocketClientSendingAsync(stream, bound.Token)
+                await AbandonAndStopWebSocketClientSendingAsync(stream, cancellationToken)
                     .ConfigureAwait(false);
             }
         }
@@ -2760,6 +2910,32 @@ public sealed partial class SessionServer : IAsyncDisposable
             OnRejudgeFinished?.Invoke();
         }
     }
+
+    /// <summary>
+    /// Marks the stream stopping and awaits <c>CallCts.Cancel</c> under <paramref name="bound"/>, as
+    /// AuthorizeAsync and MayRead are bounded. A blocking cancellation callback cannot outlast the
+    /// re-judge deadline or stall siblings / shutdown.
+    /// </summary>
+    private static async Task StopAndCancelBoundedAsync(LiveStream stream, CancellationToken bound)
+    {
+        var cancel = stream.MarkStoppingAndEnsureCancelStarted();
+        try
+        {
+            await cancel.WaitAsync(bound).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (bound.IsCancellationRequested)
+        {
+            Observe(cancel);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Marks stopping and starts <c>CallCts.Cancel</c> without awaiting it: used when the re-judge
+    /// deadline already passed and the abandon/reset path must not block on a cancellation callback.
+    /// </summary>
+    private static void StopAndObserveCancel(LiveStream stream) =>
+        Observe(stream.MarkStoppingAndEnsureCancelStarted());
 
     private async Task AbandonAndStopWebSocketClientSendingAsync(
         LiveStream stream,
@@ -3300,11 +3476,12 @@ public sealed partial class SessionServer : IAsyncDisposable
                         writeFault,
                         willWrite && !live.HandlerEnded,
                         stream,
+                        live.Stopping && !(writeFault && live.TerminalWriteAbandoned),
                         ct
                     ),
                 _options.OnProblemDowngraded,
                 () => live.ServerEnded || live.HandlerEnded || live.Stopping,
-                (ex, ctx) => ReportCallScopeInitializerFailure(ctx, ex, stream),
+                (ex, ctx) => ReportCallScopeInitializerFailure(ctx, ex, stream, live.Stopping),
                 ex =>
                     _options.OnSessionScopeFault?.Invoke(
                         SessionScopeFaultKind.AbandonedMoveFailed,
@@ -3334,6 +3511,19 @@ public sealed partial class SessionServer : IAsyncDisposable
                     return;
                 }
 
+                // OT-SES-410: peer-reset / role-demote cancel may mark Stopping and queue CancelCall on the
+                // pool before callLinked is cancelled. An OCE that arrives in that window (read or write) is
+                // owner-caused — never MapUnhandledExceptionAsync / OnExceptionMapped. A transport write that
+                // missed its own deadline (OT-SES-944, TerminalWriteAbandoned) still reports.
+                if (
+                    ex is OperationCanceledException
+                    && live.Stopping
+                    && !(call.IsTransportWriteFault(ex) && live.TerminalWriteAbandoned)
+                )
+                {
+                    return;
+                }
+
                 // A call that already has its ending is still observed, and gets no second one.
                 var mapped = await MapUnhandledExceptionAsync(
                         descriptor,
@@ -3347,6 +3537,8 @@ public sealed partial class SessionServer : IAsyncDisposable
                             || live.Stopping
                         ),
                         stream,
+                        live.Stopping
+                            && !(call.IsTransportWriteFault(ex) && live.TerminalWriteAbandoned),
                         callLinked.Token
                     )
                     .ConfigureAwait(false);
@@ -4201,6 +4393,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         live.ChargeRead = raw => ChargeRead(live, raw);
         live.ReleaseRead = () => ReleaseRefusedMessage(live);
         live.Abandon = token => AbandonAndStopWebSocketClientSendingAsync(live, token);
+        live.BeforeCancelCall = () => BeforeCancelCall?.Invoke();
         if (inner is IResetObservable resets)
         {
             live.ObserveReset(resets);
@@ -4243,6 +4436,12 @@ public sealed partial class SessionServer : IAsyncDisposable
         private bool _stopClientAfterTerminal;
         private IResetObservable? _resets;
         private Action<StreamResetCode>? _onReset;
+
+        /// <summary>
+        /// The one off-thread <see cref="CancelCall"/> for this stream, started at most once under
+        /// <see cref="_sync"/>. <see cref="DisposeCore"/> chains <c>CallCts.Dispose</c> onto it when set.
+        /// </summary>
+        private Task? _cancelTask;
 
         private TaskCompletionSource? _blockWrite;
         private TaskCompletionSource? _writeEntered;
@@ -4654,13 +4853,42 @@ public sealed partial class SessionServer : IAsyncDisposable
             }
         }
 
-        internal void StopAndCancel()
+        internal void MarkStopping()
         {
             lock (_sync)
             {
                 Stopping = true;
             }
+        }
 
+        /// <summary>
+        /// Marks <see cref="Stopping"/> and starts <see cref="CancelCall"/> on the pool at most once.
+        /// Peer-reset and abandon paths use this so a blocking cancel callback cannot hang the caller;
+        /// <see cref="StopAndCancel"/> / synchronous <see cref="CancelCall"/> sites still cancel inline.
+        /// </summary>
+        internal Task MarkStoppingAndEnsureCancelStarted()
+        {
+            lock (_sync)
+            {
+                if (_disposed)
+                {
+                    return Task.CompletedTask;
+                }
+
+                Stopping = true;
+                return _cancelTask ??= Task.Run(
+                    () =>
+                    {
+                        BeforeCancelCall?.Invoke();
+                        CancelCall();
+                    },
+                    CancellationToken.None
+                );
+            }
+        }
+
+        internal void CancelCall()
+        {
             try
             {
                 CallCts.Cancel();
@@ -4669,6 +4897,12 @@ public sealed partial class SessionServer : IAsyncDisposable
             {
                 // The live stream already disposed.
             }
+        }
+
+        internal void StopAndCancel()
+        {
+            MarkStopping();
+            CancelCall();
         }
 
         internal void ObserveReset(IResetObservable source)
@@ -4681,7 +4915,16 @@ public sealed partial class SessionServer : IAsyncDisposable
         private void OnPeerReset(StreamResetCode code)
         {
             _ = code;
-            StopAndCancel();
+            // Prefer the one _cancelTask on the peer-reset path so DisposeCallCtsAsync does not race
+            // this Cancel; other sites may still CancelCall() synchronously via StopAndCancel.
+            var cancel = MarkStoppingAndEnsureCancelStarted();
+            _ = cancel.ContinueWith(
+                static completed => _ = completed.Exception,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously
+                    | TaskContinuationOptions.OnlyOnFaulted,
+                TaskScheduler.Default
+            );
         }
 
         internal async Task<bool> WaitForWriteAsync(CancellationToken cancellationToken)
@@ -4714,6 +4957,8 @@ public sealed partial class SessionServer : IAsyncDisposable
 
         internal Func<CancellationToken, Task>? Abandon { get; set; }
 
+        internal Action? BeforeCancelCall { get; set; }
+
         internal Task AbandonAsync(CancellationToken cancellationToken) =>
             Abandon is { } abandon
                 ? abandon(cancellationToken)
@@ -4739,15 +4984,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                 _ = TryClaimClientStop();
             }
 
-            try
-            {
-                CallCts.Cancel();
-            }
-            catch (ObjectDisposedException)
-            {
-                // The live stream already disposed.
-            }
-
+            CancelCall();
             return true;
         }
 
@@ -4894,20 +5131,9 @@ public sealed partial class SessionServer : IAsyncDisposable
             }
         }
 
-        private void CancelCall()
-        {
-            try
-            {
-                CallCts.Cancel();
-            }
-            catch (ObjectDisposedException)
-            {
-                // The live stream already disposed.
-            }
-        }
-
         internal ValueTask<bool> ResetAbandonedCoreAsync()
         {
+            Task cancel;
             lock (_sync)
             {
                 var wasAbandoned = _abandoned;
@@ -4925,11 +5151,27 @@ public sealed partial class SessionServer : IAsyncDisposable
                 // on the abandoned handler (the stall of refresh-demote-deadline-expires).
                 ServerEnded = true;
                 _ = TryClaimClientStop();
+                // Reuse the one cancel task if StopAndCancelBoundedAsync already started it; never
+                // Cancel synchronously (a blocking callback must not hang abandon/reset).
+                if (!_disposed)
+                {
+                    cancel = _cancelTask ??= Task.Run(
+                        () =>
+                        {
+                            BeforeCancelCall?.Invoke();
+                            CancelCall();
+                        },
+                        CancellationToken.None
+                    );
+                }
+                else
+                {
+                    cancel = Task.CompletedTask;
+                }
             }
 
-            // The call is over: a handler that observes its token stops, and its operation slot is released with it
-            // (OT-SES-944, OT-SES-951).
-            CancelCall();
+            Observe(cancel);
+
             return ResetInternalErrorAsync();
         }
 
@@ -5087,10 +5329,12 @@ public sealed partial class SessionServer : IAsyncDisposable
             }
 
             ITimer? held;
+            Task? cancel;
             lock (_sync)
             {
                 held = _heldTimer;
                 _heldTimer = null;
+                cancel = _cancelTask;
             }
 
             held?.Dispose();
@@ -5103,7 +5347,18 @@ public sealed partial class SessionServer : IAsyncDisposable
 
             ending?.Dispose();
             Ending.Dispose();
-            CallCts.Dispose();
+            // CallCts.Dispose is not safe concurrent with Cancel: dispose at once only when no
+            // off-thread CancelCall is in flight; otherwise chain dispose onto that task (as
+            // DisposeHoldAsync does for _holdCts). WriteLock and transport release do not wait.
+            if (cancel is null)
+            {
+                CallCts.Dispose();
+            }
+            else
+            {
+                Observe(DisposeCallCtsAsync(cancel));
+            }
+
             WriteLock.Dispose();
 
             // No user is left: the call and every writer of its ending are done. What the stream still holds of the peer's
@@ -5117,6 +5372,18 @@ public sealed partial class SessionServer : IAsyncDisposable
             if (Inner is IReleasableStream releasable)
             {
                 _ = _release(releasable);
+            }
+        }
+
+        private async Task DisposeCallCtsAsync(Task cancel)
+        {
+            try
+            {
+                await cancel.ConfigureAwait(false);
+            }
+            finally
+            {
+                CallCts.Dispose();
             }
         }
 

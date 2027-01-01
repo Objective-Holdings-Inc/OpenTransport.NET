@@ -165,19 +165,24 @@ internal sealed class SessionRaceTests
     }
 
     /// <summary>
-    /// The re-judge of a demoted stream decides the stream is live, then enters it. A handler that ends in that window
-    /// (it fails, or it ends the call) has already written the one terminal frame and finished the stream, so the
-    /// re-judge that enters after it finds nothing to end: the stream is never left open with no terminal frame
-    /// (OT-SES-253, OT-SES-259, OT-SES-330). The re-judge entering first is covered by the demote tests above and below.
+    /// Role demote marks <c>Stopping</c> and cancels before re-judge entry (OT-SES-253/266). The handler
+    /// cannot claim a terminal after that; the re-judge writes the one <c>403 forbidden</c> PROBLEM when
+    /// it enters (OT-SES-259, OT-SES-330).
     /// </summary>
     [Test]
     [Arguments(true)]
     [Arguments(false)]
-    public async Task OtSes253_AHandlerThatEndsBeforeTheRejudgeEntersHasEndedTheStream(bool fails)
+    public async Task OtSes253_RoleDemoteRejudgeWritesForbiddenWhenHandlerEndsAfterStopping(
+        bool fails
+    )
     {
         await using var harness = SessionHarness.StartReady();
+        const string key = "v1/boards/open/{id}";
         var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        harness.Handler.Holds["v1/boards/open/{id}"] = hold;
+        harness.Handler.Holds[key] = hold;
+        harness.Handler.Cancelled[key] = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         await harness.HandshakeAsync().ConfigureAwait(false);
         var stream = await OpenBoardAsync(harness).ConfigureAwait(false);
         await harness.Handler.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
@@ -192,34 +197,33 @@ internal sealed class SessionRaceTests
         {
             await DemoteAsync(harness).ConfigureAwait(false);
             await entering.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            await harness
+                .Handler.Cancelled[key]
+                .Task.WaitAsync(TimeSpan.FromSeconds(2))
+                .ConfigureAwait(false);
+
+            // Early Stopping refuses handler terminals; releasing the hold must not write END/PROBLEM.
             if (fails)
             {
-                hold.SetException(new InvalidOperationException("The handler failed."));
+                hold.TrySetException(new InvalidOperationException("The handler failed."));
             }
             else
             {
-                hold.SetResult();
+                hold.TrySetResult();
             }
 
-            // The stream is finished while the re-judge is still held before its entry.
-            var frames = await ReadFramesAsync(harness, stream).ConfigureAwait(false);
-            Expect.That(frames.Count == 1, FrameSummary(frames));
-            if (fails)
-            {
-                Expect.That(frames[0].Type == FrameType.Problem, FrameSummary(frames));
-                var body = harness.ReadProblem(frames[0]);
-                Expect.That(body.Status == 500 && body.Title == "internal-error", body.Title);
-            }
-            else
-            {
-                Expect.That(frames[0].Type == FrameType.End, FrameSummary(frames));
-            }
+            // Hold release cannot claim a terminal: Stopping already refuses TryBeginTerminalWrite.
         }
         finally
         {
             enter.TrySetResult();
         }
 
+        var frames = await ReadFramesAsync(harness, stream).ConfigureAwait(false);
+        Expect.That(frames.Count == 1, FrameSummary(frames));
+        Expect.That(frames[0].Type == FrameType.Problem, FrameSummary(frames));
+        var body = harness.ReadProblem(frames[0]);
+        Expect.That(body.Status == 403 && body.Title == "forbidden", body.Title);
         await AssertSessionStillRefreshes(harness).ConfigureAwait(false);
     }
 
@@ -235,7 +239,8 @@ internal sealed class SessionRaceTests
         await using var harness = SessionHarness.StartReady(recordHubs: [hub]);
         harness.OperationStreamsHonorCancellation = true;
         var rejudged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        harness.Server.OnRejudgeFinished = () => rejudged.TrySetResult();
+        // Multi-stream pass: wait for every branch (OnRejudgeLiveFinished), not one stream's finally.
+        harness.Server.OnRejudgeLiveFinished = () => rejudged.TrySetResult();
         await harness.HandshakeAsync("member-promoted").ConfigureAwait(false);
         var block = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         harness.BlockOperationWrite = block;

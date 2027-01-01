@@ -141,7 +141,8 @@ internal sealed class AnonymousHubTests
         var feedRead = harness.ReadStreamAsync(feed);
 
         var rejudged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        harness.Server.OnRejudgeFinished = () => rejudged.TrySetResult();
+        // Concurrent pass: wait for every branch, not one stream's finally (OT-SES-253).
+        harness.Server.OnRejudgeLiveFinished = () => rejudged.TrySetResult();
         harness.Time.Advance(TimeSpan.FromMilliseconds(150_000));
         await harness.WriteRefreshAsync("member-demoted").ConfigureAwait(false);
         var refreshed = await harness.ReadControlAsync().WaitAsync(Bound).ConfigureAwait(false);

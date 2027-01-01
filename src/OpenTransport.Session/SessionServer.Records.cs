@@ -207,6 +207,7 @@ public sealed partial class SessionServer
                     transportWriteFault: false,
                     willWriteProblem: true,
                     peerStream: null,
+                    ownerStopping: live.Stopping,
                     handlerStop.Token
                 )
                 .ConfigureAwait(false);
@@ -897,6 +898,7 @@ public sealed partial class SessionServer
                         transportWriteFault: false,
                         willWriteProblem: true,
                         peerStream: null,
+                        ownerStopping: live.Stopping,
                         cancellationToken
                     )
                     .ConfigureAwait(false);

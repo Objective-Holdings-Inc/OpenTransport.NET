@@ -1256,6 +1256,7 @@ internal sealed class WriteBoundTests
     /// <c>_terminalClaimed</c> via <c>TryClaimIdleTerminal()</c> and is waiting on <c>live.WriteLock</c> behind an
     /// unawaited <c>WriteMessageAsync</c>, a concurrent <c>RejudgeOneAsync</c> hitting <c>RejudgeDeadline</c> must not
     /// hijack the stream with <c>RESET cancel</c>; the committed <c>PROBLEM 500</c> is delivered when the write clears.
+    /// Uses an authorizer demote so <c>BeforeRejudgeEntry</c> runs before <c>Stopping</c> (role demote cancels earlier).
     /// </summary>
     [Test]
     public async Task OtSes330_RejudgeDeadlineDoesNotHijackClaimedTerminalWithResetCancel()
@@ -1268,7 +1269,11 @@ internal sealed class WriteBoundTests
         var terminalDeadline = TimeSpan.FromSeconds(SessionLimits.TerminalWriteDeadlineSeconds);
         var handler = new BlockedMessageThenThrowHandler(entered.Task, releaseHandler.Task);
         await using var loop = await Loopback
-            .StartAsync(handler, rejudgeDeadline: rejudgeDeadline)
+            .StartAsync(
+                handler,
+                rejudgeDeadline: rejudgeDeadline,
+                authorizer: new RejudgeDenyAuthorizer()
+            )
             .ConfigureAwait(false);
         await using var connected = await loop.OpenAsync().ConfigureAwait(false);
 
@@ -1281,8 +1286,8 @@ internal sealed class WriteBoundTests
         connected.Server.Server.OnRejudgeWaiting = () => rejudgeWaiting.TrySetResult();
         connected.Server.Server.OnRejudgeFinished = () => rejudgeFinished.TrySetResult();
 
-        // Between RejudgeLiveAsync's ServerEnded check and RejudgeOneAsync's StopAndCancel(), let the handler throw so
-        // WriteProblemOnceAsync claims _terminalClaimed and queues on live.WriteLock with its 5 s TerminalWriteDeadline.
+        // Before AuthorizeAsync / StopAndCancel: let the handler throw so WriteProblemOnceAsync claims
+        // _terminalClaimed and queues on live.WriteLock with its 5 s TerminalWriteDeadline.
         connected.Server.Server.BeforeRejudgeEntry = () =>
         {
             var terminalArmed = loop.Time.WhenTimerArmed(terminalDeadline);
@@ -1686,6 +1691,82 @@ internal sealed class WriteBoundTests
     }
 
     /// <summary>
+    /// R4 S1 / R1 S2 (OT-SES-332): when the re-judge <c>bound</c> fires after a handler-owned terminal
+    /// <c>END</c> (<c>HandlerEnded</c>), <c>StopWebSocketClientSendingAsync</c> must still write
+    /// <c>RESET cancel</c> with the session token (not the cancelled <c>bound.Token</c>). A
+    /// <see cref="TransportGate"/> holds that write so a reverted <c>bound.Token</c> path completes
+    /// <c>OnRejudgeFinished</c> while the gate is still armed.
+    /// </summary>
+    [Test]
+    public async Task OtSes332_StopSendingAfterRejudgeDeadlineWithCancelledBoundStillResetsCancel()
+    {
+        var rejudgeDeadline = TimeSpan.FromSeconds(5);
+        var handler = new DirectEndHangPastCancelHandler();
+        var gate = new TransportGate();
+        await using var loop = await Loopback
+            .StartAsync(handler, gate: gate, rejudgeDeadline: rejudgeDeadline)
+            .ConfigureAwait(false);
+        await using var connected = await loop.OpenAsync().ConfigureAwait(false);
+        var rejudgeWaiting = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var rejudgeFinished = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        connected.Server.Server.OnRejudgeWaiting = () => rejudgeWaiting.TrySetResult();
+        connected.Server.Server.OnRejudgeFinished = () => rejudgeFinished.TrySetResult();
+        try
+        {
+            var stream = await connected
+                .Client.Transport.OpenStreamAsync(CancellationToken.None)
+                .Bound()
+                .ConfigureAwait(false);
+            await stream
+                .WriteAsync(Frames.Board(), CancellationToken.None)
+                .Bound()
+                .ConfigureAwait(false);
+            await handler.EndWritten.Bound().ConfigureAwait(false);
+
+            loop.Time.Advance(TimeSpan.FromSeconds(10));
+            loop.Tokens.Next = "member-demoted";
+            var deadlineArmed = loop.Time.WhenTimerArmed(rejudgeDeadline);
+            var refreshing = connected
+                .Client.Client.RefreshAuthenticationAsync(CancellationToken.None)
+                .AsTask();
+            await rejudgeWaiting.Task.Bound().ConfigureAwait(false);
+            await deadlineArmed.Bound().ConfigureAwait(false);
+
+            // Hold RESET cancel on the wire so a reverted bound.Token would finish rejudge early.
+            gate.Arm();
+            loop.Time.Advance(rejudgeDeadline);
+            await gate.Holding.Bound().ConfigureAwait(false);
+            Expect.That(
+                !rejudgeFinished.Task.IsCompleted,
+                "rejudge finished while RESET cancel was still held (bound.Token leaked into StopSending)"
+            );
+            gate.Release();
+            await refreshing.Bound().ConfigureAwait(false);
+            await rejudgeFinished.Task.Bound().ConfigureAwait(false);
+
+            await BudgetTests
+                .WaitUntil(
+                    () => stream.PeerReset is not null,
+                    "client observes RESET cancel after cancelled bound"
+                )
+                .ConfigureAwait(false);
+            Expect.That(
+                stream.PeerReset == StreamResetCode.Cancel,
+                $"expected RESET cancel after cancelled bound, got {stream.PeerReset}"
+            );
+        }
+        finally
+        {
+            gate.Release();
+            handler.Release();
+        }
+    }
+
+    /// <summary>
     /// ws-cancel-does-not-abandon-a-frame-on-the-wire: a server stream has written two messages. The first is on the wire and
     /// not taken, the second has not started, and the client cancels the call. The frame on the wire is not abandoned: once
     /// the transport takes bytes again the server writes it whole, discards the second message, and answers the RESET for
@@ -1956,6 +2037,24 @@ internal sealed class WriteBoundTests
             EndTask = operation.WriteEndAsync(CancellationToken.None).AsTask();
             onReturning?.Invoke();
             _returned.TrySetResult();
+        }
+    }
+
+    /// <summary>Allows the OPEN; denies every later call (refresh re-judge).</summary>
+    private sealed class RejudgeDenyAuthorizer : IOpenTransportAuthorizer
+    {
+        private int _calls;
+
+        public ValueTask<bool> AuthorizeAsync(
+            SessionPrincipal? principal,
+            OperationDescriptor operation,
+            CancellationToken cancellationToken
+        )
+        {
+            _ = principal;
+            _ = operation;
+            _ = cancellationToken;
+            return ValueTask.FromResult(Interlocked.Increment(ref _calls) == 1);
         }
     }
 

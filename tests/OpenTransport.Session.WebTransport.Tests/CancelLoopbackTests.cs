@@ -90,16 +90,20 @@ internal sealed class CancelLoopbackTests
 
     /// <summary>
     /// With the reset watches held, a write that fails on the client's <c>STOP_SENDING</c> is the first to see
-    /// the abort. It cancels the call before the handler sees the failure, so the failure is the cancel and not a
-    /// handler fault answered with a 500 (OT-SES-410). An unmapped code is <c>internal-error</c>.
+    /// the abort. Peer reset is observed on the failing write before <c>CancelCall</c> cancels the call token
+    /// (async cancel); the handler treats that OCE as owner cancel, not a handler fault answered with a 500
+    /// (OT-SES-410). An unmapped code is <c>internal-error</c>.
     /// </summary>
     [Test]
     [Arguments(0u, StreamResetCode.Cancel)]
     [Arguments(300u, StreamResetCode.InternalError)]
     public async Task OtSes501_AbortSeenByAWriteCancelsTheCall(uint code, StreamResetCode expected)
     {
+        var mapped = 0;
         var handler = new GateHandler(writeUntilRefused: true);
-        await using var loop = await Loopback.StartAsync(handler).ConfigureAwait(false);
+        await using var loop = await Loopback
+            .StartAsync(handler, onExceptionMapped: (_, _, _) => Interlocked.Increment(ref mapped))
+            .ConfigureAwait(false);
         await using var connected = await loop.OpenAsync().ConfigureAwait(false);
         var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         connected.Server.ResetWatchHeld = hold.Task;
@@ -111,6 +115,7 @@ internal sealed class CancelLoopbackTests
             handler.Gate.TrySetResult();
             await ExpectCancelledAsync(handler, expected).ConfigureAwait(false);
             await ExpectReleasedAsync(connected).ConfigureAwait(false);
+            Expect.That(mapped == 0, $"OnExceptionMapped invoked {mapped} time(s) for write abort");
         }
         finally
         {
@@ -121,16 +126,20 @@ internal sealed class CancelLoopbackTests
 
     /// <summary>
     /// With the reset watches held, a read that fails on the client's <c>RESET_STREAM</c> is the first to see the
-    /// abort. It cancels the call before the read returns, so the handler does not take the end of the read for a
-    /// FIN and go on. An unmapped code is <c>internal-error</c>.
+    /// abort. Peer reset is observed on the failing read before <c>CancelCall</c> cancels the call token
+    /// (async cancel); the handler does not take the end of the read for a FIN and go on. An unmapped code is
+    /// <c>internal-error</c>.
     /// </summary>
     [Test]
     [Arguments(0u, StreamResetCode.Cancel)]
     [Arguments(300u, StreamResetCode.InternalError)]
     public async Task OtSes501_AbortSeenByAReadCancelsTheCall(uint code, StreamResetCode expected)
     {
+        var mapped = 0;
         var handler = new GateHandler(readFrames: GateHandler.ToEnd);
-        await using var loop = await Loopback.StartAsync(handler).ConfigureAwait(false);
+        await using var loop = await Loopback
+            .StartAsync(handler, onExceptionMapped: (_, _, _) => Interlocked.Increment(ref mapped))
+            .ConfigureAwait(false);
         await using var connected = await loop.OpenAsync().ConfigureAwait(false);
         var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         connected.Server.ResetWatchHeld = hold.Task;
@@ -143,6 +152,7 @@ internal sealed class CancelLoopbackTests
             await ExpectCancelledAsync(handler, expected).ConfigureAwait(false);
             Expect.That(!handler.Gate.Task.IsCompleted, "the gate was released");
             await ExpectReleasedAsync(connected).ConfigureAwait(false);
+            Expect.That(mapped == 0, $"OnExceptionMapped invoked {mapped} time(s) for read abort");
         }
         finally
         {

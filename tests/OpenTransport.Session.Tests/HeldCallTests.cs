@@ -197,6 +197,58 @@ internal sealed class HeldCallTests
         Expect.That(read.Failure is not null, "a dropped request stream completed");
     }
 
+    /// <summary>
+    /// Peer <c>done</c> close racing a concurrent role demote: Stopping is marked before
+    /// <c>Task.Run</c> (B1), so <c>InputWithheld</c> still drops unread client input when the
+    /// delivering close arrives while re-judge branches are held at entry (OT-SES-266, #345).
+    /// </summary>
+    [Test]
+    public async Task OtSes266_PeerDoneCloseRacingConcurrentDemoteWithholdsUnreadInput()
+    {
+        var handler = new LateReader();
+        await using var harness = SessionHarness.StartReady(handler: handler);
+        await HoldChatAsync(harness, handler, end: false).ConfigureAwait(false);
+
+        var entryHit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseEntry = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.Server.BeforeRejudgeEntry = () =>
+        {
+            entryHit.TrySetResult();
+            releaseEntry.Task.GetAwaiter().GetResult();
+        };
+
+        harness.Time.Advance(TimeSpan.FromSeconds(150));
+        var refresh = harness.WriteRefreshAsync("member-demoted");
+        await entryHit.Task.WaitAsync(Bound).ConfigureAwait(false);
+
+        // Delivering close while demote branches are still parked at BeforeRejudgeEntry.
+        await harness
+            .Duplex.Client.CloseAsync(SessionCloseCode.Done, CancellationToken.None)
+            .ConfigureAwait(false);
+        await UntilAsync(() => harness.Server.Holding, "the server holds").ConfigureAwait(false);
+
+        releaseEntry.TrySetResult();
+        try
+        {
+            await refresh.WaitAsync(Bound).ConfigureAwait(false);
+        }
+        catch (SessionClosedException)
+        {
+            // Control loop may end with the peer close before REFRESHED is observed.
+        }
+
+        await handler.Cancelled.Task.WaitAsync(Bound).ConfigureAwait(false);
+        var read = await handler.ReadAsync().ConfigureAwait(false);
+
+        Expect.That(
+            read.Messages == 0,
+            $"the handler got {read.Messages} messages after demote+done race"
+        );
+        Expect.That(read.Failure is not null, "a dropped request stream completed");
+    }
+
     [Test]
     [Arguments("revoked")]
     [Arguments("expired")]

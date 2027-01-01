@@ -193,7 +193,9 @@ internal sealed class SessionEndingTests
     {
         await using var harness = SessionHarness.StartReady();
         await harness.HandshakeAsync("member-promoted").ConfigureAwait(false);
-        harness.FailNextOperationWrite = new InvalidOperationException("the transport failed");
+        harness.FailFirstAcceptedOperationWrite = new InvalidOperationException(
+            "the transport failed"
+        );
 
         // The handler of this call writes its END and nothing before it.
         var stream = await harness.OpenOperationAsync("v1/alerts/raise").ConfigureAwait(false);
@@ -217,7 +219,9 @@ internal sealed class SessionEndingTests
         await harness.WriteEndAsync(channel).ConfigureAwait(false);
         Expect.That(await ready.WaitAsync(Wait).ConfigureAwait(false), "the channel did not open");
 
-        harness.FailNextOperationWrite = new InvalidOperationException("the transport failed");
+        harness.FailFirstAcceptedOperationWrite = new InvalidOperationException(
+            "the transport failed"
+        );
         harness.Server.EndClientChannel("v1/alerts");
 
         await harness
@@ -251,8 +255,12 @@ internal sealed class SessionEndingTests
         Expect.That(snapshot is { Type: FrameType.Message }, $"got {snapshot?.Type}");
 
         // The channel is judged first: its PROBLEM write fails, and so does the reset that ends it.
-        harness.FailNextOperationWrite = new InvalidOperationException("the transport failed");
-        harness.FailNextOperationReset = new InvalidOperationException("the transport failed");
+        harness.FailFirstAcceptedOperationWrite = new InvalidOperationException(
+            "the transport failed"
+        );
+        harness.FailFirstAcceptedOperationReset = new InvalidOperationException(
+            "the transport failed"
+        );
         await RefreshAsync(harness, "member-demoted").ConfigureAwait(false);
 
         var problem = await harness.ReadStreamAsync(board).WaitAsync(Wait).ConfigureAwait(false);
@@ -311,7 +319,9 @@ internal sealed class SessionEndingTests
         await harness.WriteEndAsync(channel).ConfigureAwait(false);
         Expect.That(await ready.WaitAsync(Wait).ConfigureAwait(false), "the channel did not open");
 
-        harness.FailNextOperationWrite = new InvalidOperationException("the transport failed");
+        harness.FailFirstAcceptedOperationWrite = new InvalidOperationException(
+            "the transport failed"
+        );
         var pushed = await harness
             .Server.PushAsync(
                 "v1/items/notify",

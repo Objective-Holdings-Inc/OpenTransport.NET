@@ -228,8 +228,9 @@ internal sealed class WebTransportFrameStream
 
     /// <summary>
     /// Records the peer's reset code and raises <see cref="ResetObserved"/> once. A write or a read that fails on
-    /// the abort calls this before it returns, so the call is cancelled before its handler sees the failure and the
-    /// failure is not taken for a handler fault (OT-SES-410).
+    /// the abort calls this before it returns. <c>CancelCall</c> runs asynchronously afterward, so the handler may
+    /// see the OCE before its call token is cancelled; <c>PeerReset</c> still marks the failure as owner cancel
+    /// rather than a handler fault (OT-SES-410).
     /// </summary>
     private void ObservePeerReset(WebTransportException aborted)
     {

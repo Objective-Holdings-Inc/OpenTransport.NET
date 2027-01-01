@@ -609,7 +609,9 @@ internal sealed class SessionRejudgeGapTests
         harness.Server.OnRejudgeFinished = () => rejudged.TrySetResult();
         await harness.HandshakeAsync("member-promoted").ConfigureAwait(false);
         var admin = await OpenReadyAlertsAsync(harness).ConfigureAwait(false);
-        harness.FailNextOperationWrite = new InvalidOperationException("the transport failed");
+        harness.FailFirstAcceptedOperationWrite = new InvalidOperationException(
+            "the transport failed"
+        );
 
         await RefreshAsync(harness, "member-demoted").ConfigureAwait(false);
         await rejudged.Task.WaitAsync(Wait).ConfigureAwait(false);

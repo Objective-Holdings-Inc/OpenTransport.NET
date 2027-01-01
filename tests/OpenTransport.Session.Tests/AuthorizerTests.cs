@@ -667,7 +667,7 @@ internal sealed class AuthorizerTests
             authorizer: authorizer
         );
         var rejudged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        harness.Server.OnRejudgeFinished = () => rejudged.TrySetResult();
+        harness.Server.OnRejudgeLiveFinished = () => rejudged.TrySetResult();
         await harness.HandshakeAsync("member-promoted").ConfigureAwait(false);
 
         var create = await harness
@@ -729,7 +729,7 @@ internal sealed class AuthorizerTests
             rejudgeDeadline: TimeSpan.FromSeconds(5)
         );
         var rejudged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        harness.Server.OnRejudgeFinished = () => rejudged.TrySetResult();
+        harness.Server.OnRejudgeLiveFinished = () => rejudged.TrySetResult();
         await harness.HandshakeAsync("member-promoted").ConfigureAwait(false);
 
         try
@@ -1162,7 +1162,7 @@ internal sealed class AuthorizerTests
         harness.HoldServerClose = holdClose;
         harness.ServerCloseEntered = closeEntered;
         var rejudged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        harness.Server.OnRejudgeFinished = () => rejudged.TrySetResult();
+        harness.Server.OnRejudgeLiveFinished = () => rejudged.TrySetResult();
         await harness.HandshakeAsync("member-promoted").ConfigureAwait(false);
 
         try
