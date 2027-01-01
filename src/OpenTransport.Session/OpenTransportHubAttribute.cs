@@ -45,4 +45,12 @@ public sealed class OpenTransportHubAttribute : Attribute
 
     /// <summary>Optional obsolescence message naming the replacement (OT-CAT-011).</summary>
     public string? Obsolete { get; set; }
+
+    /// <summary>
+    /// When <see langword="true"/>, unary session operations targeting the same hub instance execute strictly
+    /// one at a time in the generated dispatcher. Defaults to <see langword="false"/> (concurrent execution).
+    /// Streaming operations, file transfers (<c>file-download</c>, <c>file-upload</c>), and push channels are
+    /// not gated; REST requests resolve a separate hub instance per request scope.
+    /// </summary>
+    public bool SequentialUnaryCalls { get; set; }
 }

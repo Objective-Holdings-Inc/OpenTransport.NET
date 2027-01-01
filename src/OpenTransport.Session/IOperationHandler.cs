@@ -52,7 +52,8 @@ public sealed class OperationCall
         Func<bool>? isEnded = null,
         Action<Exception, CallContext>? reportCallScopeInitializerFailure = null,
         Action<Exception>? reportAbandonedFault = null,
-        int fileMessageLimitBytes = SessionLimits.FileMessageLimitBytes
+        int fileMessageLimitBytes = SessionLimits.FileMessageLimitBytes,
+        CancellationToken inputCancellationToken = default
     )
     {
         _retain = retain ?? throw new ArgumentNullException(nameof(retain));
@@ -70,6 +71,7 @@ public sealed class OperationCall
         Codec = codec;
         Transport = transport;
         RemoteAddress = CallContext.NormalizeRemoteAddress(remoteAddress);
+        InputCancellationToken = inputCancellationToken;
     }
 
     private readonly Func<int, bool> _retain;
@@ -211,6 +213,15 @@ public sealed class OperationCall
     /// The caller's remote IP address, or <see langword="null"/> when unavailable (for example an in-memory transport).
     /// </summary>
     public IPAddress? RemoteAddress { get; }
+
+    /// <summary>
+    /// Cancels when this call must stop waiting to read or start its handler: on a peer stream reset, a
+    /// refresh re-judge, a non-delivering close, a credential lapse or revocation, or the expiry of
+    /// <see cref="SessionOptions.HeldInputDeadline"/>. Unlike the <see cref="CancellationToken"/> passed to
+    /// <see cref="IOperationHandler.HandleAsync"/>, this token remains uncancelled across a delivering peer
+    /// close or lost connection while the server is still delivering held calls (OT-SES-266).
+    /// </summary>
+    public CancellationToken InputCancellationToken { get; }
 
     /// <summary>Writes one <c>MESSAGE</c> whose payload is already encoded.</summary>
     /// <param name="payload">The encoded value.</param>

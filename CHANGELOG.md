@@ -4,6 +4,24 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Opt-in serialized unary execution per hub instance (`OpenTransport.Session`, `OpenTransport.Server.Generator`; #277)
+
+- New `OpenTransportHubAttribute.SequentialUnaryCalls` (default `false`): when `true`, the generated session
+  dispatcher gates unary calls per hub instance with a `SemaphoreSlim(1, 1)` right after draining the request
+  frame (keeping queued requests charged to the session byte budget), runs decode, validation, handler, and
+  response encoding under the gate, and releases the gate before writing `MESSAGE`/`END` or `PROBLEM` so a
+  non-reading peer cannot stall later calls.
+- New `OperationCall.InputCancellationToken`: cancels on peer stream reset, refresh re-judge, non-delivering close,
+  credential lapse or revocation, and `heldInputDeadline` expiry, while remaining uncancelled across a delivering
+  peer close or lost connection (OT-SES-266). The unary gate waits on `InputCancellationToken`, releasing reliably
+  on completion, exceptions, and cancellation, and leaving streaming operations, push channels, and other hubs
+  unblocked.
+- Behavior change: generated session dispatchers now pass `OperationCall.InputCancellationToken` to
+  `IRequestValidator<T>.ValidateAsync` (unary, server-stream, and stream items) and
+  `IOpenTransportCallScopeInitializer.InitializeAsync`, so token-observing validators and call scope initializers
+  stay live across a delivering peer close or lost connection until the hold ends (OT-SES-266) rather than
+  cancelling immediately and dropping a complete held request.
+
 ### Per-call rate-limit judging order, timeout, and failure mode (`OpenTransport.Session`, `OpenTransport.Session.Rest`; #314)
 
 - Implements OT-SES-317, OT-SES-313, OT-SES-613, OT-SES-253, OT-SES-803 steps 8-9, and point P140 (depends on

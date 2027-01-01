@@ -13,7 +13,11 @@ public interface IRequestValidator<in TRequest>
 {
     /// <summary>Validates <paramref name="request"/>.</summary>
     /// <param name="request">The decoded request.</param>
-    /// <param name="cancellationToken">Cancels the validation.</param>
+    /// <param name="cancellationToken">
+    /// Cancels the validation. On a session call, this is <see cref="OperationCall.InputCancellationToken"/>,
+    /// which stays live across a delivering peer close or lost connection until the hold ends (OT-SES-266).
+    /// On REST, it cancels when the HTTP request aborts.
+    /// </param>
     /// <returns>The errors, or <see langword="null"/> when the request is valid.</returns>
     ValueTask<IReadOnlyList<ProblemError>?> ValidateAsync(
         TRequest request,

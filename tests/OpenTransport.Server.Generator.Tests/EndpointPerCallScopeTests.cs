@@ -370,14 +370,14 @@ internal sealed class EndpointPerCallScopeTests
         );
         Expect.That(
             dispatcher.Contains(
-                "otValidator.ValidateAsync(item, cancellationToken)",
+                "otValidator.ValidateAsync(item, operation.InputCancellationToken)",
                 StringComparison.Ordinal
             ),
             "client-stream validates items with per-call validator"
         );
         Expect.That(
             dispatcher.Contains(
-                "otValidator.ValidateAsync(request, cancellationToken)",
+                "otValidator.ValidateAsync(request, operation.InputCancellationToken)",
                 StringComparison.Ordinal
             ),
             "server-stream validates request with per-call validator"
@@ -2084,7 +2084,7 @@ internal sealed class EndpointPerCallScopeTests
         );
         Expect.That(
             dispatcher.Contains(
-                "otValidator.ValidateAsync(item, cancellationToken)",
+                "otValidator.ValidateAsync(item, operation.InputCancellationToken)",
                 StringComparison.Ordinal
             ),
             "duplex must validate incoming items with per-call otValidator"

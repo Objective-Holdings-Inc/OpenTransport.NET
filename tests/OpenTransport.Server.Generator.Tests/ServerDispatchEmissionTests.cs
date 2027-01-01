@@ -57,7 +57,7 @@ internal sealed class ServerDispatchEmissionTests
         );
         Expect.That(
             dispatcher.Contains(
-                "ValidateAsync(request, cancellationToken)",
+                "ValidateAsync(request, operation.InputCancellationToken)",
                 StringComparison.Ordinal
             ),
             "validator call"
@@ -365,7 +365,8 @@ internal sealed class ServerDispatchEmissionTests
             "client-stream streams incrementally without buffering"
         );
         Expect.That(
-            dispatcher.Split("ValidateAsync(item, cancellationToken)").Length - 1 == 2,
+            dispatcher.Split("ValidateAsync(item, operation.InputCancellationToken)").Length - 1
+                == 2,
             "both client-stream and duplex validate items incrementally"
         );
     }

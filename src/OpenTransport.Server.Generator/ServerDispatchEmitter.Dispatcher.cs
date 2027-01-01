@@ -57,6 +57,9 @@ internal static partial class ServerDispatchEmitter
             }
         }
 
+        var sequentialHubGates = new Dictionary<INamedTypeSymbol, string>(
+            SymbolEqualityComparer.Default
+        );
         foreach (var hub in service.Hubs.OrderBy(h => h.Id, StringComparer.Ordinal))
         {
             if (dispatchable.All(o => o.Hub != hub) || hub.Symbol is not INamedTypeSymbol hubType)
@@ -65,6 +68,13 @@ internal static partial class ServerDispatchEmitter
             }
 
             fields.Add(HandlerField.Of(hubType, hubNames.Of(hubType)));
+            if (
+                UsesSequentialUnaryCalls(hub)
+                && dispatchable.Any(o => o.Hub == hub && o.Operation.Shape == "unary")
+            )
+            {
+                sequentialHubGates[hubType] = "_" + hubNames.Of(hubType) + "UnaryGate";
+            }
         }
 
         var validators = new List<HandlerField>();
@@ -107,6 +117,16 @@ internal static partial class ServerDispatchEmitter
         foreach (var field in optionalFields)
         {
             code.Line($"private readonly {field.Type} {field.Name};");
+        }
+
+        foreach (
+            var gateField in sequentialHubGates.Values.OrderBy(
+                static n => n,
+                StringComparer.Ordinal
+            )
+        )
+        {
+            code.Line($"private readonly {Threading}.SemaphoreSlim {gateField} = new(1, 1);");
         }
 
         var ctorParams = string.Join(
@@ -152,6 +172,11 @@ internal static partial class ServerDispatchEmitter
         code.Close();
         foreach (var op in dispatchable.OrderBy(o => o.Constant, StringComparer.Ordinal))
         {
+            var unaryGateField =
+                op.Hub?.Symbol is INamedTypeSymbol opHubType
+                && sequentialHubGates.TryGetValue(opHubType, out var gate)
+                    ? gate
+                    : null;
             HandleMethod(
                 code,
                 op,
@@ -160,7 +185,8 @@ internal static partial class ServerDispatchEmitter
                 singleValidatorFactories,
                 callContext,
                 cancellationToken,
-                useDiScopeFactory
+                useDiScopeFactory,
+                unaryGateField
             );
         }
 
@@ -196,7 +222,8 @@ internal static partial class ServerDispatchEmitter
         IReadOnlyList<HandlerField> singleValidatorFactories,
         INamedTypeSymbol? callContext,
         INamedTypeSymbol? cancellationToken,
-        bool useDiScopeFactory
+        bool useDiScopeFactory,
+        string? unaryGateField
     )
     {
         var method = (IMethodSymbol)op.Operation.Symbol!;
@@ -232,7 +259,16 @@ internal static partial class ServerDispatchEmitter
         switch (op.Operation.Shape)
         {
             case "unary":
-                UnaryHandle(code, op, stub, method, validators, callContext, cancellationToken);
+                UnaryHandle(
+                    code,
+                    op,
+                    stub,
+                    method,
+                    validators,
+                    callContext,
+                    cancellationToken,
+                    unaryGateField
+                );
                 break;
             case "server-stream":
                 ServerStreamHandle(
@@ -741,13 +777,13 @@ internal static partial class ServerDispatchEmitter
         code.Line("continue;");
         code.Close();
         code.Line(
-            "await otInitializer.InitializeAsync(services, callContext, cancellationToken).ConfigureAwait(false);"
+            "await otInitializer.InitializeAsync(services, callContext, operation.InputCancellationToken).ConfigureAwait(false);"
         );
         code.Close();
         code.Line("return true;");
         code.Close();
         code.Open(
-            $"catch ({Sys}.OperationCanceledException) when (cancellationToken.IsCancellationRequested)"
+            $"catch ({Sys}.OperationCanceledException) when (cancellationToken.IsCancellationRequested || operation.InputCancellationToken.IsCancellationRequested)"
         );
         code.Line("throw;");
         code.Close();
@@ -843,7 +879,7 @@ internal static partial class ServerDispatchEmitter
         code.Line($"otValidator = {validatorFactory.Name}();");
         code.Open("if (otValidator is not null)");
         code.Line(
-            $"var otValidationErrors = await otValidator.ValidateAsync({expr}, {cancellation}).ConfigureAwait(false);"
+            $"var otValidationErrors = await otValidator.ValidateAsync({expr}, operation.InputCancellationToken).ConfigureAwait(false);"
         );
         code.Open("if (otValidationErrors is { Count: > 0 })");
         code.Line(
@@ -873,7 +909,7 @@ internal static partial class ServerDispatchEmitter
         );
         code.Open("if (otValidator is not null)");
         code.Line(
-            $"var otValidationErrors = await otValidator.ValidateAsync({expr}, {cancellation}).ConfigureAwait(false);"
+            $"var otValidationErrors = await otValidator.ValidateAsync({expr}, operation.InputCancellationToken).ConfigureAwait(false);"
         );
         code.Open("if (otValidationErrors is { Count: > 0 })");
         code.Line(
@@ -888,6 +924,35 @@ internal static partial class ServerDispatchEmitter
         code.Close();
     }
 
+    private static bool UsesSequentialUnaryCalls(CatalogHubInput hub)
+    {
+        if (hub.Symbol is not INamedTypeSymbol hubType)
+        {
+            return false;
+        }
+
+        foreach (var attr in hubType.GetAttributes())
+        {
+            if (
+                attr.AttributeClass?.ToDisplayString()
+                != "OpenTransport.Session.OpenTransportHubAttribute"
+            )
+            {
+                continue;
+            }
+
+            foreach (var named in attr.NamedArguments)
+            {
+                if (named.Key == "SequentialUnaryCalls" && named.Value.Value is bool flag)
+                {
+                    return flag;
+                }
+            }
+        }
+
+        return false;
+    }
+
     private static void UnaryHandle(
         CodeWriter code,
         SessionOp op,
@@ -895,7 +960,8 @@ internal static partial class ServerDispatchEmitter
         IMethodSymbol method,
         IReadOnlyList<HandlerField> validators,
         INamedTypeSymbol? callContext,
-        INamedTypeSymbol? cancellationToken
+        INamedTypeSymbol? cancellationToken,
+        string? unaryGateField
     )
     {
         var expect = op.Operation.Request is not null;
@@ -905,31 +971,154 @@ internal static partial class ServerDispatchEmitter
         code.Open("if (requestBytes is null)");
         code.Line("return;");
         code.Close();
+        if (unaryGateField is null)
+        {
+            if (expect)
+            {
+                DecodeRequest(code, op.Operation.Request!);
+                ValidateValue(
+                    code,
+                    "request",
+                    op.Operation.Request!,
+                    validators,
+                    "cancellationToken",
+                    "return;"
+                );
+            }
+
+            WriteCallContext(code);
+            code.Open("try");
+            ReturnIfInputWithheld(code);
+            code.Line(
+                $"var response = await {stub}.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}).ConfigureAwait(false);"
+            );
+            code.Open("if (operation.ServerEnded)");
+            code.Line("return;");
+            code.Close();
+            WriteResponse(code, "response");
+            code.Close();
+            StubFaults(code);
+            return;
+        }
+
+        // Hold the raw request bytes in the session byte budget while queued (OT-SES-353);
+        // decode, validate, run the handler, and encode the response under the gate, then
+        // release the gate before writing MESSAGE/END or PROBLEM so a non-reading peer cannot stall it.
+        code.Line($"{Sys}.ReadOnlyMemory<byte> otResponsePayload = default;");
+        code.Line("var otHasResponse = false;");
         if (expect)
         {
-            DecodeRequest(code, op.Operation.Request!);
-            ValidateValue(
-                code,
-                "request",
-                op.Operation.Request!,
-                validators,
-                "cancellationToken",
-                "return;"
+            code.Line($"{S}.Problem? otDeferredProblem = null;");
+        }
+
+        code.Line($"{Sys}.Exception? otDeferredException = null;");
+        code.Line(
+            $"await {unaryGateField}.WaitAsync(operation.InputCancellationToken).ConfigureAwait(false);"
+        );
+        code.Open("try");
+        code.Open("try");
+        if (expect)
+        {
+            var requestType = TypeName(op.Operation.Request!);
+            code.Line($"{requestType} request;");
+            code.Line("var requestReason = Read(operation.Codec, requestBytes, out request);");
+            code.Line(
+                "operation.ReleaseRetained((int)(requestBytes.Length + 64 * CountValues(operation.Codec, requestBytes)));"
             );
+            code.Open($"if (requestReason != {Ser}.WireReason.None)");
+            code.Line(
+                $"otDeferredProblem = {S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode(requestReason));"
+            );
+            code.Close();
+            var validatorField = validators.FirstOrDefault(v =>
+                v.RequestType is not null
+                && SymbolEqualityComparer.Default.Equals(v.RequestType, op.Operation.Request)
+            );
+            if (validatorField is not null)
+            {
+                code.Open($"else if ({validatorField.Name} is not null)");
+                code.Line(
+                    $"var validationErrors = await {validatorField.Name}.ValidateAsync(request, operation.InputCancellationToken).ConfigureAwait(false);"
+                );
+                code.Open("if (validationErrors is { Count: > 0 })");
+                code.Line(
+                    $"otDeferredProblem = {S}.ProblemCodes.Create(422, \"validation\", errors: validationErrors);"
+                );
+                code.Close();
+                code.Close();
+            }
+
+            code.Open("if (otDeferredProblem is null)");
         }
 
         WriteCallContext(code);
-        code.Open("try");
-        ReturnIfInputWithheld(code);
+        code.Open("if (operation.TryRetain(0))");
         code.Line(
             $"var response = await {stub}.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}).ConfigureAwait(false);"
         );
-        code.Open("if (operation.ServerEnded)");
-        code.Line("return;");
+        code.Open("if (!operation.ServerEnded)");
+        code.Line($"var payload = new {Buffers}.ArrayBufferWriter<byte>();");
+        code.Line("var otWriteReason = Write(operation.Codec, payload, response);");
+        code.Open($"if (otWriteReason != {Ser}.WireReason.None)");
+        code.Line($"otDeferredException = new {S}.WireEncodeException(otWriteReason);");
         code.Close();
-        WriteResponse(code, "response");
+        code.Open("else");
+        code.Line("otResponsePayload = payload.WrittenMemory;");
+        code.Line("otHasResponse = true;");
+        code.Close();
+        code.Close();
+        code.Close();
+        if (expect)
+        {
+            code.Close();
+        }
+
+        code.Close();
+        code.Open(
+            $"catch ({Sys}.OperationCanceledException) when (cancellationToken.IsCancellationRequested || operation.InputCancellationToken.IsCancellationRequested)"
+        );
+        code.Line("throw;");
+        code.Close();
+        code.Open($"catch ({Sys}.Exception ex)");
+        code.Line("otDeferredException = ex;");
+        code.Close();
+        code.Close();
+        code.Open("finally");
+        code.Line($"{unaryGateField}.Release();");
+        code.Close();
+        if (expect)
+        {
+            code.Open("if (otDeferredProblem is not null)");
+            code.Open("try");
+            code.Line(
+                "await operation.WriteProblemAsync(otDeferredProblem, cancellationToken).ConfigureAwait(false);"
+            );
+            code.Close();
+            StubFaults(code);
+            code.Close();
+            code.Open("else if (otDeferredException is not null)");
+        }
+        else
+        {
+            code.Open("if (otDeferredException is not null)");
+        }
+
+        code.Open("try");
+        code.Line(
+            "await operation.WriteUnhandledExceptionAsync(otDeferredException, cancellationToken).ConfigureAwait(false);"
+        );
         code.Close();
         StubFaults(code);
+        code.Close();
+        code.Open("else if (otHasResponse)");
+        code.Open("try");
+        code.Line(
+            "await operation.WriteMessageAsync(otResponsePayload, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Line("await operation.WriteEndAsync(cancellationToken).ConfigureAwait(false);");
+        code.Close();
+        StubFaults(code);
+        code.Close();
     }
 
     private static void FileDownloadHandle(
@@ -1455,11 +1644,11 @@ internal static partial class ServerDispatchEmitter
             code.Line($"{Coll}.IReadOnlyList<{S}.ProblemError>? otValidationErrors;");
             code.Open("try");
             code.Line(
-                $"otValidationErrors = await {validatorExpr}.ValidateAsync(item, cancellationToken).ConfigureAwait(false);"
+                $"otValidationErrors = await {validatorExpr}.ValidateAsync(item, operation.InputCancellationToken).ConfigureAwait(false);"
             );
             code.Close();
             code.Open(
-                $"catch ({Sys}.OperationCanceledException) when (cancellationToken.IsCancellationRequested)"
+                $"catch ({Sys}.OperationCanceledException) when (cancellationToken.IsCancellationRequested || operation.InputCancellationToken.IsCancellationRequested)"
             );
             code.Line("throw;");
             code.Close();
@@ -1576,7 +1765,7 @@ internal static partial class ServerDispatchEmitter
 
         code.Open($"if ({field.Name} is not null)");
         code.Line(
-            $"var validationErrors = await {field.Name}.ValidateAsync({expr}, {cancellation}).ConfigureAwait(false);"
+            $"var validationErrors = await {field.Name}.ValidateAsync({expr}, operation.InputCancellationToken).ConfigureAwait(false);"
         );
         code.Open("if (validationErrors is { Count: > 0 })");
         code.Line(
@@ -1700,7 +1889,7 @@ internal static partial class ServerDispatchEmitter
         }
 
         code.Open(
-            $"catch ({Sys}.OperationCanceledException) when (cancellationToken.IsCancellationRequested)"
+            $"catch ({Sys}.OperationCanceledException) when (cancellationToken.IsCancellationRequested || operation.InputCancellationToken.IsCancellationRequested)"
         );
         code.Line("throw;");
         code.Close();

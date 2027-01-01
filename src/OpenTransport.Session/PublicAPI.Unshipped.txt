@@ -229,6 +229,8 @@ OpenTransport.Session.OpenTransportHubAttribute.OpenTransportHubAttribute(System
 OpenTransport.Session.OpenTransportHubAttribute.Pattern.get -> string!
 OpenTransport.Session.OpenTransportHubAttribute.Roles.get -> string![]?
 OpenTransport.Session.OpenTransportHubAttribute.Roles.set -> void
+OpenTransport.Session.OpenTransportHubAttribute.SequentialUnaryCalls.get -> bool
+OpenTransport.Session.OpenTransportHubAttribute.SequentialUnaryCalls.set -> void
 OpenTransport.Session.OpenTransportHubAttribute.Service.get -> System.Type!
 OpenTransport.Session.OpenTransportImportAttribute
 OpenTransport.Session.OpenTransportImportAttribute.AssemblyMarker.get -> System.Type!
@@ -291,6 +293,7 @@ OpenTransport.Session.OpenTransportTransports.Session = 2 -> OpenTransport.Sessi
 OpenTransport.Session.OperationCall
 OpenTransport.Session.OperationCall.Codec.get -> OpenTransport.Session.SessionCodecKind
 OpenTransport.Session.OperationCall.FileMessageLimitBytes.get -> int
+OpenTransport.Session.OperationCall.InputCancellationToken.get -> System.Threading.CancellationToken
 OpenTransport.Session.OperationCall.Open.get -> OpenTransport.Session.Open!
 OpenTransport.Session.OperationCall.Operation.get -> OpenTransport.Session.OperationDescriptor!
 OpenTransport.Session.OperationCall.Principal.get -> OpenTransport.Session.SessionPrincipal?

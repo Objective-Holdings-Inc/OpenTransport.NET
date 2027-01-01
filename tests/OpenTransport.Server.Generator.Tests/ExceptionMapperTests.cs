@@ -72,7 +72,7 @@ internal sealed class ExceptionMapperTests
         );
         Expect.That(
             dispatcherSource.Contains(
-                "when (cancellationToken.IsCancellationRequested)",
+                "when (cancellationToken.IsCancellationRequested || operation.InputCancellationToken.IsCancellationRequested)",
                 StringComparison.Ordinal
             ),
             "dispatcher must guard OperationCanceledException on call token"

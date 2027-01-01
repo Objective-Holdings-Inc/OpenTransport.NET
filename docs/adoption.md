@@ -156,7 +156,10 @@ A generated server can fill scoped services from the authenticated caller before
 Register an implementation of either interface as a scoped or singleton service:
 
 - `IOpenTransportCallScopeInitializer` runs once per REST or session single-endpoint call, after authentication,
-  authorization and rate limiting and before validators and the handler. It gets the call's `CallContext`.
+  authorization and rate limiting and before validators and the handler. It gets the call's `CallContext`. On REST,
+  its `CancellationToken` cancels when the HTTP request aborts; on a session call, it receives
+  `OperationCall.InputCancellationToken`, which stays live across a delivering peer close or lost connection until
+  the hold ends (OT-SES-266).
 - `IOpenTransportSessionScopeInitializer` runs for services with session-scoped hubs. `InitializeAsync` runs after
   `AUTHENTICATE`, before hubs and hub validators are resolved. It gets a `SessionScopeContext`: the principal (null on
   an anonymous session), its claims, the transport, the codec and the remote address. A failure closes the session
@@ -189,6 +192,26 @@ also logs session scope failures at `Error` (EventIds 7 to 14). An invalid recor
 message. It carries the exception when reading or enumerating the list threw, and none when a hub was null or an
 operation key was empty or used twice. `WebTransportSessionHost` has no `ILogger` and logs neither. No exception text
 goes on the wire.
+
+### Serialized unary execution per hub instance
+
+Session operation streams dispatch concurrently by default. When a session-scoped hub holds a non-thread-safe
+scoped resource (such as a database unit-of-work session), set `SequentialUnaryCalls = true` on
+`[OpenTransportHub]`:
+
+- Unary session operations targeting the same hub instance execute strictly one at a time inside the generated
+  dispatcher (request decoding, validation, handler execution, and response encoding all run under the gate).
+- Queued requests remain charged against the 16 MiB session byte budget until they enter the gate.
+- The gate is released before `MESSAGE`/`END` or `PROBLEM` frames are written to the transport, so a slow or
+  non-reading peer cannot stall subsequent unary calls on the hub.
+- Waiting callers wait on `OperationCall.InputCancellationToken`: they exit promptly on a peer stream reset, a
+  refresh re-judge, a non-delivering close, a credential lapse or revocation, or `heldInputDeadline` expiry without
+  stalling subsequent calls, while complete unary requests still run across a delivering peer close or lost
+  connection per OT-SES-266 (with cancellation already signalled to the handler).
+- The gate is released reliably on normal completion, exceptions, and cancellation.
+- Streaming operations (`server-stream`, `client-stream`, `duplex`), file transfers (`file-download`,
+  `file-upload`), push channels, other hubs on the same session, and other sessions are never blocked. On REST,
+  each HTTP request resolves its own hub instance per request scope.
 
 ### OPEN deadlines
 

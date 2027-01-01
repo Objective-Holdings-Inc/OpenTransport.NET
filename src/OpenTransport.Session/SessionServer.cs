@@ -3789,6 +3789,10 @@ public sealed partial class SessionServer : IAsyncDisposable
                 _sessionToken,
                 live.CallCts.Token
             );
+            using var inputLinked = CancellationTokenSource.CreateLinkedTokenSource(
+                _holdToken,
+                live.CallCts.Token
+            );
             if (_transport.CloseCode is not null)
             {
                 // The handler of a session that ended starts with its cancellation signalled (OT-SES-266).
@@ -3824,7 +3828,8 @@ public sealed partial class SessionServer : IAsyncDisposable
                         SessionScopeFaultKind.AbandonedMoveFailed,
                         ex
                     ),
-                _options.FileMessageLimitBytes
+                _options.FileMessageLimitBytes,
+                inputLinked.Token
             );
             try
             {
