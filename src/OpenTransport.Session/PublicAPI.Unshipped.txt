@@ -113,6 +113,11 @@ OpenTransport.Session.FrameType.Push = 20 -> OpenTransport.Session.FrameType
 OpenTransport.Session.FrameType.Refresh = 5 -> OpenTransport.Session.FrameType
 OpenTransport.Session.FrameType.Refreshed = 6 -> OpenTransport.Session.FrameType
 OpenTransport.Session.FrameType.Reset = 32 -> OpenTransport.Session.FrameType
+OpenTransport.Session.HandshakeFailedException
+OpenTransport.Session.HandshakeFailedException.CloseCode.get -> OpenTransport.Session.SessionCloseCode?
+OpenTransport.Session.HandshakeFailedException.HandshakeFailedException(OpenTransport.Session.Problem! problem) -> void
+OpenTransport.Session.HandshakeFailedException.HandshakeFailedException(OpenTransport.Session.SessionCloseCode? closeCode) -> void
+OpenTransport.Session.HandshakeFailedException.Problem.get -> OpenTransport.Session.Problem?
 OpenTransport.Session.Hello
 OpenTransport.Session.Hello.Hello(string! version) -> void
 OpenTransport.Session.Hello.IsVersionWellFormed.get -> bool
@@ -396,6 +401,7 @@ OpenTransport.Session.SessionClient.CloseCode.get -> OpenTransport.Session.Sessi
 OpenTransport.Session.SessionClient.Codec.get -> OpenTransport.Session.SessionCodecKind
 OpenTransport.Session.SessionClient.DisposeAsync() -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.SessionClient.HandshakeAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.SessionClient.HandshakeCloseFault.get -> System.Runtime.ExceptionServices.ExceptionDispatchInfo?
 OpenTransport.Session.SessionClient.Lifetime.get -> System.TimeSpan?
 OpenTransport.Session.SessionClient.OpenCallAsync(OpenTransport.Session.Open! open, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.IDuplexStream!>
 OpenTransport.Session.SessionClient.OpenClientChannelAsync(string! operationKey, System.Collections.Generic.IReadOnlySet<string!>! pushOperations, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.SessionClientChannel!>
@@ -410,6 +416,8 @@ OpenTransport.Session.SessionClientOptions.CatalogVersion.get -> string!
 OpenTransport.Session.SessionClientOptions.CatalogVersion.init -> void
 OpenTransport.Session.SessionClientOptions.EnableAutoRefresh.get -> bool
 OpenTransport.Session.SessionClientOptions.EnableAutoRefresh.init -> void
+OpenTransport.Session.SessionClientOptions.HandshakeTimeout.get -> System.TimeSpan
+OpenTransport.Session.SessionClientOptions.HandshakeTimeout.init -> void
 OpenTransport.Session.SessionClientOptions.IdleTimeout.get -> System.TimeSpan
 OpenTransport.Session.SessionClientOptions.IdleTimeout.init -> void
 OpenTransport.Session.SessionClientOptions.KeepAliveInterval.get -> System.TimeSpan
@@ -706,6 +714,7 @@ const OpenTransport.Session.SessionLimits.ExpiryGraceSeconds = 5 -> int
 const OpenTransport.Session.SessionLimits.FileMessageLimitBytes = 4194304 -> int
 const OpenTransport.Session.SessionLimits.FileMessageLimitFloorBytes = 98304 -> int
 const OpenTransport.Session.SessionLimits.FrameCeiling = 16777216 -> int
+const OpenTransport.Session.SessionLimits.HandshakeTimeoutCeilingSeconds = 30 -> int
 const OpenTransport.Session.SessionLimits.HandshakeTimeoutSeconds = 10 -> int
 const OpenTransport.Session.SessionLimits.IdleTimeoutFloorSeconds = 30 -> int
 const OpenTransport.Session.SessionLimits.IdleTimeoutSeconds = 30 -> int

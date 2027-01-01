@@ -58,7 +58,8 @@ public static class WebTransportSessionConnector
     /// <param name="offeredProtocols">The protocol tokens, in preference order.</param>
     /// <param name="cancellationToken">Cancels the connect.</param>
     /// <returns>The client session. The caller disposes it.</returns>
-    /// <exception cref="ArgumentOutOfRangeException">The idle timeout or keep-alive interval is outside OT-SES-021.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The handshake timeout, idle timeout or keep-alive interval is outside its specification bounds (OT-SES-228, OT-SES-021).</exception>
+    /// <exception cref="HandshakeFailedException">The handshake budget expired while opening the control stream (OT-SES-228).</exception>
     /// <exception cref="InvalidOperationException">The URL, an authorization header, or the answered protocol is refused.</exception>
     public static async ValueTask<WebTransportClientSession> ConnectAsync(
         Uri uri,
@@ -82,56 +83,272 @@ public static class WebTransportSessionConnector
                 cancellationToken
             )
             .ConfigureAwait(false);
+        var establishedAt = sessionOptions.TimeProvider.GetTimestamp();
+        return await OpenClientAfterConnectAsync(
+                session,
+                establishedAt,
+                sessionOptions,
+                tokens,
+                offeredProtocols,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    // After the WebTransport session is up: accept the protocol, open the control stream under the handshake budget,
+    // and build the client. On handshake-timeout the close is already started; dispose is observed in the background
+    // so the caller is not held past the budget waiting for QUIC shutdown (OT-SES-228).
+    internal static async ValueTask<WebTransportClientSession> OpenClientAfterConnectAsync(
+        WebTransportSession session,
+        long establishedAt,
+        SessionClientOptions sessionOptions,
+        AccessTokenProvider? tokens,
+        IReadOnlyList<string> offeredProtocols,
+        CancellationToken cancellationToken
+    ) =>
+        await OpenClientAfterConnectAsync(
+                session,
+                ct => session.OpenBidirectionalStreamAsync(ct),
+                (code, ct) => session.CloseAsync((uint)code, code.ToReason(), ct),
+                (connected, codec, control) =>
+                    CreateClient(connected, codec, control, sessionOptions, tokens, establishedAt),
+                static s => s.DisposeAsync(),
+                session.Protocol,
+                sessionOptions.TimeProvider,
+                sessionOptions.HandshakeTimeout,
+                establishedAt,
+                offeredProtocols,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+    // Testable core of OpenClientAfterConnectAsync: same release rules with injectable open/close/dispose.
+    internal static async ValueTask<TClient> OpenClientAfterConnectAsync<
+        TSession,
+        TStream,
+        TClient
+    >(
+        TSession session,
+        Func<CancellationToken, ValueTask<TStream>> openStream,
+        Func<SessionCloseCode, CancellationToken, ValueTask> closeSession,
+        Func<TSession, SessionCodecKind, TStream, TClient> createClient,
+        Func<TSession, ValueTask> disposeSession,
+        string? answeredProtocol,
+        TimeProvider timeProvider,
+        TimeSpan handshakeTimeout,
+        long establishedAt,
+        IReadOnlyList<string> offeredProtocols,
+        CancellationToken cancellationToken
+    )
+        where TStream : IAsyncDisposable
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        ArgumentNullException.ThrowIfNull(openStream);
+        ArgumentNullException.ThrowIfNull(closeSession);
+        ArgumentNullException.ThrowIfNull(createClient);
+        ArgumentNullException.ThrowIfNull(disposeSession);
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        ArgumentNullException.ThrowIfNull(offeredProtocols);
+
         var releaseSession = true;
+        Task? handshakeTimeoutClose = null;
         try
         {
-            return await OpenClientAsync(
-                    session,
-                    sessionOptions,
-                    tokens,
-                    offeredProtocols,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-        }
-        finally
-        {
-            if (releaseSession)
+            if (!SessionConnect.TryAcceptAnswer(offeredProtocols, answeredProtocol, out var codec))
             {
-                releaseSession = false;
-                await session.DisposeAsync().ConfigureAwait(false);
-            }
-        }
-
-        async ValueTask<WebTransportClientSession> OpenClientAsync(
-            WebTransportSession connected,
-            SessionClientOptions clientOptions,
-            AccessTokenProvider? tokenProvider,
-            IReadOnlyList<string> offered,
-            CancellationToken cancel
-        )
-        {
-            if (!SessionConnect.TryAcceptAnswer(offered, connected.Protocol, out var codec))
-            {
-                await connected
-                    .CloseAsync(
-                        (uint)SessionCloseCode.ProtocolViolation,
-                        SessionCloseCode.ProtocolViolation.ToReason(),
-                        cancel
-                    )
+                await closeSession(SessionCloseCode.ProtocolViolation, cancellationToken)
                     .ConfigureAwait(false);
                 throw new InvalidOperationException(
                     "The server's protocol is not one the client offered (OT-SES-010)."
                 );
             }
 
-            var control = await connected
-                .OpenBidirectionalStreamAsync(cancel)
-                .ConfigureAwait(false);
-            releaseSession = false;
-            return CreateClient(connected, codec, control, clientOptions, tokenProvider);
+            try
+            {
+                var control = await OpenControlStreamAsync(
+                        openStream,
+                        (code, ct) =>
+                        {
+                            var closing = closeSession(code, ct).AsTask();
+                            handshakeTimeoutClose = closing;
+                            return new ValueTask(closing);
+                        },
+                        timeProvider,
+                        handshakeTimeout,
+                        establishedAt,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                releaseSession = false;
+                return createClient(session, codec, control);
+            }
+            catch (HandshakeFailedException)
+            {
+                // OpenControlStreamAsync already started the close. Await that close then dispose in the background so
+                // the caller is not held past the budget waiting for QUIC shutdown (OT-SES-228).
+                releaseSession = false;
+                Observe(
+                    DisposeSessionAfterHandshakeTimeoutAsync(
+                        handshakeTimeoutClose,
+                        disposeSession,
+                        session
+                    )
+                );
+                throw;
+            }
+        }
+        finally
+        {
+            if (releaseSession)
+            {
+                releaseSession = false;
+                await disposeSession(session).ConfigureAwait(false);
+            }
         }
     }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "The handshake already failed handshake-timeout: a close or dispose fault must not replace it, and this task is only observed."
+    )]
+    private static async Task DisposeSessionAfterHandshakeTimeoutAsync<TSession>(
+        Task? closing,
+        Func<TSession, ValueTask> disposeSession,
+        TSession session
+    )
+    {
+        if (closing is not null)
+        {
+            try
+            {
+                await closing.ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // Observed with the close; dispose still releases native handles.
+            }
+        }
+
+        try
+        {
+            await disposeSession(session).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Observed; the caller already has HandshakeFailedException(handshake-timeout).
+        }
+    }
+
+    internal static async ValueTask<TStream> OpenControlStreamAsync<TStream>(
+        Func<CancellationToken, ValueTask<TStream>> openStream,
+        Func<SessionCloseCode, CancellationToken, ValueTask> closeSession,
+        TimeProvider timeProvider,
+        TimeSpan handshakeTimeout,
+        long establishedAt,
+        CancellationToken cancellationToken
+    )
+        where TStream : IAsyncDisposable
+    {
+        ArgumentNullException.ThrowIfNull(openStream);
+        ArgumentNullException.ThrowIfNull(closeSession);
+        ArgumentNullException.ThrowIfNull(timeProvider);
+
+        var remaining = handshakeTimeout - timeProvider.GetElapsedTime(establishedAt);
+        if (remaining <= TimeSpan.Zero)
+        {
+            // No SessionClient exists yet and OT-SES-228 forbids waiting for the close to be taken.
+            Observe(
+                closeSession(SessionCloseCode.HandshakeTimeout, CancellationToken.None).AsTask()
+            );
+            throw new HandshakeFailedException(SessionCloseCode.HandshakeTimeout);
+        }
+
+        CancellationTokenSource? budgetCts = null;
+        CancellationTokenSource? linked = null;
+        try
+        {
+            budgetCts = new CancellationTokenSource(remaining, timeProvider);
+            linked = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken,
+                budgetCts.Token
+            );
+            var opening = openStream(linked.Token).AsTask();
+            var expired = Task.Delay(Timeout.InfiniteTimeSpan, linked.Token);
+            var winner = await Task.WhenAny(opening, expired).ConfigureAwait(false);
+            if (ReferenceEquals(winner, opening))
+            {
+                try
+                {
+                    return await opening.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                    when (budgetCts.IsCancellationRequested
+                        && !cancellationToken.IsCancellationRequested
+                    )
+                {
+                    Observe(
+                        closeSession(SessionCloseCode.HandshakeTimeout, CancellationToken.None)
+                            .AsTask()
+                    );
+                    throw new HandshakeFailedException(SessionCloseCode.HandshakeTimeout);
+                }
+            }
+
+            var pendingLinked = linked!;
+            var pendingBudget = budgetCts!;
+            linked = null;
+            budgetCts = null;
+            ObserveLateStream(opening, pendingLinked, pendingBudget);
+        }
+        finally
+        {
+            linked?.Dispose();
+            budgetCts?.Dispose();
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // OT-SES-228: the budget expired while waiting for stream credit; close handshake-timeout
+        // and fail immediately without waiting for the peer or the close to be taken.
+        Observe(closeSession(SessionCloseCode.HandshakeTimeout, CancellationToken.None).AsTask());
+        throw new HandshakeFailedException(SessionCloseCode.HandshakeTimeout);
+    }
+
+    private static void Observe(Task task) =>
+        _ = task.ContinueWith(
+            static completed => _ = completed.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
+
+    private static void ObserveLateStream<TStream>(
+        Task<TStream> opening,
+        CancellationTokenSource linked,
+        CancellationTokenSource budgetCts
+    )
+        where TStream : IAsyncDisposable =>
+        _ = opening.ContinueWith(
+            static (completed, state) =>
+            {
+                var (linkedCts, timerCts) = ((CancellationTokenSource, CancellationTokenSource))
+                    state!;
+                linkedCts.Dispose();
+                timerCts.Dispose();
+                if (completed.IsCompletedSuccessfully)
+                {
+                    Observe(completed.Result.DisposeAsync().AsTask());
+                    return;
+                }
+
+                _ = completed.Exception;
+            },
+            (linked, budgetCts),
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
 
     internal static async ValueTask<TSession> ConnectSessionAsync<TSession>(
         Func<CancellationToken, ValueTask<TSession>> connectAttempt,
@@ -204,7 +421,8 @@ public static class WebTransportSessionConnector
         SessionCodecKind codec,
         WebTransportStream control,
         SessionClientOptions sessionOptions,
-        AccessTokenProvider? tokens
+        AccessTokenProvider? tokens,
+        long establishedAt
     )
     {
         var duplex = WebTransportDuplex.ForClient(
@@ -213,7 +431,7 @@ public static class WebTransportSessionConnector
             control,
             sessionOptions.TimeProvider
         );
-        var client = new SessionClient(duplex, sessionOptions, tokens);
+        var client = new SessionClient(duplex, sessionOptions, tokens, establishedAt);
         return new WebTransportClientSession(client, duplex);
     }
 

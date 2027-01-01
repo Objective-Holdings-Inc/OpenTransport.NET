@@ -67,6 +67,9 @@ public static class SessionLimits
     /// <summary>Handshake: <c>HELLO</c> and <c>AUTHENTICATE</c> after the session is established, in seconds.</summary>
     public const int HandshakeTimeoutSeconds = 10;
 
+    /// <summary>Ceiling of the client's <c>handshakeTimeout</c>, in seconds (OT-SES-228, section 12).</summary>
+    public const int HandshakeTimeoutCeilingSeconds = 30;
+
     /// <summary>Default WebTransport idle timeout, in seconds (OT-SES-021). The floor is the same value.</summary>
     public const int IdleTimeoutSeconds = 30;
 

@@ -394,6 +394,198 @@ internal sealed class ConnectorOptionsTests
         );
     }
 
+    [Test]
+    [Arguments(0)]
+    [Arguments(30_001)]
+    public async Task ConnectAsync_RefusesOutOfRangeHandshakeTimeoutBeforeConnecting(
+        int milliseconds
+    )
+    {
+        ArgumentOutOfRangeException? refused = null;
+        try
+        {
+            await using var client = await WebTransportSessionConnector
+                .ConnectAsync(
+                    new Uri("https://127.0.0.1:1/desk"),
+                    new WebTransportClientOptions(),
+                    new SessionClientOptions
+                    {
+                        CatalogVersion = "2.1",
+                        EnableAutoRefresh = false,
+                        HandshakeTimeout = TimeSpan.FromMilliseconds(milliseconds),
+                    },
+                    tokens: null,
+                    [ProtocolTokens.MessagePack],
+                    new CancellationToken(canceled: true)
+                )
+                .ConfigureAwait(false);
+        }
+        catch (ArgumentOutOfRangeException ex)
+        {
+            refused = ex;
+        }
+
+        Expect.That(
+            refused is { ParamName: nameof(SessionClientOptions.HandshakeTimeout) },
+            $"expected ArgumentOutOfRangeException(HandshakeTimeout), got {refused}"
+        );
+    }
+
+    [Test]
+    public async Task OpenControlStreamAsync_StalledOpenClosesHandshakeTimeoutAndFailsAtOnce()
+    {
+        var time = new ManualTimeProvider(new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero));
+        var establishedAt = time.GetTimestamp();
+        time.Advance(TimeSpan.FromSeconds(1));
+        var closedCode = (SessionCloseCode?)null;
+        var closeHeld = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var streamPending = new TaskCompletionSource<FakeAsyncStream>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        var opening = WebTransportSessionConnector
+            .OpenControlStreamAsync(
+                _ => new ValueTask<FakeAsyncStream>(streamPending.Task),
+                async (code, _) =>
+                {
+                    closedCode = code;
+                    await closeHeld.Task.ConfigureAwait(false);
+                },
+                time,
+                TimeSpan.FromSeconds(4),
+                establishedAt,
+                CancellationToken.None
+            )
+            .AsTask();
+
+        time.Advance(TimeSpan.FromMilliseconds(2999));
+        Expect.That(!opening.IsCompleted, "timed out before remaining budget elapsed");
+        time.Advance(TimeSpan.FromMilliseconds(1));
+
+        HandshakeFailedException? thrown = null;
+        try
+        {
+            await using var stream = await opening
+                .Within("stalled control-stream open")
+                .ConfigureAwait(false);
+        }
+        catch (HandshakeFailedException ex)
+        {
+            thrown = ex;
+        }
+
+        Expect.That(
+            thrown is not null
+                && thrown.Problem is null
+                && thrown.CloseCode == SessionCloseCode.HandshakeTimeout,
+            $"expected HandshakeTimeout, got {thrown}"
+        );
+        Expect.That(
+            closedCode == SessionCloseCode.HandshakeTimeout,
+            $"expected close code HandshakeTimeout, got {closedCode}"
+        );
+        closeHeld.TrySetResult();
+        await using var late = new FakeAsyncStream();
+        streamPending.TrySetResult(late);
+        await late.Disposed.Task.Within("late stream disposed").ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task OpenClientAfterConnectAsync_StalledControlStreamFailsWithoutAwaitingDispose()
+    {
+        var time = new ManualTimeProvider(new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero));
+        var establishedAt = time.GetTimestamp();
+        time.Advance(TimeSpan.FromSeconds(1));
+        var closedCode = (SessionCloseCode?)null;
+        var closeHeld = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var disposeHeld = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var disposeEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var streamPending = new TaskCompletionSource<FakeAsyncStream>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var session = new object();
+
+        var opening = WebTransportSessionConnector
+            .OpenClientAfterConnectAsync(
+                session,
+                _ => new ValueTask<FakeAsyncStream>(streamPending.Task),
+                async (code, _) =>
+                {
+                    closedCode = code;
+                    await closeHeld.Task.ConfigureAwait(false);
+                },
+                static (_, _, stream) => stream,
+                async _ =>
+                {
+                    disposeEntered.TrySetResult();
+                    await disposeHeld.Task.ConfigureAwait(false);
+                },
+                ProtocolTokens.MessagePack,
+                time,
+                TimeSpan.FromSeconds(4),
+                establishedAt,
+                [ProtocolTokens.MessagePack],
+                CancellationToken.None
+            )
+            .AsTask();
+
+        time.Advance(TimeSpan.FromMilliseconds(2999));
+        Expect.That(!opening.IsCompleted, "timed out before remaining budget elapsed");
+        time.Advance(TimeSpan.FromMilliseconds(1));
+
+        HandshakeFailedException? thrown = null;
+        try
+        {
+            _ = await opening.Within("stalled connect open").ConfigureAwait(false);
+        }
+        catch (HandshakeFailedException ex)
+        {
+            thrown = ex;
+        }
+
+        Expect.That(
+            thrown is not null
+                && thrown.Problem is null
+                && thrown.CloseCode == SessionCloseCode.HandshakeTimeout,
+            $"expected HandshakeTimeout, got {thrown}"
+        );
+        Expect.That(
+            closedCode == SessionCloseCode.HandshakeTimeout,
+            $"expected close code HandshakeTimeout, got {closedCode}"
+        );
+        Expect.That(
+            !disposeEntered.Task.IsCompleted,
+            "dispose ran before the observed close finished"
+        );
+
+        closeHeld.TrySetResult();
+        await disposeEntered.Task.Within("dispose entered").ConfigureAwait(false);
+        disposeHeld.TrySetResult();
+        await using var late = new FakeAsyncStream();
+        streamPending.TrySetResult(late);
+        await late.Disposed.Task.Within("late stream disposed").ConfigureAwait(false);
+    }
+
+    private sealed class FakeAsyncStream : IAsyncDisposable
+    {
+        internal TaskCompletionSource Disposed { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ValueTask DisposeAsync()
+        {
+            Disposed.TrySetResult();
+            return ValueTask.CompletedTask;
+        }
+    }
+
     private static SessionClientOptions DefaultClientOptions() =>
         new() { CatalogVersion = "2.1", EnableAutoRefresh = false };
 

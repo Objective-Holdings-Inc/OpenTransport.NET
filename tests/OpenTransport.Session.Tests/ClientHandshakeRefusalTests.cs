@@ -7,8 +7,9 @@ using TUnit.Core;
 namespace OpenTransport.Session.Tests;
 
 /// <summary>
-/// What a client does with the <c>PROBLEM</c> that refuses its <c>AUTHENTICATE</c> (OT-SES-221). The server's frames are
-/// queued before the handshake starts, so the client reads each without waiting and every step is in a fixed order.
+/// What a client does with the <c>PROBLEM</c> that refuses its <c>AUTHENTICATE</c> (OT-SES-221, OT-SES-228). The
+/// server's frames are queued before the handshake starts, so the client reads each without waiting and every step is
+/// in a fixed order. A refused handshake always throws <see cref="HandshakeFailedException"/>.
 /// </summary>
 internal sealed class ClientHandshakeRefusalTests
 {
@@ -31,8 +32,13 @@ internal sealed class ClientHandshakeRefusalTests
         await pair
             .Server.CloseAsync(SessionCloseCode.Unauthenticated, CancellationToken.None)
             .ConfigureAwait(false);
-        await handshake.WaitAsync(Wait).ConfigureAwait(false);
+        var thrown = await CatchHandshakeAsync(handshake).ConfigureAwait(false);
 
+        Expect.That(thrown is { Problem: not null }, $"handshake threw {thrown}");
+        Expect.That(
+            thrown!.Problem!.Status == 401 && IsUnauthenticated(thrown.Problem),
+            $"problem {ProblemCodes.Describe(thrown.Problem)}"
+        );
         Expect.That(
             client.CloseCode == SessionCloseCode.Unauthenticated,
             $"client close code {client.CloseCode}"
@@ -45,7 +51,7 @@ internal sealed class ClientHandshakeRefusalTests
 
     /// <summary>
     /// The server decides on a client whose provider returned <see langword="null"/> (OT-SES-226): one that refuses
-    /// anonymous sessions refuses it like a bad token, and the handshake ends with the server's close and no exception.
+    /// anonymous sessions refuses it like a bad token, and the handshake fails with that problem.
     /// </summary>
     [Test]
     [Arguments(SessionTransportKind.WebTransport)]
@@ -62,8 +68,9 @@ internal sealed class ClientHandshakeRefusalTests
         await pair
             .Server.CloseAsync(SessionCloseCode.Unauthenticated, CancellationToken.None)
             .ConfigureAwait(false);
-        await handshake.WaitAsync(Wait).ConfigureAwait(false);
+        var thrown = await CatchHandshakeAsync(handshake).ConfigureAwait(false);
 
+        Expect.That(thrown?.Problem is not null, $"handshake threw {thrown}");
         Expect.That(
             client.CloseCode == SessionCloseCode.Unauthenticated,
             $"client close code {client.CloseCode}"
@@ -90,7 +97,17 @@ internal sealed class ClientHandshakeRefusalTests
         await WriteHelloAndProblemAsync(pair, ProblemCodes.Unauthenticated).ConfigureAwait(false);
         await WriteAsync(pair, FrameBytes.Encode(SessionFrame.End)).ConfigureAwait(false);
 
-        await HandshakeClosesProtocolViolationAsync(pair).ConfigureAwait(false);
+        await using var client = NewClient(pair);
+        var thrown = await CatchHandshakeAsync(
+                client.HandshakeAsync(CancellationToken.None).AsTask()
+            )
+            .ConfigureAwait(false);
+
+        Expect.That(thrown?.Problem is not null, $"handshake threw {thrown}");
+        Expect.That(
+            client.CloseCode == SessionCloseCode.ProtocolViolation,
+            $"client close code {client.CloseCode}"
+        );
     }
 
     [Test]
@@ -100,11 +117,21 @@ internal sealed class ClientHandshakeRefusalTests
         await WriteHelloAndProblemAsync(pair, ProblemCodes.Unauthenticated).ConfigureAwait(false);
         await pair.Server.Control.FinishAsync(CancellationToken.None).ConfigureAwait(false);
 
-        await HandshakeClosesProtocolViolationAsync(pair).ConfigureAwait(false);
+        await using var client = NewClient(pair);
+        var thrown = await CatchHandshakeAsync(
+                client.HandshakeAsync(CancellationToken.None).AsTask()
+            )
+            .ConfigureAwait(false);
+
+        Expect.That(thrown?.Problem is not null, $"handshake threw {thrown}");
+        Expect.That(
+            client.CloseCode == SessionCloseCode.ProtocolViolation,
+            $"client close code {client.CloseCode}"
+        );
     }
 
     [Test]
-    public async Task OtSes222_AServerThatDoesNotCloseAfterTheRefusalIsClosedAfterTheHandshakeBudget()
+    public async Task OtSes228_AServerThatDoesNotCloseAfterTheRefusalIsClosedAfterTheHandshakeBudget()
     {
         var time = new ManualTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         var pair = new MemoryDuplexPair();
@@ -116,10 +143,11 @@ internal sealed class ClientHandshakeRefusalTests
         Expect.That(pair.Client.CloseCode is null, $"closed early: {pair.Client.CloseCode}");
         Expect.That(!handshake.IsCompleted, "returned before the budget passed");
         time.Advance(TimeSpan.FromMilliseconds(1));
-        await handshake.WaitAsync(Wait).ConfigureAwait(false);
+        var thrown = await CatchHandshakeAsync(handshake).ConfigureAwait(false);
 
+        Expect.That(thrown?.Problem is not null, $"handshake threw {thrown}");
         Expect.That(
-            client.CloseCode == SessionCloseCode.ProtocolViolation,
+            client.CloseCode == SessionCloseCode.HandshakeTimeout,
             $"client close code {client.CloseCode}"
         );
         Expect.That(client.RunToken.IsCancellationRequested, "the run token is not cancelled");
@@ -145,8 +173,9 @@ internal sealed class ClientHandshakeRefusalTests
 
         var handshake = client.HandshakeAsync(CancellationToken.None).AsTask();
         await pair.Server.CloseAsync(code, CancellationToken.None).ConfigureAwait(false);
-        await handshake.WaitAsync(Wait).ConfigureAwait(false);
+        var thrown = await CatchHandshakeAsync(handshake).ConfigureAwait(false);
 
+        Expect.That(thrown?.Problem is not null, $"handshake threw {thrown}");
         Expect.That(client.CloseCode == code, $"client close code {client.CloseCode}");
     }
 
@@ -187,7 +216,8 @@ internal sealed class ClientHandshakeRefusalTests
         await pair
             .Server.CloseAsync(SessionCloseCode.Unauthenticated, CancellationToken.None)
             .ConfigureAwait(false);
-        await handshake.WaitAsync(Wait).ConfigureAwait(false);
+        var thrown = await CatchHandshakeAsync(handshake).ConfigureAwait(false);
+        Expect.That(thrown?.Problem is not null, $"handshake threw {thrown}");
 
         await RefreshFailsClosedAsync(client, SessionCloseCode.Unauthenticated)
             .ConfigureAwait(false);
@@ -286,7 +316,7 @@ internal sealed class ClientHandshakeRefusalTests
             }
         );
 
-        InvalidOperationException? fault = null;
+        Exception? fault = null;
         try
         {
             await client
@@ -295,7 +325,7 @@ internal sealed class ClientHandshakeRefusalTests
                 .WaitAsync(Wait)
                 .ConfigureAwait(false);
         }
-        catch (InvalidOperationException ex)
+        catch (Exception ex) when (ex is InvalidOperationException or HandshakeFailedException)
         {
             fault = ex;
         }
@@ -400,17 +430,42 @@ internal sealed class ClientHandshakeRefusalTests
     private static async Task HandshakeClosesProtocolViolationAsync(MemoryDuplexPair pair)
     {
         await using var client = NewClient(pair);
-        await client
-            .HandshakeAsync(CancellationToken.None)
-            .AsTask()
-            .WaitAsync(Wait)
+        var thrown = await CatchHandshakeAsync(
+                client.HandshakeAsync(CancellationToken.None).AsTask()
+            )
             .ConfigureAwait(false);
 
+        Expect.That(
+            thrown is not null
+                && thrown.Problem is null
+                && thrown.CloseCode == SessionCloseCode.ProtocolViolation,
+            $"handshake threw {thrown}"
+        );
         Expect.That(
             client.CloseCode == SessionCloseCode.ProtocolViolation,
             $"client close code {client.CloseCode}"
         );
     }
+
+    private static async Task<HandshakeFailedException?> CatchHandshakeAsync(Task handshake)
+    {
+        try
+        {
+            await handshake.WaitAsync(Wait).ConfigureAwait(false);
+            return null;
+        }
+        catch (HandshakeFailedException ex)
+        {
+            return ex;
+        }
+    }
+
+    private static bool IsUnauthenticated(Problem problem) =>
+        string.Equals(
+            problem.Type,
+            ProblemCodes.TypePrefix + "unauthenticated",
+            StringComparison.Ordinal
+        );
 
     // The clock never moves unless the test moves it, so the client's handshake budget passes only when the test says so.
     private static SessionClient NewClient(

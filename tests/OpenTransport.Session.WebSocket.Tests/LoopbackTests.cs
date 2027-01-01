@@ -27,7 +27,25 @@ internal sealed class LoopbackTests
         await using var server = await accepted.Bound().ConfigureAwait(false);
         using var handshake = new CancellationTokenSource(TestBounds.Limit);
 
-        await client.Client.HandshakeAsync(handshake.Token).Bound().ConfigureAwait(false);
+        HandshakeFailedException? thrown = null;
+        try
+        {
+            await client.Client.HandshakeAsync(handshake.Token).Bound().ConfigureAwait(false);
+        }
+        catch (HandshakeFailedException ex)
+        {
+            thrown = ex;
+        }
+
+        Expect.That(
+            thrown?.Problem is { Status: 401, Detail: null }
+                && string.Equals(
+                    thrown.Problem.Type,
+                    ProblemCodes.TypePrefix + "unauthenticated",
+                    StringComparison.Ordinal
+                ),
+            $"handshake threw {thrown}"
+        );
 
         Expect.That(
             client.Client.CloseCode == SessionCloseCode.Unauthenticated,

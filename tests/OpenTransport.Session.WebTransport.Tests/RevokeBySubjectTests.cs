@@ -130,7 +130,22 @@ internal sealed class RevokeBySubjectTests
             "non-matching session was not ready"
         );
 
-        await hs1.Bound().ConfigureAwait(false);
+        HandshakeFailedException? hs1Fault = null;
+        try
+        {
+            await hs1.Bound().ConfigureAwait(false);
+        }
+        catch (HandshakeFailedException ex)
+        {
+            hs1Fault = ex;
+        }
+
+        Expect.That(
+            hs1Fault is not null
+                && hs1Fault.Problem is null
+                && hs1Fault.CloseCode == SessionCloseCode.AuthExpired,
+            $"revoked handshake threw {hs1Fault}"
+        );
         await client1.Transport.WhenClosed.Bound().ConfigureAwait(false);
         Expect.That(client1.Client.Lifetime is null, "revoked handshake received AUTHENTICATED");
         Expect.That(

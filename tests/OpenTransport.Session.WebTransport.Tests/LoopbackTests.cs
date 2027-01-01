@@ -28,7 +28,32 @@ internal sealed class LoopbackTests
         await using var server = await accepted.Bound().ConfigureAwait(false);
         using var handshake = new CancellationTokenSource(TestBounds.Limit);
 
-        await client.Client.HandshakeAsync(handshake.Token).Bound().ConfigureAwait(false);
+        HandshakeFailedException? thrown = null;
+        try
+        {
+            await client.Client.HandshakeAsync(handshake.Token).Bound().ConfigureAwait(false);
+        }
+        catch (HandshakeFailedException ex)
+        {
+            thrown = ex;
+        }
+
+        // On WebTransport the close can reach the client before the PROBLEM is read (see OtSes252_254 below), so the
+        // handshake ends either with the refusing problem or with CloseCode Unauthenticated.
+        Expect.That(
+            (
+                thrown?.Problem is { Status: 401, Detail: null }
+                && string.Equals(
+                    thrown.Problem.Type,
+                    ProblemCodes.TypePrefix + "unauthenticated",
+                    StringComparison.Ordinal
+                )
+            )
+                || thrown is not null
+                    && thrown.Problem is null
+                    && thrown.CloseCode == SessionCloseCode.Unauthenticated,
+            $"handshake threw {thrown}"
+        );
 
         Expect.That(
             client.Client.CloseCode == SessionCloseCode.Unauthenticated,

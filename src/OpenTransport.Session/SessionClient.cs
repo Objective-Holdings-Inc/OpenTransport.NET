@@ -34,6 +34,25 @@ public sealed class SessionClient : IAsyncDisposable
     )]
     private readonly CancellationTokenSource _runCts = new();
 
+    // Private cancellation source for internal accept/control loops and internal waits. Application code and token
+    // providers never receive this token, so a slow or blocked callback on _runCts.Token (or a token linked to it)
+    // cannot hold LIFO callbacks that end _loop, _autoRefresh, or internal handshake/refresh waits.
+    [SuppressMessage(
+        "Usage",
+        "CA2213:Disposable fields should be disposed",
+        Justification = "Same lifetime as _runCts: a close concurrent with a dispose still reads or cancels it; it owns no timer."
+    )]
+    private readonly CancellationTokenSource _loopCts = new();
+
+    // Completed once the first failed-handshake cancel's callbacks have run and any fault has been recorded.
+    private readonly TaskCompletionSource _cancelFaultRecorded = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+    private int _failedCancelStarted;
+
+    // Set once HandshakeAsync begins work, so a concurrent second call cannot double-subscribe or write HELLO twice.
+    private int _handshakeStarted;
+
     // Set once by the first CloseAsync or DisposeAsync; a later call of either does nothing (OpenTransport.NET-archive#88).
     private int _closed;
     private int _disposed;
@@ -61,8 +80,31 @@ public sealed class SessionClient : IAsyncDisposable
     // like one of a client without a provider, and it cannot be refreshed (OT-SES-226).
     private bool _providedNoToken;
 
-    // The close of a handshake whose provider failed. The handshake does not wait for it; the dispose does.
-    private Task? _handshakeClose;
+    private const int HandshakePending = 0;
+    private const int HandshakeCompleted = 1;
+    private const int HandshakeFailedNone = 2;
+    private const int HandshakeFailedCodeOffset = 3;
+
+    // One state for the whole handshake (OT-SES-228), moved by Interlocked.CompareExchange so success, budget expiry,
+    // peer close, dispose, stray datagram, server-opened stream and protocol failures cannot both win or overwrite
+    // each other's close. Values >= HandshakeFailedCodeOffset encode (HandshakeFailedCodeOffset + (int)closeCode).
+    private int _handshakeState;
+
+    // Completes when the close of a handshake that failed locally has ended, and never faults. Read through
+    // HandshakeCloseEnded once _handshakeState >= HandshakeFailedNone so there is no window where a concurrent
+    // DisposeAsync could see no task and tear down the transport before the close starts.
+    private readonly TaskCompletionSource _handshakeCloseDone = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+
+    // The single OT-SES-228 budget timer, armed from session establishment. Disposed when the handshake completes or
+    // the client ends.
+    [SuppressMessage(
+        "Usage",
+        "CA2213:Disposable fields should be disposed",
+        Justification = "StopHandshakeBudget disposes it from the handshake completion path, EndHandshake and DisposeAsync."
+    )]
+    private ITimer? _handshakeTimer;
 
     private readonly object _scheduleGate = new();
     private ITimer? _refreshTimer;
@@ -79,11 +121,17 @@ public sealed class SessionClient : IAsyncDisposable
     // The first exception a refresh callback threw that nobody has been given yet (OpenTransport.NET-archive#88).
     private ExceptionDispatchInfo? _callbackFault;
 
+    // Failure of a close that followed a decided handshake failure, or of CancelAsync ending the handshake. Recorded so
+    // it is not lost or mistaken for a refresh callback fault; never raised or cleared by DisposeAsync (raising it
+    // would replace the handshake error in an await using). Exposed read-only via HandshakeCloseFault.
+    private ExceptionDispatchInfo? _handshakeCloseFault;
+
     // 1 once EndSession ran: the one place that ends every pending wait (OpenTransport.NET-archive#176).
     private int _ended;
 
     // The code of a local CloseAsync, before the transport reports it, so every path names the same code (OpenTransport.NET-archive#176).
-    private SessionCloseCode? _localClose;
+    // -1 when unset, otherwise (int)SessionCloseCode.
+    private int _localCloseCode = -1;
     private int _lostConnection;
     private int _lostReported;
 
@@ -98,7 +146,28 @@ public sealed class SessionClient : IAsyncDisposable
     private int _closedReported;
     private int _pendingClosedReport;
 
-    private SessionCloseCode? EndedCode => _transport.CloseCode ?? _localClose;
+    private SessionCloseCode? EndedCode
+    {
+        get
+        {
+            if (_transport.CloseCode is { } remote)
+            {
+                return remote;
+            }
+
+            var state = Volatile.Read(ref _handshakeState);
+            if (state >= HandshakeFailedCodeOffset)
+            {
+                return (SessionCloseCode)(state - HandshakeFailedCodeOffset);
+            }
+
+            var local = Volatile.Read(ref _localCloseCode);
+            return local < 0 ? null : (SessionCloseCode)local;
+        }
+    }
+
+    private void TrySetLocalClose(SessionCloseCode code) =>
+        Interlocked.CompareExchange(ref _localCloseCode, (int)code, -1);
 
     /// <summary>Tests read whether the client's own work is cancelled. Production does not read it.</summary>
     internal CancellationToken RunToken => _runCts.Token;
@@ -127,6 +196,27 @@ public sealed class SessionClient : IAsyncDisposable
         SessionClientOptions options,
         AccessTokenProvider? tokens
     )
+        : this(transport, options, tokens, ValidateAndGetTimestamp(transport, options)) { }
+
+    private static long ValidateAndGetTimestamp(
+        IDuplexSession transport,
+        SessionClientOptions options
+    )
+    {
+        ArgumentNullException.ThrowIfNull(transport);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(options.CatalogVersion);
+        ArgumentNullException.ThrowIfNull(options.TimeProvider);
+        options.Validate();
+        return options.TimeProvider.GetTimestamp();
+    }
+
+    internal SessionClient(
+        IDuplexSession transport,
+        SessionClientOptions options,
+        AccessTokenProvider? tokens,
+        long establishedAt
+    )
     {
         ArgumentNullException.ThrowIfNull(transport);
         ArgumentNullException.ThrowIfNull(options);
@@ -136,6 +226,26 @@ public sealed class SessionClient : IAsyncDisposable
         _transport = transport;
         _options = options;
         _tokens = tokens;
+        // OT-SES-228: the budget counts from session establishment on the session clock. For a SessionClient built
+        // directly, establishedAt is the construction timestamp; WebTransportSessionConnector passes its connect timestamp.
+        var remaining =
+            options.HandshakeTimeout - options.TimeProvider.GetElapsedTime(establishedAt);
+        if (remaining <= TimeSpan.Zero)
+        {
+            if (TryClaimHandshakeFailure(SessionCloseCode.HandshakeTimeout))
+            {
+                EndHandshake();
+            }
+
+            return;
+        }
+
+        _handshakeTimer = options.TimeProvider.CreateTimer(
+            static state => ((SessionClient)state!).OnHandshakeBudgetExpired(),
+            this,
+            remaining,
+            Timeout.InfiniteTimeSpan
+        );
     }
 
     /// <summary>Raised when the client reads <c>REFRESHED</c> (appendix A <c>authenticationRefreshed</c>).</summary>
@@ -190,6 +300,25 @@ public sealed class SessionClient : IAsyncDisposable
     /// <summary>The close code when the session has closed.</summary>
     public SessionCloseCode? CloseCode => _transport.CloseCode;
 
+    /// <summary>
+    /// The first failure recorded when closing the transport after a decided handshake failure or when cancelling the
+    /// client's run token during a failed handshake, or <see langword="null"/> when no such failure occurred
+    /// (including on a successful handshake).
+    /// </summary>
+    /// <remarks>
+    /// Holds an <see cref="ExceptionDispatchInfo"/> captured when <see cref="IDuplexSession.CloseAsync"/> fails after
+    /// a decided handshake failure, or when a cancellation callback of the client's run token throws while a handshake
+    /// that did not complete is torn down. Only the first fault is kept; later faults are discarded.
+    /// <para>
+    /// Neither <see cref="HandshakeAsync"/> nor <see cref="DisposeAsync"/> waits for a cancellation callback of the
+    /// application, so a failure thrown by a slow callback can appear here shortly after either returns.
+    /// <see cref="DisposeAsync"/> waits for the close, so a failure of the close is there when it returns; await
+    /// <see cref="DisposeAsync"/> before reading this property. <see cref="DisposeAsync"/> never raises or clears
+    /// this fault (raising it would replace the handshake error in an <c>await using</c>).
+    /// </para>
+    /// </remarks>
+    public ExceptionDispatchInfo? HandshakeCloseFault => Volatile.Read(ref _handshakeCloseFault);
+
     /// <summary>The session codec named by the chosen protocol token.</summary>
     public SessionCodecKind Codec => _transport.Codec;
 
@@ -202,86 +331,97 @@ public sealed class SessionClient : IAsyncDisposable
     /// </summary>
     /// <param name="cancellationToken">Cancels the handshake.</param>
     /// <remarks>
-    /// When what the server answers, or does not send, fails the handshake, this returns normally with
-    /// <see cref="CloseCode"/> set and the client session ended: a later call or refresh fails with
-    /// <see cref="SessionClosedException"/> and writes nothing.
+    /// The entire handshake is bounded by the single timer of <see cref="SessionClientOptions.HandshakeTimeout"/>
+    /// counted from session establishment (on <see cref="SessionClientOptions.TimeProvider"/>, OT-SES-228; from
+    /// construction when this <see cref="SessionClient"/> is constructed directly). The budget covers opening the
+    /// WebTransport control stream, writing <c>HELLO</c>, obtaining the token, reading the server's <c>HELLO</c>,
+    /// reading <c>AUTHENTICATED</c> or a refusing <c>PROBLEM</c>, and waiting for the server's close after a refusing
+    /// <c>PROBLEM</c>, and ends as soon as a valid <c>AUTHENTICATED</c> is read whole (even if writing
+    /// <c>AUTHENTICATE</c> has not yet reported complete).
     /// <para>
-    /// A <c>PROBLEM</c> 401 <c>unauthenticated</c> instead of <c>AUTHENTICATED</c> refuses the token, and the server's
-    /// close follows it (OT-SES-221). The client sends no close of its own and waits up to 10 s, on
-    /// <see cref="SessionClientOptions.TimeProvider"/>, for the server's. <see cref="CloseCode"/> is then the code the
-    /// server closed with: <see cref="SessionCloseCode.Unauthenticated"/> from a server that keeps that rule. The client
-    /// closes <see cref="SessionCloseCode.ProtocolViolation"/> instead when another frame follows the <c>PROBLEM</c>,
-    /// when the control stream ends with no close of the session, or when the 10 s pass.
-    /// </para>
-    /// <para>
-    /// The client closes <see cref="SessionCloseCode.ProtocolViolation"/> at once for any other <c>PROBLEM</c> there.
-    /// A close of the server that has already arrived keeps its code. On WebTransport the close can arrive before the
-    /// <c>PROBLEM</c> is read; <see cref="CloseCode"/> is then the server's code.
-    /// </para>
-    /// <para>
-    /// A token provider that throws, or returns an empty string, fails the handshake: the client closes
-    /// <see cref="SessionCloseCode.InternalError"/>, the client session ends and this throws the exception
-    /// (OT-SES-228). It does not wait for the close; <see cref="DisposeAsync"/> does. A provider that returns
+    /// Every handshake failure ends the client session and throws <see cref="HandshakeFailedException"/>, except a
+    /// token provider that throws (including its own <see cref="HandshakeFailedException"/> or cancellation) or
+    /// returns an empty string: that fails with the provider's exception and closes
+    /// <see cref="SessionCloseCode.InternalError"/> (OT-SES-228). It does not wait for the close;
+    /// <see cref="DisposeAsync"/> does. A failure of that close is recorded in <see cref="HandshakeCloseFault"/> and
+    /// is never raised or cleared by dispose (raising it would replace the handshake error in an <c>await using</c>). A provider that returns
     /// <see langword="null"/> has not failed: <c>AUTHENTICATE</c> carries a null token, as for a client without a
     /// provider (OT-SES-226).
     /// </para>
     /// <para>
-    /// Cancelling <paramref name="cancellationToken"/>, or a failure of the transport, during the wait for the close
-    /// throws and ends the client session. Any exception this method throws ends the client session.
+    /// A <c>PROBLEM</c> 401 <c>unauthenticated</c> with <c>detail</c> null instead of <c>AUTHENTICATED</c> refuses the
+    /// token (OT-SES-221). The client sends no close of its own for that refusal and waits for the server's close until
+    /// the shared budget passes. It then throws <see cref="HandshakeFailedException"/> carrying that problem. The
+    /// client closes <see cref="SessionCloseCode.HandshakeTimeout"/> when the budget passes first, or
+    /// <see cref="SessionCloseCode.ProtocolViolation"/> when another frame follows the <c>PROBLEM</c> or the control
+    /// stream ends with no close of the session. Any other <c>PROBLEM</c> there is
+    /// <see cref="SessionCloseCode.ProtocolViolation"/> at once.
+    /// </para>
+    /// <para>
+    /// Cancelling <paramref name="cancellationToken"/> throws <see cref="OperationCanceledException"/> and ends the
+    /// client session. A transport failure ends the session as a lost connection (<see cref="SessionCloseCode.GoingAway"/>)
+    /// and throws <see cref="HandshakeFailedException"/> with the transport failure as its inner exception (or with the
+    /// refusing <c>PROBLEM</c> if one was already read).
     /// </para>
     /// </remarks>
+    /// <exception cref="HandshakeFailedException">The handshake failed for a reason other than the token provider.</exception>
     public async ValueTask HandshakeAsync(CancellationToken cancellationToken)
     {
-        _transport.DatagramReceived += OnDatagram;
-        // No token on Task.Run: a loop always runs, sees the stop itself and runs its own cleanup (OpenTransport.NET-archive#176).
-        _loop = Task.Run(() => AcceptPeerStreamsAsync(_runCts.Token), CancellationToken.None);
+        var state = Volatile.Read(ref _handshakeState);
+        if (state == HandshakeCompleted)
+        {
+            throw new InvalidOperationException(
+                "HandshakeAsync has already completed successfully on this SessionClient."
+            );
+        }
 
-        TimeSpan lifetime;
+        if (
+            state != HandshakePending
+            || Volatile.Read(ref _ended) != 0
+            || _transport.CloseCode is not null
+        )
+        {
+            throw FailHandshake(null);
+        }
+
+        if (Interlocked.Exchange(ref _handshakeStarted, 1) != 0)
+        {
+            throw new InvalidOperationException(
+                "HandshakeAsync is already in progress on this SessionClient."
+            );
+        }
+
+        Task? authenticateWrite = null;
         try
         {
+            _transport.DatagramReceived += OnDatagram;
+            // No token on Task.Run: a loop always runs, sees the stop itself and runs its own cleanup (OpenTransport.NET-archive#176).
+            _loop = Task.Run(() => AcceptPeerStreamsAsync(_loopCts.Token), CancellationToken.None);
+
             var hello = FrameBytes.Encode(
                 FrameType.Hello,
                 _transport.Codec,
                 (codec, output) =>
                     ProtocolCodec.WriteHello(codec, output, new Hello(_options.CatalogVersion))
             );
-            await WriteControlAsync(hello, cancellationToken).ConfigureAwait(false);
+            await AwaitHandshakeWriteAsync(
+                    WriteControlAsync(hello, _loopCts.Token).AsTask(),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            ThrowIfHandshakeEnded();
 
             string? token = null;
             if (_tokens is not null)
             {
-                try
-                {
-                    token = await _tokens(false, cancellationToken).ConfigureAwait(false);
-                    // Only null is "no token" (OT-SES-226); an empty string is a provider failure (OT-SES-228).
-                    if (token is { Length: 0 })
-                    {
-                        throw new InvalidOperationException(
-                            "The access token provider returned an empty token for AUTHENTICATE; return null for an anonymous session (OT-SES-226, OT-SES-228)."
-                        );
-                    }
-                }
-                catch (Exception ex)
-                    when (ex is not OperationCanceledException
-                        || !cancellationToken.IsCancellationRequested
-                    )
-                {
-                    // OT-SES-228: the failure is reported now, not after the peer or the transport has taken the close.
-                    // Claim the public close so an explicit CloseAsync while the failed-provider close is still
-                    // pending cannot overwrite _localClose with Done or send a second transport close.
-                    _localClose = SessionCloseCode.InternalError;
-                    Interlocked.Exchange(ref _closed, 1);
-                    Volatile.Write(ref _handshakeClose, CloseAfterProviderFailureAsync());
-                    await EndHandshakeAsync().ConfigureAwait(false);
-                    throw;
-                }
-
+                token = await AcquireTokenAsync(_tokens, cancellationToken).ConfigureAwait(false);
                 if (token is null)
                 {
                     _providedNoToken = true;
                 }
             }
 
+            ThrowIfHandshakeEnded();
             _lastToken = token;
             var authenticate = FrameBytes.Encode(
                 FrameType.Authenticate,
@@ -289,14 +429,28 @@ public sealed class SessionClient : IAsyncDisposable
                 (codec, output) =>
                     ProtocolCodec.WriteAuthenticate(codec, output, new Authenticate(token))
             );
-            await WriteControlAsync(authenticate, cancellationToken).ConfigureAwait(false);
+            // Do not await completion of AUTHENTICATE: OT-SES-228 ends the handshake budget as soon as a valid
+            // AUTHENTICATED arrives whole, even if the transport reports the write complete late. Keep the task so a
+            // write fault before AUTHENTICATED ends the session as a lost connection instead of timing out.
+            authenticateWrite = WriteControlAsync(authenticate, _loopCts.Token).AsTask();
 
-            var serverHello = await ReadControlAsync(cancellationToken).ConfigureAwait(false);
-            if (serverHello is null || serverHello.Type != FrameType.Hello)
+            var serverHelloRead = await AwaitHandshakeReadAsync(
+                    ReadHandshakeFrameAsync(_loopCts.Token).AsTask(),
+                    cancellationToken,
+                    authenticateWrite
+                )
+                .ConfigureAwait(false);
+            if (authenticateWrite.IsCompletedSuccessfully)
             {
-                await FailHandshakeAsync(SessionCloseCode.ProtocolViolation, cancellationToken)
-                    .ConfigureAwait(false);
-                return;
+                authenticateWrite = null;
+            }
+
+            if (
+                serverHelloRead.Malformed
+                || serverHelloRead.Frame is not { Type: FrameType.Hello } serverHello
+            )
+            {
+                throw FailHandshake(SessionCloseCode.ProtocolViolation);
             }
 
             var helloReason = ProtocolCodec.ReadHello(
@@ -310,31 +464,44 @@ public sealed class SessionClient : IAsyncDisposable
                 || !helloValue.IsVersionWellFormed
             )
             {
-                await FailHandshakeAsync(SessionCloseCode.ProtocolViolation, cancellationToken)
-                    .ConfigureAwait(false);
-                return;
+                throw FailHandshake(SessionCloseCode.ProtocolViolation);
             }
 
             if (helloValue.Major != CatalogVersion.Major(_options.CatalogVersion))
             {
-                await FailHandshakeAsync(SessionCloseCode.VersionMismatch, cancellationToken)
-                    .ConfigureAwait(false);
-                return;
+                throw FailHandshake(SessionCloseCode.VersionMismatch);
             }
 
-            var authenticated = await ReadControlAsync(cancellationToken).ConfigureAwait(false);
+            var authenticatedRead = await AwaitHandshakeReadAsync(
+                    ReadHandshakeFrameAsync(_loopCts.Token).AsTask(),
+                    cancellationToken,
+                    authenticateWrite
+                )
+                .ConfigureAwait(false);
+            if (authenticateWrite is { IsCompletedSuccessfully: true })
+            {
+                authenticateWrite = null;
+            }
+
+            if (authenticatedRead.Malformed)
+            {
+                throw FailHandshake(SessionCloseCode.ProtocolViolation);
+            }
+
+            var authenticated = authenticatedRead.Frame;
             if (authenticated is { Type: FrameType.Problem })
             {
-                await ReadRefusedHandshakeAsync(authenticated, cancellationToken)
+                throw await ReadRefusedHandshakeAsync(
+                        authenticated,
+                        authenticateWrite,
+                        cancellationToken
+                    )
                     .ConfigureAwait(false);
-                return;
             }
 
             if (authenticated is null || authenticated.Type != FrameType.Authenticated)
             {
-                await FailHandshakeAsync(SessionCloseCode.ProtocolViolation, cancellationToken)
-                    .ConfigureAwait(false);
-                return;
+                throw FailHandshake(SessionCloseCode.ProtocolViolation);
             }
 
             var authReason = ProtocolCodec.ReadAuthenticated(
@@ -347,132 +514,705 @@ public sealed class SessionClient : IAsyncDisposable
                 || authenticatedValue is null
                 || !RefreshSchedule.TryLifetime(
                     authenticatedValue.ExpiresInMicroseconds,
-                    out lifetime
+                    out var lifetime
                 )
             )
             {
-                await FailHandshakeAsync(SessionCloseCode.ProtocolViolation, cancellationToken)
-                    .ConfigureAwait(false);
-                return;
+                throw FailHandshake(SessionCloseCode.ProtocolViolation);
             }
-        }
-        catch
-        {
-            await EndHandshakeAsync().ConfigureAwait(false);
-            throw;
-        }
 
-        // The floor of the first automatic REFRESH counts from the moment AUTHENTICATED was read (OT-SES-265).
-        ApplyLifetime(lifetime, _options.TimeProvider.GetTimestamp());
-        _loop = Task.WhenAll(
-            _loop,
-            Task.Run(() => ControlLoopAsync(_runCts.Token), CancellationToken.None)
-        );
-    }
-
-    // OT-SES-221: a PROBLEM 401 unauthenticated that answers AUTHENTICATE refuses it, and the server's close follows.
-    // The client sends no close of its own (it would race the server's) and reads to the end of the control stream,
-    // bounded by the handshake budget of OT-SES-222 as RFC 6455 section 7.1.1 lets a client do. Another PROBLEM, a frame
-    // after the refusal, or an end of the stream with no close of the session (OT-SES-201) is a fault on the control
-    // stream (OT-SES-202). The client decides on status and type, never on a text (OT-SES-403). However this ends, the
-    // session is over.
-    private async ValueTask ReadRefusedHandshakeAsync(
-        SessionFrame answer,
-        CancellationToken cancellationToken
-    )
-    {
-        try
-        {
-            var reason = ProtocolCodec.ReadProblem(
-                _transport.Codec,
-                answer.Payload.Span,
-                out var problem
-            );
             if (
-                reason != WireReason.None
-                || problem is not { Status: 401 }
-                || !IsProtocolProblem(problem, "unauthenticated")
-                || !await ReadCloseAfterRefusalAsync(cancellationToken).ConfigureAwait(false)
+                Interlocked.CompareExchange(
+                    ref _handshakeState,
+                    HandshakeCompleted,
+                    HandshakePending
+                ) != HandshakePending
             )
             {
-                await CloseAsync(SessionCloseCode.ProtocolViolation, cancellationToken)
-                    .ConfigureAwait(false);
+                throw FailHandshake(null);
             }
+
+            StopHandshakeBudget();
+            // The floor of the first automatic REFRESH counts from the moment AUTHENTICATED was read (OT-SES-265).
+            ApplyLifetime(lifetime, _options.TimeProvider.GetTimestamp());
+            _loop = Task.WhenAll(
+                _loop!,
+                Task.Run(() => ControlLoopAsync(_loopCts.Token), CancellationToken.None)
+            );
         }
         finally
         {
-            await EndHandshakeAsync().ConfigureAwait(false);
+            if (authenticateWrite is not null)
+            {
+                Observe(authenticateWrite);
+            }
+
+            if (Volatile.Read(ref _handshakeState) != HandshakeCompleted)
+            {
+                StopHandshakeBudget();
+            }
         }
     }
 
-    // True when the control stream ended on a close of the session, with no frame before it and inside the budget.
-    private async ValueTask<bool> ReadCloseAfterRefusalAsync(CancellationToken cancellationToken)
-    {
-        using var budget = new CancellationTokenSource(
-            TimeSpan.FromSeconds(SessionLimits.HandshakeTimeoutSeconds),
-            _options.TimeProvider
-        );
-        using var wait = CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken,
-            budget.Token
-        );
-        try
-        {
-            return await ReadControlAsync(wait.Token).ConfigureAwait(false) is null
-                && _transport.CloseCode is not null;
-        }
-        catch (OperationCanceledException)
-            when (budget.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-        {
-            return false;
-        }
-    }
-
-    // The handshake failed: the client closes, unless the session already closed, and nothing is written afterwards.
-    private async ValueTask FailHandshakeAsync(
-        SessionCloseCode code,
+    private async ValueTask<string?> AcquireTokenAsync(
+        AccessTokenProvider tokens,
         CancellationToken cancellationToken
     )
     {
+        // Linked to _runCts so a stalled provider is cancelled on budget expiry, peer close or dispose; kept alive
+        // until `provide` finishes so the provider never sees ObjectDisposedException on its token.
+        CancellationTokenSource? providerCts = null;
         try
         {
-            await CloseAsync(code, cancellationToken).ConfigureAwait(false);
+            providerCts = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken,
+                _runCts.Token
+            );
+            Task<string?> provide;
+            try
+            {
+                provide = tokens(false, providerCts.Token).AsTask();
+            }
+            catch (OperationCanceledException ex)
+                when (ex.CancellationToken == providerCts.Token && _runCts.IsCancellationRequested)
+            {
+                throw FailHandshake(null);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                FailHandshake(null);
+                throw;
+            }
+            catch (Exception)
+            {
+                // OT-SES-228: anything the provider throws (including its own HandshakeFailedException or cancellation)
+                // is a provider failure; close internal-error and rethrow immediately, unless another end already won.
+                if (!FailProviderHandshake())
+                {
+                    throw FailHandshake(null);
+                }
+
+                throw;
+            }
+
+            // Do not race the caller's token here: a provider that cancels the caller and then throws has still failed
+            // (OT-SES-228). The provider already holds the caller's token via providerCts; budget, peer close and dispose
+            // still bound the wait through _runCts.
+            var outcome = await RaceHandshakeAsync(
+                    provide,
+                    CancellationToken.None,
+                    racePeerClose: true
+                )
+                .ConfigureAwait(false);
+            if (outcome != HandshakeWaitOutcome.Operation)
+            {
+                var pending = providerCts;
+                providerCts = null;
+                ObserveAndDispose(provide, pending!);
+                throw FailHandshake(null);
+            }
+
+            string? provided;
+            try
+            {
+                provided = await provide.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException ex)
+                when (ex.CancellationToken == providerCts.Token && _runCts.IsCancellationRequested)
+            {
+                throw FailHandshake(null);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                FailHandshake(null);
+                throw;
+            }
+            catch (Exception)
+            {
+                // OT-SES-228: await `provide` outside any HandshakeFailedException/OperationCanceledException filter
+                // so the provider's own exception is never mistaken for the client's end. If another end already won,
+                // report that end instead of the provider's late throw.
+                if (!FailProviderHandshake())
+                {
+                    throw FailHandshake(null);
+                }
+
+                throw;
+            }
+
+            ThrowIfHandshakeEnded();
+            // Only null is "no token" (OT-SES-226); an empty string is a provider failure (OT-SES-228).
+            if (provided is { Length: 0 })
+            {
+                if (!FailProviderHandshake())
+                {
+                    throw FailHandshake(null);
+                }
+
+                throw new InvalidOperationException(
+                    "The access token provider returned an empty token for AUTHENTICATE; return null for an anonymous session (OT-SES-226, OT-SES-228)."
+                );
+            }
+
+            return provided;
         }
         finally
         {
-            await EndHandshakeAsync().ConfigureAwait(false);
+            providerCts?.Dispose();
         }
     }
 
-    // Ignores the caller's token: a caller that cancels now must not cut off the close.
+    // OT-SES-221 / OT-SES-228: a PROBLEM 401 unauthenticated with detail null that answers AUTHENTICATE refuses it,
+    // and the server's close follows. The client sends no close of its own for that refusal and waits on the single
+    // shared handshake budget. Another PROBLEM, a frame after the refusal, or an end of the stream with no close of
+    // the session (OT-SES-201) is a fault on the control stream (OT-SES-202). Once refused is read, every end except
+    // caller cancellation throws HandshakeFailedException(refused).
+    private async ValueTask<HandshakeFailedException> ReadRefusedHandshakeAsync(
+        SessionFrame answer,
+        Task? authenticateWrite,
+        CancellationToken cancellationToken
+    )
+    {
+        var reason = ProtocolCodec.ReadProblem(
+            _transport.Codec,
+            answer.Payload.Span,
+            out var problem
+        );
+        if (
+            reason != WireReason.None
+            || problem is not { Status: 401, Detail: null }
+            || !IsProtocolProblem(problem, "unauthenticated")
+        )
+        {
+            return FailHandshake(SessionCloseCode.ProtocolViolation);
+        }
+
+        var refused = problem;
+        if (
+            Volatile.Read(ref _handshakeState) != HandshakePending
+            || Volatile.Read(ref _ended) != 0
+        )
+        {
+            return FailHandshake(null, refused);
+        }
+
+        var read = await AwaitHandshakeReadAsync(
+                ReadHandshakeFrameAsync(_loopCts.Token).AsTask(),
+                cancellationToken,
+                authenticateWrite,
+                refused
+            )
+            .ConfigureAwait(false);
+        if (read.Malformed)
+        {
+            return FailHandshake(SessionCloseCode.ProtocolViolation, refused);
+        }
+
+        if (read.Frame is null && _transport.CloseCode is not null)
+        {
+            return FailHandshake(null, refused);
+        }
+
+        return FailHandshake(SessionCloseCode.ProtocolViolation, refused);
+    }
+
+    private enum HandshakeWaitOutcome
+    {
+        Operation,
+        AuthenticateWrite,
+        PeerClosed,
+        Ended,
+        Cancelled,
+    }
+
+    // Races one handshake wait (non-generic core so plain Task works — CS0411) against the run token (budget expiry,
+    // dispose, stray datagram, server stream), caller cancellation, and optionally peer close and the in-flight
+    // AUTHENTICATE write. Never awaits `operation` itself so callers inspect `operation`'s exception directly.
+    private async ValueTask<HandshakeWaitOutcome> RaceHandshakeAsync(
+        Task operation,
+        CancellationToken cancellationToken,
+        bool racePeerClose = false,
+        Task? authenticateWrite = null
+    )
+    {
+        if (
+            Volatile.Read(ref _handshakeState) != HandshakePending
+            || Volatile.Read(ref _ended) != 0
+        )
+        {
+            Observe(operation);
+            return HandshakeWaitOutcome.Ended;
+        }
+
+        if (racePeerClose && _transport.CloseCode is not null)
+        {
+            Observe(operation);
+            return HandshakeWaitOutcome.PeerClosed;
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            Observe(operation);
+            return HandshakeWaitOutcome.Cancelled;
+        }
+
+        if (operation.IsCompleted)
+        {
+            return HandshakeWaitOutcome.Operation;
+        }
+
+        if (IsFailedWrite(authenticateWrite))
+        {
+            Observe(operation);
+            return HandshakeWaitOutcome.AuthenticateWrite;
+        }
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            _loopCts.Token
+        );
+        var cancelled = Task.Delay(Timeout.InfiniteTimeSpan, linked.Token);
+        Task winner;
+        if (authenticateWrite is { IsCompleted: false } && racePeerClose)
+        {
+            winner = await Task.WhenAny(
+                    operation,
+                    authenticateWrite,
+                    cancelled,
+                    _transport.WhenClosed
+                )
+                .ConfigureAwait(false);
+        }
+        else if (authenticateWrite is { IsCompleted: false })
+        {
+            winner = await Task.WhenAny(operation, authenticateWrite, cancelled)
+                .ConfigureAwait(false);
+        }
+        else if (racePeerClose)
+        {
+            winner = await Task.WhenAny(operation, cancelled, _transport.WhenClosed)
+                .ConfigureAwait(false);
+        }
+        else
+        {
+            winner = await Task.WhenAny(operation, cancelled).ConfigureAwait(false);
+        }
+
+        if (ReferenceEquals(winner, operation))
+        {
+            return HandshakeWaitOutcome.Operation;
+        }
+
+        if (authenticateWrite is not null && ReferenceEquals(winner, authenticateWrite))
+        {
+            if (racePeerClose && _transport.CloseCode is not null)
+            {
+                Observe(operation);
+                return HandshakeWaitOutcome.PeerClosed;
+            }
+
+            if (IsFailedWrite(authenticateWrite))
+            {
+                Observe(operation);
+                return HandshakeWaitOutcome.AuthenticateWrite;
+            }
+
+            return await RaceHandshakeAsync(
+                    operation,
+                    cancellationToken,
+                    racePeerClose,
+                    authenticateWrite: null
+                )
+                .ConfigureAwait(false);
+        }
+
+        Observe(operation);
+        if (
+            racePeerClose
+            && (ReferenceEquals(winner, _transport.WhenClosed) || _transport.CloseCode is not null)
+        )
+        {
+            return HandshakeWaitOutcome.PeerClosed;
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return HandshakeWaitOutcome.Cancelled;
+        }
+
+        return HandshakeWaitOutcome.Ended;
+    }
+
     [SuppressMessage(
         "Design",
         "CA1031:Do not catch general exception types",
-        Justification = "The handshake throws the provider's exception, which is the failure to report (OT-SES-228): raising a failure of the close from the dispose would replace it in an await using. The client session has ended either way, and the dispose of the transport releases the connection."
+        Justification = "A transport failure during the handshake ends the session as a lost connection and throws HandshakeFailedException (OT-SES-228, OT-SES-264)."
     )]
-    private async Task CloseAfterProviderFailureAsync()
+    private async ValueTask AwaitHandshakeWriteAsync(
+        Task write,
+        CancellationToken cancellationToken
+    )
+    {
+        var outcome = await RaceHandshakeAsync(write, cancellationToken, racePeerClose: true)
+            .ConfigureAwait(false);
+        if (outcome == HandshakeWaitOutcome.Cancelled)
+        {
+            FailHandshake(null);
+            throw new OperationCanceledException(cancellationToken);
+        }
+
+        if (outcome != HandshakeWaitOutcome.Operation)
+        {
+            throw FailHandshake(null);
+        }
+
+        try
+        {
+            await write.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            FailHandshake(null);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            if (
+                Volatile.Read(ref _handshakeState) != HandshakePending
+                || Volatile.Read(ref _ended) != 0
+                || _transport.CloseCode is not null
+            )
+            {
+                throw FailHandshake(null);
+            }
+
+            throw FailHandshake(null, cause: ex);
+        }
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "A transport failure during the handshake ends the session as a lost connection and throws HandshakeFailedException (OT-SES-228, OT-SES-264); a refusing PROBLEM already read is preserved."
+    )]
+    private async ValueTask<ControlRead> AwaitHandshakeReadAsync(
+        Task<ControlRead> read,
+        CancellationToken cancellationToken,
+        Task? authenticateWrite = null,
+        Problem? refused = null
+    )
+    {
+        var outcome = await RaceHandshakeAsync(
+                read,
+                cancellationToken,
+                racePeerClose: false,
+                authenticateWrite
+            )
+            .ConfigureAwait(false);
+        if (outcome == HandshakeWaitOutcome.Cancelled)
+        {
+            FailHandshake(null);
+            throw new OperationCanceledException(cancellationToken);
+        }
+
+        if (outcome == HandshakeWaitOutcome.AuthenticateWrite)
+        {
+            throw FailHandshake(null, refused, WriteFailureException(authenticateWrite!));
+        }
+
+        if (outcome != HandshakeWaitOutcome.Operation)
+        {
+            throw FailHandshake(null, refused);
+        }
+
+        try
+        {
+            return await read.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            FailHandshake(null);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            if (
+                Volatile.Read(ref _handshakeState) != HandshakePending
+                || Volatile.Read(ref _ended) != 0
+                || _transport.CloseCode is not null
+            )
+            {
+                throw FailHandshake(null, refused);
+            }
+
+            throw FailHandshake(null, refused, cause: ex);
+        }
+    }
+
+    private static bool IsFailedWrite(Task? write) =>
+        write is { IsCompleted: true, IsCompletedSuccessfully: false };
+
+    private static Exception WriteFailureException(Task write)
+    {
+        if (write.Exception is { } aggregate)
+        {
+            return aggregate.InnerExceptions.Count == 1 ? aggregate.InnerExceptions[0] : aggregate;
+        }
+
+        return new OperationCanceledException("The AUTHENTICATE write was cancelled.");
+    }
+
+    private void ThrowIfHandshakeEnded()
+    {
+        if (
+            Volatile.Read(ref _handshakeState) != HandshakePending
+            || _transport.CloseCode is not null
+            || Volatile.Read(ref _ended) != 0
+        )
+        {
+            throw FailHandshake(null);
+        }
+    }
+
+    // Returns whether this call claimed the handshake failure. When false, another end already won and the caller must
+    // throw that end's HandshakeFailedException instead of the provider's exception.
+    private bool FailProviderHandshake()
+    {
+        // Peer closed first: align with the empty-string path (ThrowIfHandshakeEnded) so the provider's
+        // exception does not win over HandshakeFailedException(peerCloseCode).
+        if (_transport.CloseCode is not null)
+        {
+            return false;
+        }
+
+        var claimed = TryClaimHandshakeFailure(SessionCloseCode.InternalError);
+        EndHandshake();
+        return claimed;
+    }
+
+    private void OnHandshakeBudgetExpired()
+    {
+        if (TryClaimHandshakeFailure(SessionCloseCode.HandshakeTimeout))
+        {
+            EndHandshake();
+        }
+    }
+
+    // Moves HandshakePending -> HandshakeFailed once. The winner encodes its local close code in _handshakeState and
+    // starts the close without waiting for it or for the peer; losers leave the winner's close alone.
+    private bool TryClaimHandshakeFailure(SessionCloseCode? code)
+    {
+        var toSend = _transport.CloseCode is null ? code : null;
+        var target = toSend is { } sendCode
+            ? HandshakeFailedCodeOffset + (int)sendCode
+            : HandshakeFailedNone;
+        if (
+            Interlocked.CompareExchange(ref _handshakeState, target, HandshakePending)
+            != HandshakePending
+        )
+        {
+            return false;
+        }
+
+        if (toSend is { } send)
+        {
+            TrySetLocalClose(send);
+            // Started synchronously up to its first await so _transport.CloseCode is recorded before returning.
+            _ = CloseAfterHandshakeFailureAsync(send);
+        }
+        else
+        {
+            _handshakeCloseDone.TrySetResult();
+        }
+
+        StopHandshakeBudget();
+        EndSession();
+        return true;
+    }
+
+    private void StopHandshakeBudget() =>
+        Interlocked.Exchange(ref _handshakeTimer, null)?.Dispose();
+
+    // The single failure exit for handshake failures other than a token provider fault (OT-SES-228). Starts any needed
+    // close without waiting for it or for the peer, ends the client session and cancels _runCts, then returns the
+    // exception to throw.
+    private HandshakeFailedException FailHandshake(
+        SessionCloseCode? code,
+        Problem? refused = null,
+        Exception? cause = null
+    )
+    {
+        if (cause is not null)
+        {
+            if (
+                Interlocked.CompareExchange(
+                    ref _handshakeState,
+                    HandshakeFailedNone,
+                    HandshakePending
+                ) == HandshakePending
+            )
+            {
+                _handshakeCloseDone.TrySetResult();
+                EndAsLostConnection();
+                StopHandshakeBudget();
+            }
+        }
+        else
+        {
+            TryClaimHandshakeFailure(code);
+        }
+
+        EndHandshake();
+        if (refused is not null)
+        {
+            return new HandshakeFailedException(refused);
+        }
+
+        var ended = EndedCode ?? code;
+        return cause is not null
+            ? new HandshakeFailedException(ended ?? SessionCloseCode.GoingAway, cause)
+            : new HandshakeFailedException(ended);
+    }
+
+    private static void Observe(Task task)
+    {
+        if (task.IsCompleted)
+        {
+            _ = task.Exception;
+            return;
+        }
+
+        _ = task.ContinueWith(
+            static completed => _ = completed.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
+    }
+
+    private static void ObserveAndDispose(Task task, CancellationTokenSource cts) =>
+        _ = task.ContinueWith(
+            static (completed, state) =>
+            {
+                _ = completed.Exception;
+                ((CancellationTokenSource)state!).Dispose();
+            },
+            cts,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
+
+    // One close helper for all handshake failure paths (provider failure, budget expiry, protocol violation, version
+    // mismatch, frame after refusal, datagram, server stream). Ignores the caller's token so cancelling does not cut
+    // off the close. A close failure must not replace the handshake error on HandshakeAsync or DisposeAsync (an await
+    // using would lose the refusing PROBLEM or the provider's failure); it is recorded in _handshakeCloseFault.
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "The handshake already decided its error (OT-SES-228): a close failure must not replace it on HandshakeAsync or DisposeAsync; it is recorded in _handshakeCloseFault."
+    )]
+    private async Task CloseAfterHandshakeFailureAsync(SessionCloseCode code)
     {
         try
         {
-            await CloseAsync(SessionCloseCode.InternalError, CancellationToken.None)
-                .ConfigureAwait(false);
+            await CloseAsync(code, CancellationToken.None).ConfigureAwait(false);
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            // Not reported, see the justification above.
+            KeepHandshakeCloseFault(ex);
+        }
+        finally
+        {
+            _handshakeCloseDone.TrySetResult();
         }
     }
 
     /// <summary>
-    /// Completes when the close of a handshake whose token provider failed has ended, and never faults. The owner of the
-    /// transport waits for it before it disposes the transport, which would cut the close off.
+    /// Completes when the close of a handshake that failed has ended, and never faults. The owner of the transport
+    /// waits for it before it disposes the transport, which would cut the close off.
     /// </summary>
-    internal Task HandshakeCloseEnded => Volatile.Read(ref _handshakeClose) ?? Task.CompletedTask;
+    internal Task HandshakeCloseEnded =>
+        Volatile.Read(ref _handshakeState) >= HandshakeFailedNone
+            ? _handshakeCloseDone.Task
+            : Task.CompletedTask;
 
-    private async ValueTask EndHandshakeAsync()
+    private void EndHandshake()
     {
+        StopHandshakeBudget();
         EndSession();
-        await _runCts.CancelAsync().ConfigureAwait(false);
+        StartFailedCancel();
+    }
+
+    /// <summary>
+    /// Completes when the cancellation callbacks of the first failed-handshake cancel (which neither
+    /// <see cref="HandshakeAsync"/> nor <see cref="DisposeAsync"/> waits for) have run and any failure has been
+    /// recorded.
+    /// </summary>
+    internal Task CancelFaultRecorded =>
+        Volatile.Read(ref _failedCancelStarted) != 0
+            ? _cancelFaultRecorded.Task
+            : Task.CompletedTask;
+
+    // After a handshake that did not complete, HandshakeAsync, CloseAsync and DisposeAsync never wait on a
+    // cancellation callback of the application: a slow one would hold them, and one that blocks on another thread
+    // that disposes would deadlock. Internal loops use _loopCts, cancelled before _runCts.
+    private Task CancelRunAsync()
+    {
+        if (Volatile.Read(ref _handshakeState) < HandshakeFailedNone)
+        {
+            var loopCancel = _loopCts.CancelAsync();
+            var cancel = _runCts.CancelAsync();
+            return Task.WhenAll(loopCancel, cancel);
+        }
+
+        StartFailedCancel();
+        return Task.CompletedTask;
+    }
+
+    // Only the first caller triggers the real CancelAsync callback-tracking tasks, so flipping _failedCancelStarted
+    // before calling CancelAsync ensures later callers never overwrite CancelFaultRecorded with Task.CompletedTask.
+    private void StartFailedCancel()
+    {
+        if (Interlocked.Exchange(ref _failedCancelStarted, 1) == 0)
+        {
+            var loopCancel = _loopCts.CancelAsync();
+            var cancel = _runCts.CancelAsync();
+            _ = RecordCancelFaultAsync(loopCancel, cancel);
+        }
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "A throwing cancellation callback must not replace the handshake error; it is recorded in _handshakeCloseFault."
+    )]
+    private async Task RecordCancelFaultAsync(Task loopCancel, Task cancel)
+    {
+        try
+        {
+            try
+            {
+                await loopCancel.ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                KeepHandshakeCloseFault(ex);
+            }
+
+            try
+            {
+                await cancel.ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                KeepHandshakeCloseFault(ex);
+            }
+        }
+        finally
+        {
+            _cancelFaultRecorded.TrySetResult();
+        }
     }
 
     /// <summary>
@@ -529,7 +1269,7 @@ public sealed class SessionClient : IAsyncDisposable
         using (
             var gateWait = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken,
-                _runCts.Token
+                _loopCts.Token
             )
         )
         {
@@ -657,9 +1397,36 @@ public sealed class SessionClient : IAsyncDisposable
             return;
         }
 
-        _localClose = SessionCloseCode.Done;
+        // Encode Done in the handshake state so a concurrent HandshakeAsync cannot briefly report a failure with no code.
+        var doneState = HandshakeFailedCodeOffset + (int)SessionCloseCode.Done;
+        var prior = Interlocked.CompareExchange(ref _handshakeState, doneState, HandshakePending);
+        if (prior == HandshakePending)
+        {
+            _handshakeCloseDone.TrySetResult();
+            TrySetLocalClose(SessionCloseCode.Done);
+        }
+        else if (prior >= HandshakeFailedCodeOffset)
+        {
+            // A handshake failure already sent (or is sending) its close; do not send done over it.
+            StopHandshakeBudget();
+            EndSession();
+            await CancelRunAsync().ConfigureAwait(false);
+            return;
+        }
+        else
+        {
+            // HandshakeCompleted, or HandshakeFailedNone (caller cancelled without sending a close): still send done
+            // (OT-SES-228: a close the application asks for is not delayed).
+            TrySetLocalClose(SessionCloseCode.Done);
+            if (prior == HandshakeFailedNone)
+            {
+                Interlocked.CompareExchange(ref _handshakeState, doneState, HandshakeFailedNone);
+            }
+        }
+
+        StopHandshakeBudget();
         EndSession();
-        await _runCts.CancelAsync().ConfigureAwait(false);
+        await CancelRunAsync().ConfigureAwait(false);
         await _transport.CloseAsync(SessionCloseCode.Done, cancellationToken).ConfigureAwait(false);
     }
 
@@ -758,8 +1525,10 @@ public sealed class SessionClient : IAsyncDisposable
 
     /// <inheritdoc />
     /// <remarks>
-    /// Raises the exception a refresh callback threw when no <see cref="RefreshAuthenticationAsync"/> took it. After a
-    /// handshake that failed because the token provider threw, it waits until the transport has ended the close.
+    /// Raises the exception a refresh callback threw when no <see cref="RefreshAuthenticationAsync"/> took it. After any
+    /// handshake failure that sent a close, it waits until the transport has ended that close. A failure of the close
+    /// itself is recorded in <see cref="HandshakeCloseFault"/> and is never raised or cleared here (raising it would
+    /// replace the handshake error in an <c>await using</c>).
     /// </remarks>
     public async ValueTask DisposeAsync()
     {
@@ -768,9 +1537,18 @@ public sealed class SessionClient : IAsyncDisposable
             return;
         }
 
+        if (
+            Interlocked.CompareExchange(ref _handshakeState, HandshakeFailedNone, HandshakePending)
+            == HandshakePending
+        )
+        {
+            _handshakeCloseDone.TrySetResult();
+        }
+
         EndSession();
+        StopHandshakeBudget();
         var autoRefresh = StopRefresh();
-        await _runCts.CancelAsync().ConfigureAwait(false);
+        await CancelRunAsync().ConfigureAwait(false);
         _transport.DatagramReceived -= OnDatagram;
         if (autoRefresh is not null)
         {
@@ -791,6 +1569,7 @@ public sealed class SessionClient : IAsyncDisposable
         }
 
         await HandshakeCloseEnded.ConfigureAwait(false);
+        // Kept for HandshakeCloseFault; never raised or cleared here (would replace the handshake error in an await using).
         Interlocked.Exchange(ref _callbackFault, null)?.Throw();
     }
 
@@ -949,8 +1728,18 @@ public sealed class SessionClient : IAsyncDisposable
         )
         {
             _ = stream;
-            await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
-                .ConfigureAwait(false);
+            if (TryClaimHandshakeFailure(SessionCloseCode.ProtocolViolation))
+            {
+                EndHandshake();
+                return;
+            }
+
+            if (Volatile.Read(ref _handshakeState) == HandshakeCompleted)
+            {
+                await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+
             return;
         }
     }
@@ -1071,6 +1860,13 @@ public sealed class SessionClient : IAsyncDisposable
     // Keeps the first fault nobody has taken yet; a later one before it is taken is not kept.
     private void Keep(Exception fault) =>
         Interlocked.CompareExchange(ref _callbackFault, ExceptionDispatchInfo.Capture(fault), null);
+
+    private void KeepHandshakeCloseFault(Exception fault) =>
+        Interlocked.CompareExchange(
+            ref _handshakeCloseFault,
+            ExceptionDispatchInfo.Capture(fault),
+            null
+        );
 
     private void Schedule(TimeSpan delay)
     {
@@ -1308,12 +2104,12 @@ public sealed class SessionClient : IAsyncDisposable
         try
         {
             BeforeRefreshWrite?.Invoke();
-            await _controlWrite.WaitAsync(_runCts.Token).ConfigureAwait(false);
+            await _controlWrite.WaitAsync(_loopCts.Token).ConfigureAwait(false);
             try
             {
                 pending.MarkSent(_options.TimeProvider);
                 begun = true;
-                await WriteControlFrameAsync(refresh, _runCts.Token).ConfigureAwait(false);
+                await WriteControlFrameAsync(refresh, _loopCts.Token).ConfigureAwait(false);
             }
             finally
             {
@@ -1499,11 +2295,23 @@ public sealed class SessionClient : IAsyncDisposable
             // OT-SES-945: untaken control-stream write closes overloaded (not going-away of OT-SES-264).
             if (_transport.CloseCode is null && Volatile.Read(ref _ended) == 0)
             {
-                _localClose = SessionCloseCode.Overloaded;
-                EndSession();
-                CloseFireAndForget(SessionCloseCode.Overloaded);
-                // OT-SES-266: stop ControlLoop / AcceptPeerStreams / abandoned write once overloaded closes.
-                await _runCts.CancelAsync().ConfigureAwait(false);
+                if (Volatile.Read(ref _handshakeState) == HandshakePending)
+                {
+                    // Claim overloaded on the handshake state machine so FailHandshake cannot overwrite it
+                    // with GoingAway, and cancel via EndHandshake (non-blocking on user cancel callbacks).
+                    if (TryClaimHandshakeFailure(SessionCloseCode.Overloaded))
+                    {
+                        EndHandshake();
+                    }
+                }
+                else
+                {
+                    TrySetLocalClose(SessionCloseCode.Overloaded);
+                    EndSession();
+                    CloseFireAndForget(SessionCloseCode.Overloaded);
+                    // OT-SES-266: stop ControlLoop / AcceptPeerStreams / abandoned write once overloaded closes.
+                    await CancelRunAsync().ConfigureAwait(false);
+                }
             }
 
             throw;
@@ -1518,6 +2326,38 @@ public sealed class SessionClient : IAsyncDisposable
         }
     }
 
+    private readonly record struct ControlRead(SessionFrame? Frame, bool Malformed);
+
+    private async ValueTask<ControlRead> ReadHandshakeFrameAsync(
+        CancellationToken cancellationToken
+    )
+    {
+        var raw = await _transport.Control.ReadAsync(cancellationToken).ConfigureAwait(false);
+        if (raw.Length == 0)
+        {
+            return new ControlRead(null, Malformed: false);
+        }
+
+        return TryDecodeControlFrame(raw, out var frame)
+            ? new ControlRead(frame, Malformed: false)
+            : new ControlRead(null, Malformed: true);
+    }
+
+    private bool TryDecodeControlFrame(
+        ReadOnlyMemory<byte> raw,
+        [NotNullWhen(true)] out SessionFrame? frame
+    )
+    {
+        var reason = FrameCodec.TryRead(
+            raw.Span,
+            _transport.Transport,
+            SessionLimits.MessagePayload,
+            out frame,
+            out var consumed
+        );
+        return reason == FrameReason.None && frame is not null && consumed == raw.Length;
+    }
+
     private async ValueTask<SessionFrame?> ReadControlAsync(CancellationToken cancellationToken)
     {
         var raw = await _transport.Control.ReadAsync(cancellationToken).ConfigureAwait(false);
@@ -1526,14 +2366,7 @@ public sealed class SessionClient : IAsyncDisposable
             return null;
         }
 
-        var reason = FrameCodec.TryRead(
-            raw.Span,
-            _transport.Transport,
-            SessionLimits.MessagePayload,
-            out var frame,
-            out var consumed
-        );
-        if (reason != FrameReason.None || frame is null || consumed != raw.Length)
+        if (!TryDecodeControlFrame(raw, out var frame))
         {
             await CloseAsync(SessionCloseCode.ProtocolViolation, CancellationToken.None)
                 .ConfigureAwait(false);
@@ -1546,7 +2379,16 @@ public sealed class SessionClient : IAsyncDisposable
     private void OnDatagram(ReadOnlyMemory<byte> payload)
     {
         _ = payload;
-        CloseFireAndForget(SessionCloseCode.ProtocolViolation);
+        if (TryClaimHandshakeFailure(SessionCloseCode.ProtocolViolation))
+        {
+            EndHandshake();
+            return;
+        }
+
+        if (Volatile.Read(ref _handshakeState) == HandshakeCompleted)
+        {
+            CloseFireAndForget(SessionCloseCode.ProtocolViolation);
+        }
     }
 
     // The problem an automatic refresh reports when the connection was lost under it (OT-SES-264). It carries nothing of
@@ -1584,22 +2426,6 @@ public sealed class SessionClient : IAsyncDisposable
     {
         _refreshTimer?.Dispose();
         return _transport.CloseAsync(code, cancellationToken);
-    }
-
-    private static void Observe(Task task)
-    {
-        if (task.IsCompleted)
-        {
-            _ = task.Exception;
-            return;
-        }
-
-        _ = task.ContinueWith(
-            static completed => _ = completed.Exception,
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default
-        );
     }
 }
 

@@ -720,7 +720,7 @@ internal sealed partial class ClientRefreshFaultTests
     /// <summary>
     /// OT-SES-228: the failure of the provider is thrown while the close is still pending in the transport. Neither a
     /// caller that cancels then nor a close that fails replaces it, the client session has ended, and the dispose waits
-    /// for the close.
+    /// for the close without raising a close failure (that would replace the provider's exception in an await using).
     /// </summary>
     [Test]
     [Arguments(false, false)]

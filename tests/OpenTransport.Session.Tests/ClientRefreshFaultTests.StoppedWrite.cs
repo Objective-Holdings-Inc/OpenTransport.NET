@@ -245,16 +245,190 @@ internal sealed partial class ClientRefreshFaultTests
         }
     }
 
+    /// <summary>
+    /// OT-SES-945 / OT-SES-266: a 30 s control-write timeout cancels <c>_loopCts</c> (the token passed to
+    /// <c>AcceptStreamsAsync</c> / control reads) without <see cref="SessionClient.DisposeAsync"/>.
+    /// </summary>
+    [Test]
+    public async Task OtSes945_StalledRefreshWriteWakesQueuedRefreshWithoutDispose()
+    {
+        var time = new ManualTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var pair = new MemoryDuplexPair(
+            SessionTransportKind.WebTransport,
+            SessionCodecKind.MessagePack
+        );
+        // Pending CloseAsync keeps CloseFireAndForget from tearing the in-memory channel down synchronously.
+        var transport = new HeldWriteSession(pair.Client, heldWrite: 3, holdClose: true);
+        SessionClient? client = null;
+        try
+        {
+            client = NewClient(transport, time, autoRefresh: false, out _);
+            await HandshakeAsync(pair, client, TimeSpan.FromSeconds(300)).ConfigureAwait(false);
+            await transport
+                .AcceptTokenCaptured.Task.WaitAsync(TimeSpan.FromSeconds(2))
+                .ConfigureAwait(false);
+            Expect.That(
+                !transport.AcceptToken.IsCancellationRequested,
+                "loop token cancelled before the 30 s bound"
+            );
+
+            var first = client.RefreshAuthenticationAsync(CancellationToken.None).AsTask();
+            await transport.Holding.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            var second = client.RefreshAuthenticationAsync(CancellationToken.None).AsTask();
+
+            time.Advance(TimeSpan.FromSeconds(SessionLimits.ControlStreamWriteSeconds));
+            Expect.That(
+                transport.AcceptToken.IsCancellationRequested,
+                "loop token (_loopCts) was not cancelled after OT-SES-945 overloaded close"
+            );
+            Expect.That(
+                client.RunToken.IsCancellationRequested,
+                "run token was not cancelled after OT-SES-945 overloaded close"
+            );
+
+            Exception? firstEnded = null;
+            Exception? secondEnded = null;
+            try
+            {
+                _ = await first.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                firstEnded = ex;
+            }
+
+            try
+            {
+                _ = await second.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                secondEnded = ex;
+            }
+
+            Expect.That(
+                firstEnded is SessionClosedException { CloseCode: SessionCloseCode.Overloaded },
+                $"first refresh ended with {firstEnded}"
+            );
+            Expect.That(
+                secondEnded is SessionClosedException or OperationCanceledException,
+                $"queued refresh did not wake ({secondEnded})"
+            );
+        }
+        finally
+        {
+            transport.FailHeldWrite();
+            transport.EndClose(null);
+            if (client is not null)
+            {
+                await client.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>
+    /// A faulted fire-and-forget close (post-handshake datagram) must be observed so it never reaches
+    /// <see cref="TaskScheduler.UnobservedTaskException"/>.
+    /// </summary>
+    [Test]
+    [NotInParallel]
+    public async Task OtSes228_CloseFireAndForgetFaultIsObserved()
+    {
+        await ExpectNoUnobservedAsync(async () =>
+            {
+                var pair = new MemoryDuplexPair(
+                    SessionTransportKind.WebTransport,
+                    SessionCodecKind.MessagePack
+                );
+                var closeFault = new InvalidOperationException("close-boom");
+                var transport = new ThrowingCloseDuplex(pair.Client, closeFault);
+                await using var client = NewClient(
+                    transport,
+                    new ManualTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)),
+                    autoRefresh: false,
+                    out _
+                );
+                await HandshakeAsync(pair, client, TimeSpan.FromSeconds(300)).ConfigureAwait(false);
+                transport.RaiseDatagram(new byte[] { 1 });
+                await Task.Yield();
+            })
+            .ConfigureAwait(false);
+    }
+
+    private sealed class ThrowingCloseDuplex(IDuplexSession inner, Exception fault) : IDuplexSession
+    {
+        private Action<ReadOnlyMemory<byte>>? _datagramReceived;
+
+        public SessionTransportKind Transport => inner.Transport;
+
+        public SessionCodecKind Codec => inner.Codec;
+
+        public IDuplexStream Control => inner.Control;
+
+        public SessionCloseCode? CloseCode => inner.CloseCode;
+
+        public Task WhenClosed => inner.WhenClosed;
+
+        public event Action<ReadOnlyMemory<byte>>? DatagramReceived
+        {
+            add => _datagramReceived += value;
+            remove => _datagramReceived -= value;
+        }
+
+        internal void RaiseDatagram(ReadOnlyMemory<byte> payload) =>
+            _datagramReceived?.Invoke(payload);
+
+        public ValueTask<IDuplexStream> OpenStreamAsync(CancellationToken cancellationToken) =>
+            inner.OpenStreamAsync(cancellationToken);
+
+        public IAsyncEnumerable<IDuplexStream> AcceptStreamsAsync(
+            CancellationToken cancellationToken
+        ) => inner.AcceptStreamsAsync(cancellationToken);
+
+        public ValueTask SendDatagramAsync(
+            ReadOnlyMemory<byte> payload,
+            CancellationToken cancellationToken
+        ) => inner.SendDatagramAsync(payload, cancellationToken);
+
+        public void ObservePeerClose(SessionCloseCode code) => inner.ObservePeerClose(code);
+
+        public ValueTask CloseAsync(SessionCloseCode code, CancellationToken cancellationToken) =>
+            ValueTask.FromException(fault);
+    }
+
     /// <summary>A session whose control stream holds one write, then fails it with an <see cref="IOException"/>.</summary>
-    private sealed class HeldWriteSession(IDuplexSession inner, int heldWrite)
-        : IDuplexSession,
-            ILostConnection
+    private sealed class HeldWriteSession(
+        IDuplexSession inner,
+        int heldWrite,
+        bool holdClose = false
+    ) : IDuplexSession, ILostConnection
     {
         private readonly HeldWriteStream _control = new(inner.Control, heldWrite);
+        private readonly TaskCompletionSource _closeEnd = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        private CancellationToken _acceptToken;
 
         internal Task Holding => _control.Holding.Task;
 
+        internal TaskCompletionSource AcceptTokenCaptured { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal CancellationToken AcceptToken => _acceptToken;
+
         internal void FailHeldWrite() => _control.Release.TrySetResult();
+
+        internal void EndClose(Exception? fault)
+        {
+            if (fault is null)
+            {
+                _closeEnd.TrySetResult();
+            }
+            else
+            {
+                _closeEnd.TrySetException(fault);
+            }
+        }
 
         /// <summary>The transport loses the control stream: the pending read and every later one fail.</summary>
         internal void LoseControl(Exception? fault = null)
@@ -291,7 +465,12 @@ internal sealed partial class ClientRefreshFaultTests
 
         public IAsyncEnumerable<IDuplexStream> AcceptStreamsAsync(
             CancellationToken cancellationToken
-        ) => inner.AcceptStreamsAsync(cancellationToken);
+        )
+        {
+            _acceptToken = cancellationToken;
+            AcceptTokenCaptured.TrySetResult();
+            return inner.AcceptStreamsAsync(cancellationToken);
+        }
 
         public ValueTask SendDatagramAsync(
             ReadOnlyMemory<byte> payload,
@@ -318,8 +497,18 @@ internal sealed partial class ClientRefreshFaultTests
             (inner as ILostConnection)?.LoseConnection();
         }
 
-        public ValueTask CloseAsync(SessionCloseCode code, CancellationToken cancellationToken) =>
-            inner.CloseAsync(code, cancellationToken);
+        public async ValueTask CloseAsync(
+            SessionCloseCode code,
+            CancellationToken cancellationToken
+        )
+        {
+            if (holdClose)
+            {
+                await _closeEnd.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            await inner.CloseAsync(code, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private sealed class HeldWriteStream(IDuplexStream inner, int heldWrite) : IDuplexStream

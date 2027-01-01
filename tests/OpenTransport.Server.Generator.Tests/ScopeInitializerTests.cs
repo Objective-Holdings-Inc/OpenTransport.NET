@@ -878,10 +878,14 @@ internal sealed class ScopeInitializerTests
                 .AsTask()
                 .WaitAsync(Wait)
                 .ConfigureAwait(false);
+            Expect.That(false, "handshake should have failed");
         }
-        catch (SessionClosedException)
+        catch (HandshakeFailedException ex)
         {
-            // Expected.
+            Expect.That(
+                ex.Problem is null && ex.CloseCode == SessionCloseCode.InternalError,
+                $"handshake threw {ex}"
+            );
         }
 
         await failPair.Server.WhenClosed.WaitAsync(Wait).ConfigureAwait(false);

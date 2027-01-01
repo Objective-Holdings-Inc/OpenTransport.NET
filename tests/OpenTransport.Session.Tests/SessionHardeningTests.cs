@@ -961,7 +961,22 @@ internal sealed class SessionHardeningTests
                     )
             )
             .ConfigureAwait(false);
-        await handshake.WaitAsync(Bound).ConfigureAwait(false);
+        HandshakeFailedException? thrown = null;
+        try
+        {
+            await handshake.WaitAsync(Bound).ConfigureAwait(false);
+        }
+        catch (HandshakeFailedException ex)
+        {
+            thrown = ex;
+        }
+
+        Expect.That(
+            thrown is not null
+                && thrown.Problem is null
+                && thrown.CloseCode == SessionCloseCode.ProtocolViolation,
+            $"handshake threw {thrown}"
+        );
         Expect.That(
             client.CloseCode == SessionCloseCode.ProtocolViolation,
             client.CloseCode?.ToReason() ?? "null"
@@ -999,7 +1014,22 @@ internal sealed class SessionHardeningTests
                     )
             )
             .ConfigureAwait(false);
-        await handshake.WaitAsync(Bound).ConfigureAwait(false);
+        HandshakeFailedException? thrown = null;
+        try
+        {
+            await handshake.WaitAsync(Bound).ConfigureAwait(false);
+        }
+        catch (HandshakeFailedException ex)
+        {
+            thrown = ex;
+        }
+
+        Expect.That(
+            thrown is not null
+                && thrown.Problem is null
+                && thrown.CloseCode == SessionCloseCode.ProtocolViolation,
+            $"handshake threw {thrown}"
+        );
         Expect.That(
             client.CloseCode == SessionCloseCode.ProtocolViolation,
             client.CloseCode?.ToReason() ?? "null"
@@ -1033,7 +1063,22 @@ internal sealed class SessionHardeningTests
                     ProtocolCodec.WriteAuthenticated(codec, output, new Authenticated(0))
             )
             .ConfigureAwait(false);
-        await handshake.WaitAsync(Bound).ConfigureAwait(false);
+        HandshakeFailedException? thrown = null;
+        try
+        {
+            await handshake.WaitAsync(Bound).ConfigureAwait(false);
+        }
+        catch (HandshakeFailedException ex)
+        {
+            thrown = ex;
+        }
+
+        Expect.That(
+            thrown is not null
+                && thrown.Problem is null
+                && thrown.CloseCode == SessionCloseCode.ProtocolViolation,
+            $"handshake threw {thrown}"
+        );
         Expect.That(
             client.CloseCode == SessionCloseCode.ProtocolViolation,
             client.CloseCode?.ToReason() ?? "null"

@@ -73,6 +73,41 @@ internal sealed class AuthorityTests
     }
 
     [Test]
+    [Arguments(0)]
+    [Arguments(30_001)]
+    public async Task TheConnectorRefusesOutOfRangeHandshakeTimeoutBeforeConnecting(
+        int milliseconds
+    )
+    {
+        ArgumentOutOfRangeException? refused = null;
+        try
+        {
+            await using var session = await WebSocketSessionConnector
+                .ConnectAsync(
+                    new Uri("wss://127.0.0.1:1/desk-ws"),
+                    new SessionClientOptions
+                    {
+                        CatalogVersion = "2.1",
+                        HandshakeTimeout = TimeSpan.FromMilliseconds(milliseconds),
+                    },
+                    tokens: null,
+                    [ProtocolTokens.MessagePack],
+                    new CancellationToken(canceled: true)
+                )
+                .ConfigureAwait(false);
+        }
+        catch (ArgumentOutOfRangeException ex)
+        {
+            refused = ex;
+        }
+
+        Expect.That(
+            refused is { ParamName: nameof(SessionClientOptions.HandshakeTimeout) },
+            $"expected ArgumentOutOfRangeException(HandshakeTimeout), got {refused}"
+        );
+    }
+
+    [Test]
     [Arguments("wss://[fe80::1%eth0]:1/desk-ws", "zone identifier")]
     [Arguments("wss://[fe80::1%3]:1/desk-ws", "zone identifier")]
     [Arguments("wss://[fe80::1%25eth0]:1/desk-ws", "zone identifier")]

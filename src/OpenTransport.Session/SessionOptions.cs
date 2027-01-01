@@ -517,7 +517,7 @@ public sealed class SessionOptions
 /// <summary>The client options of OT-SES-258 and appendix A.</summary>
 public sealed class SessionClientOptions
 {
-    /// <summary>The clock the refresh schedule uses.</summary>
+    /// <summary>The clock the handshake budget and the refresh schedule use.</summary>
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 
     /// <summary>Whether the client sends <c>REFRESH</c> by itself. Default true (appendix A <c>enableAutoRefresh</c>).</summary>
@@ -541,16 +541,40 @@ public sealed class SessionClientOptions
     public TimeSpan KeepAliveInterval { get; init; } =
         TimeSpan.FromSeconds(SessionLimits.KeepAliveIntervalSeconds);
 
+    /// <summary>
+    /// The client-side handshake budget of OT-SES-228: default 10 seconds, greater than zero and at most 30 seconds.
+    /// Any other value throws before a session is opened. Counted from session establishment on
+    /// <see cref="TimeProvider"/> (for a <see cref="SessionClient"/> constructed directly, from its construction).
+    /// </summary>
+    public TimeSpan HandshakeTimeout { get; init; } =
+        TimeSpan.FromSeconds(SessionLimits.HandshakeTimeoutSeconds);
+
     /// <summary>The catalog version the client writes in <c>HELLO</c>.</summary>
     public required string CatalogVersion { get; init; }
 
-    /// <summary>Throws when <see cref="IdleTimeout"/> or <see cref="KeepAliveInterval"/> is outside OT-SES-021.</summary>
+    /// <summary>
+    /// Throws when <see cref="HandshakeTimeout"/> is outside OT-SES-228, or when <see cref="IdleTimeout"/> or
+    /// <see cref="KeepAliveInterval"/> is outside OT-SES-021.
+    /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">
-    /// The idle timeout is below 30 s or above one hour, or the keep-alive interval is below 1 s or above 10 s.
+    /// The handshake timeout is not greater than zero and at most 30 s, the idle timeout is below 30 s or above one
+    /// hour, or the keep-alive interval is below 1 s or above 10 s.
     /// </exception>
     public void Validate()
     {
         ArgumentNullException.ThrowIfNull(TimeProvider);
+        if (
+            HandshakeTimeout <= TimeSpan.Zero
+            || HandshakeTimeout > TimeSpan.FromSeconds(SessionLimits.HandshakeTimeoutCeilingSeconds)
+        )
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(HandshakeTimeout),
+                HandshakeTimeout,
+                "handshakeTimeout is greater than zero and at most 30 seconds (OT-SES-228)."
+            );
+        }
+
         if (
             IdleTimeout < TimeSpan.FromSeconds(SessionLimits.IdleTimeoutFloorSeconds)
             || IdleTimeout > TimeSpan.FromHours(SessionLimits.MaximumCredentialLifetimeHours)

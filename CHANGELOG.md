@@ -4,6 +4,32 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Client handshake budget (`OpenTransport.Session`; `OpenTransport#145`, OT-SES-228; #312)
+
+- New `SessionClientOptions.HandshakeTimeout`: default 10 s, greater than zero and at most 30 s
+  (`SessionLimits.HandshakeTimeoutCeilingSeconds`), refused before a session is opened. Counted from
+  session establishment on `TimeProvider` (including opening the WebTransport control stream; for a
+  `SessionClient` constructed directly, from construction).
+- The single budget covers every handshake wait (opening the WebTransport control stream, token provider,
+  `HELLO`/`AUTHENTICATE` writes, reading `HELLO`/`AUTHENTICATED` or a refusing `PROBLEM`, and the server's
+  close after that `PROBLEM`). It ends when a valid `AUTHENTICATED` is read whole, even if writing
+  `AUTHENTICATE` has not reported complete.
+- **Behaviour change:** `HandshakeAsync` throws `HandshakeFailedException` when the handshake fails
+  (timeout, protocol violation, version mismatch, peer close, transport fault, or a refusing `PROBLEM`). It
+  used to return normally with `CloseCode` set for those cases. A refusing `PROBLEM` carries the problem on
+  the exception; other failures carry the close code (a transport fault ends the session as a lost connection
+  and carries `going-away` with the fault as inner exception). A token provider failure still throws the
+  provider's exception (including the provider's own `HandshakeFailedException` or cancellation) and closes
+  `internal-error`. Close failures after a decided handshake failure (or a cancellation callback throwing while
+  ending a failed handshake) are recorded as `ExceptionDispatchInfo?` on the new read-only
+  `SessionClient.HandshakeCloseFault` property (first fault kept, read with `Volatile.Read`) and are never raised
+  or cleared by `DisposeAsync` (raising them would replace the handshake error in an `await using`). Neither
+  `HandshakeAsync` nor `DisposeAsync` waits for a cancellation callback of the application (internal loops use a
+  separate cancellation source), so a failure thrown by a slow callback can appear on the property shortly after
+  either returns. `DisposeAsync` still waits for the transport close of a failed handshake.
+- After a refusing `PROBLEM`, a server that never closes is closed `handshake-timeout` when the shared
+  budget passes (it was a separate 10 s wait that closed `protocol-violation`).
+
 ### A token provider returning null at connect (`OpenTransport.Session`; `OpenTransport#145`, OT-SES-226, OT-SES-228)
 
 - **Breaking change:** `AccessTokenProvider` now returns `ValueTask<string?>` instead of `ValueTask<string>`. Because

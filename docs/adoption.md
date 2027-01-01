@@ -985,6 +985,20 @@ A provider that throws or returns an empty string for `AUTHENTICATE` fails the h
 client session afterwards: the dispose waits until the close has gone out, for at most 2 s on the WebSocket and 5 s on
 WebTransport.
 
+The client's handshake is bounded by `SessionClientOptions.HandshakeTimeout` (default 10 s, greater than zero and at
+most 30 s, OT-SES-228), counted from session establishment on `SessionClientOptions.TimeProvider` (including opening
+the WebTransport control stream; for a `SessionClient` constructed directly, from construction). The single budget covers
+obtaining the token, writing `HELLO`/`AUTHENTICATE`, reading the server's `HELLO` and `AUTHENTICATED` or a refusing
+`PROBLEM`, and waiting for the server's close after that `PROBLEM`. When the budget passes, the client closes
+`handshake-timeout` without waiting for the close to be taken. Every handshake failure other than a provider failure
+throws `HandshakeFailedException` (a refusing `PROBLEM` is on the exception; otherwise the close code is). Close
+failures after a decided handshake failure (or a cancellation callback throwing while ending a failed handshake) are
+recorded as `ExceptionDispatchInfo?` on the read-only `SessionClient.HandshakeCloseFault` property (first fault kept)
+and are never raised or cleared by `DisposeAsync` (raising them would replace the handshake error in an
+`await using`). Neither `HandshakeAsync` nor `DisposeAsync` waits for a cancellation callback of the application
+(internal loops use a separate cancellation source), so a failure thrown by a slow callback can appear on the property
+shortly after either returns. `DisposeAsync` still waits for the transport close of a failed handshake.
+
 ### Refresh callbacks
 
 A subscriber of `AuthenticationRefreshed` or `AuthenticationRefreshFailed` that throws does not stop the client

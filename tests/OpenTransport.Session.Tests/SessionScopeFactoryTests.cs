@@ -59,9 +59,18 @@ internal sealed class SessionScopeFactoryTests
                     .WaitAsync(Wait)
                     .ConfigureAwait(false);
             }
-            catch (SessionClosedException)
+            catch (HandshakeFailedException ex)
             {
                 threwClosed = true;
+                Expect.That(
+                    ex.Problem is { Status: 401, Detail: null }
+                        && string.Equals(
+                            ex.Problem.Type,
+                            ProblemCodes.TypePrefix + "unauthenticated",
+                            StringComparison.Ordinal
+                        ),
+                    $"bad token handshake threw {ex}"
+                );
             }
 
             await badPair.Server.WhenClosed.WaitAsync(Wait).ConfigureAwait(false);
@@ -69,10 +78,7 @@ internal sealed class SessionScopeFactoryTests
                 badServer.CloseCode == SessionCloseCode.Unauthenticated,
                 $"bad token server close code {badServer.CloseCode}"
             );
-            Expect.That(
-                threwClosed || badClient.CloseCode is not null,
-                "bad token handshake refused"
-            );
+            Expect.That(threwClosed, "bad token handshake refused");
             Expect.That(Volatile.Read(ref badCalls) == 0, "scopeFactory must not run on bad token");
         }
 
@@ -247,10 +253,14 @@ internal sealed class SessionScopeFactoryTests
         try
         {
             await handshakeTask.WaitAsync(Wait).ConfigureAwait(false);
+            Expect.That(false, "timeout handshake should have failed");
         }
-        catch (SessionClosedException)
+        catch (HandshakeFailedException ex)
         {
-            // Expected.
+            Expect.That(
+                ex.Problem is null && ex.CloseCode == SessionCloseCode.InternalError,
+                $"timeout handshake threw {ex}"
+            );
         }
 
         lateRelease.TrySetResult();
@@ -471,15 +481,16 @@ internal sealed class SessionScopeFactoryTests
                 {
                     await handshakeTask.WaitAsync(Wait).ConfigureAwait(false);
                 }
-                catch (SessionClosedException)
+                catch (HandshakeFailedException ex)
                 {
                     threwClosed = true;
+                    Expect.That(
+                        ex.Problem is null && ex.CloseCode == SessionCloseCode.AuthExpired,
+                        $"revoked handshake threw {ex}"
+                    );
                 }
 
-                Expect.That(
-                    threwClosed || client.CloseCode is not null,
-                    "client handshake must end closed"
-                );
+                Expect.That(threwClosed, "client handshake must end closed");
             }
 
             disposingServer = true;
@@ -521,10 +532,11 @@ internal sealed class SessionScopeFactoryTests
         try
         {
             await handshake.WaitAsync(Wait).ConfigureAwait(false);
+            Expect.That(false, "disposed handshake should have failed");
         }
-        catch (SessionClosedException)
+        catch (HandshakeFailedException)
         {
-            // Expected.
+            // Expected: server closed while scope factory was pending.
         }
     }
 
@@ -912,10 +924,14 @@ internal sealed class SessionScopeFactoryTests
                 .AsTask()
                 .WaitAsync(Wait)
                 .ConfigureAwait(false);
+            Expect.That(false, "scope fault handshake should have failed");
         }
-        catch (SessionClosedException)
+        catch (HandshakeFailedException ex)
         {
-            // Expected.
+            Expect.That(
+                ex.Problem is null && ex.CloseCode == SessionCloseCode.InternalError,
+                $"scope fault handshake threw {ex}"
+            );
         }
 
         await pair.Server.WhenClosed.WaitAsync(Wait).ConfigureAwait(false);
@@ -1293,8 +1309,9 @@ internal sealed class SessionScopeFactoryTests
                 .AsTask()
                 .WaitAsync(Wait)
                 .ConfigureAwait(false);
+            Expect.That(false, "refused handshake should have failed");
         }
-        catch (SessionClosedException)
+        catch (HandshakeFailedException)
         {
             // Expected.
         }
@@ -1632,13 +1649,17 @@ internal sealed class SessionScopeFactoryTests
                 .WaitAsync(Wait)
                 .ConfigureAwait(false);
         }
-        catch (SessionClosedException)
+        catch (HandshakeFailedException ex)
         {
             threwClosed = true;
+            Expect.That(
+                ex.Problem is null && ex.CloseCode == SessionCloseCode.InternalError,
+                $"handshake threw {ex}"
+            );
         }
 
         await pair.Server.WhenClosed.WaitAsync(Wait).ConfigureAwait(false);
-        Expect.That(threwClosed || client.CloseCode is not null, "handshake must fail");
+        Expect.That(threwClosed, "handshake must fail");
         Expect.That(
             server.CloseCode == SessionCloseCode.InternalError,
             $"expected InternalError, got {server.CloseCode}"

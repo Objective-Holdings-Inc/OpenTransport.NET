@@ -488,11 +488,15 @@ internal sealed class AsyncScopeFactoryTests
         {
             await client.Client.HandshakeAsync(cancellationToken).Bound().ConfigureAwait(false);
         }
-        catch (SessionClosedException ex)
+        catch (HandshakeFailedException ex)
         {
             Expect.That(
                 !ex.ToString().Contains("secret-scope-detail", StringComparison.Ordinal),
                 "the exception text reached the peer"
+            );
+            Expect.That(
+                ex.Problem is null && ex.CloseCode == SessionCloseCode.InternalError,
+                $"handshake threw {ex}"
             );
         }
 
