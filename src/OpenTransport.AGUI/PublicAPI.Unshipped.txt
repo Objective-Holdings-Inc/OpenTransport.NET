@@ -1,0 +1,8 @@
+#nullable enable
+OpenTransport.AGUI.AGUIJson
+OpenTransport.AGUI.AGUISession
+static OpenTransport.AGUI.AGUIJson.ReadBaseEvent(OpenTransport.Serialization.JsonNode! node) -> AGUI.Abstractions.BaseEvent!
+static OpenTransport.AGUI.AGUIJson.ReadRunAgentInput(OpenTransport.Serialization.JsonNode! node) -> AGUI.Abstractions.RunAgentInput!
+static OpenTransport.AGUI.AGUIJson.ToJsonNode(AGUI.Abstractions.BaseEvent! evt) -> OpenTransport.Serialization.JsonNode!
+static OpenTransport.AGUI.AGUIJson.ToJsonNode(AGUI.Abstractions.RunAgentInput! input) -> OpenTransport.Serialization.JsonNode!
+static OpenTransport.AGUI.AGUISession.RunAsync(OpenTransport.Serialization.JsonNode! input, System.Func<AGUI.Abstractions.RunAgentInput!, System.Threading.CancellationToken, System.Collections.Generic.IAsyncEnumerable<AGUI.Abstractions.BaseEvent!>!>! handler, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<OpenTransport.Serialization.JsonNode!>!

@@ -1,0 +1,32 @@
+<!--
+  Copyright (c) 2026 Objective Holdings Inc.
+  SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+  Source-available, not open source. Use is subject to LICENSE.md in the repository root.
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>OpenTransport.AGUI</RootNamespace>
+    <PackageId>OpenTransport.AGUI</PackageId>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Description>
+      AG-UI 1.0 adapter for OpenTransport sessions. Carries AG-UI RunAgentInput and BaseEvent values
+      as strict OpenTransport json values on a session-only hub server-stream operation, built on
+      the official AG-UI .NET SDK.
+    </Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="AGUI.Abstractions" Version="[1.0.1]" />
+    <PackageReference
+      Include="Microsoft.CodeAnalysis.PublicApiAnalyzers"
+      Version="5.6.0"
+      PrivateAssets="all"
+    />
+    <AdditionalFiles Include="PublicAPI.Shipped.txt" />
+    <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
+    <ProjectReference Include="../OpenTransport.Serialization/OpenTransport.Serialization.csproj" />
+    <ProjectReference Include="../OpenTransport.Session/OpenTransport.Session.csproj" />
+    <InternalsVisibleTo Include="OpenTransport.AGUI.Tests" />
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+</Project>

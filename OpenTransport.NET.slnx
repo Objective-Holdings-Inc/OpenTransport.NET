@@ -5,6 +5,7 @@
 -->
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/OpenTransport.AGUI/OpenTransport.AGUI.csproj" />
     <Project Path="src/OpenTransport.ClientGenerator/OpenTransport.ClientGenerator.csproj" />
     <Project Path="src/OpenTransport.OpenApi/OpenTransport.OpenApi.csproj" />
     <Project Path="src/OpenTransport.Serialization.Generator.Core/OpenTransport.Serialization.Generator.Core.csproj" />
@@ -21,6 +22,7 @@
     <Project Path="samples/Notes/OpenTransport.Samples.Notes.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/OpenTransport.AGUI.Tests/OpenTransport.AGUI.Tests.csproj" />
     <Project Path="tests/AotSmoke/AotSmoke.csproj" />
     <Project Path="tests/AotSmoke.Composition.Contracts/AotSmoke.Composition.Contracts.csproj" />
     <Project Path="tests/AotSmoke.Composition.Feature/AotSmoke.Composition.Feature.csproj" />

@@ -13,17 +13,17 @@ release exists.
 | --- | --- | --- |
 | OpenTransport (spec) | `build/release-pins.txt` | `OpenTransport.Validation`, `OpenTransport.Validation.Testing` |
 | OpenTransport.Quic | `build/release-pins.txt` | `OpenTransport.Quic.Native`, `OpenTransport.Quic`, `OpenTransport.WebTransport` |
-| OpenTransport.NET (this one) | the commit that carries the pins file | `OpenTransport.Serialization`, `OpenTransport.Serialization.Generator`, `OpenTransport.Server.Generator`, `OpenTransport.Session`, `OpenTransport.Session.WebTransport`, `OpenTransport.OpenApi`, `OpenTransport.Session.WebSocket`, `OpenTransport.Session.Rest`, `OpenTransport.ClientGenerator` |
+| OpenTransport.NET (this one) | the commit that carries the pins file | `OpenTransport.Serialization`, `OpenTransport.Serialization.Generator`, `OpenTransport.Server.Generator`, `OpenTransport.Session`, `OpenTransport.Session.AspNetCore`, `OpenTransport.AGUI`, `OpenTransport.Session.WebTransport`, `OpenTransport.OpenApi`, `OpenTransport.Session.WebSocket`, `OpenTransport.Session.Rest`, `OpenTransport.ClientGenerator` |
 | OpenSerializers | `build/release-pins.txt` | `OpenSerializers.Json` |
 | OpenEndpoints | `build/release-pins.txt` | `OpenEndpoints.Abstractions`, `OpenEndpoints`, `OpenEndpoints.AI`, `OpenEndpoints.FluentValidation`, `OpenEndpoints.Generator`, `OpenEndpoints.Build`, `OpenEndpoints.Merge`, `OpenEndpoints.Merge.Build`, `OpenEndpoints.Merge.Tool`, `OpenEndpoints.Merge.Yarp` |
 
-`build/release-packages.txt` is the exact list and the order (the table above is that file, regrouped): 25 packages,
+`build/release-packages.txt` is the exact list and the order (the table above is that file, regrouped): 27 packages,
 checked by packing them into a scratch folder. Two rules keep it exact. A project under `src/` that is packable and not
 on the list fails the release, so a new package cannot be forgotten. Every listed id must sit under a reserved prefix
 (`OpenTransport.`, `OpenEndpoints.`, `OpenSerializers.`, or exactly one of those names without the dot): a key scoped to
 the prefixes is refused for any other id, and the train would stop half way with every version number burned.
 
-Twenty-one of the 25 packages carry a symbols package (`.snupkg`, portable PDB with Source Link): NuGet sends a `.snupkg` that sits next
+Twenty-three of the 27 packages carry a symbols package (`.snupkg`, portable PDB with Source Link): NuGet sends a `.snupkg` that sits next
 to its package when the package is pushed (documented behaviour of `dotnet nuget push`; the tests push to a folder feed
 and do not exercise it). Four cannot: `OpenTransport.Quic.Native` (content only) and the three analyzers
 `OpenTransport.Serialization.Generator`, `OpenTransport.Server.Generator` and `OpenEndpoints.Generator` (no library), for which `dotnet pack` fails with
