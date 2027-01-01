@@ -68,7 +68,8 @@ public static class RestEndpointRuntime
         HttpContext context,
         RestSelection selection,
         RestBuilderRoutes? builder,
-        List<RestHostOptions> own
+        List<RestHostOptions> own,
+        ResponseDeadline? response = null
     ) =>
         WriteRefusalAsync(
             context,
@@ -76,7 +77,8 @@ public static class RestEndpointRuntime
             selection.Owners
                 ?? [.. (builder?.ServicesOn(context.Request) ?? own).Union(selection.Offered)],
             selection.Allow,
-            selection.IsFileDownload
+            selection.IsFileDownload,
+            response
         );
 
     /// <summary>404 <c>unknown-operation</c> (opt-in fallback).</summary>
@@ -96,7 +98,8 @@ public static class RestEndpointRuntime
         Problem problem,
         List<RestHostOptions> hosts,
         string? allow,
-        bool isFileDownload = false
+        bool isFileDownload = false,
+        ResponseDeadline? response = null
     )
     {
         if (isFileDownload)
@@ -110,7 +113,14 @@ public static class RestEndpointRuntime
             _ = await ApplyOriginAsync(context, hosts, isFileDownload).ConfigureAwait(false);
         }
 
-        await WriteProblemAsync(context, problem, SessionCodecKind.Json, call: null, allow)
+        await WriteProblemAsync(
+                context,
+                problem,
+                SessionCodecKind.Json,
+                call: null,
+                allow,
+                response: response
+            )
             .ConfigureAwait(false);
     }
 
@@ -128,9 +138,15 @@ public static class RestEndpointRuntime
     )
     {
         var options = effectiveOptions ?? host.Options;
+        var effectiveMessageLimit = options.GetMessageLimit(operation.Descriptor.Key);
+        var effectiveClientStreamLimit = options.GetClientStreamLimit(operation.Descriptor.Key);
+        var effectiveTimeout = options.GetRequestTimeout(
+            operation.Descriptor.Key,
+            operation.Descriptor.Shape
+        );
         if (
             operation.Descriptor.Shape is CallShape.FileDownload or CallShape.FileUpload
-            && options.MessageLimit < SessionLimits.FileMessageLimitFloorBytes
+            && effectiveMessageLimit < SessionLimits.FileMessageLimitFloorBytes
         )
         {
             throw new ArgumentOutOfRangeException(
@@ -140,16 +156,32 @@ public static class RestEndpointRuntime
         }
 
         var isFileDownload = operation.Descriptor.Shape == CallShape.FileDownload;
-        var cancellation = context.RequestAborted;
+        var requestAborted = context.RequestAborted;
+        using var timeoutCts =
+            effectiveTimeout is { } timeout && timeout != Timeout.InfiniteTimeSpan
+                ? new CancellationTokenSource(timeout, options.TimeProvider)
+                : null;
+        using var linkedCts = timeoutCts is not null
+            ? CancellationTokenSource.CreateLinkedTokenSource(requestAborted, timeoutCts.Token)
+            : null;
+        var cancellation = linkedCts?.Token ?? requestAborted;
+        // Post-expiry 503 PROBLEM writes use TerminalWriteDeadline (OT-SES-825 / OT-SES-824), not RequestTimeout.
+        var response = new ResponseDeadline(
+            context,
+            operation.Descriptor.Key,
+            timeoutCts,
+            host.TerminalWriteDeadline,
+            options.TimeProvider
+        );
         // Cap the body to the operation ceiling (+1) when the host left Kestrel at 30 MiB.
         var maxBody = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
         if (maxBody is { IsReadOnly: false })
         {
             maxBody.MaxRequestBodySize = operation.Descriptor.Shape switch
             {
-                CallShape.ClientStream => options.ClientStreamLimit + 1L,
+                CallShape.ClientStream => effectiveClientStreamLimit + 1L,
                 CallShape.FileUpload => null,
-                _ => options.MessageLimit + 1L,
+                _ => effectiveMessageLimit + 1L,
             };
         }
 
@@ -178,7 +210,8 @@ public static class RestEndpointRuntime
             || !route.TryMatch(rawPath, out var rawParameters)
         )
         {
-            await RefuseAsync(context, selection, builder, [options]).ConfigureAwait(false);
+            await RefuseAsync(context, selection, builder, [options], response)
+                .ConfigureAwait(false);
             return;
         }
 
@@ -217,7 +250,8 @@ public static class RestEndpointRuntime
                         : ProblemCodes.QueryNotAllowed,
                     SessionCodecKind.Json,
                     call: null,
-                    allow: null
+                    allow: null,
+                    response: response
                 )
                 .ConfigureAwait(false);
             return;
@@ -231,7 +265,8 @@ public static class RestEndpointRuntime
                     ProblemCodes.Forbidden,
                     SessionCodecKind.Json,
                     call: null,
-                    allow: null
+                    allow: null,
+                    response: response
                 )
                 .ConfigureAwait(false);
             return;
@@ -241,7 +276,7 @@ public static class RestEndpointRuntime
         var roles = operation.Descriptor.Roles;
         if (!TryReadBearer(context, out var token, out var bearerPresent))
         {
-            await WriteUnauthenticatedAsync(context).ConfigureAwait(false);
+            await WriteUnauthenticatedAsync(context, response: response).ConfigureAwait(false);
             return;
         }
 
@@ -249,21 +284,40 @@ public static class RestEndpointRuntime
         {
             if (roles is not null)
             {
-                await WriteUnauthenticatedAsync(context).ConfigureAwait(false);
+                await WriteUnauthenticatedAsync(context, response: response).ConfigureAwait(false);
                 return;
             }
 
-            await RunCallAsync(
-                    context,
-                    operation,
-                    host,
-                    invoke,
-                    rawParameters!,
-                    principal: null,
-                    call: null,
-                    cancellation
-                )
-                .ConfigureAwait(false);
+            try
+            {
+                await RunCallAsync(
+                        context,
+                        operation,
+                        host,
+                        invoke,
+                        rawParameters!,
+                        principal: null,
+                        call: null,
+                        response,
+                        effectiveMessageLimit,
+                        effectiveClientStreamLimit,
+                        cancellation
+                    )
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+                when (response.IsTimedOut && !context.Response.HasStarted)
+            {
+                await WriteProblemAsync(
+                        context,
+                        ProblemCodes.Unavailable,
+                        SessionCodecKind.Json,
+                        call: null,
+                        allow: null,
+                        response: response
+                    )
+                    .ConfigureAwait(false);
+            }
             return;
         }
 
@@ -275,27 +329,46 @@ public static class RestEndpointRuntime
             host,
             GetLogger(context),
             operation.Descriptor.Key,
-            context.RequestAborted
+            cancellation
         );
         host.Track(call);
         // Taken here, not on the thread that validates: the lifetime counts from the moment the request was accepted.
         var acceptedAt = options.TimeProvider.GetUtcNow();
-        await SuperviseAsync(
-                context,
-                call,
-                () =>
-                    AuthenticateAndRunAsync(
-                        context,
-                        operation,
-                        host,
-                        invoke,
-                        rawParameters!,
-                        token!,
-                        acceptedAt,
-                        call
-                    )
-            )
-            .ConfigureAwait(false);
+        try
+        {
+            await SuperviseAsync(
+                    context,
+                    call,
+                    () =>
+                        AuthenticateAndRunAsync(
+                            context,
+                            operation,
+                            host,
+                            invoke,
+                            rawParameters!,
+                            token!,
+                            acceptedAt,
+                            call,
+                            response,
+                            effectiveMessageLimit,
+                            effectiveClientStreamLimit
+                        )
+                )
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+            when (response.IsTimedOut && !context.Response.HasStarted)
+        {
+            await WriteProblemAsync(
+                    context,
+                    ProblemCodes.Unavailable,
+                    SessionCodecKind.Json,
+                    call,
+                    allow: null,
+                    response: response
+                )
+                .ConfigureAwait(false);
+        }
     }
 
     // OT-SES-803 step 4 for a request that carried a token, then the rest of the pipeline. A disposal that overlaps
@@ -308,11 +381,14 @@ public static class RestEndpointRuntime
         string[] rawParameters,
         string token,
         DateTimeOffset acceptedAt,
-        RestCall call
+        RestCall call,
+        ResponseDeadline response,
+        int effectiveMessageLimit,
+        long effectiveClientStreamLimit
     )
     {
         if (
-            await ValidateCredentialAsync(context, host, token, acceptedAt, call)
+            await ValidateCredentialAsync(context, host, token, acceptedAt, call, response)
                 .ConfigureAwait(false)
             is not { } outcome
         )
@@ -330,7 +406,7 @@ public static class RestEndpointRuntime
             )
         )
         {
-            await WriteUnauthenticatedAsync(context, call).ConfigureAwait(false);
+            await WriteUnauthenticatedAsync(context, call, response).ConfigureAwait(false);
             return;
         }
 
@@ -342,6 +418,9 @@ public static class RestEndpointRuntime
                 rawParameters,
                 principal,
                 call,
+                response,
+                effectiveMessageLimit,
+                effectiveClientStreamLimit,
                 call.Token
             )
             .ConfigureAwait(false);
@@ -437,7 +516,8 @@ public static class RestEndpointRuntime
         RestHost host,
         string token,
         DateTimeOffset acceptedAt,
-        RestCall call
+        RestCall call,
+        ResponseDeadline response
     )
     {
         var options = host.Options;
@@ -454,6 +534,13 @@ public static class RestEndpointRuntime
         {
             call.CancelValidation();
             _ = ObserveAbandonedAsync(validating, call.Logger, call.OperationKey);
+            // RequestTimeout cancels RestCall (and ValidationToken) while the client is still connected:
+            // rethrow so HandleAsync answers 503 unavailable, not 500 from Fail().
+            if (response.IsTimedOut && !client.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(validatorToken);
+            }
+
             if (!client.IsCancellationRequested)
             {
                 LogValidationFailed(call.Logger, call.OperationKey, typeof(TimeoutException));
@@ -477,6 +564,12 @@ public static class RestEndpointRuntime
                 ?? throw new InvalidOperationException("The validator returned no result.");
             call.ValidationReturned();
             return outcome;
+        }
+        catch (OperationCanceledException)
+            when (response.IsTimedOut && !client.IsCancellationRequested)
+        {
+            call.CancelValidation();
+            throw;
         }
         catch (Exception ex)
         {
@@ -663,6 +756,9 @@ public static class RestEndpointRuntime
         string[] rawParameters,
         SessionPrincipal? principal,
         RestCall? call,
+        ResponseDeadline response,
+        int effectiveMessageLimit,
+        long effectiveClientStreamLimit,
         CancellationToken cancellation
     )
     {
@@ -684,7 +780,8 @@ public static class RestEndpointRuntime
                     mediaProblem!,
                     SessionCodecKind.Json,
                     call,
-                    allow: null
+                    allow: null,
+                    response: response
                 )
                 .ConfigureAwait(false);
             return;
@@ -708,7 +805,8 @@ public static class RestEndpointRuntime
                         ProblemCodes.Create(400, "invalid-data", decode.ToCode()),
                         responseCodec,
                         call,
-                        allow: null
+                        allow: null,
+                        response: response
                     )
                     .ConfigureAwait(false);
                 return;
@@ -726,7 +824,8 @@ public static class RestEndpointRuntime
                         ProblemCodes.Create(400, "invalid-data", parse.ToCode()),
                         responseCodec,
                         call,
-                        allow: null
+                        allow: null,
+                        response: response
                     )
                     .ConfigureAwait(false);
                 return;
@@ -761,7 +860,8 @@ public static class RestEndpointRuntime
                     ProblemCodes.InternalError,
                     responseCodec,
                     call,
-                    allow: null
+                    allow: null,
+                    response: response
                 )
                 .ConfigureAwait(false);
             return;
@@ -776,7 +876,8 @@ public static class RestEndpointRuntime
                     ProblemCodes.Forbidden,
                     responseCodec,
                     call,
-                    allow: null
+                    allow: null,
+                    response: response
                 )
                 .ConfigureAwait(false);
             return;
@@ -790,7 +891,8 @@ public static class RestEndpointRuntime
                     ProblemCodes.Unavailable,
                     responseCodec,
                     call,
-                    allow: null
+                    allow: null,
+                    response: response
                 )
                 .ConfigureAwait(false);
             return;
@@ -832,7 +934,8 @@ public static class RestEndpointRuntime
                         ProblemCodes.InternalError,
                         responseCodec,
                         call,
-                        allow: null
+                        allow: null,
+                        response: response
                     )
                     .ConfigureAwait(false);
                 return;
@@ -846,7 +949,8 @@ public static class RestEndpointRuntime
                         ProblemCodes.TooManyCalls,
                         responseCodec,
                         call,
-                        allow: null
+                        allow: null,
+                        response: response
                     )
                     .ConfigureAwait(false);
                 return;
@@ -873,7 +977,7 @@ public static class RestEndpointRuntime
                 // generated loop, which answers them.
                 requestFrames = FileUploadBody.Read(
                     context.Request,
-                    options.MessageLimit,
+                    effectiveMessageLimit,
                     cancellation
                 );
             }
@@ -881,7 +985,7 @@ public static class RestEndpointRuntime
             {
                 if (
                     context.Request.ContentLength is > 0 and var length
-                    && length > options.ClientStreamLimit
+                    && length > effectiveClientStreamLimit
                 )
                 {
                     await WriteProblemAsync(
@@ -889,7 +993,8 @@ public static class RestEndpointRuntime
                             ProblemCodes.PayloadTooLarge,
                             responseCodec,
                             call,
-                            allow: null
+                            allow: null,
+                            response: response
                         )
                         .ConfigureAwait(false);
                     return;
@@ -897,19 +1002,26 @@ public static class RestEndpointRuntime
 
                 requestFrames = ReadFramesAsync(
                     context,
-                    options.MessageLimit,
-                    options.ClientStreamLimit,
+                    effectiveMessageLimit,
+                    effectiveClientStreamLimit,
                     streamState,
                     cancellation
                 );
             }
             else
             {
-                var body = await ReadBodyAsync(context, options.MessageLimit, cancellation)
+                var body = await ReadBodyAsync(context, effectiveMessageLimit, cancellation)
                     .ConfigureAwait(false);
                 if (body.Problem is not null)
                 {
-                    await WriteProblemAsync(context, body.Problem, responseCodec, call, allow: null)
+                    await WriteProblemAsync(
+                            context,
+                            body.Problem,
+                            responseCodec,
+                            call,
+                            allow: null,
+                            response: response
+                        )
                         .ConfigureAwait(false);
                     return;
                 }
@@ -949,7 +1061,8 @@ public static class RestEndpointRuntime
                     ProblemCodes.InternalError,
                     responseCodec,
                     call,
-                    allow: null
+                    allow: null,
+                    response: response
                 )
                 .ConfigureAwait(false);
             return;
@@ -1046,7 +1159,8 @@ public static class RestEndpointRuntime
                     responseCodec,
                     call,
                     allow: null,
-                    operationKey: operation.Descriptor.Key
+                    operationKey: operation.Descriptor.Key,
+                    response: response
                 )
                 .ConfigureAwait(false);
             return;
@@ -1060,6 +1174,7 @@ public static class RestEndpointRuntime
                 invocation,
                 responseCodec,
                 call,
+                response,
                 call is null ? cancellation : context.RequestAborted
             )
             .ConfigureAwait(false);
@@ -1073,6 +1188,7 @@ public static class RestEndpointRuntime
         RestInvocation invocation,
         SessionCodecKind codec,
         RestCall? call,
+        ResponseDeadline response,
         CancellationToken cancellation
     )
     {
@@ -1085,7 +1201,8 @@ public static class RestEndpointRuntime
                         codec,
                         call,
                         allow: null,
-                        operationKey: descriptor.Key
+                        operationKey: descriptor.Key,
+                        response: response
                     )
                     .ConfigureAwait(false);
                 return;
@@ -1098,11 +1215,14 @@ public static class RestEndpointRuntime
                         codec,
                         call,
                         allow: null,
-                        operationKey: descriptor.Key
+                        operationKey: descriptor.Key,
+                        response: response
                     )
                     .ConfigureAwait(false);
                 return;
             case RestCompletion.Unary:
+                // A handler that completed after RequestTimeout expired answers 503, not 200.
+                cancellation.ThrowIfCancellationRequested();
                 if (call is not null && !call.TryBeginWrite(RestWrite.Last, stream: false))
                 {
                     return;
@@ -1110,7 +1230,7 @@ public static class RestEndpointRuntime
 
                 context.Response.StatusCode = StatusCodes.Status200OK;
                 context.Response.ContentType = UnaryMedia(codec);
-                await WriteAsync(context, call, invocation.UnaryPayload, cancellation)
+                await WriteAsync(context, call, invocation.UnaryPayload, cancellation, response)
                     .ConfigureAwait(false);
                 return;
             case RestCompletion.ServerStream:
@@ -1130,7 +1250,8 @@ public static class RestEndpointRuntime
                             ProblemCodes.InternalError,
                             codec,
                             call,
-                            allow: null
+                            allow: null,
+                            response: response
                         )
                         .ConfigureAwait(false);
                     return;
@@ -1144,6 +1265,7 @@ public static class RestEndpointRuntime
                         invocation.ServerStream!,
                         codec,
                         call,
+                        response,
                         cancellation
                     )
                     .ConfigureAwait(false);
@@ -1165,7 +1287,8 @@ public static class RestEndpointRuntime
                             ProblemCodes.InternalError,
                             codec,
                             call,
-                            allow: null
+                            allow: null,
+                            response: response
                         )
                         .ConfigureAwait(false);
                     return;
@@ -1177,6 +1300,7 @@ public static class RestEndpointRuntime
                         descriptor,
                         invocation.FileDownload!,
                         codec,
+                        response,
                         cancellation
                     )
                     .ConfigureAwait(false);
@@ -1196,7 +1320,8 @@ public static class RestEndpointRuntime
                         ProblemCodes.InternalError,
                         codec,
                         call,
-                        allow: null
+                        allow: null,
+                        response: response
                     )
                     .ConfigureAwait(false);
                 return;
@@ -1218,6 +1343,7 @@ public static class RestEndpointRuntime
         OperationDescriptor descriptor,
         TransferFile result,
         SessionCodecKind codec,
+        ResponseDeadline response,
         CancellationToken cancellation
     )
     {
@@ -1253,7 +1379,8 @@ public static class RestEndpointRuntime
                         codec,
                         call,
                         allow: null,
-                        operationKey: descriptor.Key
+                        operationKey: descriptor.Key,
+                        response: response
                     )
                     .ConfigureAwait(false);
                 return;
@@ -1272,7 +1399,8 @@ public static class RestEndpointRuntime
                         codec,
                         call,
                         allow: null,
-                        operationKey: descriptor.Key
+                        operationKey: descriptor.Key,
+                        response: response
                     )
                     .ConfigureAwait(false);
                 return;
@@ -1308,7 +1436,8 @@ public static class RestEndpointRuntime
                         codec,
                         call,
                         allow: null,
-                        operationKey: descriptor.Key
+                        operationKey: descriptor.Key,
+                        response: response
                     )
                     .ConfigureAwait(false);
                 return;
@@ -1326,7 +1455,8 @@ public static class RestEndpointRuntime
                         codec,
                         call,
                         allow: null,
-                        operationKey: descriptor.Key
+                        operationKey: descriptor.Key,
+                        response: response
                     )
                     .ConfigureAwait(false);
                 return;
@@ -1359,6 +1489,13 @@ public static class RestEndpointRuntime
                 var more = hasFirst;
                 while (more)
                 {
+                    if (response.IsTimedOut)
+                    {
+                        context.Abort();
+                        call?.EndWrite(responseOver: true);
+                        return;
+                    }
+
                     var chunk = enumerator.Current;
                     if (!FitsFileChunk(contract, declared, written, chunk))
                     {
@@ -1367,9 +1504,7 @@ public static class RestEndpointRuntime
                         return;
                     }
 
-                    await context
-                        .Response.Body.WriteAsync(chunk, cancellation)
-                        .ConfigureAwait(false);
+                    await response.WriteAsync(chunk).ConfigureAwait(false);
                     written += chunk.Length;
                     more = await enumerator.MoveNextAsync().ConfigureAwait(false);
                 }
@@ -1455,6 +1590,7 @@ public static class RestEndpointRuntime
         IAsyncEnumerable<ReadOnlyMemory<byte>> items,
         SessionCodecKind codec,
         RestCall? call,
+        ResponseDeadline response,
         CancellationToken cancellation
     )
     {
@@ -1481,7 +1617,8 @@ public static class RestEndpointRuntime
                         codec,
                         call,
                         allow: null,
-                        operationKey: descriptor.Key
+                        operationKey: descriptor.Key,
+                        response: response
                     )
                     .ConfigureAwait(false);
                 return;
@@ -1503,7 +1640,8 @@ public static class RestEndpointRuntime
                         codec,
                         call,
                         allow: null,
-                        operationKey: descriptor.Key
+                        operationKey: descriptor.Key,
+                        response: response
                     )
                     .ConfigureAwait(false);
                 return;
@@ -1513,6 +1651,37 @@ public static class RestEndpointRuntime
             var hasItem = hasFirst;
             while (hasItem)
             {
+                if (response.IsTimedOut)
+                {
+                    if (context.Response.HasStarted)
+                    {
+                        await WriteProblemFrameAsync(
+                                context,
+                                descriptor,
+                                codec,
+                                ProblemCodes.Unavailable,
+                                call,
+                                response
+                            )
+                            .ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await WriteProblemAsync(
+                                context,
+                                ProblemCodes.Unavailable,
+                                codec,
+                                call,
+                                allow: null,
+                                operationKey: descriptor.Key,
+                                response: response
+                            )
+                            .ConfigureAwait(false);
+                    }
+
+                    return;
+                }
+
                 if (call is not null && !call.TryBeginWrite(RestWrite.Message, stream: true))
                 {
                     return;
@@ -1526,6 +1695,7 @@ public static class RestEndpointRuntime
                             output,
                             enumerator.Current,
                             call,
+                            response,
                             cancellation
                         )
                         .ConfigureAwait(false)
@@ -1540,6 +1710,22 @@ public static class RestEndpointRuntime
                 }
                 catch (OperationCanceledException) when (handler.IsCancellationRequested)
                 {
+                    // RequestTimeout after the 200 must surface as one PROBLEM frame (503), not an
+                    // aborted connection: RestCall.Token is linked to the timeout CTS.
+                    if (response.IsTimedOut && context.Response.HasStarted)
+                    {
+                        await WriteProblemFrameAsync(
+                                context,
+                                descriptor,
+                                codec,
+                                ProblemCodes.Unavailable,
+                                call,
+                                response
+                            )
+                            .ConfigureAwait(false);
+                        return;
+                    }
+
                     throw;
                 }
                 catch (ProblemException ex) when (call is not { IsEnding: true })
@@ -1550,7 +1736,7 @@ public static class RestEndpointRuntime
                             codec,
                             ProblemCodes.FilterHandlerProblem(descriptor, ex.Problem),
                             call,
-                            cancellation
+                            response
                         )
                         .ConfigureAwait(false);
                     return;
@@ -1566,17 +1752,41 @@ public static class RestEndpointRuntime
                             handler
                         )
                         .ConfigureAwait(false);
+                    await WriteProblemFrameAsync(context, descriptor, codec, mapped, call, response)
+                        .ConfigureAwait(false);
+                    return;
+                }
+            }
+
+            if (response.IsTimedOut)
+            {
+                if (context.Response.HasStarted)
+                {
                     await WriteProblemFrameAsync(
                             context,
                             descriptor,
                             codec,
-                            mapped,
+                            ProblemCodes.Unavailable,
                             call,
-                            cancellation
+                            response
                         )
                         .ConfigureAwait(false);
-                    return;
                 }
+                else
+                {
+                    await WriteProblemAsync(
+                            context,
+                            ProblemCodes.Unavailable,
+                            codec,
+                            call,
+                            allow: null,
+                            operationKey: descriptor.Key,
+                            response: response
+                        )
+                        .ConfigureAwait(false);
+                }
+
+                return;
             }
 
             if (call is not null && !call.TryBeginWrite(RestWrite.Last, stream: true))
@@ -1589,7 +1799,7 @@ public static class RestEndpointRuntime
             {
                 output.Clear();
                 FrameCodec.Write(output, SessionFrame.End);
-                await WriteAsync(context, call, output.WrittenMemory, cancellation)
+                await WriteAsync(context, call, output.WrittenMemory, cancellation, response)
                     .ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
@@ -1654,10 +1864,24 @@ public static class RestEndpointRuntime
         HttpContext context,
         RestCall? call,
         ReadOnlyMemory<byte> payload,
-        CancellationToken cancellation
+        CancellationToken cancellation,
+        ResponseDeadline? response = null,
+        bool problem = false
     )
     {
-        await context.Response.Body.WriteAsync(payload, cancellation).ConfigureAwait(false);
+        if (response is null)
+        {
+            await context.Response.Body.WriteAsync(payload, cancellation).ConfigureAwait(false);
+        }
+        else if (problem)
+        {
+            await response.WriteProblemAsync(payload).ConfigureAwait(false);
+        }
+        else
+        {
+            await response.WriteAsync(payload).ConfigureAwait(false);
+        }
+
         if (call is not null)
         {
             await context.Response.CompleteAsync().ConfigureAwait(false);
@@ -1693,6 +1917,7 @@ public static class RestEndpointRuntime
         ArrayBufferWriter<byte> output,
         ReadOnlyMemory<byte> payload,
         RestCall? call,
+        ResponseDeadline response,
         CancellationToken cancellation
     )
     {
@@ -1700,13 +1925,12 @@ public static class RestEndpointRuntime
         {
             output.Clear();
             FrameCodec.Write(output, new SessionFrame(FrameType.Message, payload));
-            await context
-                .Response.Body.WriteAsync(output.WrittenMemory, cancellation)
-                .ConfigureAwait(false);
+            await response.WriteAsync(output.WrittenMemory).ConfigureAwait(false);
             call?.EndWrite(responseOver: false);
             return true;
         }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        catch (OperationCanceledException)
+            when (response.IsClientAbort || cancellation.IsCancellationRequested)
         {
             throw;
         }
@@ -1728,7 +1952,7 @@ public static class RestEndpointRuntime
         SessionCodecKind codec,
         Problem problem,
         RestCall? call,
-        CancellationToken cancellation
+        ResponseDeadline response
     )
     {
         if (call is not null && !call.TryBeginWrite(RestWrite.Last, stream: true))
@@ -1742,10 +1966,17 @@ public static class RestEndpointRuntime
         FrameCodec.Write(output, new SessionFrame(FrameType.Problem, encoded.Payload));
         try
         {
-            await WriteAsync(context, call, output.WrittenMemory, cancellation)
+            await WriteAsync(
+                    context,
+                    call,
+                    output.WrittenMemory,
+                    CancellationToken.None,
+                    response,
+                    problem: true
+                )
                 .ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        catch (OperationCanceledException) when (response.IsClientAbort)
         {
             throw;
         }
@@ -2737,6 +2968,65 @@ public static class RestEndpointRuntime
         }
     }
 
+    // Every response write of one call. A stalled reader must not outlive RequestTimeout: a write
+    // still pending at expiry aborts the connection, which never ends a 200 cleanly mid-body. A
+    // 503 unavailable PROBLEM written after expiry gets TerminalWriteDeadline (OT-SES-825 /
+    // OT-SES-824) to be taken; MESSAGE frames and file chunks do not get that window and must not
+    // start after expiry.
+    private sealed class ResponseDeadline(
+        HttpContext context,
+        string operationKey,
+        CancellationTokenSource? expiry,
+        TimeSpan terminalWriteDeadline,
+        TimeProvider timeProvider
+    )
+    {
+        private readonly CancellationToken _requestAborted = context.RequestAborted;
+
+        internal bool IsTimedOut =>
+            expiry is { IsCancellationRequested: true } && !_requestAborted.IsCancellationRequested;
+
+        // A write cancelled by the client alone propagates. One cancelled by the RequestTimeout
+        // abort is a failed response write.
+        internal bool IsClientAbort =>
+            _requestAborted.IsCancellationRequested
+            && expiry is not { IsCancellationRequested: true };
+
+        internal async ValueTask WriteAsync(ReadOnlyMemory<byte> bytes)
+        {
+            if (IsTimedOut)
+            {
+                Abort();
+                throw new OperationCanceledException(expiry!.Token);
+            }
+
+            using var abort = expiry is { } deadline ? deadline.Token.Register(Abort) : default;
+            await context.Response.Body.WriteAsync(bytes, _requestAborted).ConfigureAwait(false);
+        }
+
+        // The OT-SES-401 / OT-SES-825 PROBLEM after RequestTimeout: TerminalWriteDeadline, then abort.
+        internal async ValueTask WriteProblemAsync(ReadOnlyMemory<byte> bytes)
+        {
+            using var afterExpiry = expiry is { IsCancellationRequested: true }
+                ? new CancellationTokenSource(terminalWriteDeadline, timeProvider)
+                : null;
+            using var abort = (afterExpiry ?? expiry) is { } deadline
+                ? deadline.Token.Register(Abort)
+                : default;
+            await context.Response.Body.WriteAsync(bytes, _requestAborted).ConfigureAwait(false);
+        }
+
+        private void Abort()
+        {
+            if (GetLogger(context) is { } logger)
+            {
+                RestLog.ResponseWriteTimedOut(logger, operationKey);
+            }
+
+            context.Abort();
+        }
+    }
+
     private sealed class ClientStreamState
     {
         internal Problem? Fault;
@@ -3031,14 +3321,19 @@ public static class RestEndpointRuntime
         return true;
     }
 
-    private static Task WriteUnauthenticatedAsync(HttpContext context, RestCall? call = null) =>
+    private static Task WriteUnauthenticatedAsync(
+        HttpContext context,
+        RestCall? call = null,
+        ResponseDeadline? response = null
+    ) =>
         WriteProblemAsync(
             context,
             ProblemCodes.Unauthenticated,
             SessionCodecKind.Json,
             call,
             allow: null,
-            challenge: true
+            challenge: true,
+            response: response
         );
 
     private static async Task WriteProblemAsync(
@@ -3048,7 +3343,8 @@ public static class RestEndpointRuntime
         RestCall? call,
         string? allow,
         string? operationKey = null,
-        bool challenge = false
+        bool challenge = false,
+        ResponseDeadline? response = null
     )
     {
         if (call is not null && !call.TryBeginWrite(RestWrite.Last, stream: false))
@@ -3070,7 +3366,14 @@ public static class RestEndpointRuntime
             context.Response.Headers.Allow = allow;
         }
 
-        await WriteAsync(context, call, encoded.Payload, CancellationToken.None)
+        await WriteAsync(
+                context,
+                call,
+                encoded.Payload,
+                CancellationToken.None,
+                response,
+                problem: true
+            )
             .ConfigureAwait(false);
     }
 

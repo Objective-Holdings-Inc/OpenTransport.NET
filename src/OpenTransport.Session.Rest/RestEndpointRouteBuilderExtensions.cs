@@ -1,7 +1,15 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Cors.Infrastructure;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Timeouts;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using OpenTransport.Session.AspNetCore;
@@ -17,11 +25,49 @@ public static class RestEndpointRouteBuilderExtensions
     /// overlap, a request goes to the one that serves its raw path and method among those its router
     /// offers. A <c>MapGroup</c> prefix holds only literal and <c>{name}</c> segments.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Do not attach ASP.NET Core <see cref="IAuthorizeData"/>, <see cref="AuthorizationPolicy"/>, or
+    /// <see cref="IAuthorizationRequirementData"/> metadata (for example, <c>RequireAuthorization</c>):
+    /// OpenTransport enforces authentication and authorization inside the OT-SES-803 pipeline via
+    /// <see cref="RestHostOptions.Validator"/> and <see cref="RestHostOptions.Authorizer"/>, and every
+    /// mapped REST route carries <c>AllowAnonymous</c> so a host fallback policy cannot preempt that
+    /// pipeline. The OpenTransport CORS startup check refuses those metadata types on every marked
+    /// OpenTransport endpoint after all conventions run (including <c>MapGroup</c>).
+    /// </para>
+    /// <para>
+    /// Do not attach <see cref="ICorsMetadata"/> (for example, <c>RequireCors</c>) either:
+    /// OT-SES-832 handles CORS through the host's allowed-origin policy, and the same startup check
+    /// refuses CORS metadata on marked endpoints.
+    /// </para>
+    /// <para>
+    /// When the effective OpenTransport request timeout for this operation is not
+    /// <see langword="null"/> (host-wide <see cref="RestHostOptions.RequestTimeout"/> on
+    /// <see cref="CallShape.Unary"/>, or any shape's <see cref="RestOperationOptions.RequestTimeout"/>,
+    /// including <see cref="Timeout.InfiniteTimeSpan"/>; OT-SES-826), this method calls
+    /// <c>DisableRequestTimeout</c> so <c>RestEndpointRuntime</c> owns the cooperative timeout
+    /// (OT-SES-825). Streaming and file shapes without a per-operation timeout do not disable
+    /// ASP.NET Core RequestTimeouts. Do not attach <see cref="RequestTimeoutAttribute"/> or
+    /// <see cref="RequestTimeoutPolicy"/> afterwards through
+    /// <see cref="RestHostOptions.ConfigureEndpoint"/> or
+    /// <see cref="RestOperationOptions.ConfigureEndpoint"/> when OpenTransport owns the timeout: a
+    /// <see cref="IEndpointConventionBuilder.Finally"/> convention refuses that metadata so ASP.NET
+    /// Core's RequestTimeouts middleware cannot override OT-SES-401.
+    /// </para>
+    /// <para>
+    /// This method maps one operation and ignores <see cref="RestHostOptions.OperationOptions"/>
+    /// keys that do not match it, so a mistyped key silently leaves the host defaults in force.
+    /// Prefer <c>MapOpenTransportRestOperations</c>, which validates every key at mapping
+    /// time, or use the generated <c>{Service}Rest.OperationKeys</c> constants.
+    /// </para>
+    /// </remarks>
     /// <exception cref="InvalidOperationException">
     /// <see cref="RestServiceCollectionExtensions.AddOpenTransportRest"/> was not called, or the path
     /// has the shape of one mapped on this builder with
     /// <see cref="MapOpenTransportNotAllowed(IEndpointRouteBuilder, string)"/> or
-    /// <see cref="MapOpenTransportNotAllowed(IEndpointRouteBuilder, string, RestHost)"/>.
+    /// <see cref="MapOpenTransportNotAllowed(IEndpointRouteBuilder, string, RestHost)"/>, or
+    /// <see cref="RestOperationOptions.ClientStreamLimit"/> is set for an operation whose shape is
+    /// not <see cref="CallShape.ClientStream"/>.
     /// </exception>
     public static IEndpointConventionBuilder MapOpenTransportRest(
         this IEndpointRouteBuilder endpoints,
@@ -46,7 +92,8 @@ public static class RestEndpointRouteBuilderExtensions
         ArgumentNullException.ThrowIfNull(host);
         if (
             operation.Descriptor.Shape is CallShape.FileDownload or CallShape.FileUpload
-            && host.Options.MessageLimit < SessionLimits.FileMessageLimitFloorBytes
+            && host.Options.GetMessageLimit(operation.Descriptor.Key)
+                < SessionLimits.FileMessageLimitFloorBytes
         )
         {
             throw new ArgumentOutOfRangeException(
@@ -56,18 +103,150 @@ public static class RestEndpointRouteBuilderExtensions
         }
 
         EnsureRegistered(endpoints);
+        ThrowIfClientStreamLimitUnusable(operation, host.Options);
         var options = ResolveHostOptions(host.Options, corsPolicyName);
-        var builder = RestBuilderRoutes.Of(endpoints);
-        return MapRoute(
+        var builderRoutes = RestBuilderRoutes.Of(endpoints);
+        var builder = MapRoute(
             endpoints,
-            builder,
+            builderRoutes,
             "/" + operation.Template,
             operation.Segments,
             operation.Invoke is null ? null : operation.Method,
             options,
             operation.Descriptor.Shape == CallShape.FileDownload,
-            context => RestEndpointRuntime.HandleAsync(context, operation, host, builder, options)
+            context =>
+                RestEndpointRuntime.HandleAsync(context, operation, host, builderRoutes, options)
         );
+
+        var effectiveTimeout = options.GetRequestTimeout(
+            operation.Descriptor.Key,
+            operation.Descriptor.Shape
+        );
+        if (effectiveTimeout is not null)
+        {
+            // Both infinite and finite effective timeouts disable ASP.NET Core's RequestTimeouts
+            // middleware so RestEndpointRuntime enforces OT-SES-401 503 unavailable (OT-SES-825).
+            builder.DisableRequestTimeout();
+        }
+
+        options.ConfigureEndpoint?.Invoke(operation, builder);
+        if (
+            options.TryGetOperationOptions(operation.Descriptor.Key, out var opOptions)
+            && opOptions.ConfigureEndpoint is { } configureOp
+        )
+        {
+            configureOp(builder);
+        }
+
+        if (effectiveTimeout is not null)
+        {
+            // ConfigureEndpoint may run after DisableRequestTimeout; refuse a later WithRequestTimeout
+            // so ASP.NET Core middleware cannot replace OT-SES-401.
+            builder.Finally(static endpointBuilder =>
+            {
+                foreach (var metadata in endpointBuilder.Metadata)
+                {
+                    if (metadata is RequestTimeoutAttribute or RequestTimeoutPolicy)
+                    {
+                        throw new InvalidOperationException(
+                            "OpenTransport REST endpoints that configure RequestTimeout disable ASP.NET Core RequestTimeouts "
+                                + "so RestEndpointRuntime enforces OT-SES-401; do not attach RequestTimeoutAttribute or "
+                                + "RequestTimeoutPolicy via ConfigureEndpoint."
+                        );
+                    }
+                }
+            });
+        }
+
+        return builder;
+    }
+
+    /// <summary>
+    /// Maps every operation in <paramref name="operations"/> of <paramref name="host"/> and returns a
+    /// composite <see cref="IEndpointConventionBuilder"/> whose conventions apply only to those
+    /// operation routes (not 405 <c>not-allowed</c> or 404 fallback routes).
+    /// </summary>
+    /// <remarks>
+    /// Validates that every key in <see cref="RestHostOptions.OperationOptions"/> matches an operation in
+    /// <paramref name="operations"/>, and that <see cref="RestOperationOptions.ClientStreamLimit"/> is only
+    /// set on client-stream operations, before mapping any route. Conventions attached to the returned
+    /// builder, and those from <see cref="RestHostOptions.ConfigureEndpoint"/> /
+    /// <see cref="RestOperationOptions.ConfigureEndpoint"/>, must not attach ASP.NET Core authorization
+    /// metadata (<see cref="IAuthorizeData"/>, <see cref="AuthorizationPolicy"/>,
+    /// <see cref="IAuthorizationRequirementData"/>) or <see cref="ICorsMetadata"/>; the OpenTransport CORS
+    /// startup check refuses those on every marked endpoint after conventions run. When an effective
+    /// OpenTransport timeout is configured for an operation they also must not attach
+    /// <see cref="RequestTimeoutAttribute"/> or <see cref="RequestTimeoutPolicy"/>.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">
+    /// An <see cref="RestHostOptions.OperationOptions"/> key does not match any mapped operation, or
+    /// <see cref="RestOperationOptions.ClientStreamLimit"/> is set for an operation whose shape is
+    /// not <see cref="CallShape.ClientStream"/>.
+    /// </exception>
+    public static IEndpointConventionBuilder MapOpenTransportRestOperations(
+        this IEndpointRouteBuilder endpoints,
+        IReadOnlyList<RestOperation> operations,
+        RestHost host
+    ) => MapOpenTransportRestOperations(endpoints, operations, host, corsPolicyName: null);
+
+    /// <summary>
+    /// Maps every operation in <paramref name="operations"/> of <paramref name="host"/> with an optional bound CORS
+    /// policy name from <c>Add{Service}(corsPolicyName: ...)</c>.
+    /// </summary>
+    public static IEndpointConventionBuilder MapOpenTransportRestOperations(
+        this IEndpointRouteBuilder endpoints,
+        IReadOnlyList<RestOperation> operations,
+        RestHost host,
+        string? corsPolicyName
+    )
+    {
+        ArgumentNullException.ThrowIfNull(endpoints);
+        ArgumentNullException.ThrowIfNull(operations);
+        ArgumentNullException.ThrowIfNull(host);
+        for (var i = 0; i < operations.Count; i++)
+        {
+            ArgumentNullException.ThrowIfNull(operations[i]);
+        }
+
+        var options = host.Options;
+        if (options.OperationOptions.Count > 0)
+        {
+            var mapped = new HashSet<string>(operations.Count, StringComparer.Ordinal);
+            foreach (var operation in operations)
+            {
+                _ = mapped.Add(operation.Descriptor.Key);
+            }
+
+            foreach (var key in options.OperationOptions.Keys)
+            {
+                if (!mapped.Contains(key))
+                {
+                    throw new InvalidOperationException(
+                        $"OperationOptions key '{key}' does not match any mapped REST operation."
+                    );
+                }
+            }
+        }
+
+        // Reject ClientStreamLimit on the wrong shape before any route is mapped, matching the
+        // unknown-key check above so a later throw cannot leave earlier operations registered.
+        for (var i = 0; i < operations.Count; i++)
+        {
+            ThrowIfClientStreamLimitUnusable(operations[i], options);
+        }
+
+        if (operations.Count == 0)
+        {
+            return new CompositeEndpointConventionBuilder([]);
+        }
+
+        var builders = new IEndpointConventionBuilder[operations.Count];
+        for (var i = 0; i < operations.Count; i++)
+        {
+            builders[i] = endpoints.MapOpenTransportRest(operations[i], host, corsPolicyName);
+        }
+
+        return new CompositeEndpointConventionBuilder(builders);
     }
 
     /// <summary>
@@ -281,6 +460,46 @@ public static class RestEndpointRouteBuilderExtensions
                 "OpenTransport REST routes need services.AddOpenTransportRest(), which the "
                     + "generated Add{Service} calls."
             );
+        }
+    }
+
+    private static void ThrowIfClientStreamLimitUnusable(
+        RestOperation operation,
+        RestHostOptions options
+    )
+    {
+        if (
+            operation.Descriptor.Shape != CallShape.ClientStream
+            && options.TryGetOperationOptions(operation.Descriptor.Key, out var opOptions)
+            && opOptions.ClientStreamLimit is not null
+        )
+        {
+            throw new InvalidOperationException(
+                $"OperationOptions '{operation.Descriptor.Key}' sets ClientStreamLimit, "
+                    + "which applies only to client-stream operations."
+            );
+        }
+    }
+
+    private sealed class CompositeEndpointConventionBuilder(IEndpointConventionBuilder[] builders)
+        : IEndpointConventionBuilder
+    {
+        public void Add(Action<EndpointBuilder> convention)
+        {
+            ArgumentNullException.ThrowIfNull(convention);
+            foreach (var builder in builders)
+            {
+                builder.Add(convention);
+            }
+        }
+
+        public void Finally(Action<EndpointBuilder> finallyConvention)
+        {
+            ArgumentNullException.ThrowIfNull(finallyConvention);
+            foreach (var builder in builders)
+            {
+                builder.Finally(finallyConvention);
+            }
         }
     }
 }

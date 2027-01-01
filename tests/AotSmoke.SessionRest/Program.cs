@@ -77,7 +77,21 @@ catch (ArgumentNullException)
     // RestHostOptions is in the binary.
 }
 
-var options = new RestHostOptions(new SmokeValidator()) { RateLimiter = new SmokeRateLimiter() };
+var options = new RestHostOptions(new SmokeValidator())
+{
+    RateLimiter = new SmokeRateLimiter(),
+    RequestTimeout = TimeSpan.FromSeconds(30),
+    ConfigureEndpoint = static (_, endpoint) => endpoint.WithMetadata("smoke-host"),
+    OperationOptions = new Dictionary<string, RestOperationOptions>(StringComparer.Ordinal)
+    {
+        ["v1/items/{id}"] = new RestOperationOptions
+        {
+            MessageLimit = 64 * 1024,
+            RequestTimeout = Timeout.InfiniteTimeSpan,
+            ConfigureEndpoint = static endpoint => endpoint.WithMetadata("smoke-op"),
+        },
+    },
+};
 var operation = new RestOperation(
     "GET",
     "v1/items/{id}",
@@ -110,8 +124,7 @@ var publish = new RestOperation(
 );
 
 var host = RestHost.Start(options);
-_ = app.MapOpenTransportRest(operation, host);
-_ = app.MapOpenTransportRest(publish, host);
+_ = app.MapOpenTransportRestOperations([operation, publish], host).WithMetadata("smoke-batch");
 _ = app.MapOpenTransportNotAllowed("v1/items/client/{**opentransportClientChannel}", host);
 _ = app.MapOpenTransportRestFallback();
 _ = new KestrelServerLimits().ConfigureOpenTransportKestrelLimits();

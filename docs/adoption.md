@@ -493,11 +493,17 @@ A session that never sends `AUTHENTICATE` is closed `handshake-timeout` after 10
 ([OT-SES-222](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
 
 `MapOpenTransportWebSocket` returns the `WebSocketSessionHost`, not the endpoint convention builder,
-and it adds no `AllowAnonymous` metadata. A `.AllowAnonymous()` on its result does not compile. A
-host with a fallback policy (`SetFallbackPolicy`), or a `RequireAuthorization()` on the group or app
-that holds the route, therefore refuses the upgrade 401 unless the route is mapped on a route group
-that is anonymous. (A default policy alone does not refuse it: it applies only to endpoints that
-carry authorization metadata, and this route has none.)
+and it adds no `AllowAnonymous` metadata. A `.AllowAnonymous()` on its result does not compile. When
+`OpenTransportCorsStartupCheck` is registered (via `AddOpenTransportCors()`, including through
+`AddOpenTransportRest` or a generated `Add{Service}`), a `RequireAuthorization()` on a group or app
+that holds the route (including an authorizing outer group around an anonymous inner group) is
+refused at host startup, because WebSocket routes carry the OpenTransport endpoint marker. A WebSocket
+host that sets `SessionOptions.OriginPolicy` and does not call `AddOpenTransportCors` never registers
+that startup check, so the refusal does not run. A host with only a fallback policy
+(`SetFallbackPolicy`) still answers the upgrade 401 unless the route is mapped on an anonymous route
+group: a default policy alone does not refuse the upgrade (it applies only to endpoints that carry
+authorization metadata, and this route has none), and a fallback policy is not authorization metadata
+on the endpoint.
 
 ```csharp
 using Microsoft.AspNetCore.Authorization;
@@ -795,6 +801,72 @@ app.MapNotesRest(rest);
 // Record the revocation in the validator's store first, so that new requests are refused.
 await rest.RevokeBySubjectAsync(subject, issuer);
 ```
+
+Per-operation limits and conventions live on `RestHostOptions` / `RestOperationOptions`. A host's
+`OperationOptions` keys are validated against each batch that host is mapped with
+(`MapOpenTransportRestOperations` / generated `Map{Service}Rest`), so a hand-built batch needs its own
+`RestHost` (or options keyed only by that batch's operations) and a path that does not collide with
+generated routes:
+
+```csharp
+await using var rest = RestHost.Start(
+    new RestHostOptions(validator)
+    {
+        RequestTimeout = TimeSpan.FromSeconds(30),
+        OperationOptions = new Dictionary<string, RestOperationOptions>(StringComparer.Ordinal)
+        {
+            [NotesRest.Op_GetNote] = new()
+            {
+                MessageLimit = 64 * 1024,
+                RequestTimeout = Timeout.InfiniteTimeSpan,
+                ConfigureEndpoint = builder => builder.WithMetadata(new RateLimitTag()),
+            },
+        },
+        ConfigureEndpoint = (operation, builder) =>
+        {
+            // Host-wide conventions for every mapped REST operation route.
+        },
+    }
+);
+// Generated MapNotesRest already calls MapOpenTransportRestOperations (so mistyped
+// OperationOptions keys fail at mapping time) and returns IEndpointConventionBuilder:
+app.MapNotesRest(rest).WithMetadata(new ServiceTag());
+
+// Hand-built REST routes use a separate RestHost and a non-colliding path:
+await using var handBuilt = RestHost.Start(new RestHostOptions(validator));
+app.MapOpenTransportRestOperations(
+    [
+        new RestOperation(
+            "GET",
+            "v1/hand-built/ping",
+            new OperationDescriptor("v1/hand-built/ping", CallShape.Unary, [], null),
+            (invocation, _) =>
+            {
+                invocation.CompleteUnary("{}"u8.ToArray());
+                return ValueTask.CompletedTask;
+            }
+        ),
+    ],
+    handBuilt
+);
+```
+
+`NotesRest.Op_*` constants and `NotesRest.OperationKeys` name every REST operation key (including hub operations as
+`Op_{Hub}_{Op}`). Do not attach ASP.NET Core `RequireAuthorization` / `IAuthorizeData`, `AuthorizationPolicy`,
+`IAuthorizationRequirementData`, or `RequireCors` / `ICorsMetadata` to OpenTransport endpoints: the CORS startup check
+refuses those after all conventions run (including `MapGroup`). When an effective OpenTransport `RequestTimeout` is
+configured for a route, do not attach `RequestTimeoutAttribute` / `RequestTimeoutPolicy` via `ConfigureEndpoint`
+either—`DisableRequestTimeout` keeps OT-SES-401 in `RestEndpointRuntime`.
+
+Host-wide `RestHostOptions.RequestTimeout` applies only to unary operations
+([OT-SES-826](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)). Server streams,
+client streams, file downloads, and file uploads time out only when
+`RestOperationOptions.RequestTimeout` is set for that operation (including
+`Timeout.InfiniteTimeSpan`, which disables the timeout and still owns ASP.NET Core RequestTimeouts). A per-operation
+value replaces the host-wide default on unary routes. A REST call that passes its request timeout answers
+`503 unavailable` ([OT-SES-825](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)); a
+`503 unavailable` PROBLEM written after that expiry gets `RestHost.TerminalWriteDeadline` to be taken (same second
+window as OT-SES-824), not another `RequestTimeout`.
 
 `MaximumCredentialLifetime` is 30 s to 24 h (default 1 h), `ExpiryGrace` 0 to 30 s (default 5 s) and
 `TerminalWriteDeadline` above 0 to 30 s (default 5 s). `CredentialValidationDeadline`, above 0 to 30 s (default 10 s),

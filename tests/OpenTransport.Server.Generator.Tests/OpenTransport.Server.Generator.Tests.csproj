@@ -19,6 +19,10 @@
     <ProjectReference Include="../../src/OpenTransport.OpenApi/OpenTransport.OpenApi.csproj" />
     <Compile Include="../OpenTransport.Serialization.Tests/Expect.cs" Link="Expect.cs" />
     <Compile
+      Include="../OpenTransport.Session.Tests/ManualTimeProvider.cs"
+      Link="ManualTimeProvider.cs"
+    />
+    <Compile
       Include="../OpenTransport.Serialization.Tests/ProbeSources.cs"
       Link="ProbeSources.cs"
     />

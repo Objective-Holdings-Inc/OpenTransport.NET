@@ -122,4 +122,11 @@ internal static partial class RestLog
         Message = "The origin policy of a REST request failed; the request was refused with 403."
     )]
     internal static partial void OriginPolicyFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(
+        EventId = 12,
+        Level = LogLevel.Warning,
+        Message = "REST operation {OperationKey} response write timed out; connection aborted."
+    )]
+    internal static partial void ResponseWriteTimedOut(ILogger logger, string operationKey);
 }

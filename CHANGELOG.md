@@ -4,6 +4,31 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### REST conventions, timeouts, and per-operation limits (`OpenTransport.Session.Rest`, `OpenTransport.Server.Generator`, `OpenTransport.Session.AspNetCore`; #261)
+
+- Added `RestOperationOptions` (`MessageLimit`, `ClientStreamLimit`, `RequestTimeout`, `ConfigureEndpoint`) and
+  `RestHostOptions` `RequestTimeout`, `OperationOptions`, and `ConfigureEndpoint`, plus
+  `MapOpenTransportRestOperations` and generated `{Service}Rest.OperationKeys` / `Op_*` constants. Generated
+  `Map{Service}Rest` now returns `IEndpointConventionBuilder` (breaking change from `IEndpointRouteBuilder`).
+- OT-SES-826: host-wide `RestHostOptions.RequestTimeout` applies only to unary operations; server streams, client
+  streams, file downloads, and file uploads opt in per operation via `RestOperationOptions.RequestTimeout` (which
+  replaces the host-wide default on unary). OT-SES-825: a REST call that passes its request timeout answers
+  `503 unavailable`; a post-expiry `503` PROBLEM write gets `RestHost.TerminalWriteDeadline` (matching OT-SES-824),
+  not another `RequestTimeout`.
+- Both finite and infinite effective OpenTransport timeouts disable ASP.NET Core's `RequestTimeouts` middleware so
+  `RestEndpointRuntime` enforces the cooperative `CancellationToken` timeout and returns OT-SES-401 `503 unavailable`
+  problems instead of bare middleware `504` responses. A server stream that times out after the first MESSAGE writes
+  exactly one PROBLEM frame (503); MESSAGE frames and file chunks do not start after expiry.
+- `MapOpenTransportRestOperations` validates that every `OperationOptions` key matches a mapped operation, and that
+  `ClientStreamLimit` is only set on client-stream operations, before mapping any route.
+- The OpenTransport CORS startup check refuses ASP.NET Core `IAuthorizeData`, `AuthorizationPolicy`, and
+  `IAuthorizationRequirementData` metadata on every marked OpenTransport endpoint (in addition to the existing
+  `ICorsMetadata` refusal). When an effective OpenTransport timeout is configured, `ConfigureEndpoint` must not attach
+  `RequestTimeoutAttribute` / `RequestTimeoutPolicy`.
+- A response write still pending when `RequestTimeout` expires aborts the connection and is logged. A unary result
+  completed after expiry is answered `503 unavailable`. A timeout during credential validation answers `503` (not
+  `500`).
+
 ### IPv6 zone-identifier refusal ordering and empty-zone coverage (`OpenTransport.Session`, `OpenTransport.Session.WebSocket`, `OpenTransport.Session.WebTransport`; #315)
 
 - Implements OT-SES-032 (depends on `OpenTransport#143`): `SessionBaseAddress.Resolve`,

@@ -66,7 +66,7 @@ your contribution, including in paid commercial licenses. Read the full text bef
    `dotnet Scripts/BannedTerms.cs`, also needs `OT_BANNED_TERMS` set. The scan itself is checked by
    `Scripts/banned-packages-selftest.sh`.
 7. Before the first commit in a clone or worktree, run
-   `git config user.email noreply@objective.holdings` (keep your configured name); every commit's
+   `git config user.email noreply@git.objective.holdings` (keep your configured name); every commit's
    author and committer email must be that address.
 8. Add the file header to every new source file you write (not to third-party files):
 

@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Cors.Infrastructure;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
@@ -18,8 +19,10 @@ namespace OpenTransport.Session.AspNetCore;
 /// <summary>
 /// Refuses to start when a configured policy conflicts with a static CORS policy of the same name, when an unknown
 /// named CORS policy is bound without a custom <see cref="ICorsPolicyProvider"/>, when a CORS policy provider is
-/// registered after <c>AddOpenTransportCors</c> (it would replace the OpenTransport wrapper), or when an OpenTransport
-/// endpoint carries a CORS policy (RequireCors, EnableCors or DisableCors).
+/// registered after <c>AddOpenTransportCors</c> (it would replace the OpenTransport wrapper), when an OpenTransport
+/// endpoint carries a CORS policy (RequireCors, EnableCors or DisableCors), or when an OpenTransport endpoint carries
+/// ASP.NET Core authorization metadata (<see cref="IAuthorizeData"/>, <see cref="AuthorizationPolicy"/>, or
+/// <see cref="IAuthorizationRequirementData"/>).
 /// </summary>
 internal sealed class OpenTransportCorsStartupCheck(
     IOptions<CorsOptions> cors,
@@ -127,15 +130,34 @@ internal sealed class OpenTransportCorsStartupCheck(
         ValidateBoundPolicyNames(cors.Value, registration);
         foreach (var endpoint in endpoints.SelectMany(static source => source.Endpoints))
         {
-            if (
-                endpoint.Metadata.GetMetadata<OpenTransportEndpointMarker>() is not null
-                && endpoint.Metadata.GetMetadata<ICorsMetadata>() is not null
-            )
+            if (endpoint.Metadata.GetMetadata<OpenTransportEndpointMarker>() is null)
+            {
+                continue;
+            }
+
+            if (endpoint.Metadata.GetMetadata<ICorsMetadata>() is not null)
             {
                 throw new InvalidOperationException(
                     $"A CORS policy (RequireCors, EnableCors or DisableCors) is set on the OpenTransport endpoint '{endpoint.DisplayName}'. "
                         + "OpenTransport answers browser origins from the one list; remove the CORS policy from that endpoint."
                 );
+            }
+
+            foreach (var metadata in endpoint.Metadata)
+            {
+                if (
+                    metadata is IAuthorizeData
+                    || metadata is AuthorizationPolicy
+                    || metadata is IAuthorizationRequirementData
+                )
+                {
+                    throw new InvalidOperationException(
+                        $"ASP.NET Core authorization metadata is set on the OpenTransport endpoint '{endpoint.DisplayName}'. "
+                            + "OpenTransport endpoints enforce authentication and authorization inside the OT-SES-803 pipeline "
+                            + "via the credential validator and authorizer (REST endpoints also carry AllowAnonymous); do not "
+                            + "attach RequireAuthorization, AuthorizationPolicy, or IAuthorizationRequirementData metadata."
+                    );
+                }
             }
         }
 
