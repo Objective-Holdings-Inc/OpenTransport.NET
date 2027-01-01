@@ -328,10 +328,11 @@ public sealed class SessionOptions
     /// <summary>Raised after an accepted <c>REFRESH</c> (informative <c>onCredentialRefreshed</c>).</summary>
     /// <remarks>
     /// Order: the server stores the new principal (<see cref="SessionServer.Principal"/>), starts to write
-    /// <c>REFRESHED</c>, then runs this hook, then the re-judge (this order is the implementation's choice, consistent
-    /// with OT-SES-253 and OT-SES-260). This hook may run before the <c>REFRESHED</c> write completes, and the client
-    /// can read <c>REFRESHED</c> and raise <see cref="SessionClient.AuthenticationRefreshed"/> before this hook has run
-    /// or finished; state that only this hook sets is not yet visible at that moment.
+    /// <c>REFRESHED</c>, then runs this hook, then the re-judge (OT-SES-253, OT-SES-260). This hook may run before the
+    /// <c>REFRESHED</c> write completes, and the client can read <c>REFRESHED</c> and raise
+    /// <see cref="SessionClient.AuthenticationRefreshed"/> before this hook has run or finished; state that only this
+    /// hook sets is not yet visible at that moment. If this hook throws while <c>REFRESHED</c> is still not taken by
+    /// the transport, the server closes <c>internal-error</c> at once without waiting for the re-judge (OT-SES-260).
     /// </remarks>
     public Action<SessionPrincipal>? OnCredentialRefreshed { get; init; }
 

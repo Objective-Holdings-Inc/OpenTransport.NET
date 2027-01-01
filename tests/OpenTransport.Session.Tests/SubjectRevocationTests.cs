@@ -508,6 +508,8 @@ internal sealed class SubjectRevocationTests
     [Test]
     public async Task OtSes222_StalledServerHelloWriteTimesOutHandshake()
     {
+        // OT-SES-222: client HELLO arrived, AUTHENTICATE has not. Server HELLO write may be untaken; handshake-timeout
+        // still fires at 10 s because AUTHENTICATE has not arrived (OT-SES-945 overloaded is only when AUTHENTICATE did).
         await using var harness = SessionHarness.StartReady();
         harness.HoldServerControlWrites = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously

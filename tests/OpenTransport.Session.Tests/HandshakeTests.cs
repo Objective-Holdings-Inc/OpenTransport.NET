@@ -472,6 +472,58 @@ internal sealed class HandshakeTests
         await harness.WaitClosedAsync(SessionCloseCode.GoingAway).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// OT-SES-202/221: after AUTHENTICATE is accepted (handshake timer disposed) a held server HELLO
+    /// write that aborts must close <c>ProtocolViolation</c>, never <c>HandshakeTimeout</c>.
+    /// </summary>
+    [Test]
+    public async Task PostAuthenticateControlFin_ClosesProtocolViolationNotHandshakeTimeout()
+    {
+        var wait = TimeSpan.FromSeconds(2);
+        await using var harness = SessionHarness.Create();
+        var write = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writeEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.HoldServerControlWrites = write;
+        harness.ServerControlWriteEntered = writeEntered;
+        var becameReady = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.Server.OnBecameReady = () => becameReady.TrySetResult();
+        harness.Server.Start();
+
+        var handshake = harness.HandshakeAsync();
+        await writeEntered.Task.WaitAsync(wait).ConfigureAwait(false);
+        await becameReady.Task.WaitAsync(wait).ConfigureAwait(false);
+        Expect.That(
+            harness.Server.CloseCode is null && harness.Duplex.Server.CloseCode is null,
+            "session closed before the held HELLO abort"
+        );
+        write.TrySetCanceled();
+        await harness.WaitClosedAsync(SessionCloseCode.ProtocolViolation).ConfigureAwait(false);
+        Expect.That(
+            harness.Server.CloseCode != SessionCloseCode.HandshakeTimeout,
+            "post-AUTHENTICATE HELLO abort must not close HandshakeTimeout"
+        );
+        try
+        {
+            await handshake.WaitAsync(wait).ConfigureAwait(false);
+        }
+        catch (SessionClosedException)
+        {
+            // Handshake ends with the protocol-violation close.
+        }
+        catch (OperationCanceledException)
+        {
+            // Held HELLO write was cancelled.
+        }
+        catch (InvalidOperationException)
+        {
+            // Control read returns empty after the close.
+        }
+    }
+
     /// <summary>The fixture validator, which moves the clock the server reads after it was asked and before it answers.</summary>
     private sealed class ClockMovingValidator(TimeSpan step) : ICredentialValidator
     {

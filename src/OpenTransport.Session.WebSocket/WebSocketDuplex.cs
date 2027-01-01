@@ -567,7 +567,9 @@ internal sealed class WebSocketDuplex
                     lockToken = _run.Token;
                 }
 
-                await _write.WaitAsync(lockToken).ConfigureAwait(false);
+                // OT-SES-945 / N16: a control-stream frame is next after the frame on the wire, ahead of queued
+                // operation data.
+                await _write.WaitAsync(lockToken, priority: stream.Id == 0).ConfigureAwait(false);
             }
             catch (ObjectDisposedException ex)
             {
@@ -2139,7 +2141,7 @@ internal sealed class WebSocketDuplex
                 timeout.Token,
                 _run.Token
             );
-            await _write.WaitAsync(bound.Token).ConfigureAwait(false);
+            await _write.WaitAsync(bound.Token, priority: true).ConfigureAwait(false);
             try
             {
                 if (
@@ -2202,7 +2204,7 @@ internal sealed class WebSocketDuplex
                 timeout.Token,
                 _run.Token
             );
-            await _write.WaitAsync(bound.Token).ConfigureAwait(false);
+            await _write.WaitAsync(bound.Token, priority: true).ConfigureAwait(false);
             try
             {
                 if (_closeFrameSent || _socket.State != WebSocketState.CloseReceived)

@@ -38,6 +38,20 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 - Wires `client.json::client-ipv6-zone-identifier` into the session conformance slice and walks every refused
   `open-session` address of that scenario.
 
+### Control-stream write bound closing overloaded (`OpenTransport.Session`, WebSocket, WebTransport; #343)
+
+- OT-SES-945: every control-stream frame write on server and client is bounded by a fixed 30 s on the session clock from
+  when the transport write starts (no new option). An untaken write closes `overloaded`. On WebSocket, control frames
+  are written ahead of queued operation data (N16) and a started frame still follows OT-SES-943.
+- OT-SES-260 / N18: when `OnCredentialRefreshed` throws while `REFRESHED` is still not taken, the server closes
+  `internal-error` at once without waiting for the re-judge, `terminalWriteDeadline`, or the 30 s bound.
+- OT-SES-240 / N19: every WebTransport session close bounds sending the close capsule to 2 s, then resets the CONNECT
+  stream (OpenTransport.Quic `d6ec2c8c01e16381472fce143e9a3d814097e1d5`); the local close report does not wait for the
+  capsule or that reset.
+- OT-SES-201 / N20: a `WT_SESSION_GONE` reset of the control stream waits five seconds for the session end, then closes
+  `protocol-violation` if the session is still open.
+- Quic pin moves to OpenTransport.Quic `d6ec2c8c01e16381472fce143e9a3d814097e1d5` (#77, #78, #79).
+
 ### Streamed file upload and download and anonymous hubs (`OpenTransport.Session`, `OpenTransport.Session.Rest`, generators, `OpenTransport.OpenApi`; #279, #336, #351)
 
 - Catalog shapes `file-download` and `file-upload` (format `1.1`, OT-CAT-065 to 069): `TransferFile`, untagged `FileHead`
@@ -58,11 +72,8 @@ All notable changes to this repository. Nothing is published yet; the entries fo
   judged one after another, each within `rejudgeDeadline`), and the scope refresh hook, then awaits the `REFRESHED`
   write before releasing held calls/patches. A client that withholds flow-control credit on the control stream on
   WebTransport can no longer keep demoted streams or client channels open until expiry plus grace.
-- When `OnCredentialRefreshed` throws or the scope refresh hook fails or times out while `REFRESHED` is still stalled,
-  the wait before closing `internal-error` is bounded by `TerminalWriteDeadline` (the closest existing server write
-  bound, default 5 s, ceiling 30 s) so a stalled control stream cannot keep the session open until expiry plus grace.
-  Spec OT-SES-260 defines no deadline for a stalled `REFRESHED` write; a dedicated control-write rule belongs in the
-  spec.
+- When `OnCredentialRefreshed` throws while `REFRESHED` is still not taken, close is immediate (`internal-error`); see
+  the OT-SES-945 entry above (N18). A throw after `REFRESHED` is taken still re-judges, then closes `internal-error`.
 - Updated `SessionOptions.OnCredentialRefreshed` remarks, `docs/adoption.md`, and `samples/Notes` comments to reflect
   that the hook runs after the `REFRESHED` write starts and may run before it completes.
 

@@ -37,6 +37,7 @@ internal sealed class WebTransportDuplex
     private readonly Task _datagrams;
     private readonly Task _watch;
     private Task? _release;
+    private Task? _closeCapsule;
     private readonly WebTransportFrameStream? _clientControl;
 
     // OT-SES-950: judges the message limit of a server operation stream from its OPEN (null keeps MessagePayload).
@@ -171,6 +172,12 @@ internal sealed class WebTransportDuplex
         get => _limits.SessionCloseWaitArmed;
         set => _limits.SessionCloseWaitArmed = value;
     }
+
+    /// <summary>
+    /// Tests hold the close-capsule send after the capsule task is stored and before it reaches the transport.
+    /// Production leaves it null.
+    /// </summary>
+    internal Func<Task>? HoldCloseCapsule;
 
     /// <summary>Tests observe when the control stream's send side closed. Production does not read it.</summary>
     internal Task? ControlWritesClosed =>
@@ -314,29 +321,63 @@ internal sealed class WebTransportDuplex
         CompleteClosed();
     }
 
-    public async ValueTask CloseAsync(SessionCloseCode code, CancellationToken cancellationToken)
+    public ValueTask CloseAsync(SessionCloseCode code, CancellationToken cancellationToken)
     {
-        var send = false;
+        TaskCompletionSource? start = null;
         lock (_gate)
         {
-            if (_closeCode is null)
+            if (_closeCode is not null)
             {
-                _closeCode = code;
-                send = true;
+                return ValueTask.CompletedTask;
             }
+
+            _closeCode = code;
+            // Store the capsule task under the lock before any work runs so concurrent DisposeAsync cannot
+            // skip Join and dispose the session while the capsule is in flight (OT-SES-240).
+            start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            // CloseAsync returns before the capsule runs: do not retain cancellationToken past this return
+            // (callers cancel/dispose their CTS and SessionServer.CloseAsync cancels _runCts immediately).
+            // The detached capsule is governed only by the 2 s OT-SES-240 / N19 bound.
+            _ = cancellationToken;
+            _closeCapsule = SendCloseCapsuleAsync(code, start.Task);
         }
 
-        if (!send)
-        {
-            return;
-        }
+        start!.TrySetResult();
 
+        // OT-SES-240 / OT-SES-266: the local report of this side's close must not wait for the close capsule
+        // or for a CONNECT reset.
         CompleteClosed();
+        return ValueTask.CompletedTask;
+    }
+
+    /// <summary>
+    /// Writes the close capsule with the 2 s bound of OT-SES-240. OpenTransport.Quic's CloseAsync resets CONNECT when
+    /// that token cancels before the capsule is taken; this side only passes the bound (OT-SES-240 / N19).
+    /// The caller's <see cref="CancellationToken"/> is intentionally not retained: <see cref="CloseAsync"/> returns
+    /// without waiting, and linking a caller token lets dispose/cancel of that token cancel or fault the capsule.
+    /// </summary>
+    private async Task SendCloseCapsuleAsync(SessionCloseCode code, Task start)
+    {
+        await start.ConfigureAwait(false);
+        using var bound = new CancellationTokenSource(
+            TimeSpan.FromSeconds(SessionLimits.CloseCapsuleSeconds),
+            _limits.Clock
+        );
+        Task? close = null;
         try
         {
-            await _session
-                .CloseAsync((uint)code, code.ToReason(), cancellationToken)
-                .ConfigureAwait(false);
+            if (HoldCloseCapsule is { } hold)
+            {
+                await hold().ConfigureAwait(false);
+            }
+
+            // WaitAsync enforces the 2 s bound even if CloseAsync ignores cancellation; Observe the abandoned task.
+            close = _session.CloseAsync((uint)code, code.ToReason(), bound.Token).AsTask();
+            await close.WaitAsync(bound.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (bound.IsCancellationRequested)
+        {
+            // Quic resets CONNECT on this cancel; the local close was already reported (OT-SES-240).
         }
         catch (WebTransportException)
         {
@@ -345,6 +386,22 @@ internal sealed class WebTransportDuplex
         catch (ObjectDisposedException)
         {
             // The connection is already released.
+        }
+        catch (QuicException)
+        {
+            // Native close raced dispose; the local code stands. Do not fault DisposeAsync's Join.
+        }
+        finally
+        {
+            if (close is not null && !close.IsCompletedSuccessfully)
+            {
+                _ = close.ContinueWith(
+                    static completed => _ = completed.Exception,
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                );
+            }
         }
     }
 
@@ -400,9 +457,16 @@ internal sealed class WebTransportDuplex
         _operations.Writer.TryComplete();
         await _run.CancelAsync().ConfigureAwait(false);
         Task? release;
+        Task? closeCapsule;
         lock (_gate)
         {
             release = _release;
+            closeCapsule = _closeCapsule;
+        }
+
+        if (closeCapsule is not null)
+        {
+            await Join(closeCapsule).ConfigureAwait(false);
         }
 
         if (release is not null)
@@ -582,6 +646,18 @@ internal sealed class WebTransportDuplex
         catch (OperationCanceledException)
         {
             // The loop ended because the duplex is disposing.
+        }
+        catch (ObjectDisposedException)
+        {
+            // Session disposed while the capsule or a loop was still finishing.
+        }
+        catch (QuicException)
+        {
+            // A close-capsule or accept/watch loop faulted natively; dispose still releases the session.
+        }
+        catch (WebTransportException)
+        {
+            // Same as QuicException for the capsule join path.
         }
     }
 

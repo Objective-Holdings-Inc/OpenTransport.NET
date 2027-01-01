@@ -130,8 +130,9 @@ The sample sets the default. Only streams that live on are re-judged: a running 
 principal that started it ([OT-SES-253](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
 
 `OnCredentialRefreshed` must not throw ([OT-SES-260](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
-A throw leaves the new credential in place, the re-judge still runs, and the session then closes
-`internal-error` with the code name only.
+A throw leaves the new credential in place. When `REFRESHED` has already been taken, the re-judge still runs and the
+session then closes `internal-error` with the code name only. When `REFRESHED` is still not taken, the session closes
+`internal-error` at once without waiting for the re-judge.
 
 ### Refresh validation deadline
 
@@ -169,9 +170,12 @@ and `WebTransportSessionHost` take one. The generated `{Service}Bindings.CreateS
 synchronous `CreateScope(IServiceProvider)` of a service with session-scoped hubs throws `InvalidOperationException`
 while a session scope initializer is registered.
 
-`OnCredentialRefreshedAsync` runs after the `REFRESHED` write starts and after the live streams are re-judged; it may
-run before the write completes
-([OT-SES-260](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)). The authorizer and
+`OnCredentialRefreshed` (options and session-scope) runs after the `REFRESHED` write starts and may run before that
+write is taken. The live-stream re-judge runs after the options hook and before the scope hook, without waiting for
+`REFRESHED` to be taken ([OT-SES-253](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md),
+[OT-SES-260](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)). When either hook
+throws while `REFRESHED` is still untaken, the session closes `internal-error` at once without waiting for the write or
+the 30 s control-stream bound (OT-SES-945). The authorizer and
 `IRecordHub.MayRead` get the refreshed principal directly, so they must not depend on state the method updates. New
 hub calls, client channel opens and record patches wait from the moment the refreshed principal is stored: through the
 `REFRESHED` write, the re-judging of the live streams (one `rejudgeDeadline` per stream, one stream after another) and

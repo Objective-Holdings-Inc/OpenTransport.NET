@@ -216,6 +216,127 @@ internal sealed class SessionCloseWaitTests
         Expect.That(!published, "publishSessionEnd must not run on caller cancellation");
     }
 
+    /// <summary>
+    /// OT-SES-240: the close-capsule task is stored before <c>WhenClosed</c> completes, so a dispose that runs on
+    /// that signal still joins the capsule and keeps the claimed close code instead of releasing with code 0.
+    /// </summary>
+    [Test]
+    public async Task DisposeOnWhenClosedJoinsPendingCloseCapsule()
+    {
+        await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
+        await using var connected = await loop.OpenAsync().ConfigureAwait(false);
+        var duplex = (WebTransportDuplex)connected.Server.Transport;
+
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        duplex.HoldCloseCapsule = async () =>
+        {
+            entered.TrySetResult();
+            await hold.Task.ConfigureAwait(false);
+        };
+
+        // Attached callbacks run inside CloseAsync before WhenClosed completes: the earliest point a dispose can run
+        Task? dispose = null;
+        duplex.AttachClosed(() => dispose = duplex.DisposeAsync().AsTask());
+
+        try
+        {
+            await duplex
+                .CloseAsync(SessionCloseCode.AuthExpired, CancellationToken.None)
+                .ConfigureAwait(false);
+            await entered.Task.WaitAsync(TestBounds.Limit).ConfigureAwait(false);
+            Expect.That(dispose is not null, "dispose did not start on the close");
+            Expect.That(
+                !dispose!.IsCompleted,
+                "dispose finished without joining the pending close capsule"
+            );
+        }
+        finally
+        {
+            hold.TrySetResult();
+        }
+
+        await dispose.WaitAsync(TestBounds.Limit).ConfigureAwait(false);
+        await connected.Client.Transport.WhenClosed.Bound().ConfigureAwait(false);
+        Expect.That(
+            connected.Client.Transport.CloseCode == SessionCloseCode.AuthExpired,
+            $"the peer expected AuthExpired, got {connected.Client.Transport.CloseCode?.ToString() ?? "null"}"
+        );
+    }
+
+    /// <summary>
+    /// OT-SES-240: a <see cref="QuicException"/> from the close capsule must not abort <c>DisposeAsync</c>
+    /// (Join swallows it so the session is still released).
+    /// </summary>
+    [Test]
+    public async Task QuicExceptionFromCloseCapsule_DoesNotAbortDisposeAsync()
+    {
+        await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
+        await using var connected = await loop.OpenAsync().ConfigureAwait(false);
+        var duplex = (WebTransportDuplex)connected.Server.Transport;
+
+        duplex.HoldCloseCapsule = () =>
+            throw new QuicException(QuicError.InternalError, null, "capsule-boom");
+
+        await duplex
+            .CloseAsync(SessionCloseCode.AuthExpired, CancellationToken.None)
+            .ConfigureAwait(false);
+
+        await duplex.DisposeAsync().AsTask().WaitAsync(TestBounds.Limit).ConfigureAwait(false);
+        Expect.That(
+            duplex.CloseCode == SessionCloseCode.AuthExpired,
+            $"local close lost after capsule QuicException: {duplex.CloseCode}"
+        );
+    }
+
+    /// <summary>
+    /// OT-SES-240 / N19: a caller that cancels and disposes its CTS immediately after the non-blocking
+    /// <c>CloseAsync</c> return must not cancel or fault the detached close capsule (R3 B1).
+    /// </summary>
+    [Test]
+    public async Task CloseAsync_CallerCtsDisposedAfterReturn_StillSendsCloseCapsule()
+    {
+        await using var loop = await Loopback.StartAsync().ConfigureAwait(false);
+        await using var connected = await loop.OpenAsync().ConfigureAwait(false);
+        var duplex = (WebTransportDuplex)connected.Server.Transport;
+
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        duplex.HoldCloseCapsule = async () =>
+        {
+            entered.TrySetResult();
+            await hold.Task.ConfigureAwait(false);
+        };
+
+        using var cts = new CancellationTokenSource();
+        await duplex.CloseAsync(SessionCloseCode.AuthExpired, cts.Token).ConfigureAwait(false);
+        await cts.CancelAsync().ConfigureAwait(false);
+        cts.Dispose();
+
+        await entered.Task.WaitAsync(TestBounds.Limit).ConfigureAwait(false);
+        hold.TrySetResult();
+
+        ObjectDisposedException? disposeFault = null;
+        try
+        {
+            await duplex.DisposeAsync().AsTask().WaitAsync(TestBounds.Limit).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException ex)
+        {
+            disposeFault = ex;
+        }
+
+        Expect.That(
+            disposeFault is null,
+            $"DisposeAsync threw ObjectDisposedException: {disposeFault}"
+        );
+        await connected.Client.Transport.WhenClosed.Bound().ConfigureAwait(false);
+        Expect.That(
+            connected.Client.Transport.CloseCode == SessionCloseCode.AuthExpired,
+            $"the peer expected AuthExpired, got {connected.Client.Transport.CloseCode?.ToString() ?? "null"}"
+        );
+    }
+
     [Test]
     public async Task GenuineSessionClose_PublishesCloseCodeBeforeFailingWrite()
     {
@@ -274,6 +395,69 @@ internal sealed class SessionCloseWaitTests
         Expect.That(
             serverSession.Transport.CloseCode == SessionCloseCode.SubjectChanged,
             $"expected SubjectChanged, got {serverSession.Transport.CloseCode?.ToString() ?? "null"}"
+        );
+    }
+
+    [Test]
+    public async Task ForgedSessionGoneOnIdleControlStream_TimesOutAtClockBoundWithoutOutgoingWrite()
+    {
+        // OT-SES-201 N20 / S1: idle STOP_SENDING WT_SESSION_GONE on stream 0 must start the 5 s wait without an
+        // outgoing control write (Watch WritesClosed on Control construction).
+        await using var loop = await Loopback.StartAsync(maxSessions: 1).ConfigureAwait(false);
+
+        var acceptPending = loop.AcceptServerAsync();
+        await using var peer = await RawWebTransportPeer.ConnectAsync(loop).ConfigureAwait(false);
+        await using var serverSession = await acceptPending.Bound().ConfigureAwait(false);
+
+        Expect.That(
+            loop.ActiveSessions == 1,
+            $"expected 1 active session slot, got {loop.ActiveSessions}"
+        );
+
+        var control = await HandshakeControlStreamAsync(peer).ConfigureAwait(false);
+        var duplex = (WebTransportDuplex)serverSession.Transport;
+        var waitArmed = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        duplex.SessionCloseWaitArmed = () => waitArmed.TrySetResult();
+
+        // Forge STOP_SENDING while the session is idle — no server control write follows.
+        control.Abort(QuicAbortDirection.Read, WtSessionGone);
+
+        var writesClosed = duplex.ControlWritesClosed;
+        Expect.That(writesClosed is not null, "server control stream was not initialized");
+        await ObserveFaultOrCompletionAsync(writesClosed!).ConfigureAwait(false);
+
+        await waitArmed.Task.WaitAsync(TestBounds.Limit).ConfigureAwait(false);
+        Expect.That(
+            !serverSession.Transport.WhenClosed.IsCompleted,
+            "session closed before the injected-clock bound expired"
+        );
+
+        loop.Time.Advance(
+            WebTransportFrameStream.SessionCloseWaitTimeout - TimeSpan.FromMilliseconds(1)
+        );
+        Expect.That(
+            !serverSession.Transport.WhenClosed.IsCompleted,
+            "session closed 1 ms before the injected-clock bound"
+        );
+
+        loop.Time.Advance(TimeSpan.FromMilliseconds(1));
+        await serverSession.Transport.WhenClosed.Bound().ConfigureAwait(false);
+
+        Expect.That(
+            serverSession.Transport.CloseCode == SessionCloseCode.ProtocolViolation,
+            $"expected ProtocolViolation after idle control WT_SESSION_GONE wait (OT-SES-201), got {serverSession.Transport.CloseCode?.ToString() ?? "null"}"
+        );
+        Expect.That(
+            loop.ActiveSessions == 0,
+            $"expected session slot to be freed, got {loop.ActiveSessions}"
+        );
+
+        await using var second = await loop.OpenAsync().ConfigureAwait(false);
+        Expect.That(
+            second.Client.Client.CloseCode is null,
+            $"second client closed with {second.Client.Client.CloseCode}"
         );
     }
 
@@ -356,6 +540,10 @@ internal sealed class SessionCloseWaitTests
         loop.Time.Advance(TimeSpan.FromMilliseconds(1));
         await serverSession.Transport.WhenClosed.Bound().ConfigureAwait(false);
 
+        Expect.That(
+            serverSession.Transport.CloseCode == SessionCloseCode.ProtocolViolation,
+            $"expected ProtocolViolation after control WT_SESSION_GONE wait (OT-SES-201), got {serverSession.Transport.CloseCode?.ToString() ?? "null"}"
+        );
         Expect.That(
             loop.ActiveSessions == 0,
             $"expected session slot to be freed, got {loop.ActiveSessions}"
@@ -561,7 +749,7 @@ internal sealed class SessionCloseWaitTests
     }
 
     [Test]
-    public async Task ForgedSessionGoneOnControlStream_ChangedSubjectRefreshClosesSubjectChangedAndFreesSlot()
+    public async Task ForgedSessionGoneOnControlStream_ChangedSubjectRefreshClosesProtocolViolationAndFreesSlot()
     {
         await using var loop = await Loopback.StartAsync(maxSessions: 1).ConfigureAwait(false);
 
@@ -622,8 +810,8 @@ internal sealed class SessionCloseWaitTests
         await serverSession.Transport.WhenClosed.Bound().ConfigureAwait(false);
 
         Expect.That(
-            serverSession.Transport.CloseCode == SessionCloseCode.SubjectChanged,
-            $"expected SubjectChanged, got {serverSession.Transport.CloseCode?.ToString() ?? "null"}"
+            serverSession.Transport.CloseCode == SessionCloseCode.ProtocolViolation,
+            $"expected ProtocolViolation after control WT_SESSION_GONE wait (OT-SES-201), got {serverSession.Transport.CloseCode?.ToString() ?? "null"}"
         );
         Expect.That(
             loop.ActiveSessions == 0,
@@ -638,7 +826,7 @@ internal sealed class SessionCloseWaitTests
     }
 
     [Test]
-    public async Task ForgedSessionGoneOnControlStream_DrainClosesGoingAwayAndFreesSlot()
+    public async Task ForgedSessionGoneOnControlStream_DrainClosesProtocolViolationAndFreesSlot()
     {
         await using var loop = await Loopback.StartAsync(maxSessions: 1).ConfigureAwait(false);
 
@@ -691,8 +879,8 @@ internal sealed class SessionCloseWaitTests
         await serverSession.Transport.WhenClosed.Bound().ConfigureAwait(false);
 
         Expect.That(
-            serverSession.Transport.CloseCode == SessionCloseCode.GoingAway,
-            $"expected GoingAway, got {serverSession.Transport.CloseCode?.ToString() ?? "null"}"
+            serverSession.Transport.CloseCode == SessionCloseCode.ProtocolViolation,
+            $"expected ProtocolViolation after control WT_SESSION_GONE wait (OT-SES-201), got {serverSession.Transport.CloseCode?.ToString() ?? "null"}"
         );
         Expect.That(
             loop.ActiveSessions == 0,
@@ -707,7 +895,7 @@ internal sealed class SessionCloseWaitTests
     }
 
     [Test]
-    public async Task ForgedSessionGoneOnControlStream_RefusedAuthenticationClosesUnauthenticatedAndFreesSlot()
+    public async Task ForgedSessionGoneOnControlStream_RefusedAuthenticationClosesProtocolViolationAndFreesSlot()
     {
         var holdAuth = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var loop = await Loopback
@@ -793,8 +981,8 @@ internal sealed class SessionCloseWaitTests
             await serverSession.Transport.WhenClosed.Bound().ConfigureAwait(false);
 
             Expect.That(
-                serverSession.Transport.CloseCode == SessionCloseCode.Unauthenticated,
-                $"expected Unauthenticated, got {serverSession.Transport.CloseCode?.ToString() ?? "null"}"
+                serverSession.Transport.CloseCode == SessionCloseCode.ProtocolViolation,
+                $"expected ProtocolViolation after control WT_SESSION_GONE wait (OT-SES-201), got {serverSession.Transport.CloseCode?.ToString() ?? "null"}"
             );
             Expect.That(
                 loop.ActiveSessions == 0,
@@ -815,7 +1003,7 @@ internal sealed class SessionCloseWaitTests
     }
 
     [Test]
-    public async Task ForgedSessionGoneOnControlStream_VersionMismatchClosesVersionMismatchAndFreesSlot()
+    public async Task ForgedSessionGoneOnControlStream_VersionMismatchClosesProtocolViolationAndFreesSlot()
     {
         await using var loop = await Loopback.StartAsync(maxSessions: 1).ConfigureAwait(false);
 
@@ -885,8 +1073,8 @@ internal sealed class SessionCloseWaitTests
         await serverSession.Transport.WhenClosed.Bound().ConfigureAwait(false);
 
         Expect.That(
-            serverSession.Transport.CloseCode == SessionCloseCode.VersionMismatch,
-            $"expected VersionMismatch, got {serverSession.Transport.CloseCode?.ToString() ?? "null"}"
+            serverSession.Transport.CloseCode == SessionCloseCode.ProtocolViolation,
+            $"expected ProtocolViolation after control WT_SESSION_GONE wait (OT-SES-201), got {serverSession.Transport.CloseCode?.ToString() ?? "null"}"
         );
         Expect.That(
             loop.ActiveSessions == 0,

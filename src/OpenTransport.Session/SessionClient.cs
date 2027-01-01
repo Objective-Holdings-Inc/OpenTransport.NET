@@ -526,6 +526,16 @@ public sealed class SessionClient : IAsyncDisposable
                 // not lose the report (#219).
                 Volatile.Write(ref _pendingReport, ConnectionLost);
             }
+            else if (
+                ex is SessionClosedException or OperationCanceledException
+                && EndedCode == SessionCloseCode.Overloaded
+                && Interlocked.Exchange(ref _closedReported, 1) == 0
+            )
+            {
+                // OT-SES-945: stalled automatic REFRESH write closed overloaded — report once with no local problem
+                // (#219 parity: DisposeAsync may cancel the wait first).
+                Volatile.Write(ref _pendingClosedReport, 1);
+            }
 
             KeepAutomaticFailure(ex);
             return TimeSpan.Zero;
@@ -1223,7 +1233,7 @@ public sealed class SessionClient : IAsyncDisposable
             {
                 pending.MarkSent(_options.TimeProvider);
                 begun = true;
-                await _transport.Control.WriteAsync(refresh, _runCts.Token).ConfigureAwait(false);
+                await WriteControlFrameAsync(refresh, _runCts.Token).ConfigureAwait(false);
             }
             finally
             {
@@ -1362,11 +1372,69 @@ public sealed class SessionClient : IAsyncDisposable
         await _controlWrite.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await _transport.Control.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
+            await WriteControlFrameAsync(frame, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
             _controlWrite.Release();
+        }
+    }
+
+    /// <summary>
+    /// Writes one control-stream frame with the fixed 30 s bound of OT-SES-945, counted from the start of this write.
+    /// An untaken write closes <c>overloaded</c>; a transport failure stays OT-SES-264 (<c>going-away</c>).
+    /// </summary>
+    private async ValueTask WriteControlFrameAsync(
+        ReadOnlyMemory<byte> frame,
+        CancellationToken cancellationToken
+    )
+    {
+        // OT-SES-945: on the WebSocket, once the control frame's write to the transport starts it is governed by
+        // OT-SES-943 (abort, no close frame). Priority on the write lock keeps a control frame still queued behind the
+        // frame on the wire bounded by that frame's OT-SES-943 timer.
+        if (_transport.Transport == SessionTransportKind.WebSocket)
+        {
+            await _transport.Control.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        // Arm the 30 s deadline before WriteAsync so a ManualTimeProvider advance cannot race past an unarmed timer.
+        // WaitAsync enforces the bound even when the transport WriteAsync ignores cancellation; Observe the abandoned write.
+        using var deadline = new CancellationTokenSource(
+            TimeSpan.FromSeconds(SessionLimits.ControlStreamWriteSeconds),
+            _options.TimeProvider
+        );
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            deadline.Token
+        );
+        var write = _transport.Control.WriteAsync(frame, cancellationToken).AsTask();
+        try
+        {
+            await write.WaitAsync(linked.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+            when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            // OT-SES-945: untaken control-stream write closes overloaded (not going-away of OT-SES-264).
+            if (_transport.CloseCode is null && Volatile.Read(ref _ended) == 0)
+            {
+                _localClose = SessionCloseCode.Overloaded;
+                EndSession();
+                CloseFireAndForget(SessionCloseCode.Overloaded);
+                // OT-SES-266: stop ControlLoop / AcceptPeerStreams / abandoned write once overloaded closes.
+                await _runCts.CancelAsync().ConfigureAwait(false);
+            }
+
+            throw;
+        }
+        finally
+        {
+            // Observe every abandoned write: the 30 s path, a cancelled run token, or a dispose race.
+            if (!write.IsCompletedSuccessfully)
+            {
+                Observe(write);
+            }
         }
     }
 
@@ -1430,12 +1498,28 @@ public sealed class SessionClient : IAsyncDisposable
     }
 
     private void CloseFireAndForget(SessionCloseCode code) =>
-        _ = CloseAsync(code, CancellationToken.None).AsTask();
+        Observe(CloseAsync(code, CancellationToken.None).AsTask());
 
     private ValueTask CloseAsync(SessionCloseCode code, CancellationToken cancellationToken)
     {
         _refreshTimer?.Dispose();
         return _transport.CloseAsync(code, cancellationToken);
+    }
+
+    private static void Observe(Task task)
+    {
+        if (task.IsCompleted)
+        {
+            _ = task.Exception;
+            return;
+        }
+
+        _ = task.ContinueWith(
+            static completed => _ = completed.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
     }
 }
 

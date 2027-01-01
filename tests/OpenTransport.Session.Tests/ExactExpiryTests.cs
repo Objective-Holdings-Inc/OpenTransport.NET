@@ -137,6 +137,46 @@ internal sealed class ExactExpiryTests
     }
 
     /// <summary>
+    /// OT-SES-224: when the untaken server <c>HELLO</c> write is held past the credential's lifetime, the remaining
+    /// lifetime is judged only after that write finishes, so the answer is 401 and not a stale <c>expiresIn</c>.
+    /// </summary>
+    [Test]
+    public async Task OtSes224_AuthenticateThatExpiresWhileHelloWriteIsHeldIs401()
+    {
+        var wait = TimeSpan.FromSeconds(2);
+        var validator = new FixedLifetimeValidator(TimeSpan.FromSeconds(5));
+        await using var harness = SessionHarness.StartReady(validator: validator);
+        var write = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writeEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.HoldServerControlWrites = write;
+        harness.ServerControlWriteEntered = writeEntered;
+        var becameReady = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.Server.OnBecameReady = () => becameReady.TrySetResult();
+
+        await harness.WriteHelloAsync().ConfigureAwait(false);
+        await writeEntered.Task.WaitAsync(wait).ConfigureAwait(false);
+        await harness.WriteAuthenticateAsync("member").ConfigureAwait(false);
+        await becameReady.Task.WaitAsync(wait).ConfigureAwait(false);
+
+        // Past the 5 s credential, still under the 30 s HELLO write bound.
+        harness.Time.Advance(TimeSpan.FromSeconds(6));
+        write.TrySetResult();
+
+        var hello = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(hello is { Type: FrameType.Hello }, $"got {hello?.Type}");
+        var problem = await harness.ReadControlAsync().ConfigureAwait(false);
+        Expect.That(problem is { Type: FrameType.Problem }, $"got {problem?.Type}");
+        var body = harness.ReadProblem(problem!);
+        Expect.That(body.Status == 401 && body.Title == "unauthenticated", body.Title);
+        await harness.WaitClosedAsync(SessionCloseCode.Unauthenticated).ConfigureAwait(false);
+        Expect.That(!harness.Server.IsReady, "an expired credential made a ready session");
+    }
+
+    /// <summary>
     /// Accepts the handshake token for <c>s1</c> with <paramref name="handshakeLifetime"/> to live; a refresh token gets <paramref name="lifetime"/>
     /// from the <c>now</c> it was given, and the test clock then moves by <paramref name="spend"/> before the answer
     /// returns, as a validator that calls an identity provider takes time.
@@ -171,6 +211,24 @@ internal sealed class ExactExpiryTests
                     principal,
                     now + (handshake ? handshakeLifetime : lifetime)
                 )
+            );
+        }
+    }
+
+    /// <summary>Accepts every token with a fixed remaining lifetime from the validator's <c>now</c>.</summary>
+    private sealed class FixedLifetimeValidator(TimeSpan lifetime) : ICredentialValidator
+    {
+        public ValueTask<CredentialValidation> ValidateAsync(
+            string token,
+            DateTimeOffset now,
+            CancellationToken cancellationToken
+        )
+        {
+            _ = token;
+            _ = cancellationToken;
+            var principal = new SessionPrincipal("s1", FixtureValidator.ISSUER, ["member"], now);
+            return new ValueTask<CredentialValidation>(
+                CredentialValidation.Accept(principal, now + lifetime)
             );
         }
     }

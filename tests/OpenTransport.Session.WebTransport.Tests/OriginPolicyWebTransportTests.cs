@@ -814,7 +814,7 @@ internal sealed class OriginPolicyWebTransportTests
         {
             // One connection and one UDP relay per stalled refusal, matching ConnectWorkerCount:
             // once each CONNECT enters the predicate, drop its client packets so the server's
-            // RejectAsync blocks for 5 s in DisposeStreamAsync (no RESET_STREAM can reach the server).
+            // RejectAsync runs against a silent peer (no RESET_STREAM); Quic#77 observes CONNECT disposal in the background.
             for (var i = 0; i < stalledCount; i++)
             {
                 var relay = new UdpRelay(listener.LocalEndPoint);
@@ -852,16 +852,17 @@ internal sealed class OriginPolicyWebTransportTests
                 $"valid CONNECT took {sw.Elapsed.TotalMilliseconds:F0} ms while refusals were held"
             );
 
-            // Prove the 4 refusals are genuinely still held in DisposeStreamAsync: once the valid
-            // session ends, DisposeAsync must remain pending until the silent peers are released.
+            // Quic#77: CONNECT disposal is observed in the background, so host DisposeAsync must
+            // complete within a bound even while the refused peers stay silent.
             await probe.FirstSessionActivityStopped.Bound().ConfigureAwait(false);
             var disposeTask = host.DisposeAsync().AsTask();
-            var completedEarly = await CompletesWithin(disposeTask, TimeSpan.FromMilliseconds(200))
+            var completed = await CompletesWithin(disposeTask, TimeSpan.FromSeconds(2))
                 .ConfigureAwait(false);
             Expect.That(
-                !completedEarly,
-                "DisposeAsync must still be waiting on the 4 held refusal teardowns"
+                completed,
+                "DisposeAsync must complete while the silent refusal peers are still dropped"
             );
+            await disposeTask.Bound().ConfigureAwait(false);
 
             foreach (var relay in relays)
             {
@@ -874,7 +875,6 @@ internal sealed class OriginPolicyWebTransportTests
             }
 
             rawClients.Clear();
-            await disposeTask.Bound().ConfigureAwait(false);
         }
         finally
         {
@@ -967,7 +967,7 @@ internal sealed class OriginPolicyWebTransportTests
             // send CONNECT, pause in the predicate and send STOP_SENDING. Each one is waited for
             // until the server reports that it processed it, before the next step. Then every relay
             // drops client packets and every predicate is released, so AcceptAsync fails writing 200
-            // and blocks for 5 s in DisposeStreamAsync. Releasing one at a time would let an earlier
+            // against a silent peer. Releasing one at a time would let an earlier
             // teardown reach its client, and the STOP_SENDING it causes would be counted here.
             for (var i = 0; i < stalledCount; i++)
             {
@@ -1021,22 +1021,20 @@ internal sealed class OriginPolicyWebTransportTests
                 $"valid CONNECT took {sw.Elapsed.TotalMilliseconds:F0} ms while accepts were held by STOP_SENDING"
             );
 
-            // Prove the 4 accepts are genuinely still held in DisposeStreamAsync: once the valid
-            // session ends, at most the valid session itself may be queued (covering the 4th
-            // stalled client as well), and DisposeAsync must remain pending until the silent peers
-            // are released.
+            // Quic#77: DisposeAsync completes while STOP_SENDING accept peers stay silent.
             await probe.FirstSessionActivityStopped.Bound().ConfigureAwait(false);
             Expect.That(
                 host.QueuedSessions <= 1,
                 $"expected at most 1 queued session (only the valid CONNECT), got {host.QueuedSessions}"
             );
             var disposeTask = host.DisposeAsync().AsTask();
-            var completedEarly = await CompletesWithin(disposeTask, TimeSpan.FromMilliseconds(200))
+            var completed = await CompletesWithin(disposeTask, TimeSpan.FromSeconds(2))
                 .ConfigureAwait(false);
             Expect.That(
-                !completedEarly,
-                "DisposeAsync must still be waiting on the 4 held STOP_SENDING accept teardowns"
+                completed,
+                "DisposeAsync must complete while the silent STOP_SENDING peers are still dropped"
             );
+            await disposeTask.Bound().ConfigureAwait(false);
 
             foreach (var relay in relays)
             {
@@ -1049,7 +1047,6 @@ internal sealed class OriginPolicyWebTransportTests
             }
 
             rawClients.Clear();
-            await disposeTask.Bound().ConfigureAwait(false);
         }
         finally
         {

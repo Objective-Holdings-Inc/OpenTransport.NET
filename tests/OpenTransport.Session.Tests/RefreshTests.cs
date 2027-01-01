@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
 // Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 using System;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using TUnit.Core;
@@ -688,10 +689,13 @@ internal sealed class RefreshTests
     }
 
     [Test]
-    public async Task OtSes260_ThrowingHookWithStalledRefreshedWriteClosesInternalErrorAtBound()
+    public async Task OtSes260_ThrowingHookWithStalledRefreshedWriteClosesInternalErrorAtOnce()
     {
         var wait = TimeSpan.FromSeconds(2);
         var hookEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var rejudgeStarted = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         await using var harness = SessionHarness.StartReady(onCredentialRefreshed: _ =>
@@ -703,7 +707,7 @@ internal sealed class RefreshTests
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         await harness.HandshakeAsync().ConfigureAwait(false);
-        var stream = await harness
+        _ = await harness
             .OpenOperationAsync(
                 "v1/boards/open/{id}",
                 new OpenParameter("id", new SlotValue.UuidValue(SessionHarness.ItemId))
@@ -711,13 +715,7 @@ internal sealed class RefreshTests
             .ConfigureAwait(false);
         await harness.Handler.Entered.Task.WaitAsync(wait).ConfigureAwait(false);
 
-        var rejudged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var timersAtRejudge = 0;
-        harness.Server.OnRejudgeFinished = () =>
-        {
-            timersAtRejudge = harness.Time.TimersCreated;
-            rejudged.TrySetResult();
-        };
+        harness.Server.OnRejudgeFinished = () => rejudgeStarted.TrySetResult();
 
         var write = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var writeEntered = new TaskCompletionSource(
@@ -732,40 +730,171 @@ internal sealed class RefreshTests
             await writeEntered.Task.WaitAsync(wait).ConfigureAwait(false);
             await hookEntered.Task.WaitAsync(wait).ConfigureAwait(false);
 
-            var streamProblem = await harness
-                .ReadStreamAsync(stream)
-                .WaitAsync(wait)
-                .ConfigureAwait(false);
-            Expect.That(
-                streamProblem is { Type: FrameType.Problem },
-                $"stream got {streamProblem?.Type}"
-            );
-            var streamBody = harness.ReadProblem(streamProblem!);
-            Expect.That(
-                streamBody.Status == 403 && streamBody.Title == "forbidden",
-                streamBody.Title
-            );
-
-            await rejudged.Task.WaitAsync(wait).ConfigureAwait(false);
-            var deadline = DateTime.UtcNow + wait;
-            while (harness.Time.TimersCreated == timersAtRejudge && DateTime.UtcNow < deadline)
-            {
-                await Task.Yield();
-            }
-
-            Expect.That(
-                harness.Time.TimersCreated > timersAtRejudge,
-                "close write bound was not armed"
-            );
-            Expect.That(harness.Server.CloseCode is null, "session closed before bound");
-
-            harness.Time.Advance(TimeSpan.FromSeconds(SessionLimits.TerminalWriteDeadlineSeconds));
+            // OT-SES-260 / N18: close internal-error at once while REFRESHED is untaken; no re-judge wait.
             await harness.WaitClosedAsync(SessionCloseCode.InternalError).ConfigureAwait(false);
+            Expect.That(
+                !rejudgeStarted.Task.IsCompleted,
+                "re-judge ran despite stalled REFRESHED and throwing hook"
+            );
+            // The close cancels the call token (OT-SES-241); the handler leaves without completing the hold TCS.
+            await harness.Handler.HandleReturned.Task.WaitAsync(wait).ConfigureAwait(false);
+            Expect.That(
+                !harness.Handler.Holds["v1/boards/open/{id}"].Task.IsCompleted,
+                "demoted call was not cancelled by the close"
+            );
         }
         finally
         {
             write.TrySetResult();
             harness.Handler.Holds["v1/boards/open/{id}"].TrySetCanceled();
         }
+    }
+
+    [Test]
+    public async Task OtSes945_StalledHelloWriteClosesOverloadedAtThirtySeconds()
+    {
+        // HandshakeAsync sends HELLO and AUTHENTICATE: AUTHENTICATE arrived, so OT-SES-222 does not fire; the untaken
+        // server HELLO write closes overloaded at 30 s (OT-SES-945).
+        var wait = TimeSpan.FromSeconds(2);
+        await using var harness = SessionHarness.Create();
+        var write = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writeEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.HoldServerControlWrites = write;
+        harness.ServerControlWriteEntered = writeEntered;
+        var becameReady = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.Server.OnBecameReady = () => becameReady.TrySetResult();
+        harness.Server.Start();
+
+        var handshake = harness.HandshakeAsync();
+        await writeEntered.Task.WaitAsync(wait).ConfigureAwait(false);
+        // AUTHENTICATE must be processed (handshake timer disposed) before advancing past 10 s.
+        await becameReady.Task.WaitAsync(wait).ConfigureAwait(false);
+
+        // HELLO write is held: advance just under 30 s — session stays open.
+        harness.Time.Advance(
+            TimeSpan.FromSeconds(SessionLimits.ControlStreamWriteSeconds)
+                - TimeSpan.FromMilliseconds(1)
+        );
+        Expect.That(harness.Server.CloseCode is null, "closed before the 30 s bound");
+
+        harness.Time.Advance(TimeSpan.FromMilliseconds(1));
+        await harness.WaitClosedAsync(SessionCloseCode.Overloaded).ConfigureAwait(false);
+        write.TrySetResult();
+        try
+        {
+            await handshake.WaitAsync(wait).ConfigureAwait(false);
+        }
+        catch (SessionClosedException)
+        {
+            // The handshake ends with the overloaded close.
+        }
+        catch (OperationCanceledException)
+        {
+            // The held write is cancelled by the close.
+        }
+        catch (InvalidOperationException)
+        {
+            // Held HELLO never reached the client: control read returns empty after the overloaded close.
+        }
+    }
+
+    [Test]
+    public async Task OtSes945_StalledRefreshedWriteClosesOverloadedAtThirtySeconds()
+    {
+        var wait = TimeSpan.FromSeconds(2);
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+
+        var write = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writeEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.HoldServerControlWrites = write;
+        harness.ServerControlWriteEntered = writeEntered;
+        try
+        {
+            harness.Time.Advance(TimeSpan.FromSeconds(150));
+            await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+            await writeEntered.Task.WaitAsync(wait).ConfigureAwait(false);
+
+            harness.Time.Advance(
+                TimeSpan.FromSeconds(SessionLimits.ControlStreamWriteSeconds)
+                    - TimeSpan.FromMilliseconds(1)
+            );
+            Expect.That(harness.Server.CloseCode is null, "closed before the 30 s bound");
+
+            harness.Time.Advance(TimeSpan.FromMilliseconds(1));
+            await harness.WaitClosedAsync(SessionCloseCode.Overloaded).ConfigureAwait(false);
+        }
+        finally
+        {
+            write.TrySetResult();
+        }
+    }
+
+    [Test]
+    public async Task OtSes260_ThrowingCredentialRefreshedHookWithFaultedRefreshedWriteClosesInternalErrorAtOnce()
+    {
+        // B4: a faulted (not merely stalled) refreshedWrite with a throwing hook closes internal-error
+        // without waiting for the OT-SES-945 30 s bound. Pre-fault the hold so WriteControlAsync's task
+        // is already completed-faulted when OnCredentialRefreshed runs (IsCompletedSuccessfully is false
+        // while IsCompleted is true — the B4 discrimination).
+        var wait = TimeSpan.FromSeconds(2);
+        await using var harness = SessionHarness.StartReady(onCredentialRefreshed: _ =>
+            throw new InvalidOperationException("refresh-boom")
+        );
+        await harness.HandshakeAsync().ConfigureAwait(false);
+
+        var write = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        write.TrySetException(new IOException("control-write-fault"));
+        var writeEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.HoldServerControlWrites = write;
+        harness.ServerControlWriteEntered = writeEntered;
+        harness.Time.Advance(TimeSpan.FromSeconds(10));
+        await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+        await writeEntered.Task.WaitAsync(wait).ConfigureAwait(false);
+        await harness.WaitClosedAsync(SessionCloseCode.InternalError).ConfigureAwait(false);
+        Expect.That(
+            harness.Server.CloseCode == SessionCloseCode.InternalError,
+            $"closed {harness.Server.CloseCode} without waiting for OT-SES-945"
+        );
+    }
+
+    [Test]
+    public async Task OtSes945_DrainQueuedBehindOverloadedWriteCompletesWithoutDrainDeadline()
+    {
+        // S2: DRAIN queued behind a 945-overloaded control write returns when overloaded closes
+        // (DrainAsync must not wait DrainDeadline after OT-SES-945).
+        var wait = TimeSpan.FromSeconds(2);
+        await using var harness = SessionHarness.StartReady();
+        await harness.HandshakeAsync().ConfigureAwait(false);
+
+        var write = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writeEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        harness.HoldServerControlWrites = write;
+        harness.ServerControlWriteEntered = writeEntered;
+
+        harness.Time.Advance(TimeSpan.FromSeconds(150));
+        await harness.WriteRefreshAsync("member-renewed").ConfigureAwait(false);
+        await writeEntered.Task.WaitAsync(wait).ConfigureAwait(false);
+
+        var drain = harness.Server.DrainAsync(CancellationToken.None).AsTask();
+        Expect.That(
+            !drain.IsCompleted,
+            "DRAIN completed while still behind the held REFRESHED write"
+        );
+
+        harness.Time.Advance(TimeSpan.FromSeconds(SessionLimits.ControlStreamWriteSeconds));
+        await harness.WaitClosedAsync(SessionCloseCode.Overloaded).ConfigureAwait(false);
+        await drain.WaitAsync(wait).ConfigureAwait(false);
+        write.TrySetResult();
     }
 }

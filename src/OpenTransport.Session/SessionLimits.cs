@@ -166,6 +166,18 @@ public static class SessionLimits
     /// <summary>A started frame, in seconds. The server resets <c>timeout</c> (OT-SES-510).</summary>
     public const int StartedFrameSeconds = 30;
 
+    /// <summary>
+    /// A control-stream write the transport has not taken, in seconds: fixed, no option (OT-SES-945). Same duration as
+    /// <see cref="StartedFrameSeconds"/> and the WebSocket bound of OT-SES-943.
+    /// </summary>
+    internal const int ControlStreamWriteSeconds = 30;
+
+    /// <summary>
+    /// Sending a WebTransport close capsule on every session close, in seconds (OT-SES-240). Matches the WebSocket close
+    /// frame bound of OT-SES-942.
+    /// </summary>
+    internal const int CloseCapsuleSeconds = 2;
+
     /// <summary>Maximum <c>REFRESH</c> frames in sixty seconds (OT-SES-256).</summary>
     public const int RefreshFloodCount = 10;
 

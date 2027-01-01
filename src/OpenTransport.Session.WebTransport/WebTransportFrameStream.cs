@@ -110,6 +110,12 @@ internal sealed class WebTransportFrameStream
         _frameDeadlineClosesSession = frameDeadlineClosesSession;
         _role = role;
         _operationMessageLimit = operationMessageLimit;
+        // Control: START_SENDING / WritesClosed can arrive before anyone subscribes ResetObserved
+        // (handshake / refresh / idle control). Watch on construction so the signal is never lost (OT-SES-201 N20).
+        if (role == StreamRole.Control)
+        {
+            Watch(_stream.WritesClosed);
+        }
     }
 
     // OT-SES-950: the message limit of this stream's MESSAGE frames, judged from its OPEN by the duplex (server
@@ -152,7 +158,11 @@ internal sealed class WebTransportFrameStream
             if (watch)
             {
                 Watch(_stream.ReadsClosed);
-                Watch(_stream.WritesClosed);
+                // Control already watches WritesClosed from construction (OT-SES-201 N20).
+                if (_role != StreamRole.Control)
+                {
+                    Watch(_stream.WritesClosed);
+                }
             }
         }
         remove
@@ -1080,8 +1090,17 @@ internal sealed class WebTransportFrameStream
         var ended = await shared.Task.Unwrap().WaitAsync(cancellationToken).ConfigureAwait(false);
         if (!ended && sessionGone)
         {
-            // OT-SES-266, draft-ietf-webtrans-http3-17 section 4.4: a reset with no application error code.
-            RaiseReset(StreamResetCode.InternalError);
+            if (_role == StreamRole.Control)
+            {
+                // OT-SES-201 / N20: a WT_SESSION_GONE of the control stream with no session end in five
+                // seconds closes protocol-violation (the same fixed five seconds as OT-SES-266).
+                await _limits.Close(SessionCloseCode.ProtocolViolation).ConfigureAwait(false);
+            }
+            else
+            {
+                // OT-SES-266, draft-ietf-webtrans-http3-17 section 4.4: a reset with no application error code.
+                RaiseReset(StreamResetCode.InternalError);
+            }
         }
     }
 

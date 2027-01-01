@@ -71,6 +71,180 @@ internal sealed partial class ClientRefreshFaultTests
         Expect.That(raised is null, $"dispose raised {raised?.GetType().Name}: {raised?.Message}");
     }
 
+    /// <summary>
+    /// OT-SES-945: a client <c>REFRESH</c> the transport does not take closes <c>overloaded</c> at 30 s (not
+    /// <c>going-away</c> of OT-SES-264).
+    /// </summary>
+    [Test]
+    public async Task OtSes945_StalledRefreshWriteClosesOverloadedAtThirtySeconds()
+    {
+        var time = new ManualTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var pair = new MemoryDuplexPair(
+            SessionTransportKind.WebTransport,
+            SessionCodecKind.MessagePack
+        );
+
+        // HELLO and AUTHENTICATE are the first two control writes; the third is the REFRESH.
+        var transport = new HeldWriteSession(pair.Client, heldWrite: 3);
+        await using var client = NewClient(transport, time, autoRefresh: false, out _);
+        await HandshakeAsync(pair, client, TimeSpan.FromSeconds(300)).ConfigureAwait(false);
+
+        var refresh = client.RefreshAuthenticationAsync(CancellationToken.None).AsTask();
+        await transport.Holding.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        try
+        {
+            time.Advance(
+                TimeSpan.FromSeconds(SessionLimits.ControlStreamWriteSeconds)
+                    - TimeSpan.FromMilliseconds(1)
+            );
+            Expect.That(
+                transport.CloseCode is null && client.CloseCode is null,
+                "closed before the 30 s bound"
+            );
+
+            time.Advance(TimeSpan.FromMilliseconds(1));
+            Exception? ended = null;
+            try
+            {
+                _ = await refresh.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            }
+            catch (SessionClosedException ex)
+            {
+                ended = ex;
+            }
+
+            Expect.That(
+                ended is SessionClosedException { CloseCode: SessionCloseCode.Overloaded },
+                $"refresh ended with {ended?.GetType().Name}: {(ended as SessionClosedException)?.CloseCode}"
+            );
+            Expect.That(
+                transport.CloseCode == SessionCloseCode.Overloaded
+                    || client.CloseCode == SessionCloseCode.Overloaded,
+                $"session closed {transport.CloseCode ?? client.CloseCode}"
+            );
+        }
+        finally
+        {
+            transport.FailHeldWrite();
+        }
+    }
+
+    /// <summary>
+    /// OT-SES-945 / OT-SES-266: when the 30 s control-write bound closes <c>overloaded</c>, the client must
+    /// cancel <c>_runCts</c> so ControlLoop / AcceptPeerStreams / abandoned write stop without waiting for dispose.
+    /// </summary>
+    [Test]
+    public async Task OtSes945_StalledRefreshWriteCancelsRunToken()
+    {
+        var time = new ManualTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var pair = new MemoryDuplexPair(
+            SessionTransportKind.WebTransport,
+            SessionCodecKind.MessagePack
+        );
+
+        var transport = new HeldWriteSession(pair.Client, heldWrite: 3);
+        await using var client = NewClient(transport, time, autoRefresh: false, out _);
+        await HandshakeAsync(pair, client, TimeSpan.FromSeconds(300)).ConfigureAwait(false);
+
+        var refresh = client.RefreshAuthenticationAsync(CancellationToken.None).AsTask();
+        await transport.Holding.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        try
+        {
+            Expect.That(
+                !client.RunToken.IsCancellationRequested,
+                "run token cancelled before the 30 s bound"
+            );
+            time.Advance(TimeSpan.FromSeconds(SessionLimits.ControlStreamWriteSeconds));
+            Exception? ended = null;
+            try
+            {
+                _ = await refresh.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            }
+            catch (SessionClosedException ex)
+            {
+                ended = ex;
+            }
+
+            Expect.That(
+                ended is SessionClosedException { CloseCode: SessionCloseCode.Overloaded },
+                $"refresh ended with {ended?.GetType().Name}: {(ended as SessionClosedException)?.CloseCode}"
+            );
+            Expect.That(
+                client.RunToken.IsCancellationRequested,
+                "run token was not cancelled after OT-SES-945 overloaded close"
+            );
+        }
+        finally
+        {
+            transport.FailHeldWrite();
+        }
+    }
+
+    /// <summary>
+    /// OT-SES-945: a stalled automatic <c>REFRESH</c> write closes <c>overloaded</c> and raises
+    /// <c>AuthenticationRefreshFailed</c> once with no local problem.
+    /// </summary>
+    [Test]
+    public async Task OtSes945_StalledAutomaticRefreshReportsAuthenticationRefreshFailedOnce()
+    {
+        var time = new ManualTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var pair = new MemoryDuplexPair(
+            SessionTransportKind.WebTransport,
+            SessionCodecKind.MessagePack
+        );
+
+        var transport = new HeldWriteSession(pair.Client, heldWrite: 3);
+        var calls = 0;
+        await using var client = new SessionClient(
+            transport,
+            new SessionClientOptions
+            {
+                CatalogVersion = "2.1",
+                TimeProvider = time,
+                EnableAutoRefresh = true,
+            },
+            (_, _) => new ValueTask<string>("member-" + Interlocked.Increment(ref calls))
+        );
+        var problems = new System.Collections.Generic.List<Problem?>();
+        using var reported = new SemaphoreSlim(0);
+        client.AuthenticationRefreshFailed += problem =>
+        {
+            lock (problems)
+            {
+                problems.Add(problem);
+            }
+
+            reported.Release();
+        };
+        await HandshakeAsync(pair, client, TimeSpan.FromSeconds(300)).ConfigureAwait(false);
+
+        time.Advance(TimeSpan.FromSeconds(150));
+        await transport.Holding.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        try
+        {
+            time.Advance(TimeSpan.FromSeconds(SessionLimits.ControlStreamWriteSeconds));
+            Expect.That(
+                await reported.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false),
+                "AuthenticationRefreshFailed was not raised"
+            );
+            lock (problems)
+            {
+                Expect.That(problems.Count == 1, $"reported {problems.Count} times");
+                Expect.That(problems[0] is null, "expected no local problem");
+            }
+
+            Expect.That(
+                transport.CloseCode == SessionCloseCode.Overloaded
+                    || client.CloseCode == SessionCloseCode.Overloaded,
+                $"session closed {transport.CloseCode ?? client.CloseCode}"
+            );
+        }
+        finally
+        {
+            transport.FailHeldWrite();
+        }
+    }
+
     /// <summary>A session whose control stream holds one write, then fails it with an <see cref="IOException"/>.</summary>
     private sealed class HeldWriteSession(IDuplexSession inner, int heldWrite)
         : IDuplexSession,

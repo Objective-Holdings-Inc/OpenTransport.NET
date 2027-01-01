@@ -365,7 +365,12 @@ internal sealed partial class ClientRefreshFaultTests
         time.Advance(TimeSpan.FromMilliseconds(0.5));
         var sent = await ReadServerControlAsync(pair).ConfigureAwait(false);
         Expect.That(sent.Type == FrameType.Refresh, $"got {sent.Type}");
-        Expect.That(time.TimersCreated == created, "one early fire armed more than once");
+        // OT-SES-945 arms one ControlStreamWriteSeconds timer when the automatic REFRESH write starts; that is not a
+        // spin of the early-fire re-arm path above.
+        Expect.That(
+            time.TimersCreated == created + 1,
+            $"early fire spun or write deadline missing: created={created} now={time.TimersCreated}"
+        );
     }
 }
 
