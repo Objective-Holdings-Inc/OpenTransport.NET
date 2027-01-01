@@ -898,47 +898,192 @@ public static class RestEndpointRuntime
             return;
         }
 
-        // Per-call rate limit runs after authentication and role authorization, before body reading and handler execution.
+        // 9. Optional per-call rate limit (OT-SES-803 step 9, OT-SES-317, point P140).
         var rateLimiter = ResolveRateLimiter(options, context.RequestServices);
         if (rateLimiter is not null)
         {
-            bool allowed;
+            cancellation.ThrowIfCancellationRequested();
+
+            using var timeoutCts =
+                options.RateLimitTimeout > TimeSpan.Zero
+                && options.RateLimitTimeout <= MaxRateLimitTimerDelay
+                    ? new CancellationTokenSource(options.RateLimitTimeout, options.TimeProvider)
+                    : null;
+            using var checkCts = timeoutCts is not null
+                ? CancellationTokenSource.CreateLinkedTokenSource(cancellation, timeoutCts.Token)
+                : CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+
+            var allowed = false;
+            var timedOut = false;
+            Exception? hookException = null;
+            ValueTask<bool> pending;
             try
             {
-                allowed = await rateLimiter
-                    .AllowAsync(
-                        new CallRateLimitContext(
-                            operation.Descriptor,
-                            principal,
-                            context.Connection.RemoteIpAddress,
-                            CallTransportKind.Rest,
-                            responseCodec
-                        ),
-                        cancellation
-                    )
-                    .ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
-            {
-                throw;
+                pending = rateLimiter.AllowAsync(
+                    new CallRateLimitContext(
+                        operation.Descriptor,
+                        principal,
+                        context.Connection.RemoteIpAddress,
+                        CallTransportKind.Rest,
+                        responseCodec
+                    ),
+                    checkCts.Token
+                );
             }
             catch (Exception ex) when (call is not { IsEnding: true })
             {
+                hookException = ex;
+                pending = default;
+            }
+
+            if (hookException is null)
+            {
+                if (pending.IsCompleted)
+                {
+                    try
+                    {
+                        allowed = pending.GetAwaiter().GetResult();
+                    }
+                    catch (Exception ex)
+                    {
+                        hookException = ex;
+                    }
+                }
+                else
+                {
+                    var checkTask = pending.AsTask();
+                    // winner: 0 = pending, 1 = check completed before timeout, 2 = timed out, 3 = request aborted.
+                    // RunContinuationsAsynchronously ensures the call resumes outside cancellation callbacks so
+                    // earlier hook registrations observe cancellation before the handler starts (OT-SES-317).
+                    var winnerBox = new StrongBoxInt();
+                    var gate = new TaskCompletionSource<int>(
+                        TaskCreationOptions.RunContinuationsAsynchronously
+                    );
+                    using var abortReg = cancellation.Register(
+                        static state =>
+                        {
+                            var (w, g) = ((StrongBoxInt, TaskCompletionSource<int>))state!;
+                            if (Interlocked.CompareExchange(ref w.Value, 3, 0) == 0)
+                            {
+                                g.TrySetResult(3);
+                            }
+                        },
+                        (winnerBox, gate)
+                    );
+                    using var timeoutReg = timeoutCts is not null
+                        ? timeoutCts.Token.Register(
+                            static state =>
+                            {
+                                var (w, g) = ((StrongBoxInt, TaskCompletionSource<int>))state!;
+                                if (Interlocked.CompareExchange(ref w.Value, 2, 0) == 0)
+                                {
+                                    g.TrySetResult(2);
+                                }
+                            },
+                            (winnerBox, gate)
+                        )
+                        : default;
+                    _ = checkTask.ContinueWith(
+                        static (completed, state) =>
+                        {
+                            _ = completed.Exception;
+                            var (w, g, tCts) = ((
+                                StrongBoxInt,
+                                TaskCompletionSource<int>,
+                                CancellationTokenSource?
+                            ))
+                                state!;
+                            var outcome = tCts is { IsCancellationRequested: true } ? 2 : 1;
+                            if (Interlocked.CompareExchange(ref w.Value, outcome, 0) == 0)
+                            {
+                                g.TrySetResult(outcome);
+                            }
+                        },
+                        (winnerBox, gate, timeoutCts),
+                        CancellationToken.None,
+                        TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default
+                    );
+
+                    var outcome = await gate.Task.ConfigureAwait(false);
+                    if (outcome == 3)
+                    {
+                        Observe(checkTask);
+                        cancellation.ThrowIfCancellationRequested();
+                    }
+
+                    if (outcome == 2)
+                    {
+                        Observe(checkTask);
+                        timedOut = true;
+                    }
+                    else
+                    {
+                        try
+                        {
+                            allowed = await checkTask.ConfigureAwait(false);
+                        }
+                        catch (Exception ex)
+                        {
+                            hookException = ex;
+                        }
+                    }
+                }
+            }
+
+            cancellation.ThrowIfCancellationRequested();
+
+            if (timedOut)
+            {
                 if (GetLogger(context) is { } logger)
                 {
-                    RestLog.RateLimiterFailed(logger, operation.Descriptor.Key, ex);
+                    RestLog.RateLimiterFailed(
+                        logger,
+                        operation.Descriptor.Key,
+                        new TimeoutException("The per-call rate-limit check timed out.")
+                    );
                 }
 
-                await WriteProblemAsync(
-                        context,
-                        ProblemCodes.InternalError,
-                        responseCodec,
-                        call,
-                        allow: null,
-                        response: response
-                    )
-                    .ConfigureAwait(false);
-                return;
+                if (options.FailureModeDeny)
+                {
+                    await WriteProblemAsync(
+                            context,
+                            ProblemCodes.InternalError,
+                            responseCodec,
+                            call,
+                            allow: null,
+                            response: response
+                        )
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                // failureModeDeny is false (default): fail-open on timeout.
+                allowed = true;
+            }
+            else if (hookException is not null)
+            {
+                if (GetLogger(context) is { } logger)
+                {
+                    RestLog.RateLimiterFailed(logger, operation.Descriptor.Key, hookException);
+                }
+
+                if (options.FailureModeDeny)
+                {
+                    await WriteProblemAsync(
+                            context,
+                            ProblemCodes.InternalError,
+                            responseCodec,
+                            call,
+                            allow: null,
+                            response: response
+                        )
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                // failureModeDeny is false (default): fail-open on hook exception.
+                allowed = true;
             }
 
             if (!allowed)
@@ -957,6 +1102,23 @@ public static class RestEndpointRuntime
             }
 
             cancellation.ThrowIfCancellationRequested();
+
+            // OT-SES-803 step 9: if host drain started while the rate-limit check ran and the call is let through,
+            // check drain again before step 10 (body reading) and answer 503 unavailable. A disposed host is the
+            // same refusal: write 503 under the response token (RequestTimeout / TerminalWriteDeadline / RequestAborted).
+            if (host.IsDisposed || options.IsDraining?.Invoke() == true)
+            {
+                await WriteProblemAsync(
+                        context,
+                        ProblemCodes.Unavailable,
+                        responseCodec,
+                        call,
+                        allow: null,
+                        response: response
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
         }
 
         ReadOnlyMemory<byte> requestBody = ReadOnlyMemory<byte>.Empty;
@@ -1986,6 +2148,31 @@ public static class RestEndpointRuntime
         }
     }
 
+    private sealed class StrongBoxInt
+    {
+        public int Value;
+    }
+
+    private static readonly TimeSpan MaxRateLimitTimerDelay = TimeSpan.FromMilliseconds(
+        uint.MaxValue - 1
+    );
+
+    private static void Observe(Task task)
+    {
+        if (task.IsCompleted)
+        {
+            _ = task.Exception;
+            return;
+        }
+
+        _ = task.ContinueWith(
+            static completed => _ = completed.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
+    }
+
     private static IOpenTransportRateLimiter? ResolveRateLimiter(
         RestHostOptions options,
         IServiceProvider? services
@@ -1996,7 +2183,7 @@ public static class RestEndpointRuntime
     private static ILogger? GetLogger(HttpContext context) =>
         (
             context.RequestServices?.GetService(typeof(ILoggerFactory)) as ILoggerFactory
-        )?.CreateLogger("OpenTransport.Session.Rest");
+        )?.CreateLogger(RestLog.Category);
 
     private static async ValueTask<Problem> MapRestExceptionAsync(
         HttpContext context,

@@ -2386,7 +2386,8 @@ internal sealed class WebSocketDuplex
         : IDuplexStream,
             IPrechargedWrite,
             IResetObservable,
-            IDroppableStream
+            IDroppableStream,
+            IPeerEndObservable
     {
         private readonly WebSocketDuplex _duplex;
 
@@ -2514,6 +2515,10 @@ internal sealed class WebSocketDuplex
         }
 
         public StreamResetCode? PeerReset { get; private set; }
+
+        public bool PeerEndArrived => Volatile.Read(ref _peerEndArrived) != 0;
+
+        private int _peerEndArrived;
 
         public async ValueTask WriteAsync(
             ReadOnlyMemory<byte> frame,
@@ -2692,6 +2697,11 @@ internal sealed class WebSocketDuplex
             // (OT-SES-923, OT-SES-106): a RESET sent right after waits for nothing and holds no id, and when the local
             // direction already ended no RESET is sent (OT-SES-342).
             var terminal = wellFramed && Id != 0 && IsTerminal(frame.Span);
+            if (wellFramed && frame.Length > 0 && frame.Span[0] == (byte)FrameType.End)
+            {
+                Volatile.Write(ref _peerEndArrived, 1);
+            }
+
             var peerEndedBefore = PeerEnded;
             var over = terminal && EndDirection(PeerEndedBit);
 

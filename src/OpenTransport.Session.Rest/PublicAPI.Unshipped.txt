@@ -19,10 +19,14 @@ OpenTransport.Session.Rest.RestHostOptions.CorsPolicyName.get -> string?
 OpenTransport.Session.Rest.RestHostOptions.CorsPolicyName.init -> void
 OpenTransport.Session.Rest.RestHostOptions.ExceptionMapper.get -> OpenTransport.Session.IOpenTransportExceptionMapper?
 OpenTransport.Session.Rest.RestHostOptions.ExceptionMapper.init -> void
+OpenTransport.Session.Rest.RestHostOptions.FailureModeDeny.get -> bool
+OpenTransport.Session.Rest.RestHostOptions.FailureModeDeny.init -> void
 OpenTransport.Session.Rest.RestHostOptions.IsDraining.get -> System.Func<bool>?
 OpenTransport.Session.Rest.RestHostOptions.MessageLimit.get -> int
 OpenTransport.Session.Rest.RestHostOptions.OperationOptions.get -> System.Collections.Generic.IReadOnlyDictionary<string!, OpenTransport.Session.Rest.RestOperationOptions!>!
 OpenTransport.Session.Rest.RestHostOptions.OperationOptions.init -> void
+OpenTransport.Session.Rest.RestHostOptions.RateLimitTimeout.get -> System.TimeSpan
+OpenTransport.Session.Rest.RestHostOptions.RateLimitTimeout.init -> void
 OpenTransport.Session.Rest.RestHostOptions.RateLimiter.get -> OpenTransport.Session.IOpenTransportRateLimiter?
 OpenTransport.Session.Rest.RestHostOptions.RateLimiter.init -> void
 OpenTransport.Session.Rest.RestHostOptions.RequestTimeout.get -> System.TimeSpan?

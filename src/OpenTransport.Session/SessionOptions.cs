@@ -162,13 +162,30 @@ public sealed class SessionOptions
     public IOpenTransportOriginPolicy? OriginPolicy { get; init; }
 
     /// <summary>
-    /// Optional per-call rate limiter invoked on every operation stream after authentication and authorization,
-    /// before handler execution. When <see langword="null"/> (the default), WebSocket hosts and generated
-    /// <c>Start*WebTransport</c> hosts fall back to an <see cref="IOpenTransportRateLimiter"/> registered in DI;
-    /// direct non-DI <c>WebTransportSessionHost.ListenAsync</c>/<c>Start</c> and <see cref="SessionServer"/> perform
-    /// no per-call rate limiting (refresh-only default).
+    /// Optional per-call rate limiter invoked on every operation stream after authentication, authorization, and
+    /// duplicate client-channel check (OT-SES-313), before request body reading and handler execution (OT-SES-317).
+    /// When <see langword="null"/> (the default), WebSocket hosts and generated <c>Start*WebTransport</c> hosts fall
+    /// back to an <see cref="IOpenTransportRateLimiter"/> registered in DI; direct non-DI
+    /// <c>WebTransportSessionHost.ListenAsync</c>/<c>Start</c> and <see cref="SessionServer"/> perform no per-call
+    /// rate limiting (refresh-only default).
     /// </summary>
     public IOpenTransportRateLimiter? RateLimiter { get; init; }
+
+    /// <summary>
+    /// Duration the server waits for an optional per-call rate-limit check on the session clock before signalling
+    /// cancellation and treating the check as timed out (OT-SES-317, point P140). Default 20 ms;
+    /// <see cref="TimeSpan.Zero"/> disables the timeout (infinite wait until return or call end); no upper bound.
+    /// Values below zero throw <see cref="ArgumentOutOfRangeException"/> from <see cref="Validate"/>.
+    /// </summary>
+    public TimeSpan RateLimitTimeout { get; init; } =
+        TimeSpan.FromMilliseconds(SessionLimits.RateLimitTimeoutMilliseconds);
+
+    /// <summary>
+    /// Governs what happens when the optional per-call rate-limit check times out or throws (OT-SES-317, point P140).
+    /// Default <see langword="false"/> (fail-open: lets the call through). When <see langword="true"/>, answers
+    /// <c>PROBLEM</c> 500 <c>internal-error</c> with <c>detail</c> null and does not invoke the handler.
+    /// </summary>
+    public bool FailureModeDeny { get; init; }
 
     /// <summary>
     /// Optional transport-neutral mapper invoked on unhandled application handler exceptions. When
@@ -221,6 +238,12 @@ public sealed class SessionOptions
     /// </summary>
     internal Action<SessionScopeFaultKind, Exception?>? OnSessionScopeFault { get; init; }
 
+    /// <summary>
+    /// The host's report hook for a per-call rate-limit check that timed out (<c>exception</c> is
+    /// <see langword="null"/>) or threw (OT-SES-317), invoked in both fail-open and fail-closed modes.
+    /// </summary>
+    internal Action<string, Exception?>? OnRateLimiterFailed { get; init; }
+
     /// <summary>Returns a copy of these options with <see cref="OriginPolicy"/> set to <paramref name="originPolicy"/>.</summary>
     /// <param name="originPolicy">The browser origin policy to attach, or <see langword="null"/> for none.</param>
     /// <returns>A new <see cref="SessionOptions"/> carrying all other option values unchanged.</returns>
@@ -231,7 +254,8 @@ public sealed class SessionOptions
             ExceptionMapper,
             OnExceptionMapped,
             OnProblemDowngraded,
-            OnSessionScopeFault
+            OnSessionScopeFault,
+            OnRateLimiterFailed
         );
 
     /// <summary>Returns a copy of these options with <see cref="RateLimiter"/> set to <paramref name="rateLimiter"/>.</summary>
@@ -244,7 +268,8 @@ public sealed class SessionOptions
             ExceptionMapper,
             OnExceptionMapped,
             OnProblemDowngraded,
-            OnSessionScopeFault
+            OnSessionScopeFault,
+            OnRateLimiterFailed
         );
 
     /// <summary>Returns a copy of these options with <see cref="ExceptionMapper"/> set to <paramref name="exceptionMapper"/>.</summary>
@@ -257,13 +282,15 @@ public sealed class SessionOptions
             exceptionMapper,
             OnExceptionMapped,
             OnProblemDowngraded,
-            OnSessionScopeFault
+            OnSessionScopeFault,
+            OnRateLimiterFailed
         );
 
     internal SessionOptions WithReports(
         Action<CallContext, Exception, ExceptionMappingOutcome> onExceptionMapped,
         Action<string> onProblemDowngraded,
-        Action<SessionScopeFaultKind, Exception?> onSessionScopeFault
+        Action<SessionScopeFaultKind, Exception?> onSessionScopeFault,
+        Action<string, Exception?>? onRateLimiterFailed = null
     ) =>
         Copy(
             OriginPolicy,
@@ -271,7 +298,8 @@ public sealed class SessionOptions
             ExceptionMapper,
             onExceptionMapped,
             onProblemDowngraded,
-            onSessionScopeFault
+            onSessionScopeFault,
+            onRateLimiterFailed
         );
 
     private SessionOptions Copy(
@@ -280,7 +308,8 @@ public sealed class SessionOptions
         IOpenTransportExceptionMapper? exceptionMapper,
         Action<CallContext, Exception, ExceptionMappingOutcome>? onExceptionMapped,
         Action<string>? onProblemDowngraded,
-        Action<SessionScopeFaultKind, Exception?>? onSessionScopeFault
+        Action<SessionScopeFaultKind, Exception?>? onSessionScopeFault,
+        Action<string, Exception?>? onRateLimiterFailed
     ) =>
         new()
         {
@@ -303,10 +332,13 @@ public sealed class SessionOptions
             Authorizer = Authorizer,
             OriginPolicy = originPolicy,
             RateLimiter = rateLimiter,
+            RateLimitTimeout = RateLimitTimeout,
+            FailureModeDeny = FailureModeDeny,
             ExceptionMapper = exceptionMapper,
             OnExceptionMapped = onExceptionMapped,
             OnProblemDowngraded = onProblemDowngraded,
             OnSessionScopeFault = onSessionScopeFault,
+            OnRateLimiterFailed = onRateLimiterFailed,
             AllowAnonymous = AllowAnonymous,
             OnCredentialRefreshed = OnCredentialRefreshed,
             HoldAuthentication = HoldAuthentication,
@@ -469,6 +501,15 @@ public sealed class SessionOptions
         if (DrainDeadline < TimeSpan.Zero)
         {
             throw new ArgumentOutOfRangeException(nameof(DrainDeadline));
+        }
+
+        if (RateLimitTimeout < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(RateLimitTimeout),
+                RateLimitTimeout,
+                "rateLimitTimeout must be zero or greater (OT-SES-317)."
+            );
         }
     }
 }

@@ -10,8 +10,10 @@ using TUnit.Core;
 namespace OpenTransport.Session.Tests;
 
 /// <summary>
-/// The names, tag keys and tag values of the session signal (<see cref="SessionTelemetry"/>), without a host. Only the
-/// hosts call it, so no other test of this project produces these measurements.
+/// The names, tag keys and tag values of the session-established signal (<see cref="SessionTelemetry"/>), without a
+/// host. Listeners filter to <see cref="SessionTelemetry.ActivityName"/> and
+/// <see cref="SessionTelemetry.EstablishedName"/> because other tests in this project emit rate-limit fault telemetry
+/// on the shared source and meter.
 /// </summary>
 [NotInParallel("session-telemetry")]
 internal sealed class SessionTelemetryTests
@@ -47,7 +49,13 @@ internal sealed class SessionTelemetryTests
             ShouldListenTo = source => source.Name == SessionTelemetry.Name,
             Sample = (ref ActivityCreationOptions<ActivityContext> _) =>
                 ActivitySamplingResult.AllData,
-            ActivityStarted = activity => started.Add(activity),
+            ActivityStarted = activity =>
+            {
+                if (activity.OperationName == SessionTelemetry.ActivityName)
+                {
+                    started.Add(activity);
+                }
+            },
         };
         ActivitySource.AddActivityListener(activities);
         var counted =
@@ -56,7 +64,10 @@ internal sealed class SessionTelemetryTests
         {
             InstrumentPublished = (instrument, listener) =>
             {
-                if (instrument.Meter.Name == SessionTelemetry.Name)
+                if (
+                    instrument.Meter.Name == SessionTelemetry.Name
+                    && instrument.Name == SessionTelemetry.EstablishedName
+                )
                 {
                     listener.EnableMeasurementEvents(instrument);
                 }
@@ -154,7 +165,10 @@ internal sealed class SessionTelemetryTests
         {
             InstrumentPublished = (instrument, listener) =>
             {
-                if (instrument.Meter.Name == SessionTelemetry.Name)
+                if (
+                    instrument.Meter.Name == SessionTelemetry.Name
+                    && instrument.Name == SessionTelemetry.EstablishedName
+                )
                 {
                     listener.EnableMeasurementEvents(instrument);
                 }

@@ -4,6 +4,33 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Per-call rate-limit judging order, timeout, and failure mode (`OpenTransport.Session`, `OpenTransport.Session.Rest`; #314)
+
+- Implements OT-SES-317, OT-SES-313, OT-SES-613, OT-SES-253, OT-SES-803 steps 8-9, and point P140 (depends on
+  `OpenTransport#144`):
+  - On sessions, `OT-SES-313` (409 `client-already-open`) now claims the hub's client channel atomically before
+    `OT-SES-317` (429 `too-many-calls`) and releases the claim immediately whenever the channel does not open (denial,
+    timeout/fault with `FailureModeDeny`, 403 of post-refresh authorization, stream reset before signalling
+    cancellation, or session end). Pushes while `OT-SES-317` holds the channel's `OPEN` are not queued (`OT-SES-613`).
+  - Added `SessionOptions.RateLimitTimeout` (default 20 ms; 0 disables; `< 0` refused at `Validate`),
+    `SessionOptions.FailureModeDeny` (default `false`, fail-open), and the matching `RestHostOptions.RateLimitTimeout`
+    (validated at construction) and `RestHostOptions.FailureModeDeny`.
+  - Added implied `503` response to OpenAPI projection (`OpenTransport.OpenApi`).
+  - **Behavior change:** on a rate-limit timeout or hook exception, calls are now let through by default
+    (`FailureModeDeny = false`, per P140); set `FailureModeDeny = true` for 500 `internal-error` (`detail` null).
+    Server-initiated cancellations (reset, client abort, non-delivering session end, `heldInputDeadline`, credential
+    expiry/revocation, or client channel / incomplete unary, server-stream, or file-download at session end) are never
+    treated as check failures and never let a call through.
+  - When a `REFRESH` replaces the principal while `OT-SES-317` is running and the call is let through, `OT-SES-312`
+    re-runs immediately against the new principal before `OT-SES-314` without repeating `OT-SES-317`.
+  - On REST, host drain (`OT-SES-005`) is re-checked after `OT-SES-317` lets a call through (503 `unavailable` before
+    step 10).
+  - Adds 1:1 executing C# tests for all 66 OpenTransport#144 rate-limit conformance scenarios (`session.json` 3,
+    `operations.json` 28, `websocket.json` 18, `rest.json` 17) and classifies every ID in `ConformanceTests` InSlice
+    (no silent skips; not a JSON step runner).
+  - REST post-rate-limit drain recheck treats a disposed host like drain and writes 503 under the response token.
+  - `RestHostOptions.WithCorsPolicyName` copies `RateLimitTimeout` and `FailureModeDeny`.
+
 ### REST conventions, timeouts, and per-operation limits (`OpenTransport.Session.Rest`, `OpenTransport.Server.Generator`, `OpenTransport.Session.AspNetCore`; #261)
 
 - Added `RestOperationOptions` (`MessageLimit`, `ClientStreamLimit`, `RequestTimeout`, `ConfigureEndpoint`) and

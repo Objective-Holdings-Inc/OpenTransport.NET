@@ -62,9 +62,9 @@ public sealed class CallRateLimitContext
 }
 
 /// <summary>
-/// Per-call rate-limit hook invoked on WebTransport, WebSocket, and REST calls after authentication and role
-/// authorization, before body reading and handler execution (spec judging-order tracking:
-/// <c>Objective-Holdings-Inc/OpenTransport#125</c>).
+/// Per-call rate-limit hook invoked on WebTransport, WebSocket, and REST calls after authentication, role
+/// authorization, drain, operation cap, and duplicate client-channel check (OT-SES-313), before body reading and
+/// handler execution (OT-SES-317, OT-SES-803 step 9).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -76,9 +76,12 @@ public sealed class CallRateLimitContext
 /// runs (refresh-only default, zero allocation).
 /// </para>
 /// <para>
-/// Implementations must be non-blocking, honor <c>cancellationToken</c> (which cancels on session close, client
-/// disconnect, or stream peer reset), and enforce their own internal timeout if consulting an external store: the
-/// transport layer does not impose a separate wall-clock timeout on <see cref="AllowAsync"/>.
+/// Implementations must be non-blocking and honor <c>cancellationToken</c>, which cancels on
+/// <see cref="SessionOptions.RateLimitTimeout"/> (default 20 ms; 0 disables it), stream peer reset, request abort,
+/// or session end where OT-SES-266 does not start the call. A check that blocks its thread is outside the timeout
+/// bound. On timeout or hook exception, the server lets the call through when
+/// <see cref="SessionOptions.FailureModeDeny"/> is <see langword="false"/> (default) or answers 500
+/// <c>internal-error</c> when <see langword="true"/>.
 /// </para>
 /// </remarks>
 public interface IOpenTransportRateLimiter

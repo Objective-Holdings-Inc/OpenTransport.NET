@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.Metrics;
 using System.Net;
 using System.Reflection;
 using System.Threading;
@@ -13,7 +14,7 @@ namespace OpenTransport.Session.Tests;
 /// Per-call rate limiting (<see cref="IOpenTransportRateLimiter"/>) and <see cref="CallContext.RemoteAddress"/>
 /// on <see cref="SessionServer"/> (issue #255).
 /// </summary>
-internal sealed class RateLimiterTests
+internal sealed partial class RateLimiterTests
 {
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(2);
 
@@ -246,25 +247,48 @@ internal sealed class RateLimiterTests
     }
 
     [Test]
-    public async Task LimiterException_FailsClosedWith500InternalErrorAndNeverLeaksMessage()
+    public async Task LimiterException_FailsOpenByDefaultAndFailsClosedWhenFailureModeDeny()
     {
         var limiter = new ScriptableRateLimiter
         {
             ThrowOnCall = new InvalidOperationException("sensitive-limiter-failure-details"),
         };
-        var handler = new RecordingHandler();
+
+        // Default failureModeDeny = false (OT-SES-317, P140): hook exception lets the call through.
+        var failOpenHandler = new RecordingHandler();
+        var (openClient, openServerDuplex) = CreatePairWithAddress(
+            SessionTransportKind.WebTransport,
+            SessionCodecKind.MessagePack,
+            IPAddress.Loopback
+        );
+        await using var openServer = new SessionServer(
+            openServerDuplex,
+            new SessionOptions { RateLimiter = limiter },
+            new TestTokens(),
+            new DeskCatalog(),
+            failOpenHandler
+        );
+        openServer.Start();
+        await HandshakeRawAsync(openClient, "member").ConfigureAwait(false);
+        var openStream = await OpenRawAsync(openClient, "v1/public/welcome", [])
+            .ConfigureAwait(false);
+        var endFrame = await ReadRawFrameAsync(openStream).WaitAsync(Wait).ConfigureAwait(false);
+        Expect.That(endFrame is { Type: FrameType.End }, $"expected END, got {endFrame?.Type}");
+        Expect.That(failOpenHandler.Calls == 1, "handler must run when failureModeDeny is false");
+
+        // failureModeDeny = true: answers 500 internal-error with detail null and never invokes handler.
+        var failClosedHandler = new RecordingHandler();
         var (clientDuplex, serverDuplex) = CreatePairWithAddress(
             SessionTransportKind.WebTransport,
             SessionCodecKind.MessagePack,
             IPAddress.Loopback
         );
-
         await using var server = new SessionServer(
             serverDuplex,
-            new SessionOptions { RateLimiter = limiter },
+            new SessionOptions { RateLimiter = limiter, FailureModeDeny = true },
             new TestTokens(),
             new DeskCatalog(),
-            handler
+            failClosedHandler
         );
         server.Start();
         await HandshakeRawAsync(clientDuplex, "member").ConfigureAwait(false);
@@ -279,7 +303,10 @@ internal sealed class RateLimiterTests
         var problem = ReadProblem(clientDuplex.Codec, problemFrame!);
         Expect.That(problem.Status == 500 && problem.Title == "internal-error", problem.Title);
         Expect.That(problem.Detail is null, "raw exception text must never leak");
-        Expect.That(handler.Calls == 0, "handler must not run when limiter throws");
+        Expect.That(
+            failClosedHandler.Calls == 0,
+            "handler must not run when failureModeDeny is true"
+        );
     }
 
     [Test]
@@ -299,7 +326,7 @@ internal sealed class RateLimiterTests
 
         await using var server = new SessionServer(
             serverDuplex,
-            new SessionOptions { RateLimiter = limiter },
+            new SessionOptions { RateLimiter = limiter, RateLimitTimeout = TimeSpan.Zero },
             new TestTokens(),
             new DeskCatalog(),
             handler
@@ -403,7 +430,7 @@ internal sealed class RateLimiterTests
 
             await using var server = new SessionServer(
                 holdingServer,
-                new SessionOptions { RateLimiter = limiter },
+                new SessionOptions { RateLimiter = limiter, RateLimitTimeout = TimeSpan.Zero },
                 new TestTokens(),
                 new DeskCatalog(),
                 handler,
@@ -506,7 +533,7 @@ internal sealed class RateLimiterTests
 
             await using var server = new SessionServer(
                 holdingServer,
-                new SessionOptions { RateLimiter = limiter },
+                new SessionOptions { RateLimiter = limiter, RateLimitTimeout = TimeSpan.Zero },
                 new TestTokens(),
                 new DeskCatalog(),
                 handler,
@@ -638,6 +665,8 @@ internal sealed class RateLimiterTests
             Authorizer = customAuthorizer,
             OriginPolicy = originPolicy,
             RateLimiter = originalLimiter,
+            RateLimitTimeout = TimeSpan.FromMilliseconds(50),
+            FailureModeDeny = true,
             ExceptionMapper = customMapper,
             AllowAnonymous = true,
             OnCredentialRefreshed = onRefreshed,
@@ -671,6 +700,8 @@ internal sealed class RateLimiterTests
             nameof(SessionOptions.Authorizer),
             nameof(SessionOptions.OriginPolicy),
             nameof(SessionOptions.RateLimiter),
+            nameof(SessionOptions.RateLimitTimeout),
+            nameof(SessionOptions.FailureModeDeny),
             nameof(SessionOptions.ExceptionMapper),
             nameof(SessionOptions.AllowAnonymous),
             nameof(SessionOptions.OnCredentialRefreshed),
@@ -763,7 +794,7 @@ internal sealed class RateLimiterTests
         var observableServer = new ResetObservableSession(pair.Server);
         await using var server = new SessionServer(
             observableServer,
-            new SessionOptions { RateLimiter = limiter },
+            new SessionOptions { RateLimiter = limiter, RateLimitTimeout = TimeSpan.Zero },
             new TestTokens(),
             new DeskCatalog(),
             handler
@@ -1048,6 +1079,22 @@ internal sealed class RateLimiterTests
         return stream;
     }
 
+    private static async Task<IDuplexStream> OpenRawWithoutEndAsync(
+        IDuplexSession client,
+        string key,
+        IReadOnlyList<OpenParameter> parameters
+    )
+    {
+        var stream = await client.OpenStreamAsync(CancellationToken.None).ConfigureAwait(false);
+        var openBytes = FrameBytes.Encode(
+            FrameType.Open,
+            client.Codec,
+            (codec, output) => ProtocolCodec.WriteOpen(codec, output, new Open(key, parameters))
+        );
+        await stream.WriteAsync(openBytes, CancellationToken.None).ConfigureAwait(false);
+        return stream;
+    }
+
     private static async Task<SessionFrame?> ReadRawFrameAsync(IDuplexStream stream)
     {
         var raw = await stream.ReadAsync(CancellationToken.None).ConfigureAwait(false);
@@ -1098,6 +1145,18 @@ internal sealed class RateLimiterTests
                     CredentialValidation.Accept(
                         new SessionPrincipal("guest", "iss", ["guest"], now),
                         now.AddHours(1)
+                    )
+                ),
+                "member-demoted" => new ValueTask<CredentialValidation>(
+                    CredentialValidation.Accept(
+                        new SessionPrincipal("member", "iss", [], now),
+                        now.AddHours(2)
+                    )
+                ),
+                "member-renewed" => new ValueTask<CredentialValidation>(
+                    CredentialValidation.Accept(
+                        new SessionPrincipal("member", "iss", ["member"], now),
+                        now.AddHours(2)
                     )
                 ),
                 _ => new ValueTask<CredentialValidation>(CredentialValidation.Refused),
@@ -1200,5 +1259,1099 @@ internal sealed class RateLimiterTests
                 throw;
             }
         }
+    }
+
+    [Test]
+    public void RateLimitTimeout_OptionValidation()
+    {
+        var defaults = new SessionOptions();
+        Expect.That(
+            defaults.RateLimitTimeout == TimeSpan.FromMilliseconds(20),
+            $"default RateLimitTimeout={defaults.RateLimitTimeout}"
+        );
+        Expect.That(!defaults.FailureModeDeny, "default FailureModeDeny must be false");
+
+        new SessionOptions { RateLimitTimeout = TimeSpan.Zero }.Validate();
+        new SessionOptions { RateLimitTimeout = TimeSpan.FromDays(100) }.Validate();
+
+        var threw = false;
+        try
+        {
+            new SessionOptions { RateLimitTimeout = TimeSpan.FromMilliseconds(-1) }.Validate();
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            threw = true;
+        }
+
+        Expect.That(threw, "negative RateLimitTimeout must be refused at Validate");
+    }
+
+    [Test]
+    public async Task ClientChannel_DuplicateOpenWhileHeldInRateLimit_Answers409Before429AndReleasesClaimOnDenial()
+    {
+        var firstEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseFirst = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var calls = 0;
+        var limiter = new DelegateRateLimiter(
+            async (_, _) =>
+            {
+                var n = Interlocked.Increment(ref calls);
+                if (n == 1)
+                {
+                    firstEntered.TrySetResult();
+                    return await releaseFirst.Task.ConfigureAwait(false);
+                }
+
+                return true;
+            }
+        );
+
+        var (clientDuplex, serverDuplex) = CreatePairWithAddress(
+            SessionTransportKind.WebTransport,
+            SessionCodecKind.MessagePack,
+            IPAddress.Loopback
+        );
+        await using var server = new SessionServer(
+            serverDuplex,
+            new SessionOptions { RateLimiter = limiter, RateLimitTimeout = TimeSpan.Zero },
+            new TestTokens(),
+            new DeskCatalog(),
+            new RecordingHandler()
+        );
+        server.Start();
+        await HandshakeRawAsync(clientDuplex, "member").ConfigureAwait(false);
+
+        // First client channel claims the hub atomically at OT-SES-313 and enters OT-SES-317.
+        var first = await OpenRawWithoutEndAsync(clientDuplex, "v1/items/client", [])
+            .ConfigureAwait(false);
+        await firstEntered.Task.WaitAsync(Wait).ConfigureAwait(false);
+
+        // OT-SES-613: even if the client sends END while OT-SES-317 holds OPEN, pushes are not queued.
+        await first
+            .WriteAndFinishAsync(
+                FrameBytes.Encode(new SessionFrame(FrameType.End, ReadOnlyMemory<byte>.Empty)),
+                CancellationToken.None
+            )
+            .ConfigureAwait(false);
+        var pushWhileHeld = await server
+            .PushAsync(
+                "v1/items/notify",
+                static (_, w) =>
+                {
+                    w.GetSpan(1)[0] = 0xc0;
+                    w.Advance(1);
+                    return OpenTransport.Serialization.WireReason.None;
+                },
+                CancellationToken.None
+            )
+            .ConfigureAwait(false);
+        Expect.That(
+            pushWhileHeld == ClientPushResult.Closed,
+            $"push while held in OT-SES-317 must be Closed, got {pushWhileHeld}"
+        );
+
+        // Second OPEN for the same hub gets 409 client-already-open and never invokes the rate limiter.
+        var second = await OpenRawAsync(clientDuplex, "v1/items/client", []).ConfigureAwait(false);
+        var secondFrame = await ReadRawFrameAsync(second).WaitAsync(Wait).ConfigureAwait(false);
+        Expect.That(secondFrame is { Type: FrameType.Problem }, "expected 409 PROBLEM");
+        var secondProblem = ReadProblem(clientDuplex.Codec, secondFrame!);
+        Expect.That(
+            secondProblem.Status == 409 && secondProblem.Title == "client-already-open",
+            secondProblem.Title
+        );
+        Expect.That(Volatile.Read(ref calls) == 1, "second OPEN must not invoke rate limiter");
+
+        // Denying the first channel answers 429 and releases the claim so a third OPEN succeeds.
+        releaseFirst.TrySetResult(false);
+        var firstFrame = await ReadRawFrameAsync(first).WaitAsync(Wait).ConfigureAwait(false);
+        Expect.That(firstFrame is { Type: FrameType.Problem }, "expected 429 PROBLEM");
+        var firstProblem = ReadProblem(clientDuplex.Codec, firstFrame!);
+        Expect.That(
+            firstProblem.Status == 429 && firstProblem.Title == "too-many-calls",
+            firstProblem.Title
+        );
+
+        var third = await OpenRawAsync(clientDuplex, "v1/items/client", []).ConfigureAwait(false);
+        var ready = await server
+            .WhenClientChannelReadyAsync("v1/items", CancellationToken.None)
+            .AsTask()
+            .WaitAsync(Wait)
+            .ConfigureAwait(false);
+        Expect.That(ready, "third client channel must open after denial released claim");
+        _ = third;
+    }
+
+    [Test]
+    public async Task RateLimitTimeout_AdvancesOnSessionClock_FailOpenAndFailClosed()
+    {
+        foreach (var deny in new[] { false, true })
+        {
+            var time = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+            var entered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var cancelled = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var release = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var limiter = new DelegateRateLimiter(
+                async (_, ct) =>
+                {
+                    entered.TrySetResult();
+                    using var registration = ct.Register(() => cancelled.TrySetResult());
+                    return await release.Task.ConfigureAwait(false);
+                }
+            );
+            var handler = new RecordingHandler();
+            var (clientDuplex, serverDuplex) = CreatePairWithAddress(
+                SessionTransportKind.WebTransport,
+                SessionCodecKind.MessagePack,
+                IPAddress.Loopback
+            );
+            await using var server = new SessionServer(
+                serverDuplex,
+                new SessionOptions
+                {
+                    TimeProvider = time,
+                    RateLimiter = limiter,
+                    FailureModeDeny = deny,
+                },
+                new TestTokens(),
+                new DeskCatalog(),
+                handler
+            );
+            server.Start();
+            await HandshakeRawAsync(clientDuplex, "member").ConfigureAwait(false);
+
+            var stream = await OpenRawAsync(clientDuplex, "v1/public/welcome", [])
+                .ConfigureAwait(false);
+            await entered.Task.WaitAsync(Wait).ConfigureAwait(false);
+
+            // At 19 ms: still waiting, no cancellation, handler not called.
+            time.Advance(TimeSpan.FromMilliseconds(19));
+            Expect.That(!cancelled.Task.IsCompleted, "must not time out at 19 ms");
+            Expect.That(handler.Calls == 0, "handler must not run at 19 ms");
+
+            // At 20 ms: timeout fires, cancellation signalled, outcome depends on FailureModeDeny.
+            time.Advance(TimeSpan.FromMilliseconds(1));
+            await cancelled.Task.WaitAsync(Wait).ConfigureAwait(false);
+
+            var frame = await ReadRawFrameAsync(stream).WaitAsync(Wait).ConfigureAwait(false);
+            if (!deny)
+            {
+                Expect.That(frame is { Type: FrameType.End }, $"expected END, got {frame?.Type}");
+                Expect.That(handler.Calls == 1, "fail-open timeout must invoke handler");
+            }
+            else
+            {
+                Expect.That(
+                    frame is { Type: FrameType.Problem },
+                    $"expected PROBLEM, got {frame?.Type}"
+                );
+                var problem = ReadProblem(clientDuplex.Codec, frame!);
+                Expect.That(
+                    problem.Status == 500 && problem.Title == "internal-error",
+                    problem.Title
+                );
+                Expect.That(problem.Detail is null, "detail must be null");
+                Expect.That(handler.Calls == 0, "fail-closed timeout must not invoke handler");
+            }
+
+            // Releasing the timed-out check later must be discarded with no error.
+            release.TrySetResult(false);
+        }
+    }
+
+    [Test]
+    public async Task RefreshDemotionWhileHeldInRateLimit_ReRunsAuthorizationWhenLetThrough()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var limiterCalls = 0;
+        var limiter = new DelegateRateLimiter(
+            async (_, _) =>
+            {
+                Interlocked.Increment(ref limiterCalls);
+                entered.TrySetResult();
+                return await release.Task.ConfigureAwait(false);
+            }
+        );
+        var handler = new RecordingHandler();
+        var time = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var (clientDuplex, serverDuplex) = CreatePairWithAddress(
+            SessionTransportKind.WebTransport,
+            SessionCodecKind.MessagePack,
+            IPAddress.Loopback
+        );
+        await using var server = new SessionServer(
+            serverDuplex,
+            new SessionOptions
+            {
+                TimeProvider = time,
+                RateLimiter = limiter,
+                RateLimitTimeout = TimeSpan.Zero,
+            },
+            new TestTokens(),
+            new DeskCatalog(),
+            handler
+        );
+        server.Start();
+        await HandshakeRawAsync(clientDuplex, "member").ConfigureAwait(false);
+
+        var stream = await OpenRawAsync(
+                clientDuplex,
+                "v1/items/get/{id}",
+                [new OpenParameter("id", new SlotValue.UuidValue(Guid.NewGuid()))]
+            )
+            .ConfigureAwait(false);
+        await entered.Task.WaitAsync(Wait).ConfigureAwait(false);
+
+        // Refresh demoting principal while OT-SES-317 holds OPEN does not re-judge at REFRESH itself.
+        time.Advance(TimeSpan.FromSeconds(10));
+        await clientDuplex
+            .Control.WriteAsync(
+                FrameBytes.Encode(
+                    FrameType.Refresh,
+                    clientDuplex.Codec,
+                    static (codec, output) =>
+                        ProtocolCodec.WriteRefresh(codec, output, new Refresh("member-demoted"))
+                ),
+                CancellationToken.None
+            )
+            .ConfigureAwait(false);
+        var refreshed = await ReadRawFrameAsync(clientDuplex.Control)
+            .WaitAsync(Wait)
+            .ConfigureAwait(false);
+        Expect.That(refreshed is { Type: FrameType.Refreshed }, "expected REFRESHED");
+
+        // Letting the call through re-runs OT-SES-312 against the demoted principal -> 403, without repeating OT-SES-317.
+        release.TrySetResult(true);
+        var problemFrame = await ReadRawFrameAsync(stream).WaitAsync(Wait).ConfigureAwait(false);
+        Expect.That(problemFrame is { Type: FrameType.Problem }, "expected 403 PROBLEM");
+        var problem = ReadProblem(clientDuplex.Codec, problemFrame!);
+        Expect.That(problem.Status == 403 && problem.Title == "forbidden", problem.Title);
+        Expect.That(handler.Calls == 0, "handler must not run after post-refresh 403");
+        Expect.That(Volatile.Read(ref limiterCalls) == 1, "rate limiter must not run twice");
+    }
+
+    [Test]
+    public async Task RateLimitTimeout_HookSwallowingCancellationCannotBypassFailureMode()
+    {
+        foreach (var (deny, lateReturn) in new[] { (true, true), (false, false) })
+        {
+            var time = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+            var entered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var limiter = new DelegateRateLimiter(
+                async (_, ct) =>
+                {
+                    await Task.Yield();
+                    var delay = Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                    entered.TrySetResult();
+                    try
+                    {
+                        await delay.ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return lateReturn;
+                    }
+
+                    return lateReturn;
+                }
+            );
+            var handler = new RecordingHandler();
+            var (clientDuplex, serverDuplex) = CreatePairWithAddress(
+                SessionTransportKind.WebTransport,
+                SessionCodecKind.MessagePack,
+                IPAddress.Loopback
+            );
+            await using var server = new SessionServer(
+                serverDuplex,
+                new SessionOptions
+                {
+                    TimeProvider = time,
+                    RateLimiter = limiter,
+                    FailureModeDeny = deny,
+                },
+                new TestTokens(),
+                new DeskCatalog(),
+                handler
+            );
+            server.Start();
+            await HandshakeRawAsync(clientDuplex, "member").ConfigureAwait(false);
+
+            var stream = await OpenRawAsync(clientDuplex, "v1/public/welcome", [])
+                .ConfigureAwait(false);
+            await entered.Task.WaitAsync(Wait).ConfigureAwait(false);
+
+            time.Advance(TimeSpan.FromMilliseconds(20));
+
+            var frame = await ReadRawFrameAsync(stream).WaitAsync(Wait).ConfigureAwait(false);
+            if (deny)
+            {
+                Expect.That(frame is { Type: FrameType.Problem }, "expected 500 PROBLEM");
+                var problem = ReadProblem(clientDuplex.Codec, frame!);
+                Expect.That(
+                    problem.Status == 500 && problem.Title == "internal-error",
+                    problem.Title
+                );
+                Expect.That(
+                    handler.Calls == 0,
+                    "handler must not run when FailureModeDeny is true"
+                );
+            }
+            else
+            {
+                Expect.That(frame is { Type: FrameType.End }, $"expected END, got {frame?.Type}");
+                Expect.That(handler.Calls == 1, "fail-open timeout must let call through");
+            }
+        }
+    }
+
+    [Test]
+    public async Task ClientChannel_ClaimReleasedOnTimeoutFaultResetAndPostRefresh403()
+    {
+        // (1) Timeout with FailureModeDeny = true releases claim immediately without waiting for check to return.
+        {
+            var time = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+            var firstEntered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var neverReturns = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var calls = 0;
+            var limiter = new DelegateRateLimiter(
+                async (_, _) =>
+                {
+                    if (Interlocked.Increment(ref calls) == 1)
+                    {
+                        firstEntered.TrySetResult();
+                        return await neverReturns.Task.ConfigureAwait(false);
+                    }
+
+                    return true;
+                }
+            );
+            var (clientDuplex, serverDuplex) = CreatePairWithAddress(
+                SessionTransportKind.WebTransport,
+                SessionCodecKind.MessagePack,
+                IPAddress.Loopback
+            );
+            await using var server = new SessionServer(
+                serverDuplex,
+                new SessionOptions
+                {
+                    TimeProvider = time,
+                    RateLimiter = limiter,
+                    FailureModeDeny = true,
+                },
+                new TestTokens(),
+                new DeskCatalog(),
+                new RecordingHandler()
+            );
+            server.Start();
+            await HandshakeRawAsync(clientDuplex, "member").ConfigureAwait(false);
+
+            var first = await OpenRawAsync(clientDuplex, "v1/items/client", [])
+                .ConfigureAwait(false);
+            await firstEntered.Task.WaitAsync(Wait).ConfigureAwait(false);
+
+            time.Advance(TimeSpan.FromMilliseconds(20));
+            var firstFrame = await ReadRawFrameAsync(first).WaitAsync(Wait).ConfigureAwait(false);
+            Expect.That(firstFrame is { Type: FrameType.Problem }, "expected 500 PROBLEM");
+            Expect.That(ReadProblem(clientDuplex.Codec, firstFrame!).Status == 500, "expected 500");
+
+            // Claim is released even though the first check never returned.
+            _ = await OpenRawAsync(clientDuplex, "v1/items/client", []).ConfigureAwait(false);
+            var ready = await server
+                .WhenClientChannelReadyAsync("v1/items", CancellationToken.None)
+                .AsTask()
+                .WaitAsync(Wait)
+                .ConfigureAwait(false);
+            Expect.That(ready, "second channel must open after timed-out claim released");
+            neverReturns.TrySetResult(false);
+        }
+
+        // (1b) Fault (exception) with FailureModeDeny = true answers 500 and releases claim.
+        {
+            var calls = 0;
+            var limiter = new DelegateRateLimiter(
+                (_, _) =>
+                {
+                    if (Interlocked.Increment(ref calls) == 1)
+                    {
+                        throw new InvalidOperationException("boom");
+                    }
+
+                    return new ValueTask<bool>(true);
+                }
+            );
+            var (clientDuplex, serverDuplex) = CreatePairWithAddress(
+                SessionTransportKind.WebTransport,
+                SessionCodecKind.MessagePack,
+                IPAddress.Loopback
+            );
+            await using var server = new SessionServer(
+                serverDuplex,
+                new SessionOptions { RateLimiter = limiter, FailureModeDeny = true },
+                new TestTokens(),
+                new DeskCatalog(),
+                new RecordingHandler()
+            );
+            server.Start();
+            await HandshakeRawAsync(clientDuplex, "member").ConfigureAwait(false);
+
+            var first = await OpenRawAsync(clientDuplex, "v1/items/client", [])
+                .ConfigureAwait(false);
+            var firstFrame = await ReadRawFrameAsync(first).WaitAsync(Wait).ConfigureAwait(false);
+            Expect.That(firstFrame is { Type: FrameType.Problem }, "expected 500 PROBLEM");
+            Expect.That(ReadProblem(clientDuplex.Codec, firstFrame!).Status == 500, "expected 500");
+
+            _ = await OpenRawAsync(clientDuplex, "v1/items/client", []).ConfigureAwait(false);
+            var ready = await server
+                .WhenClientChannelReadyAsync("v1/items", CancellationToken.None)
+                .AsTask()
+                .WaitAsync(Wait)
+                .ConfigureAwait(false);
+            Expect.That(ready, "second channel must open after faulted claim released");
+        }
+
+        // (2) Stream reset while held in OT-SES-317 releases claim immediately without waiting for check.
+        {
+            var firstEntered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var neverReturns = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var calls = 0;
+            var limiter = new DelegateRateLimiter(
+                async (_, _) =>
+                {
+                    if (Interlocked.Increment(ref calls) == 1)
+                    {
+                        firstEntered.TrySetResult();
+                        return await neverReturns.Task.ConfigureAwait(false);
+                    }
+
+                    return true;
+                }
+            );
+            var pair = new MemoryDuplexPair(
+                SessionTransportKind.WebTransport,
+                SessionCodecKind.MessagePack
+            );
+            var observableServer = new ResetObservableSession(pair.Server);
+            await using var server = new SessionServer(
+                observableServer,
+                new SessionOptions { RateLimiter = limiter, RateLimitTimeout = TimeSpan.Zero },
+                new TestTokens(),
+                new DeskCatalog(),
+                new RecordingHandler()
+            );
+            server.Start();
+            await HandshakeRawAsync(pair.Client, "member").ConfigureAwait(false);
+
+            var first = await OpenRawWithoutEndAsync(pair.Client, "v1/items/client", [])
+                .ConfigureAwait(false);
+            await firstEntered.Task.WaitAsync(Wait).ConfigureAwait(false);
+
+            await first
+                .ResetAsync(StreamResetCode.Cancel, CancellationToken.None)
+                .ConfigureAwait(false);
+            observableServer.NotifyLastStreamReset(StreamResetCode.Cancel);
+
+            _ = await OpenRawAsync(pair.Client, "v1/items/client", []).ConfigureAwait(false);
+            var ready = await server
+                .WhenClientChannelReadyAsync("v1/items", CancellationToken.None)
+                .AsTask()
+                .WaitAsync(Wait)
+                .ConfigureAwait(false);
+            Expect.That(ready, "second channel must open after reset released claim");
+            neverReturns.TrySetResult(false);
+        }
+
+        // (3) Post-refresh 403 on client channel answers 403 and releases claim.
+        {
+            var time = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+            var entered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var release = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var limiter = new DelegateRateLimiter(
+                async (_, _) =>
+                {
+                    entered.TrySetResult();
+                    return await release.Task.ConfigureAwait(false);
+                }
+            );
+            var (clientDuplex, serverDuplex) = CreatePairWithAddress(
+                SessionTransportKind.WebTransport,
+                SessionCodecKind.MessagePack,
+                IPAddress.Loopback
+            );
+            await using var server = new SessionServer(
+                serverDuplex,
+                new SessionOptions
+                {
+                    TimeProvider = time,
+                    RateLimiter = limiter,
+                    RateLimitTimeout = TimeSpan.Zero,
+                },
+                new TestTokens(),
+                new DeskCatalog(),
+                new RecordingHandler()
+            );
+            server.Start();
+            await HandshakeRawAsync(clientDuplex, "member").ConfigureAwait(false);
+
+            var channel = await OpenRawAsync(clientDuplex, "v1/items/client", [])
+                .ConfigureAwait(false);
+            await entered.Task.WaitAsync(Wait).ConfigureAwait(false);
+
+            time.Advance(TimeSpan.FromSeconds(10));
+            await clientDuplex
+                .Control.WriteAsync(
+                    FrameBytes.Encode(
+                        FrameType.Refresh,
+                        clientDuplex.Codec,
+                        static (codec, output) =>
+                            ProtocolCodec.WriteRefresh(codec, output, new Refresh("member-demoted"))
+                    ),
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
+            var refreshed = await ReadRawFrameAsync(clientDuplex.Control)
+                .WaitAsync(Wait)
+                .ConfigureAwait(false);
+            Expect.That(refreshed is { Type: FrameType.Refreshed }, "expected REFRESHED");
+
+            release.TrySetResult(true);
+            var problemFrame = await ReadRawFrameAsync(channel)
+                .WaitAsync(Wait)
+                .ConfigureAwait(false);
+            Expect.That(problemFrame is { Type: FrameType.Problem }, "expected 403 PROBLEM");
+            Expect.That(
+                ReadProblem(clientDuplex.Codec, problemFrame!).Status == 403,
+                "expected 403"
+            );
+
+            // Refresh back to member-renewed (later expiry) and verify the claim was released so a second channel opens.
+            time.Advance(TimeSpan.FromSeconds(10));
+            await clientDuplex
+                .Control.WriteAsync(
+                    FrameBytes.Encode(
+                        FrameType.Refresh,
+                        clientDuplex.Codec,
+                        static (codec, output) =>
+                            ProtocolCodec.WriteRefresh(codec, output, new Refresh("member-renewed"))
+                    ),
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
+            var restored = await ReadRawFrameAsync(clientDuplex.Control)
+                .WaitAsync(Wait)
+                .ConfigureAwait(false);
+            Expect.That(restored is { Type: FrameType.Refreshed }, "expected REFRESHED");
+
+            _ = await OpenRawAsync(clientDuplex, "v1/items/client", []).ConfigureAwait(false);
+            var ready = await server
+                .WhenClientChannelReadyAsync("v1/items", CancellationToken.None)
+                .AsTask()
+                .WaitAsync(Wait)
+                .ConfigureAwait(false);
+            Expect.That(ready, "second channel must open after post-refresh 403 released claim");
+        }
+    }
+
+    [Test]
+    public async Task RateLimit_SynchronousDenialOverTimeoutWindow_StillAnswers429()
+    {
+        var time = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var limiter = new DelegateRateLimiter(
+            (_, _) =>
+            {
+                time.Advance(TimeSpan.FromMilliseconds(20));
+                return new ValueTask<bool>(false);
+            }
+        );
+        var handler = new RecordingHandler();
+        var (clientDuplex, serverDuplex) = CreatePairWithAddress(
+            SessionTransportKind.WebTransport,
+            SessionCodecKind.MessagePack,
+            IPAddress.Loopback
+        );
+        await using var server = new SessionServer(
+            serverDuplex,
+            new SessionOptions { TimeProvider = time, RateLimiter = limiter },
+            new TestTokens(),
+            new DeskCatalog(),
+            handler
+        );
+        server.Start();
+        await HandshakeRawAsync(clientDuplex, "member").ConfigureAwait(false);
+
+        var stream = await OpenRawAsync(clientDuplex, "v1/public/welcome", [])
+            .ConfigureAwait(false);
+        var frame = await ReadRawFrameAsync(stream).WaitAsync(Wait).ConfigureAwait(false);
+        Expect.That(frame is { Type: FrameType.Problem }, "expected 429 PROBLEM");
+        var problem = ReadProblem(clientDuplex.Codec, frame!);
+        Expect.That(problem.Status == 429 && problem.Title == "too-many-calls", problem.Title);
+        Expect.That(handler.Calls == 0, "handler must not run on synchronous 429 denial");
+    }
+
+    [Test]
+    public async Task ClientChannel_ResetDuringHeldAuthorizerOutsideRateLimitCheck_ReleasesClaimImmediately()
+    {
+        foreach (var withLimiter in new[] { true, false })
+        {
+            var time = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+            var authHeld = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var releaseAuth = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var limiterEntered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var releaseLimiter = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var authCalls = 0;
+            var authorizer = new DelegateAuthorizer(
+                async (_, _, _) =>
+                {
+                    if (Interlocked.Increment(ref authCalls) == 2)
+                    {
+                        authHeld.TrySetResult();
+                        return await releaseAuth.Task.ConfigureAwait(false);
+                    }
+
+                    return true;
+                }
+            );
+            IOpenTransportRateLimiter? limiter = withLimiter
+                ? new DelegateRateLimiter(
+                    async (_, _) =>
+                    {
+                        if (limiterEntered.TrySetResult())
+                        {
+                            return await releaseLimiter.Task.ConfigureAwait(false);
+                        }
+
+                        return true;
+                    }
+                )
+                : null;
+
+            var pair = new MemoryDuplexPair(
+                SessionTransportKind.WebSocket,
+                SessionCodecKind.MessagePack
+            );
+            var observableServer = new ResetObservableSession(pair.Server);
+            await using var server = new SessionServer(
+                observableServer,
+                new SessionOptions
+                {
+                    TimeProvider = time,
+                    Authorizer = authorizer,
+                    RateLimiter = limiter,
+                    RateLimitTimeout = TimeSpan.Zero,
+                },
+                new TestTokens(),
+                new DeskCatalog(),
+                new RecordingHandler()
+            );
+
+            var joinReached = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var allowJoin = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            if (!withLimiter)
+            {
+                server.BeforeLiveJoin = () =>
+                {
+                    if (joinReached.TrySetResult())
+                    {
+                        allowJoin.Task.GetAwaiter().GetResult();
+                    }
+                };
+            }
+
+            server.Start();
+            await HandshakeRawAsync(pair.Client, "member").ConfigureAwait(false);
+
+            var first = await OpenRawWithoutEndAsync(pair.Client, "v1/items/client", [])
+                .ConfigureAwait(false);
+            if (withLimiter)
+            {
+                await limiterEntered.Task.WaitAsync(Wait).ConfigureAwait(false);
+            }
+            else
+            {
+                await joinReached.Task.WaitAsync(Wait).ConfigureAwait(false);
+            }
+
+            time.Advance(TimeSpan.FromSeconds(10));
+            await pair
+                .Client.Control.WriteAsync(
+                    FrameBytes.Encode(
+                        FrameType.Refresh,
+                        pair.Client.Codec,
+                        static (codec, output) =>
+                            ProtocolCodec.WriteRefresh(codec, output, new Refresh("member-renewed"))
+                    ),
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
+            var refreshed = await ReadRawFrameAsync(pair.Client.Control)
+                .WaitAsync(Wait)
+                .ConfigureAwait(false);
+            Expect.That(refreshed is { Type: FrameType.Refreshed }, "expected REFRESHED");
+
+            if (withLimiter)
+            {
+                releaseLimiter.TrySetResult(true);
+            }
+            else
+            {
+                allowJoin.TrySetResult();
+            }
+
+            await authHeld.Task.WaitAsync(Wait).ConfigureAwait(false);
+
+            await first
+                .ResetAsync(StreamResetCode.Cancel, CancellationToken.None)
+                .ConfigureAwait(false);
+            observableServer.NotifyLastStreamReset(StreamResetCode.Cancel);
+
+            // Second channel must open BEFORE the held authorizer returns.
+            _ = await OpenRawAsync(pair.Client, "v1/items/client", []).ConfigureAwait(false);
+            var ready = await server
+                .WhenClientChannelReadyAsync("v1/items", CancellationToken.None)
+                .AsTask()
+                .WaitAsync(Wait)
+                .ConfigureAwait(false);
+            Expect.That(
+                ready,
+                $"second channel must open while authorizer held (limiter={withLimiter})"
+            );
+            releaseAuth.TrySetResult(true);
+        }
+    }
+
+    [Test]
+    public async Task RateLimitFault_ReportsTelemetryAndHostCallbackOnceOnTimeoutAndException()
+    {
+        var telemetryCount = 0L;
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, meterListener) =>
+        {
+            if (
+                instrument.Meter.Name == SessionTelemetry.Name
+                && instrument.Name == SessionTelemetry.RateLimitFaultsName
+            )
+            {
+                meterListener.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>(
+            (_, measurement, _, _) => Interlocked.Add(ref telemetryCount, measurement)
+        );
+        listener.Start();
+
+        var callbackCalls = 0;
+        var time = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var limiter = new DelegateRateLimiter(
+            async (_, ct) =>
+            {
+                var delay = Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                entered.TrySetResult();
+                try
+                {
+                    await delay.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw new InvalidOperationException("post-timeout-throw");
+                }
+
+                return true;
+            }
+        );
+        var (clientDuplex, serverDuplex) = CreatePairWithAddress(
+            SessionTransportKind.WebTransport,
+            SessionCodecKind.MessagePack,
+            IPAddress.Loopback
+        );
+        await using var server = new SessionServer(
+            serverDuplex,
+            new SessionOptions
+            {
+                TimeProvider = time,
+                RateLimiter = limiter,
+                OnRateLimiterFailed = (_, _) => Interlocked.Increment(ref callbackCalls),
+            },
+            new TestTokens(),
+            new DeskCatalog(),
+            new RecordingHandler()
+        );
+        server.Start();
+        await HandshakeRawAsync(clientDuplex, "member").ConfigureAwait(false);
+
+        var stream = await OpenRawAsync(clientDuplex, "v1/public/welcome", [])
+            .ConfigureAwait(false);
+        await entered.Task.WaitAsync(Wait).ConfigureAwait(false);
+        time.Advance(TimeSpan.FromMilliseconds(20));
+
+        var frame = await ReadRawFrameAsync(stream).WaitAsync(Wait).ConfigureAwait(false);
+        Expect.That(frame is { Type: FrameType.End }, "fail-open timeout must let call through");
+        Expect.That(
+            Volatile.Read(ref callbackCalls) == 1,
+            $"expected 1 callback, got {callbackCalls}"
+        );
+        Expect.That(
+            Interlocked.Read(ref telemetryCount) >= 1,
+            $"expected telemetry count >= 1, got {telemetryCount}"
+        );
+    }
+
+    private sealed class DelegateAuthorizer(
+        Func<SessionPrincipal?, OperationDescriptor, CancellationToken, ValueTask<bool>> authorize
+    ) : IOpenTransportAuthorizer
+    {
+        public ValueTask<bool> AuthorizeAsync(
+            SessionPrincipal? principal,
+            OperationDescriptor operation,
+            CancellationToken cancellationToken
+        ) => authorize(principal, operation, cancellationToken);
+    }
+
+    [Test]
+    public async Task SessionEndDuringRateLimit_CancelsClientChannelAndIncompleteUnary_KeepsCompleteUnary()
+    {
+        // (a) Incomplete unary (no END) is cancelled immediately when session ends delivering.
+        {
+            var entered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var cancelled = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var limiter = new BlockingCancelRateLimiter(entered, cancelled);
+            var handler = new RecordingHandler();
+            var pair = new MemoryDuplexPair(
+                SessionTransportKind.WebTransport,
+                SessionCodecKind.MessagePack
+            );
+            await using var server = new SessionServer(
+                pair.Server,
+                new SessionOptions { RateLimiter = limiter, RateLimitTimeout = TimeSpan.Zero },
+                new TestTokens(),
+                new DeskCatalog(),
+                handler
+            );
+            server.Start();
+            await HandshakeRawAsync(pair.Client, "member").ConfigureAwait(false);
+
+            _ = await OpenRawWithoutEndAsync(pair.Client, "v1/public/welcome", [])
+                .ConfigureAwait(false);
+            await entered.Task.WaitAsync(Wait).ConfigureAwait(false);
+
+            ((ILostConnection)pair.Client).LoseConnection();
+            await cancelled.Task.WaitAsync(Wait).ConfigureAwait(false);
+            Expect.That(handler.Calls == 0, "incomplete unary must not start after session end");
+        }
+
+        // (b) Client channel is cancelled immediately when session ends delivering.
+        {
+            var entered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var cancelled = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var limiter = new BlockingCancelRateLimiter(entered, cancelled);
+            var pair = new MemoryDuplexPair(
+                SessionTransportKind.WebTransport,
+                SessionCodecKind.MessagePack
+            );
+            await using var server = new SessionServer(
+                pair.Server,
+                new SessionOptions { RateLimiter = limiter, RateLimitTimeout = TimeSpan.Zero },
+                new TestTokens(),
+                new DeskCatalog(),
+                new RecordingHandler()
+            );
+            server.Start();
+            await HandshakeRawAsync(pair.Client, "member").ConfigureAwait(false);
+
+            _ = await OpenRawAsync(pair.Client, "v1/items/client", []).ConfigureAwait(false);
+            await entered.Task.WaitAsync(Wait).ConfigureAwait(false);
+
+            ((ILostConnection)pair.Client).LoseConnection();
+            await cancelled.Task.WaitAsync(Wait).ConfigureAwait(false);
+        }
+
+        // (c) Complete unary (with END) is NOT cancelled at session end and starts handler when allowed.
+        {
+            var entered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var cancelled = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var release = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var handlerStarted = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var limiter = new DelegateRateLimiter(
+                async (_, ct) =>
+                {
+                    entered.TrySetResult();
+                    using var registration = ct.Register(() => cancelled.TrySetResult());
+                    return await release.Task.ConfigureAwait(false);
+                }
+            );
+            var pair = new MemoryDuplexPair(
+                SessionTransportKind.WebSocket,
+                SessionCodecKind.MessagePack
+            );
+            var handler = new SignallingHandler(handlerStarted);
+            await using var server = new SessionServer(
+                pair.Server,
+                new SessionOptions { RateLimiter = limiter, RateLimitTimeout = TimeSpan.Zero },
+                new TestTokens(),
+                new DeskCatalog(),
+                handler
+            );
+            server.Start();
+            await HandshakeRawAsync(pair.Client, "member").ConfigureAwait(false);
+
+            _ = await OpenRawAsync(pair.Client, "v1/public/welcome", []).ConfigureAwait(false);
+            await entered.Task.WaitAsync(Wait).ConfigureAwait(false);
+
+            ((ILostConnection)pair.Client).LoseConnection();
+            await pair.Server.WhenClosed.WaitAsync(Wait).ConfigureAwait(false);
+            Expect.That(
+                !cancelled.Task.IsCompleted,
+                "complete unary check must not be cancelled at session end"
+            );
+
+            release.TrySetResult(true);
+            await handlerStarted.Task.WaitAsync(Wait).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>operations.json / OT-SES-321: incomplete FileDownload held in OT-SES-317 is cancelled on session end and dropped.</summary>
+    [Test]
+    public async Task SessionEndDuringRateLimit_CancelsIncompleteFileDownloadWithoutInvokingHandler()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelled = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var limiter = new BlockingCancelRateLimiter(entered, cancelled);
+        var handler = new RecordingHandler();
+        var pair = new MemoryDuplexPair(
+            SessionTransportKind.WebTransport,
+            SessionCodecKind.MessagePack
+        );
+        await using var server = new SessionServer(
+            pair.Server,
+            new SessionOptions { RateLimiter = limiter, RateLimitTimeout = TimeSpan.Zero },
+            new TestTokens(),
+            new DeskCatalog(),
+            handler
+        );
+        server.Start();
+        await HandshakeRawAsync(pair.Client, "member").ConfigureAwait(false);
+
+        var id = new OpenParameter(
+            "id",
+            new SlotValue.UuidValue(Guid.Parse("0b9e3f2a-4c1d-4e8f-9a7b-1c2d3e4f5a6b"))
+        );
+        _ = await OpenRawWithoutEndAsync(pair.Client, "v1/items/file/{id}", [id])
+            .ConfigureAwait(false);
+        await entered.Task.WaitAsync(Wait).ConfigureAwait(false);
+
+        ((ILostConnection)pair.Client).LoseConnection();
+        await cancelled.Task.WaitAsync(Wait).ConfigureAwait(false);
+        Expect.That(
+            handler.Calls == 0,
+            "incomplete file-download must not start after session end"
+        );
+    }
+
+    /// <summary>session.json::rate-limit-timeout-negative-refused</summary>
+    [Test]
+    public void Scenario_RateLimitTimeoutNegativeRefused()
+    {
+        var threw = false;
+        try
+        {
+            new SessionOptions { RateLimitTimeout = TimeSpan.FromMilliseconds(-1) }.Validate();
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            threw = true;
+        }
+
+        Expect.That(threw, "negative RateLimitTimeout must be refused");
+    }
+
+    /// <summary>session.json::rate-limit-timeout-zero-accepted</summary>
+    [Test]
+    public void Scenario_RateLimitTimeoutZeroAccepted()
+    {
+        new SessionOptions { RateLimitTimeout = TimeSpan.Zero }.Validate();
+    }
+
+    /// <summary>session.json::rate-limit-timeout-above-30-seconds-accepted</summary>
+    [Test]
+    public void Scenario_RateLimitTimeoutAbove30SecondsAccepted()
+    {
+        new SessionOptions { RateLimitTimeout = TimeSpan.FromMilliseconds(60_000) }.Validate();
+    }
+
+    private sealed class SignallingHandler(TaskCompletionSource started) : IOperationHandler
+    {
+        public ValueTask HandleAsync(OperationCall operation, CancellationToken cancellationToken)
+        {
+            _ = operation;
+            _ = cancellationToken;
+            started.TrySetResult();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class DelegateRateLimiter(
+        Func<CallRateLimitContext, CancellationToken, ValueTask<bool>> allow
+    ) : IOpenTransportRateLimiter
+    {
+        public ValueTask<bool> AllowAsync(
+            CallRateLimitContext context,
+            CancellationToken cancellationToken
+        ) => allow(context, cancellationToken);
     }
 }

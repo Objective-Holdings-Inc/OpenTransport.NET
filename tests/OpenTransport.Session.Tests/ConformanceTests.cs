@@ -75,6 +75,9 @@ internal sealed class ConformanceTests
         "terminal-write-deadline-at-30-seconds-accepted",
         "terminal-write-deadline-negative-refused",
         "terminal-write-deadline-zero-refused",
+        "rate-limit-timeout-above-30-seconds-accepted",
+        "rate-limit-timeout-negative-refused",
+        "rate-limit-timeout-zero-accepted",
     };
 
     // Cleared by the WebSocket PR 2c (OT-SES-930, 942, 943), or run in the transport test projects.
@@ -111,9 +114,6 @@ internal sealed class ConformanceTests
         "keep-alive-interval-in-use-without-the-timeout-of-the-client",
         "keep-alive-interval-is-capped-by-the-idle-timeout-of-the-client",
         "keep-alive-interval-is-not-capped-by-an-idle-timeout-of-0",
-        "rate-limit-timeout-above-30-seconds-accepted",
-        "rate-limit-timeout-negative-refused",
-        "rate-limit-timeout-zero-accepted",
         "server-close-capsule-acked-connect-left-open-with-keepalives-frees-slot",
         "server-close-capsule-unacked-with-send-buffering-resets-connect-frees-slot",
         "server-opened-stream-refused",
@@ -276,6 +276,24 @@ internal sealed class ConformanceTests
         "ws-text-message",
         "ws-two-frames-in-one-message",
         "ws-unknown-reset-code",
+        "ws-rate-limit-held-channel-does-not-take-pushes-until-open",
+        "ws-rate-limit-held-client-closes-held-input-deadline-cancels",
+        "ws-rate-limit-held-client-closes-then-allow",
+        "ws-rate-limit-held-client-closes-then-deny",
+        "ws-rate-limit-held-client-closes-then-throw-allows-by-default",
+        "ws-rate-limit-held-client-closes-then-throw-drops-when-failure-mode-deny",
+        "ws-rate-limit-held-client-closes-timeout-allows-by-default",
+        "ws-rate-limit-held-client-closes-timeout-drops-when-failure-mode-deny",
+        "ws-rate-limit-held-client-protocol-violation-cancels-at-once",
+        "ws-rate-limit-held-client-unknown-close-code-cancels-at-once",
+        "ws-rate-limit-held-client-wrong-close-reason-cancels-at-once",
+        "ws-rate-limit-held-does-not-count-in-accept-queue",
+        "ws-rate-limit-held-duplex-without-end-does-not-cancel",
+        "ws-rate-limit-held-expiry-after-client-close-cancels-at-once",
+        "ws-rate-limit-held-lost-connection-does-not-cancel",
+        "ws-rate-limit-held-refresh-demotes-then-client-closes-does-not-run-handler",
+        "ws-rate-limit-held-revoked-after-client-close-cancels-at-once",
+        "ws-rate-limit-held-server-revokes-throw-does-not-invoke-handler",
     };
 
     // OT-SES-266 close-delivery rows other than the three file scenarios (those run in
@@ -348,24 +366,6 @@ internal sealed class ConformanceTests
         "ws-paused-download-read-slowly-is-not-cancelled",
         "ws-paused-download-without-progress-is-cancelled",
         "ws-paused-upload-without-progress-is-reset",
-        "ws-rate-limit-held-channel-does-not-take-pushes-until-open",
-        "ws-rate-limit-held-client-closes-held-input-deadline-cancels",
-        "ws-rate-limit-held-client-closes-then-allow",
-        "ws-rate-limit-held-client-closes-then-deny",
-        "ws-rate-limit-held-client-closes-then-throw-allows-by-default",
-        "ws-rate-limit-held-client-closes-then-throw-drops-when-failure-mode-deny",
-        "ws-rate-limit-held-client-closes-timeout-allows-by-default",
-        "ws-rate-limit-held-client-closes-timeout-drops-when-failure-mode-deny",
-        "ws-rate-limit-held-client-protocol-violation-cancels-at-once",
-        "ws-rate-limit-held-client-unknown-close-code-cancels-at-once",
-        "ws-rate-limit-held-client-wrong-close-reason-cancels-at-once",
-        "ws-rate-limit-held-does-not-count-in-accept-queue",
-        "ws-rate-limit-held-duplex-without-end-does-not-cancel",
-        "ws-rate-limit-held-expiry-after-client-close-cancels-at-once",
-        "ws-rate-limit-held-lost-connection-does-not-cancel",
-        "ws-rate-limit-held-refresh-demotes-then-client-closes-does-not-run-handler",
-        "ws-rate-limit-held-revoked-after-client-close-cancels-at-once",
-        "ws-rate-limit-held-server-revokes-throw-does-not-invoke-handler",
         "ws-refresh-moves-the-end-of-a-frame-not-taken",
         "ws-small-messages-taken-do-not-hide-a-silent-peer",
         "ws-stalled-hello-before-version-mismatch-ends-at-30-s-although-the-client-pings",
@@ -475,6 +475,67 @@ internal sealed class ConformanceTests
         "file-upload-send-buffering-is-off-by-default",
         "file-upload-source-stays-open",
         "file-upload-without-progress-resets-timeout",
+    };
+
+    // OpenTransport#144 / #314: OT-SES-317 / OT-SES-313 / OT-SES-613 operations scenarios.
+    // Covered by OpenTransport.Session.Tests.RateLimiterTests (no silent skips).
+    private static readonly HashSet<string> OperationsRateLimitInSlice = new(
+        System.StringComparer.Ordinal
+    )
+    {
+        "rate-limit-409-before-429-client-channel",
+        "rate-limit-after-roles-403-before-429",
+        "rate-limit-channel-denied-429-then-reopens",
+        "rate-limit-channel-fault-500-then-reopens",
+        "rate-limit-channel-refresh-demotes-403-then-reopens",
+        "rate-limit-channel-timeout-500-releases-claim-then-reopens",
+        "rate-limit-denies-429-before-body",
+        "rate-limit-drain-refused-before-429",
+        "rate-limit-fault-500-detail-null",
+        "rate-limit-fault-allows-by-default",
+        "rate-limit-held-channel-client-closes-cancels-at-once",
+        "rate-limit-held-client-resets-channel-then-reopens",
+        "rate-limit-held-client-resets-unary-throw-does-not-invoke-handler",
+        "rate-limit-held-counts-toward-operation-cap",
+        "rate-limit-held-drain-lets-call-finish",
+        "rate-limit-held-incomplete-unary-client-closes-cancels-at-once",
+        "rate-limit-held-refresh-demotes-then-allow",
+        "rate-limit-held-refresh-demotes-then-allow-403-before-body",
+        "rate-limit-held-refresh-demotes-then-deny-429",
+        "rate-limit-held-refresh-demotes-then-throw-403",
+        "rate-limit-held-refresh-demotes-then-timeout-403",
+        "rate-limit-held-refresh-renewed-does-not-repeat-check",
+        "rate-limit-held-second-channel-open-answers-409",
+        "rate-limit-not-rerun-on-refresh-rejudge",
+        "rate-limit-operation-cap-refused-before-429",
+        "rate-limit-timeout-allows-by-default",
+        "rate-limit-timeout-denies-500-when-failure-mode-deny",
+        "rate-limit-timeout-zero-disables-timeout",
+    };
+
+    // OpenTransport#144 / #314: OT-SES-803 / OT-SES-317 REST scenarios.
+    // Covered by OpenTransport.Session.Rest.Tests.RestRateLimiterTests (no silent skips).
+    private static readonly HashSet<string> RestRateLimitInSlice = new(
+        System.StringComparer.Ordinal
+    )
+    {
+        "rest-drain-403-before-503",
+        "rest-drain-503-before-429",
+        "rest-drain-starts-while-rate-limit-held-503-before-body",
+        "rest-drain-starts-while-rate-limit-held-answers-503",
+        "rest-drain-starts-while-rate-limit-held-deny-answers-429",
+        "rest-drain-starts-while-rate-limit-held-throw-answers-503",
+        "rest-drain-starts-while-rate-limit-held-timeout-answers-503",
+        "rest-rate-limit-after-roles-403-before-429",
+        "rest-rate-limit-client-abort-cancels-and-does-not-invoke-handler",
+        "rest-rate-limit-denies-429-before-body",
+        "rest-rate-limit-fault-500-detail-null",
+        "rest-rate-limit-fault-allows-by-default",
+        "rest-rate-limit-held-expiry-answers-401-at-once",
+        "rest-rate-limit-held-revoked-answers-401-at-once",
+        "rest-rate-limit-timeout-allows-by-default",
+        "rest-rate-limit-timeout-denies-500-when-failure-mode-deny",
+        "rest-rate-limit-timeout-zero-disables-timeout",
     };
 
     // Run in OpenTransport.Session.Rest.Tests (RestFileScenarioTests.SharedFileScenario and ExpiryScenario).
@@ -616,6 +677,17 @@ internal sealed class ConformanceTests
     }
 
     [Test]
+    public void OtSes_OperationsJsonRateLimitIdsAreKnown()
+    {
+        AssertFile(
+            "operations.json",
+            OperationsRateLimitInSlice,
+            new HashSet<string>(System.StringComparer.Ordinal),
+            idFilter: static id => id.Contains("rate-limit", System.StringComparison.Ordinal)
+        );
+    }
+
+    [Test]
     public void OtSes_RestJsonFileTransferIdsAreKnown()
     {
         var deferred = new HashSet<string>(
@@ -628,6 +700,19 @@ internal sealed class ConformanceTests
             RestFileInSlice,
             deferred,
             idFilter: static id => id.Contains("file", System.StringComparison.Ordinal)
+        );
+    }
+
+    [Test]
+    public void OtSes_RestJsonRateLimitIdsAreKnown()
+    {
+        AssertFile(
+            "rest.json",
+            RestRateLimitInSlice,
+            new HashSet<string>(System.StringComparer.Ordinal),
+            idFilter: static id =>
+                id.Contains("rate-limit", System.StringComparison.Ordinal)
+                || id.StartsWith("rest-drain-", System.StringComparison.Ordinal)
         );
     }
 

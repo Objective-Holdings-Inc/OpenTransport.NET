@@ -139,6 +139,40 @@ internal static partial class WebSocketLog
         Exception? exception
     );
 
+    [LoggerMessage(
+        EventId = 15,
+        Level = LogLevel.Error,
+        Message = "Rate limiter failed for WebSocket operation {OperationKey}."
+    )]
+    internal static partial void RateLimiterFailed(
+        ILogger logger,
+        string operationKey,
+        Exception exception
+    );
+
+    [LoggerMessage(
+        EventId = 16,
+        Level = LogLevel.Warning,
+        Message = "Rate limiter timed out for WebSocket operation {OperationKey}."
+    )]
+    internal static partial void RateLimiterTimedOut(ILogger logger, string operationKey);
+
+    internal static void ReportRateLimiterFailure(
+        ILogger logger,
+        string operationKey,
+        Exception? exception
+    )
+    {
+        if (exception is not null)
+        {
+            RateLimiterFailed(logger, operationKey, exception);
+        }
+        else
+        {
+            RateLimiterTimedOut(logger, operationKey);
+        }
+    }
+
     internal static void ReportScopeFault(
         ILogger logger,
         SessionScopeFaultKind kind,

@@ -29,7 +29,8 @@ internal sealed class WebTransportFrameStream
         IPrechargedWrite,
         IResetObservable,
         IReleasableStream,
-        IAtomicFinishStream
+        IAtomicFinishStream,
+        IPeerEndObservable
 {
     private const int StartCapacity = 256;
     private const int CompactAt = 4096;
@@ -135,6 +136,10 @@ internal sealed class WebTransportFrameStream
             }
         }
     }
+
+    // NextReadCount pulls one frame at a time, so after OPEN no subsequent frame has been read from QUIC yet, and
+    // under OT-SES-266 bytes not yet read from the transport have not arrived; a bare FIN without END is not END.
+    public bool PeerEndArrived => false;
 
     [SuppressMessage(
         "Design",

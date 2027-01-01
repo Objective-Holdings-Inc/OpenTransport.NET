@@ -110,6 +110,8 @@ internal sealed class Loopback : IAsyncDisposable
         Task? holdAuthentication = null,
         IOpenTransportAuthorizer? authorizer = null,
         IOpenTransportRateLimiter? rateLimiter = null,
+        TimeSpan? rateLimitTimeout = null,
+        bool failureModeDeny = false,
         int fileMessageLimitBytes = SessionLimits.FileMessageLimitBytes
     )
     {
@@ -166,6 +168,10 @@ internal sealed class Loopback : IAsyncDisposable
             HoldAuthentication = holdAuthentication,
             Authorizer = authorizer ?? DefaultOpenTransportAuthorizer.Instance,
             RateLimiter = rateLimiter,
+            RateLimitTimeout =
+                rateLimitTimeout
+                ?? TimeSpan.FromMilliseconds(SessionLimits.RateLimitTimeoutMilliseconds),
+            FailureModeDeny = failureModeDeny,
             FileMessageLimitBytes = fileMessageLimitBytes,
         };
         var endpoints = routeOn?.Invoke(app) ?? app;

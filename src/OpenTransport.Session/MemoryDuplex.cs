@@ -256,7 +256,8 @@ public sealed class MemoryDuplexPair
         : IDuplexStream,
             IResetObservable,
             IAtomicFinishStream,
-            IDroppableStream
+            IDroppableStream,
+            IPeerEndObservable
     {
         private int _sessionEnded;
         private int _withheld;
@@ -274,6 +275,7 @@ public sealed class MemoryDuplexPair
         private int _localEnded;
         private int _peerTerminalRead;
         private int _peerFinished;
+        private int _peerEndArrived;
 
         [SuppressMessage(
             "Design",
@@ -285,6 +287,8 @@ public sealed class MemoryDuplexPair
         internal void Pair(MemoryStream peer) => _peer = peer;
 
         public StreamResetCode? PeerReset => _peerReset;
+
+        public bool PeerEndArrived => Volatile.Read(ref _peerEndArrived) != 0;
 
         public void DropUnread()
         {
@@ -336,6 +340,11 @@ public sealed class MemoryDuplexPair
 
             try
             {
+                if (copy.Length > 0 && copy[0] == (byte)FrameType.End)
+                {
+                    Volatile.Write(ref peer._peerEndArrived, 1);
+                }
+
                 await peer
                     ._inbound.Writer.WriteAsync(new InboundEntry(copy, finish), cancellationToken)
                     .ConfigureAwait(false);

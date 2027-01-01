@@ -3055,6 +3055,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     )
     {
         LiveStream? live = null;
+        Action<StreamResetCode>? onClaimReset = null;
         try
         {
             ReadOnlyMemory<byte> raw;
@@ -3256,43 +3257,178 @@ public sealed partial class SessionServer : IAsyncDisposable
                 return;
             }
 
-            // Per-call rate limit runs after authentication and role authorization, before handler / hub execution.
-            if (_rateLimiter is { } rateLimiter)
+            // Step 5 (OT-SES-313): for a client channel, claim the hub's channel atomically before OT-SES-317 so a
+            // second OPEN gets 409 client-already-open (not 429) and never reaches the rate-limit hook.
+            LiveStream? claimedChannel = null;
+            string? claimedHubKey = null;
+            if (descriptor.Shape == CallShape.ClientChannel)
             {
-                if (Refusing || stream.PeerReset is not null)
+                if (IsEnding())
                 {
                     return;
                 }
 
-                using var limiterCts = CancellationTokenSource.CreateLinkedTokenSource(
+                claimedHubKey =
+                    descriptor.HubKey
+                    ?? throw new InvalidOperationException("A client channel names its hub.");
+
+                var occupied = false;
+                lock (_gate)
+                {
+                    if (IsEnding())
+                    {
+                        return;
+                    }
+
+                    if (_channels.ContainsKey(claimedHubKey))
+                    {
+                        occupied = true;
+                    }
+                    else
+                    {
+                        claimedChannel = CreateLive(descriptor, stream);
+                        claimedChannel.Channel = new ClientChannelBox(claimedHubKey);
+                        live = claimedChannel;
+                        _channels.Add(claimedHubKey, claimedChannel);
+                    }
+                }
+
+                if (occupied)
+                {
+                    await WriteStreamProblemAsync(
+                            stream,
+                            ProblemCodes.ClientAlreadyOpen,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                // OT-SES-313: release the channel claim as soon as a peer reset is read, across OT-SES-317, any
+                // post-refresh OT-SES-312, and DriveClientChannelAsync join waits, until the channel joins _live.
+                if (stream is IResetObservable claimResetObservable)
+                {
+                    var hubKeyForReset = claimedHubKey;
+                    var claimedForReset = claimedChannel;
+                    onClaimReset = _ => ReleaseChannelClaim(hubKeyForReset, claimedForReset);
+                    claimResetObservable.ResetObserved += onClaimReset;
+                    if (stream.PeerReset is not null)
+                    {
+                        ReleaseChannelClaim(claimedHubKey, claimedChannel);
+                        return;
+                    }
+                }
+            }
+
+            // Step 6 (OT-SES-317): optional per-call rate limit runs after authentication (OT-SES-316),
+            // authorization (OT-SES-312), drain (OT-SES-230), operation cap (OT-SES-951), and OT-SES-313, before
+            // request body reading (OT-SES-314) and handler / hub / channel invocation.
+            if (_rateLimiter is { } rateLimiter)
+            {
+                if (ShouldDropRateLimitCall(descriptor, stream))
+                {
+                    ReleaseChannelClaim(claimedHubKey, claimedChannel);
+                    return;
+                }
+
+                using var serverCancelCts = CancellationTokenSource.CreateLinkedTokenSource(
                     cancellationToken
                 );
+                using var timeoutCts =
+                    _options.RateLimitTimeout > TimeSpan.Zero
+                    && _options.RateLimitTimeout <= MaxRateLimitTimerDelay
+                        ? new CancellationTokenSource(
+                            _options.RateLimitTimeout,
+                            _options.TimeProvider
+                        )
+                        : null;
+                using var checkCts = timeoutCts is not null
+                    ? CancellationTokenSource.CreateLinkedTokenSource(
+                        serverCancelCts.Token,
+                        timeoutCts.Token
+                    )
+                    : CancellationTokenSource.CreateLinkedTokenSource(serverCancelCts.Token);
+
                 Action<StreamResetCode>? onReset = null;
                 if (stream is IResetObservable resetObservable)
                 {
                     onReset = _ =>
                     {
-                        try
-                        {
-                            limiterCts.Cancel();
-                        }
-                        catch (ObjectDisposedException)
-                        {
-                            // Limiter already returned.
-                        }
+                        // OT-SES-313: on a reset, release the claim when the server reads the reset, before signalling
+                        // cancellation to the check and without waiting for the check to return.
+                        ReleaseChannelClaim(claimedHubKey, claimedChannel);
+                        CancelIgnoringDisposed(serverCancelCts);
                     };
                     resetObservable.ResetObserved += onReset;
                     if (stream.PeerReset is not null)
                     {
-                        await limiterCts.CancelAsync().ConfigureAwait(false);
+                        ReleaseChannelClaim(claimedHubKey, claimedChannel);
+                        await serverCancelCts.CancelAsync().ConfigureAwait(false);
                     }
                 }
 
-                bool allowed;
+                using var sessionEndRegistration = _sessionToken.Register(
+                    static state =>
+                    {
+                        var (self, desc, strm, hubKey, claimed, cts) = ((
+                            SessionServer,
+                            OperationDescriptor,
+                            IDuplexStream,
+                            string?,
+                            LiveStream?,
+                            CancellationTokenSource
+                        ))
+                            state!;
+                        if (desc.Shape == CallShape.ClientChannel)
+                        {
+                            self.ReleaseChannelClaim(hubKey, claimed);
+                            CancelIgnoringDisposed(cts);
+                        }
+                        else if (
+                            desc.Shape
+                                is CallShape.Unary
+                                    or CallShape.ServerStream
+                                    or CallShape.FileDownload
+                            && (
+                                strm is not IPeerEndObservable endObservable
+                                || !endObservable.PeerEndArrived
+                            )
+                        )
+                        {
+                            // OT-SES-317 / OT-SES-266 / OT-SES-321: a unary, server-stream, or file-download call
+                            // whose END had not arrived when the session ended will not start; cancel the check
+                            // immediately and drop the call.
+                            CancelIgnoringDisposed(cts);
+                        }
+                    },
+                    (this, descriptor, stream, claimedHubKey, claimedChannel, serverCancelCts)
+                );
+
+                if (
+                    serverCancelCts.IsCancellationRequested
+                    || ShouldDropRateLimitCall(descriptor, stream)
+                )
+                {
+                    if (onReset is not null && stream is IResetObservable earlyObservable)
+                    {
+                        earlyObservable.ResetObserved -= onReset;
+                    }
+
+                    ReleaseChannelClaim(claimedHubKey, claimedChannel);
+                    return;
+                }
+
+                // Invoke AllowAsync: if it completes synchronously (without yielding), honor its result/exception
+                // directly without applying the async timeout bound (OT-SES-317, IOpenTransportRateLimiter).
+                var allowed = false;
+                var timedOut = false;
+                Exception? hookException = null;
                 try
                 {
-                    allowed = await rateLimiter
-                        .AllowAsync(
+                    ValueTask<bool> pending;
+                    try
+                    {
+                        pending = rateLimiter.AllowAsync(
                             new CallRateLimitContext(
                                 descriptor,
                                 principal,
@@ -3300,32 +3436,111 @@ public sealed partial class SessionServer : IAsyncDisposable
                                 CallContext.FromSession(_transport.Transport),
                                 _transport.Codec
                             ),
-                            limiterCts.Token
-                        )
-                        .ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                    when (limiterCts.IsCancellationRequested
-                        || Refusing
-                        || stream.PeerReset is not null
-                    )
-                {
-                    return;
-                }
-                catch (Exception)
-                {
-                    if (Refusing || stream.PeerReset is not null)
+                            checkCts.Token
+                        );
+                    }
+                    catch (Exception ex)
                     {
-                        return;
+                        hookException = ex;
+                        pending = default;
                     }
 
-                    await WriteStreamProblemAsync(
-                            stream,
-                            ProblemCodes.InternalError,
-                            cancellationToken
-                        )
-                        .ConfigureAwait(false);
-                    return;
+                    if (hookException is null)
+                    {
+                        if (pending.IsCompleted)
+                        {
+                            try
+                            {
+                                allowed = pending.GetAwaiter().GetResult();
+                            }
+                            catch (Exception ex)
+                            {
+                                hookException = ex;
+                            }
+                        }
+                        else
+                        {
+                            var checkTask = pending.AsTask();
+                            // winner: 0 = pending, 1 = check completed before timeout, 2 = timed out, 3 = server cancelled.
+                            // RunContinuationsAsynchronously ensures the call resumes outside cancellation callbacks so
+                            // earlier hook registrations observe cancellation before the handler starts (OT-SES-317).
+                            var winnerBox = new StrongBoxInt();
+                            var gate = new TaskCompletionSource<int>(
+                                TaskCreationOptions.RunContinuationsAsynchronously
+                            );
+                            using var serverCancelReg = serverCancelCts.Token.Register(
+                                static state =>
+                                {
+                                    var (w, g) = ((StrongBoxInt, TaskCompletionSource<int>))state!;
+                                    if (Interlocked.CompareExchange(ref w.Value, 3, 0) == 0)
+                                    {
+                                        g.TrySetResult(3);
+                                    }
+                                },
+                                (winnerBox, gate)
+                            );
+                            using var timeoutReg = timeoutCts is not null
+                                ? timeoutCts.Token.Register(
+                                    static state =>
+                                    {
+                                        var (w, g) = ((StrongBoxInt, TaskCompletionSource<int>))
+                                            state!;
+                                        if (Interlocked.CompareExchange(ref w.Value, 2, 0) == 0)
+                                        {
+                                            g.TrySetResult(2);
+                                        }
+                                    },
+                                    (winnerBox, gate)
+                                )
+                                : default;
+                            _ = checkTask.ContinueWith(
+                                static (completed, state) =>
+                                {
+                                    _ = completed.Exception;
+                                    var (w, g, tCts) = ((
+                                        StrongBoxInt,
+                                        TaskCompletionSource<int>,
+                                        CancellationTokenSource?
+                                    ))
+                                        state!;
+                                    var outcome = tCts is { IsCancellationRequested: true } ? 2 : 1;
+                                    if (Interlocked.CompareExchange(ref w.Value, outcome, 0) == 0)
+                                    {
+                                        g.TrySetResult(outcome);
+                                    }
+                                },
+                                (winnerBox, gate, timeoutCts),
+                                CancellationToken.None,
+                                TaskContinuationOptions.ExecuteSynchronously,
+                                TaskScheduler.Default
+                            );
+
+                            var outcome = await gate.Task.ConfigureAwait(false);
+                            if (outcome == 3)
+                            {
+                                Observe(checkTask);
+                                ReleaseChannelClaim(claimedHubKey, claimedChannel);
+                                return;
+                            }
+
+                            if (outcome == 2)
+                            {
+                                Observe(checkTask);
+                                timedOut = true;
+                            }
+                            else
+                            {
+                                try
+                                {
+                                    allowed = await checkTask.ConfigureAwait(false);
+                                }
+                                catch (Exception ex)
+                                {
+                                    hookException = ex;
+                                }
+                            }
+                        }
+                    }
                 }
                 finally
                 {
@@ -3335,20 +3550,131 @@ public sealed partial class SessionServer : IAsyncDisposable
                     }
                 }
 
-                if (Refusing || stream.PeerReset is not null)
+                if (
+                    serverCancelCts.IsCancellationRequested
+                    || ShouldDropRateLimitCall(descriptor, stream)
+                )
                 {
+                    ReleaseChannelClaim(claimedHubKey, claimedChannel);
                     return;
+                }
+
+                if (timedOut)
+                {
+                    ReportRateLimitFault(descriptor.Key, exception: null);
+                    if (_options.FailureModeDeny)
+                    {
+                        ReleaseChannelClaim(claimedHubKey, claimedChannel);
+                        if (!IsEnding() && stream.PeerReset is null)
+                        {
+                            await WriteStreamProblemAsync(
+                                    stream,
+                                    ProblemCodes.InternalError,
+                                    cancellationToken
+                                )
+                                .ConfigureAwait(false);
+                        }
+
+                        return;
+                    }
+
+                    // failureModeDeny is false (default): fail-open on timeout.
+                    allowed = true;
+                }
+                else if (hookException is not null)
+                {
+                    ReportRateLimitFault(descriptor.Key, hookException);
+                    if (_options.FailureModeDeny)
+                    {
+                        ReleaseChannelClaim(claimedHubKey, claimedChannel);
+                        if (!IsEnding() && stream.PeerReset is null)
+                        {
+                            await WriteStreamProblemAsync(
+                                    stream,
+                                    ProblemCodes.InternalError,
+                                    cancellationToken
+                                )
+                                .ConfigureAwait(false);
+                        }
+
+                        return;
+                    }
+
+                    // failureModeDeny is false (default): fail-open on hook exception.
+                    allowed = true;
                 }
 
                 if (!allowed)
                 {
-                    await WriteStreamProblemAsync(
-                            stream,
-                            ProblemCodes.TooManyCalls,
+                    ReleaseChannelClaim(claimedHubKey, claimedChannel);
+                    if (!IsEnding() && stream.PeerReset is null)
+                    {
+                        await WriteStreamProblemAsync(
+                                stream,
+                                ProblemCodes.TooManyCalls,
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false);
+                    }
+
+                    return;
+                }
+
+                // OT-SES-317: if a REFRESH replaced the principal while OT-SES-317 ran and the call is let through,
+                // re-run OT-SES-312 with the new principal at once before OT-SES-314 (without repeating OT-SES-317).
+                while (true)
+                {
+                    SessionPrincipal? refreshedPrincipal = null;
+                    var refreshedVersion = principalVersion;
+                    lock (_gate)
+                    {
+                        if (_principalVersion != principalVersion)
+                        {
+                            refreshedPrincipal = _principal;
+                            refreshedVersion = _principalVersion;
+                        }
+                    }
+
+                    if (refreshedVersion == principalVersion)
+                    {
+                        break;
+                    }
+
+                    principal = refreshedPrincipal;
+                    principalVersion = refreshedVersion;
+
+                    var reauthOutcome = await AuthorizeAsync(
+                            principal,
+                            descriptor,
                             cancellationToken
                         )
                         .ConfigureAwait(false);
-                    return;
+                    if (
+                        reauthOutcome == AuthorizationOutcome.Ending
+                        || ShouldDropRateLimitCall(descriptor, stream)
+                    )
+                    {
+                        ReleaseChannelClaim(claimedHubKey, claimedChannel);
+                        return;
+                    }
+
+                    if (reauthOutcome != AuthorizationOutcome.Allow)
+                    {
+                        ReleaseChannelClaim(claimedHubKey, claimedChannel);
+                        if (!IsEnding() && stream.PeerReset is null)
+                        {
+                            await WriteStreamProblemAsync(
+                                    stream,
+                                    reauthOutcome == AuthorizationOutcome.Deny
+                                        ? ProblemCodes.Forbidden
+                                        : ProblemCodes.InternalError,
+                                    cancellationToken
+                                )
+                                .ConfigureAwait(false);
+                        }
+
+                        return;
+                    }
                 }
             }
 
@@ -3356,6 +3682,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             // of an ended session has nothing left to carry.
             if (Refusing || (descriptor.Shape == CallShape.ClientChannel && IsEnding()))
             {
+                ReleaseChannelClaim(claimedHubKey, claimedChannel);
                 return;
             }
 
@@ -3394,10 +3721,20 @@ public sealed partial class SessionServer : IAsyncDisposable
             {
                 // A client channel holds no input: it ends with the session.
                 await DriveClientChannelAsync(
-                        stream,
+                        claimedChannel!,
                         descriptor,
                         principalVersion,
-                        created => live = created,
+                        () =>
+                        {
+                            if (
+                                onClaimReset is not null
+                                && stream is IResetObservable joinedObservable
+                            )
+                            {
+                                joinedObservable.ResetObserved -= onClaimReset;
+                                onClaimReset = null;
+                            }
+                        },
                         _sessionToken
                     )
                     .ConfigureAwait(false);
@@ -3639,6 +3976,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
         finally
         {
+            if (onClaimReset is not null && stream is IResetObservable claimObservable)
+            {
+                claimObservable.ResetObserved -= onClaimReset;
+            }
+
             // Whatever ended the call, the frames the transport kept for it, which nobody reads now, go with their charge
             // (OT-SES-930): a refused OPEN, a stream the peer reset before it was read, a call that ended on a timeout.
             if ((live is null ? stream : live.Inner) is IDroppableStream unread)
@@ -3709,6 +4051,67 @@ public sealed partial class SessionServer : IAsyncDisposable
             {
                 await ReleaseTransportAsync(releasable).ConfigureAwait(false);
             }
+        }
+    }
+
+    private static readonly TimeSpan MaxRateLimitTimerDelay = TimeSpan.FromMilliseconds(
+        uint.MaxValue - 1
+    );
+
+    private bool ShouldDropRateLimitCall(OperationDescriptor descriptor, IDuplexStream stream) =>
+        Refusing
+        || stream.PeerReset is not null
+        || (descriptor.Shape == CallShape.ClientChannel && IsEnding())
+        || (
+            IsEnding()
+            && descriptor.Shape
+                is CallShape.Unary
+                    or CallShape.ServerStream
+                    or CallShape.FileDownload
+            && (stream is not IPeerEndObservable endObservable || !endObservable.PeerEndArrived)
+        );
+
+    private void ReleaseChannelClaim(string? hubKey, LiveStream? claimed)
+    {
+        if (hubKey is null || claimed is null)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (_channels.TryGetValue(hubKey, out var current) && ReferenceEquals(current, claimed))
+            {
+                _channels.Remove(hubKey);
+            }
+        }
+    }
+
+    private sealed class StrongBoxInt
+    {
+        public int Value;
+    }
+
+    private void ReportRateLimitFault(string operationKey, Exception? exception)
+    {
+        SessionTelemetry.RateLimitFault(
+            _transport.Transport,
+            operationKey,
+            _options.FailureModeDeny,
+            exception
+        );
+        _options.OnRateLimiterFailed?.Invoke(operationKey, exception);
+    }
+
+    private static void CancelIgnoringDisposed(CancellationTokenSource cts)
+    {
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Check already completed.
         }
     }
 

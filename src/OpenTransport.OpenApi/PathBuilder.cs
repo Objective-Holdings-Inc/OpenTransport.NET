@@ -13,7 +13,7 @@ namespace OpenTransport.OpenApi;
 
 internal sealed partial class PathBuilder
 {
-    private static readonly int[] ImpliedProblems = [400, 401, 403, 404, 413, 429, 500];
+    private static readonly int[] ImpliedProblems = [400, 401, 403, 404, 413, 429, 500, 503];
 
     // The compact JSON each written node costs beyond its values: the keys, quotes, colons, commas and fixed literals the
     // emitter writes for it. A value's text is charged with it, before the value is built or copied (#173).

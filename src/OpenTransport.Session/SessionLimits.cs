@@ -152,6 +152,12 @@ public static class SessionLimits
     public const int TerminalWriteDeadlineCeilingSeconds = 30;
 
     /// <summary>
+    /// Default of the server option <c>rateLimitTimeout</c>, in milliseconds: how long the server waits for an
+    /// optional per-call rate-limit check before treating it as timed out (OT-SES-317, OT-SES-803, point P140).
+    /// </summary>
+    internal const int RateLimitTimeoutMilliseconds = 20;
+
+    /// <summary>
     /// Bytes buffered per session, received and queued to send. Past this the session closes
     /// <c>overloaded</c> (section 12, OT-SES-950).
     /// </summary>

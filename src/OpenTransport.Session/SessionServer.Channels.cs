@@ -230,23 +230,23 @@ public sealed partial class SessionServer
     }
 
     private async Task DriveClientChannelAsync(
-        IDuplexStream stream,
+        LiveStream opened,
         OperationDescriptor descriptor,
         long principalVersion,
-        Action<LiveStream> register,
+        Action onJoinedLive,
         CancellationToken cancellationToken
     )
     {
-        // The descriptor of a client channel names its hub: the constructor refuses one that does not.
-        var hubKey =
-            descriptor.HubKey
-            ?? throw new InvalidOperationException("A client channel names its hub.");
+        // Step 5 (OT-SES-313) claimed _channels[hubKey] before OT-SES-317. Here we finish joining _live
+        // (re-checking authorization if a REFRESH raced) and read the client's END (OT-SES-610, OT-SES-613).
+        var box =
+            opened.Channel
+            ?? throw new InvalidOperationException("The client channel has no state.");
+        var hubKey = box.HubKey;
+        var stream = opened.Inner;
 
-        var box = new ClientChannelBox(hubKey);
-        var occupied = false;
         var authOutcome = AuthorizationOutcome.Allow;
         var checkedVersion = principalVersion;
-        LiveStream? opened = null;
         BeforeLiveJoin?.Invoke();
         while (true)
         {
@@ -269,18 +269,14 @@ public sealed partial class SessionServer
                     {
                         storedVersion = _principalVersion;
                     }
-                    else if (_channels.ContainsKey(hubKey))
+                    else if (stream.PeerReset is not null)
                     {
-                        occupied = true;
+                        authOutcome = AuthorizationOutcome.Ending;
                         break;
                     }
                     else
                     {
-                        opened = CreateLive(descriptor, stream);
-                        opened.Channel = box;
-                        register(opened);
                         _live.Add(opened);
-                        _channels.Add(hubKey, opened);
                         break;
                     }
                 }
@@ -304,12 +300,14 @@ public sealed partial class SessionServer
 
         if (authOutcome == AuthorizationOutcome.Ending)
         {
+            ReleaseChannelClaim(hubKey, opened);
             return;
         }
 
         // OT-SES-253: a refresh stored after the open was judged and took its snapshot without this stream.
         if (authOutcome != AuthorizationOutcome.Allow)
         {
+            ReleaseChannelClaim(hubKey, opened);
             await WriteStreamProblemAsync(
                     stream,
                     authOutcome == AuthorizationOutcome.Deny
@@ -321,17 +319,7 @@ public sealed partial class SessionServer
             return;
         }
 
-        if (occupied)
-        {
-            await WriteStreamProblemAsync(stream, ProblemCodes.ClientAlreadyOpen, cancellationToken)
-                .ConfigureAwait(false);
-            return;
-        }
-
-        if (opened is null)
-        {
-            throw new InvalidOperationException("The client channel was not registered.");
-        }
+        onJoinedLive();
 
         // The call token is what a refresh re-judge cancels (OT-SES-253). The session token stays up.
         using var callStop = CancellationTokenSource.CreateLinkedTokenSource(

@@ -75,6 +75,14 @@ internal sealed class DeskCatalog : IOperationCatalog
                 ["member"],
                 problems: [400, 413]
             ),
+            ["v1/items/file/{id}"] = new OperationDescriptor(
+                "v1/items/file/{id}",
+                CallShape.FileDownload,
+                [new ParameterSlot("id", SlotKind.Uuid)],
+                ["member"],
+                problems: [404],
+                file: FileContract.ForDownload(["application/octet-stream"], maxBytes: 1_024)
+            ),
             ["v1/alerts/client"] = Op(
                 "v1/alerts/client",
                 CallShape.ClientChannel,

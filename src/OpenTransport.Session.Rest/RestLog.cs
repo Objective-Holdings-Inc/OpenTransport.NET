@@ -8,6 +8,8 @@ namespace OpenTransport.Session.Rest;
 // exception type: a parser exception can carry the raw bearer token, which is never logged.
 internal static partial class RestLog
 {
+    internal const string Category = "OpenTransport.Session.Rest";
+
     [LoggerMessage(
         EventId = 1,
         Level = LogLevel.Error,

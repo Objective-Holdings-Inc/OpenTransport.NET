@@ -79,14 +79,50 @@ public sealed class RestHostOptions
     /// <summary>The total byte limit for a framed REST client-stream request body.</summary>
     public long ClientStreamLimit { get; }
 
+    private readonly TimeSpan _rateLimitTimeout = TimeSpan.FromMilliseconds(
+        SessionLimits.RateLimitTimeoutMilliseconds
+    );
+
     /// <summary>
-    /// Optional per-call rate limiter invoked after authentication and authorization, before body reading and
-    /// handler execution. When set explicitly, this limiter takes precedence over any DI registration. When
-    /// <see langword="null"/>, <see cref="RestEndpointRuntime"/> falls back to an
+    /// Optional per-call rate limiter invoked after authentication, authorization, and drain, before body reading and
+    /// handler execution (OT-SES-803 step 9, OT-SES-317). When set explicitly, this limiter takes precedence over any
+    /// DI registration. When <see langword="null"/>, <see cref="RestEndpointRuntime"/> falls back to an
     /// <see cref="IOpenTransportRateLimiter"/> registered in <c>HttpContext.RequestServices</c>, or performs no
     /// per-call rate limiting when none is registered.
     /// </summary>
     public IOpenTransportRateLimiter? RateLimiter { get; init; }
+
+    /// <summary>
+    /// Duration the server waits for an optional per-call rate-limit check on <see cref="TimeProvider"/> before
+    /// signalling cancellation and treating the check as timed out (OT-SES-317, OT-SES-803 step 9, point P140).
+    /// Default 20 ms; <see cref="TimeSpan.Zero"/> disables the timeout; no upper bound. Values below zero throw
+    /// <see cref="ArgumentOutOfRangeException"/> at construction.
+    /// </summary>
+    public TimeSpan RateLimitTimeout
+    {
+        get => _rateLimitTimeout;
+        init
+        {
+            if (value < TimeSpan.Zero)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(RateLimitTimeout),
+                    value,
+                    "rateLimitTimeout must be zero or greater (OT-SES-317)."
+                );
+            }
+
+            _rateLimitTimeout = value;
+        }
+    }
+
+    /// <summary>
+    /// Governs what happens when the optional per-call rate-limit check times out or throws (OT-SES-317, OT-SES-803
+    /// step 9, point P140). Default <see langword="false"/> (fail-open: lets the call through). When
+    /// <see langword="true"/>, answers 500 <c>internal-error</c> with <c>detail</c> null and does not invoke the
+    /// handler.
+    /// </summary>
+    public bool FailureModeDeny { get; init; }
 
     /// <summary>
     /// Optional transport-neutral mapper invoked on unhandled handler exceptions. When set explicitly, this mapper
@@ -233,6 +269,8 @@ public sealed class RestHostOptions
         new(Validator, TimeProvider, IsDraining, MessageLimit, Authorizer, ClientStreamLimit)
         {
             RateLimiter = RateLimiter,
+            RateLimitTimeout = RateLimitTimeout,
+            FailureModeDeny = FailureModeDeny,
             ExceptionMapper = ExceptionMapper,
             CorsPolicyName = policyName,
             RequestTimeout = RequestTimeout,

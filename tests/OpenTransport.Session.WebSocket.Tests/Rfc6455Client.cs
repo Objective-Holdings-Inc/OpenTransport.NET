@@ -40,9 +40,12 @@ internal sealed class Rfc6455Client : IAsyncDisposable
         "CA2000:Dispose objects before losing scope",
         Justification = "The caller disposes the client, which owns the TcpClient."
     )]
-    internal static async Task<Rfc6455Client> ConnectReadyAsync(Loopback loop)
+    internal static Task<Rfc6455Client> ConnectReadyAsync(Loopback loop) =>
+        ConnectReadyAsync(loop.Port, "/desk-ws");
+
+    internal static async Task<Rfc6455Client> ConnectReadyAsync(int port, string path)
     {
-        var client = await ConnectUpgradedAsync(loop.Port, "/desk-ws").ConfigureAwait(false);
+        var client = await ConnectUpgradedAsync(port, path).ConfigureAwait(false);
         try
         {
             using var bound = new CancellationTokenSource(TestBounds.Limit);
@@ -188,6 +191,29 @@ internal sealed class Rfc6455Client : IAsyncDisposable
         ReadOnlyMemory<byte> payload,
         CancellationToken cancellationToken
     ) => SendFrameAsync(opcode: 0xA, payload, fin: true, cancellationToken);
+
+    /// <summary>
+    /// Sends a ping and reads its pong. The server reads in order, so it has then read everything sent before the ping.
+    /// A message or a close before the pong is an error.
+    /// </summary>
+    internal async Task PingRoundTripAsync(CancellationToken cancellationToken)
+    {
+        await SendFrameAsync(opcode: 0x9, ReadOnlyMemory<byte>.Empty, fin: true, cancellationToken)
+            .ConfigureAwait(false);
+        while (true)
+        {
+            var (opcode, _) = await ReadFrameAsync(cancellationToken).ConfigureAwait(false);
+            if (opcode == 0xA)
+            {
+                return;
+            }
+
+            if (opcode is 0x2 or 0x8)
+            {
+                throw new IOException($"The server sent opcode {opcode} before the pong.");
+            }
+        }
+    }
 
     /// <summary>Reads to the next ping frame and returns its payload. A close frame first is an error.</summary>
     internal async Task<byte[]> ReceivePingAsync(CancellationToken cancellationToken)

@@ -431,7 +431,8 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
     /// This host has no <c>ILogger</c> dependency: a failure of the scope factory, its attach, its
     /// refresh hook or a late disposal closes or ends the session and is not logged, unlike
     /// <c>WebSocketSessionHost</c>, which logs it at <c>Error</c>. A failed call scope initializer is
-    /// not logged by this host either.
+    /// not logged by this host either. Per-call rate-limit timeouts and exceptions (OT-SES-317) are
+    /// reported through <see cref="SessionTelemetry"/> rather than <c>ILogger</c>.
     /// </remarks>
     /// <param name="listenerOptions">The listener options. Liveness fields are overwritten from <paramref name="options"/>.</param>
     /// <param name="mount">The service mount, without a leading slash.</param>
@@ -512,7 +513,8 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
     /// This host has no <c>ILogger</c> dependency: a failure of the scope factory, its attach, its
     /// refresh hook or a late disposal closes or ends the session and is not logged, unlike
     /// <c>WebSocketSessionHost</c>, which logs it at <c>Error</c>. A failed call scope initializer is
-    /// not logged by this host either.
+    /// not logged by this host either. Per-call rate-limit timeouts and exceptions (OT-SES-317) are
+    /// reported through <see cref="SessionTelemetry"/> rather than <c>ILogger</c>.
     /// </remarks>
     /// <param name="listener">The listener. The caller keeps it.</param>
     /// <param name="mount">The service mount, without a leading slash.</param>

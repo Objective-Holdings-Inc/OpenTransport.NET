@@ -106,7 +106,7 @@ does not set `schema`. A server-stream request and a client-stream response stay
 `application/json` and `application/msgpack`.
 GET and DELETE have no request body. Success is **200** for every method (OT-SES-820;
 OpenEndpoints' 202 for POST does not apply here). Problems: every listed status plus
-400, 401, 403, 404, 413, 429 and 500, protocol `Problem` / `ProblemError`
+400, 401, 403, 404, 413, 429, 500 and 503, protocol `Problem` / `ProblemError`
 (`session.md` section 3.3). A catalog type named `Problem` or `ProblemError` is
 refused unless it is that protocol object.
 

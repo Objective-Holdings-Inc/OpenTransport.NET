@@ -515,7 +515,9 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
             (context, exception, outcome) =>
                 WebSocketLog.Report(logger, context, exception, outcome),
             operationKey => WebSocketLog.ProblemDowngraded(logger, operationKey),
-            (kind, exception) => WebSocketLog.ReportScopeFault(logger, kind, exception)
+            (kind, exception) => WebSocketLog.ReportScopeFault(logger, kind, exception),
+            (operationKey, exception) =>
+                WebSocketLog.ReportRateLimiterFailure(logger, operationKey, exception)
         );
     }
 

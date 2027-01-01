@@ -480,6 +480,8 @@ OpenTransport.Session.SessionOptions.ExceptionMapper.get -> OpenTransport.Sessio
 OpenTransport.Session.SessionOptions.ExceptionMapper.init -> void
 OpenTransport.Session.SessionOptions.ExpiryGrace.get -> System.TimeSpan
 OpenTransport.Session.SessionOptions.ExpiryGrace.init -> void
+OpenTransport.Session.SessionOptions.FailureModeDeny.get -> bool
+OpenTransport.Session.SessionOptions.FailureModeDeny.init -> void
 OpenTransport.Session.SessionOptions.FileMessageLimitBytes.get -> int
 OpenTransport.Session.SessionOptions.FileMessageLimitBytes.init -> void
 OpenTransport.Session.SessionOptions.HandshakeTimeout.get -> System.TimeSpan
@@ -498,6 +500,8 @@ OpenTransport.Session.SessionOptions.OnCredentialRefreshed.get -> System.Action<
 OpenTransport.Session.SessionOptions.OnCredentialRefreshed.init -> void
 OpenTransport.Session.SessionOptions.OriginPolicy.get -> OpenTransport.Session.IOpenTransportOriginPolicy?
 OpenTransport.Session.SessionOptions.OriginPolicy.init -> void
+OpenTransport.Session.SessionOptions.RateLimitTimeout.get -> System.TimeSpan
+OpenTransport.Session.SessionOptions.RateLimitTimeout.init -> void
 OpenTransport.Session.SessionOptions.RateLimiter.get -> OpenTransport.Session.IOpenTransportRateLimiter?
 OpenTransport.Session.SessionOptions.RateLimiter.init -> void
 OpenTransport.Session.SessionOptions.RefreshPolicy.get -> OpenTransport.Session.IRefreshPolicy!

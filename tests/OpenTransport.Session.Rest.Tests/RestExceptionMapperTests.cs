@@ -445,6 +445,7 @@ internal sealed class RestExceptionMapperTests
                     new RestHostOptions(new RestValidator())
                     {
                         RateLimiter = new ThrowingRateLimiter(),
+                        FailureModeDeny = true,
                     }
                 )
                 .ConfigureAwait(false)

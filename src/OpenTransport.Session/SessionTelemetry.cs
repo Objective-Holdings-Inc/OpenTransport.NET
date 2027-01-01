@@ -33,6 +33,14 @@ namespace OpenTransport.Session;
 /// <c>transport</c>, <c>http.version</c>, and <c>fault.stage</c> (<c>origin_policy</c>, <c>connect_refusal</c>, or
 /// <c>session_start</c>).
 /// </para>
+/// <para>
+/// When a per-call rate-limit check times out or throws (OT-SES-317), the counter
+/// <c>opentransport.session.rate_limit_faults</c> (unit <c>{fault}</c>) increments and the error activity
+/// <c>opentransport.session.rate_limit_fault</c> (kind <see cref="ActivityKind.Server"/>, status
+/// <see cref="ActivityStatusCode.Error"/>) records the fault (and exception when thrown). Both carry the tags
+/// <c>transport</c>, <c>operation</c> (catalog key template), <c>fault.kind</c> (<c>timeout</c> or <c>exception</c>),
+/// and <c>failure_mode_deny</c> (<see langword="true"/> or <see langword="false"/>).
+/// </para>
 /// </remarks>
 public static class SessionTelemetry
 {
@@ -43,12 +51,17 @@ public static class SessionTelemetry
     internal const string EstablishedName = "opentransport.session.established";
     internal const string AcceptFaultActivityName = "opentransport.session.accept_fault";
     internal const string AcceptFaultsName = "opentransport.session.accept_faults";
+    internal const string RateLimitFaultActivityName = "opentransport.session.rate_limit_fault";
+    internal const string RateLimitFaultsName = "opentransport.session.rate_limit_faults";
     internal const string TransportTag = "transport";
     internal const string HttpVersionTag = "http.version";
     internal const string FaultStageTag = "fault.stage";
     internal const string OriginPolicyFaultStage = "origin_policy";
     internal const string ConnectRefusalFaultStage = "connect_refusal";
     internal const string SessionStartFaultStage = "session_start";
+    internal const string OperationTag = "operation";
+    internal const string FaultKindTag = "fault.kind";
+    internal const string FailureModeDenyTag = "failure_mode_deny";
 
     private static readonly ActivitySource Source = new(Name);
     private static readonly Meter SessionMeter = new(Name);
@@ -61,6 +74,11 @@ public static class SessionTelemetry
         AcceptFaultsName,
         unit: "{fault}",
         description: "Session accept faults."
+    );
+    private static readonly Counter<long> RateLimitFaults = SessionMeter.CreateCounter<long>(
+        RateLimitFaultsName,
+        unit: "{fault}",
+        description: "Per-call rate-limit checks that timed out or threw."
     );
 
     /// <summary>
@@ -174,6 +192,56 @@ public static class SessionTelemetry
         finally
         {
             Activity.Current = previous;
+        }
+    }
+
+    /// <summary>
+    /// Reports a per-call rate-limit timeout (<paramref name="exception"/> is <see langword="null"/>) or exception
+    /// through <see cref="SessionTelemetry"/> (OT-SES-317), so hosts without <c>ILogger</c> (such as WebTransport)
+    /// surface fail-open and fail-closed rate-limit faults.
+    /// </summary>
+    internal static void RateLimitFault(
+        SessionTransportKind transport,
+        string operationKey,
+        bool failureModeDeny,
+        Exception? exception
+    )
+    {
+        var transportName = TransportName(transport);
+        var faultKind = exception is null ? "timeout" : "exception";
+        RateLimitFaults.Add(
+            1,
+            new KeyValuePair<string, object?>(TransportTag, transportName),
+            new KeyValuePair<string, object?>(OperationTag, operationKey),
+            new KeyValuePair<string, object?>(FaultKindTag, faultKind),
+            new KeyValuePair<string, object?>(FailureModeDenyTag, failureModeDeny)
+        );
+        if (!Source.HasListeners())
+        {
+            return;
+        }
+
+        using var activity = Source.StartActivity(
+            RateLimitFaultActivityName,
+            ActivityKind.Server,
+            parentContext: default,
+            tags:
+            [
+                new KeyValuePair<string, object?>(TransportTag, transportName),
+                new KeyValuePair<string, object?>(OperationTag, operationKey),
+                new KeyValuePair<string, object?>(FaultKindTag, faultKind),
+                new KeyValuePair<string, object?>(FailureModeDenyTag, failureModeDeny),
+            ]
+        );
+        if (activity is null)
+        {
+            return;
+        }
+
+        activity.SetStatus(ActivityStatusCode.Error);
+        if (exception is not null)
+        {
+            activity.AddException(exception);
         }
     }
 

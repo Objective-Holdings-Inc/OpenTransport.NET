@@ -151,6 +151,7 @@ internal sealed class GoldenTests
         Expect.That(get["responses"]!["200"] is not null, "200 success");
         Expect.That(get["responses"]!["400"] is not null, "implied 400");
         Expect.That(get["responses"]!["500"] is not null, "implied 500");
+        Expect.That(get["responses"]!["503"] is not null, "implied 503");
         Expect.That(get["security"] is JsonArray, "bearer on the operation");
         Expect.That(
             get["x-roles"]!.AsArray().Any(n => n!.GetValue<string>() == "reader"),
