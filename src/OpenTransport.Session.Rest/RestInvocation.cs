@@ -15,6 +15,7 @@ public sealed class RestInvocation
     private RestCompletion _completion = RestCompletion.None;
     private byte[]? _unary;
     private IAsyncEnumerable<ReadOnlyMemory<byte>>? _stream;
+    private TransferFile? _fileDownload;
     private Problem? _problem;
 
     internal RestInvocation(
@@ -84,6 +85,16 @@ public sealed class RestInvocation
         _stream = items;
     }
 
+    /// <summary>Answers with a streamed file download (OT-SES-324, OT-SES-822, OT-SES-834).</summary>
+    /// <param name="result">The file download metadata and byte chunks.</param>
+    public void CompleteFileDownload(TransferFile result)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        EnsureNone();
+        _completion = RestCompletion.FileDownload;
+        _fileDownload = result;
+    }
+
     /// <summary>Answers with a problem. The runtime maps reserved types and undeclared statuses to 500.</summary>
     /// <param name="problem">The problem the handler raised.</param>
     public void CompleteProblem(Problem problem)
@@ -117,6 +128,8 @@ public sealed class RestInvocation
     internal ReadOnlyMemory<byte> UnaryPayload => _unary ?? ReadOnlyMemory<byte>.Empty;
 
     internal IAsyncEnumerable<ReadOnlyMemory<byte>>? ServerStream => _stream;
+
+    internal TransferFile? FileDownload => _fileDownload;
 
     internal Problem? Problem => _problem;
 
@@ -156,4 +169,5 @@ internal enum RestCompletion
     ServerStream = 2,
     Problem = 3,
     ProtocolProblem = 4,
+    FileDownload = 5,
 }

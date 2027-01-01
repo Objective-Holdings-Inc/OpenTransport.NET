@@ -22,6 +22,7 @@ public sealed class OperationDescriptor
     /// <param name="hubKey">The hub path of a client channel, a <c>push</c>, or a record <c>Open</c>.</param>
     /// <param name="recordHub"><see langword="true"/> when this descriptor is a record hub's <c>Open</c> (OT-SES-700).</param>
     /// <param name="problems">The operation's catalog <c>problems</c> statuses (OT-CAT-063, OT-SES-410).</param>
+    /// <param name="file">The file transfer contract for <see cref="CallShape.FileDownload"/> or <see cref="CallShape.FileUpload"/> (OT-CAT-065 to 069).</param>
     public OperationDescriptor(
         string key,
         CallShape shape,
@@ -29,7 +30,8 @@ public sealed class OperationDescriptor
         IReadOnlyList<string>? roles,
         string? hubKey = null,
         bool recordHub = false,
-        IReadOnlyList<int>? problems = null
+        IReadOnlyList<int>? problems = null,
+        FileContract? file = null
     )
     {
         ArgumentNullException.ThrowIfNull(key);
@@ -65,6 +67,37 @@ public sealed class OperationDescriptor
             );
         }
 
+        var isFileShape = shape is CallShape.FileDownload or CallShape.FileUpload;
+        if (isFileShape && file is null)
+        {
+            throw new ArgumentException(
+                "A file-download or file-upload operation requires a FileContract (OT-CAT-065, OT-CAT-066).",
+                nameof(file)
+            );
+        }
+
+        if (!isFileShape && file is not null)
+        {
+            throw new ArgumentException(
+                "Only file-download and file-upload operations may carry a FileContract (OT-CAT-065, OT-CAT-066).",
+                nameof(file)
+            );
+        }
+
+        if (shape == CallShape.FileDownload && file is { } download)
+        {
+            foreach (var mediaType in download.MediaTypes)
+            {
+                if (FileContract.IsActiveMediaType(mediaType))
+                {
+                    throw new ArgumentException(
+                        $"A file-download operation must not allow active media type '{mediaType}' (OT-CAT-067).",
+                        nameof(file)
+                    );
+                }
+            }
+        }
+
         Key = key;
         Shape = shape;
         Parameters = parameters;
@@ -86,6 +119,7 @@ public sealed class OperationDescriptor
         HubKey = hubKey;
         IsRecordHub = recordHub;
         Problems = problems ?? [];
+        File = file;
     }
 
     /// <summary>The composed path.</summary>
@@ -109,9 +143,16 @@ public sealed class OperationDescriptor
     /// <summary>The catalog <c>problems</c> statuses this operation may raise (OT-SES-410).</summary>
     public IReadOnlyList<int> Problems { get; }
 
+    /// <summary>The file transfer contract for <see cref="CallShape.FileDownload"/> or <see cref="CallShape.FileUpload"/> (OT-CAT-065 to 069).</summary>
+    public FileContract? File { get; }
+
     /// <summary>Whether this stream lives on across a refresh and must be re-judged (OT-SES-253).</summary>
     public bool IsLongLived =>
-        Shape is CallShape.ServerStream or CallShape.Duplex or CallShape.ClientChannel;
+        Shape
+            is CallShape.ServerStream
+                or CallShape.Duplex
+                or CallShape.ClientChannel
+                or CallShape.FileDownload;
 }
 
 /// <summary>The operations of one service mount.</summary>

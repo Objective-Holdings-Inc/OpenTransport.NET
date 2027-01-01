@@ -17,6 +17,7 @@ internal enum SessionScopeFaultKind
     RefreshHookTimedOut,
     LateDisposalFailed,
     InvalidRecordHubs,
+    AbandonedMoveFailed,
 }
 
 /// <summary>The server options of spec/session.md section 4.5 (informative) and section 12.</summary>
@@ -133,6 +134,15 @@ public sealed class SessionOptions
     /// </summary>
     public int SessionBufferBytes { get; init; } = SessionLimits.SessionBufferedBytes;
 
+    /// <summary>
+    /// The operation message limit of a <c>file-download</c> and a <c>file-upload</c> in bytes (OT-SES-328), default 4 MiB.
+    /// A server may lower a limit and never raise it (section 12), so the ceiling is 4 MiB and a value above it throws, and
+    /// the floor is 98,304 bytes: a chunk of 65,536 bytes is 87,411 bytes of JSON. A value outside that range throws at
+    /// construction, as the library does not cap it silently. It applies to the chunks a server writes and reads on those
+    /// two operations only; a client reads them at the 4 MiB ceiling and writes chunks of 65,536 bytes, which fit at the floor.
+    /// </summary>
+    public int FileMessageLimitBytes { get; init; } = SessionLimits.FileMessageLimitBytes;
+
     /// <summary>Check 5 of OT-SES-252. Default: a newer <c>iat</c> when both credentials have one.</summary>
     public IRefreshPolicy RefreshPolicy { get; init; } = DefaultRefreshPolicy.Instance;
 
@@ -205,7 +215,9 @@ public sealed class SessionOptions
     /// factory that returned no scope and for a record hub list with a null hub, an empty operation
     /// key or a key used twice. A record hub list whose enumeration or operation key read threw is
     /// reported with that exception. A fault that closes the session is reported after the close. A
-    /// host that reports sets it on the options it builds a server with.
+    /// file download whose pending chunk move or dispose faults after its write gave up waiting is
+    /// reported as <see cref="SessionScopeFaultKind.AbandonedMoveFailed"/>. A host that reports sets
+    /// it on the options it builds a server with.
     /// </summary>
     internal Action<SessionScopeFaultKind, Exception?>? OnSessionScopeFault { get; init; }
 
@@ -286,6 +298,7 @@ public sealed class SessionOptions
             TerminalWriteDeadline = TerminalWriteDeadline,
             HeldInputDeadline = HeldInputDeadline,
             SessionBufferBytes = SessionBufferBytes,
+            FileMessageLimitBytes = FileMessageLimitBytes,
             RefreshPolicy = RefreshPolicy,
             Authorizer = Authorizer,
             OriginPolicy = originPolicy,
@@ -334,7 +347,8 @@ public sealed class SessionOptions
     /// interval is below 1 s or above 10 s, the WebSocket ping interval is below 1 s or above 15 s, the re-judge
     /// deadline or the refresh validation deadline is not greater than zero and at most 30 s, a lifetime is not
     /// positive, the maximum credential lifetime is below 30 s or above 24 hours, the session buffer is below one byte or
-    /// above 16 MiB, or the stream-reset dispose bound is not positive.
+    /// above 16 MiB, the file message limit is below 98,304 bytes or above 4 MiB, or the stream-reset dispose bound is
+    /// not positive.
     /// </exception>
     public void Validate()
     {
@@ -353,6 +367,18 @@ public sealed class SessionOptions
                 nameof(SessionBufferBytes),
                 SessionBufferBytes,
                 "sessionBufferBytes is at least one byte and at most 16 MiB (OT-SES-930)."
+            );
+        }
+
+        if (
+            FileMessageLimitBytes < SessionLimits.FileMessageLimitFloorBytes
+            || FileMessageLimitBytes > SessionLimits.FileMessageLimitBytes
+        )
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(FileMessageLimitBytes),
+                FileMessageLimitBytes,
+                "fileMessageLimitBytes is at least 98,304 bytes and at most 4 MiB (OT-SES-328, section 12)."
             );
         }
 

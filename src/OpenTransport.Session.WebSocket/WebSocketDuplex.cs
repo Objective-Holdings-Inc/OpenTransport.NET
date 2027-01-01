@@ -63,6 +63,10 @@ internal sealed class WebSocketDuplex
     // The call that sent the RESET observes the answer, when it still holds the stream; the session holds nothing of it.
     private readonly Dictionary<ulong, WeakReference<WebSocketMuxStream>> _awaitingResets = [];
 
+    // OT-SES-950: the message limit of an operation stream, judged from its OPEN (server only; null keeps
+    // MessagePayload).
+    private readonly Func<ReadOnlyMemory<byte>, int>? _operationMessageLimit;
+
     private WebSocketDuplex(
         WebSocketWire wire,
         SessionCodecKind codec,
@@ -73,7 +77,8 @@ internal sealed class WebSocketDuplex
         int sessionBufferBytes,
         TimeProvider silenceClock,
         TimeSpan? pingInterval,
-        IPAddress? remoteAddress = null
+        IPAddress? remoteAddress = null,
+        Func<ReadOnlyMemory<byte>, int>? operationMessageLimit = null
     )
     {
         _wire = wire;
@@ -82,6 +87,7 @@ internal sealed class WebSocketDuplex
         Codec = codec;
         Transport = SessionTransportKind.WebSocket;
         RemoteAddress = CallContext.NormalizeRemoteAddress(remoteAddress);
+        _operationMessageLimit = operationMessageLimit;
         _limits = new BindingLimits(
             clock,
             resetDisposeTimeout,
@@ -120,7 +126,8 @@ internal sealed class WebSocketDuplex
         TimeProvider silenceClock,
         TimeSpan? pingInterval,
         int sessionBufferBytes,
-        IPAddress? remoteAddress = null
+        IPAddress? remoteAddress = null,
+        Func<ReadOnlyMemory<byte>, int>? operationMessageLimit = null
     ) =>
         new(
             wire,
@@ -132,7 +139,8 @@ internal sealed class WebSocketDuplex
             sessionBufferBytes,
             silenceClock,
             pingInterval,
-            remoteAddress
+            remoteAddress,
+            operationMessageLimit
         );
 
     internal static WebSocketDuplex ForClient(
@@ -1184,13 +1192,14 @@ internal sealed class WebSocketDuplex
                     }
 
                     count = next;
-                    if (!result.EndOfMessage)
+
+                    // A header that declares a MESSAGE or an OPEN over its limit is refused from the header, as soon
+                    // as it is read, whether or not the message ends in this read: its stream is handed the header
+                    // now, and the rest of the message is not buffered, however long it is (OT-WIRE-602, OT-SES-950).
+                    // A stream the header cannot belong to closes the session at once.
+                    if (IsOversizedHeader(buffer.AsSpan(0, count), out var headerEnd))
                     {
-                        // A header that declares a MESSAGE or an OPEN over its limit is refused from the header, as soon
-                        // as it is read: its stream is handed the header now, and the rest of the message is not
-                        // buffered, however long it is (OT-WIRE-602). A stream the header cannot belong to closes the
-                        // session at once.
-                        if (IsOversizedHeader(buffer.AsSpan(0, count), out var headerEnd))
+                        if (!result.EndOfMessage)
                         {
                             var header = buffer.AsMemory(0, headerEnd);
                             discarded = count;
@@ -1202,8 +1211,16 @@ internal sealed class WebSocketDuplex
                             {
                                 return;
                             }
+
+                            continue;
                         }
 
+                        // The message ends in this read: its header is the whole message handed on, and the bytes
+                        // read after it are dropped.
+                        count = headerEnd;
+                    }
+                    else if (!result.EndOfMessage)
+                    {
                         continue;
                     }
                 }
@@ -1271,15 +1288,39 @@ internal sealed class WebSocketDuplex
     /// <c>OPEN</c> that declares a payload over its limit. False when the header is not complete (yet), and for any other
     /// frame, which a stream does not get to see (its refusal closes the session).
     /// </summary>
-    private static bool IsOversizedHeader(ReadOnlySpan<byte> received, out int headerEnd)
+    private bool IsOversizedHeader(ReadOnlySpan<byte> received, out int headerEnd)
     {
-        if (!TryParseHeader(received, out _, out _, out var type, out var length, out headerEnd))
+        if (
+            !TryParseHeader(
+                received,
+                out var streamId,
+                out _,
+                out var type,
+                out var length,
+                out headerEnd
+            )
+        )
         {
             return false;
         }
 
-        var limit = SessionLimits.PayloadLimit(type, SessionLimits.MessagePayload);
+        var limit = SessionLimits.PayloadLimit(type, MessageLimitOf(streamId));
         return length > (ulong)limit || length > (ulong)SessionLimits.FrameCeiling;
+    }
+
+    /// <summary>
+    /// The message limit of a stream: a file operation's limit once its <c>OPEN</c> has been read (OT-SES-950),
+    /// otherwise <see cref="SessionLimits.MessagePayload"/>, which is also the limit of a stream the duplex does not
+    /// hold.
+    /// </summary>
+    private int MessageLimitOf(ulong streamId)
+    {
+        lock (_gate)
+        {
+            return _streams.TryGetValue(streamId, out var stream)
+                ? stream.MessageLimit
+                : SessionLimits.MessagePayload;
+        }
     }
 
     /// <summary>
@@ -1318,6 +1359,7 @@ internal sealed class WebSocketDuplex
             && typeByte != (byte)FrameType.Open
             && typeByte != (byte)FrameType.Problem
             && typeByte != (byte)FrameType.Push
+            && typeByte != (byte)FrameType.Data
         )
         {
             return false;
@@ -1560,12 +1602,10 @@ internal sealed class WebSocketDuplex
 
     private async ValueTask<bool> HandleMessageAsync(ReadOnlyMemory<byte> message)
     {
-        var reason = WebsocketMessage.TryRead(
-            message.Span,
-            SessionLimits.MessagePayload,
-            out var streamId,
-            out var frame
-        );
+        var limit = TryParseHeader(message.Span, out var headerStreamId, out _, out _, out _, out _)
+            ? MessageLimitOf(headerStreamId)
+            : SessionLimits.MessagePayload;
+        var reason = WebsocketMessage.TryRead(message.Span, limit, out var streamId, out var frame);
         ReadOnlyMemory<byte> encoded;
         FrameType type;
         var wellFramed = true;
@@ -1750,6 +1790,14 @@ internal sealed class WebSocketDuplex
 
         _nextIncoming++;
         var opened = new WebSocketMuxStream(this, streamId);
+        if (wellFramed && frame is not null)
+        {
+            // OT-SES-950: the OPEN sets the limit of the stream's MESSAGE frames before the receive loop reads
+            // any byte after it.
+            opened.MessageLimit =
+                _operationMessageLimit?.Invoke(frame.Payload) ?? SessionLimits.MessagePayload;
+        }
+
         lock (_gate)
         {
             _streams[streamId] = opened;
@@ -2339,6 +2387,11 @@ internal sealed class WebSocketDuplex
             IDroppableStream
     {
         private readonly WebSocketDuplex _duplex;
+
+        // OT-SES-950: the limit of this stream's MESSAGE frames. The duplex sets it from the OPEN before the stream is
+        // published in its table, and reads it under the duplex's gate.
+        internal int MessageLimit { get; set; } = SessionLimits.MessagePayload;
+
         private readonly ISessionBuffer _budget;
         private readonly object _queue = new();
         private readonly object _send = new();

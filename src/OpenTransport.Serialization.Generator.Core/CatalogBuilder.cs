@@ -156,13 +156,23 @@ internal static class CatalogBuilder
             input.Transports,
             parameters,
             input.Request is null ? null : TypeExpressions.From(input.Request),
-            TypeExpressions.From(input.Response),
+            input.Response is null ? null : TypeExpressions.From(input.Response),
             input.Problems,
             BuildSecurity(input.Security),
             input.Summary,
             input.Description,
             input.Obsolete,
-            input.Symbol
+            input.Symbol,
+            input.File is null
+                ? null
+                : new CatalogFileSpec(
+                    input.File.MediaTypes,
+                    input.File.MaxFileBytes,
+                    input.File.MaxTotalBytes,
+                    input.File.MinFiles,
+                    input.File.MaxFiles,
+                    input.File.Disposition
+                )
         );
     }
 

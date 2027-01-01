@@ -23,4 +23,10 @@ public enum CallShape
 
     /// <summary>A hub's client channel, key <c>&lt;hub path&gt;/client</c>.</summary>
     ClientChannel = 5,
+
+    /// <summary>A streamed file download (OT-CAT-065, OT-SES-324).</summary>
+    FileDownload = 6,
+
+    /// <summary>A streamed file upload (OT-CAT-066, OT-SES-323).</summary>
+    FileUpload = 7,
 }

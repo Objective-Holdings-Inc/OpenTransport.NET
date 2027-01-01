@@ -22,6 +22,9 @@ internal sealed class RestSelection
     /// <summary>Whether a route names the raw path: 405 rather than 404.</summary>
     internal bool Known { get; private set; }
 
+    /// <summary>Whether any highest-ranked route matching the raw path is a <c>file-download</c> (OT-SES-832, OT-SES-834).</summary>
+    internal bool IsFileDownload { get; private set; }
+
     /// <summary>The methods the search passed (OT-SES-800); null when it passed none.</summary>
     internal string? Allow { get; private set; }
 
@@ -125,6 +128,7 @@ internal sealed class RestSelection
             if (start == 0)
             {
                 Owners = OwnersOf(rank);
+                IsFileDownload = rank.Exists(static route => route.IsFileDownload);
             }
 
             // A path that is not REST ends the search.

@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <RootNamespace>Acme.Uploads</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../../src/OpenTransport.Session.Rest/OpenTransport.Session.Rest.csproj" />
+    <ProjectReference Include="../../src/OpenTransport.Session/OpenTransport.Session.csproj" />
+    <ProjectReference Include="../../src/OpenTransport.Serialization/OpenTransport.Serialization.csproj" />
+    <ProjectReference
+      Include="../../src/OpenTransport.Server.Generator/OpenTransport.Server.Generator.csproj"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+    />
+  </ItemGroup>
+</Project>

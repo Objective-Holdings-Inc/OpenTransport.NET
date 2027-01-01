@@ -76,6 +76,39 @@ internal static class SessionProbe
                 .OriginalString == "https://session-env.example:9443/desk"
         );
         check("session base address missing refused", BaseAddressMissingIsRefused());
+
+        var head = new FilePart.Head(5, "application/pdf", "a.pdf");
+        var headBuf = new ArrayBufferWriter<byte>();
+        check(
+            "file-part head write",
+            ProtocolCodec.WriteFilePart(SessionCodecKind.MessagePack, headBuf, head)
+                == WireReason.None
+        );
+        check(
+            "file-part head read",
+            ProtocolCodec.ReadFilePart(
+                SessionCodecKind.MessagePack,
+                headBuf.WrittenSpan,
+                out var readHead
+            ) == WireReason.None
+                && readHead
+                    is FilePart.Head
+                    {
+                        ContentLength: 5,
+                        ContentType: "application/pdf",
+                        FileName: "a.pdf"
+                    }
+        );
+        check(
+            "file message limit floor",
+            SessionFileStream.MaxChunkBytes(SessionLimits.FileMessageLimitFloorBytes) > 0
+        );
+        check(
+            "file contract upload",
+            FileContract
+                .ForUpload(["application/pdf"], maxFileBytes: 10, maxTotalBytes: 10, maxFiles: 1)
+                .AllowsMediaType("application/pdf")
+        );
     }
 
     private static bool BaseAddressMissingIsRefused()

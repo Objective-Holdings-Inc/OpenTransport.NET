@@ -97,6 +97,10 @@ internal sealed class DeskCatalog : IOperationCatalog
             ["v1/local/collect"] = Op("v1/local/collect", CallShape.ClientStream, [], ["member"]),
             ["v1/local/follow"] = Op("v1/local/follow", CallShape.ServerStream, [], ["member"]),
             ["v1/local/latest"] = Op("v1/local/latest", CallShape.Unary, [], ["member"]),
+            ["v1/lounge/feed"] = Op("v1/lounge/feed", CallShape.ServerStream, [], null),
+            ["v1/lounge/hello"] = Op("v1/lounge/hello", CallShape.Unary, [], null),
+            ["v1/lounge/members"] = Op("v1/lounge/members", CallShape.Unary, [], ["member"]),
+            ["v1/lounge/talk"] = Op("v1/lounge/talk", CallShape.Duplex, [], null),
             ["v1/echo"] = Op("v1/echo", CallShape.Unary, [], ["member"]),
             ["v1/public/announce"] = Op("v1/public/announce", CallShape.Push, [], [], "v1/public"),
             ["v1/public/client"] = Op(

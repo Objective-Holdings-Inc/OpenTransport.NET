@@ -2,6 +2,14 @@
 OpenTransport.Session.Rest.KestrelServerLimitsExtensions
 OpenTransport.Session.Rest.RestEndpointRouteBuilderExtensions
 OpenTransport.Session.Rest.RestEndpointRuntime
+OpenTransport.Session.Rest.RestHost
+OpenTransport.Session.Rest.RestHost.CountBySubject(string! subject, string! issuer) -> int
+OpenTransport.Session.Rest.RestHost.CredentialValidationDeadline.get -> System.TimeSpan
+OpenTransport.Session.Rest.RestHost.DisposeAsync() -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.Rest.RestHost.ExpiryGrace.get -> System.TimeSpan
+OpenTransport.Session.Rest.RestHost.MaximumCredentialLifetime.get -> System.TimeSpan
+OpenTransport.Session.Rest.RestHost.RevokeBySubjectAsync(string! subject, string! issuer, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<int>
+OpenTransport.Session.Rest.RestHost.TerminalWriteDeadline.get -> System.TimeSpan
 OpenTransport.Session.Rest.RestHostOptions
 OpenTransport.Session.Rest.RestHostOptions.Authorizer.get -> OpenTransport.Session.IOpenTransportAuthorizer!
 OpenTransport.Session.Rest.RestHostOptions.ClientStreamLimit.get -> long
@@ -18,6 +26,7 @@ OpenTransport.Session.Rest.RestHostOptions.TimeProvider.get -> System.TimeProvid
 OpenTransport.Session.Rest.RestHostOptions.Validator.get -> OpenTransport.Session.ICredentialValidator!
 OpenTransport.Session.Rest.RestInvocation
 OpenTransport.Session.Rest.RestInvocation.Codec.get -> OpenTransport.Session.SessionCodecKind
+OpenTransport.Session.Rest.RestInvocation.CompleteFileDownload(OpenTransport.Session.TransferFile! result) -> void
 OpenTransport.Session.Rest.RestInvocation.CompleteProblem(OpenTransport.Session.Problem! problem) -> void
 OpenTransport.Session.Rest.RestInvocation.CompleteProtocolProblem(OpenTransport.Session.Problem! problem) -> void
 OpenTransport.Session.Rest.RestInvocation.CompleteServerStream(System.Collections.Generic.IAsyncEnumerable<System.ReadOnlyMemory<byte>>! items) -> void
@@ -30,13 +39,14 @@ OpenTransport.Session.Rest.RestInvocation.RequestCodec.get -> OpenTransport.Sess
 OpenTransport.Session.Rest.RestInvocation.RequestFrames.get -> System.Collections.Generic.IAsyncEnumerable<System.ReadOnlyMemory<byte>>!
 OpenTransport.Session.Rest.RestInvocation.RequestServices.get -> System.IServiceProvider!
 OpenTransport.Session.Rest.RestInvoke
-virtual OpenTransport.Session.Rest.RestInvoke.Invoke(OpenTransport.Session.Rest.RestInvocation! invocation, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.Rest.RestOperation
 OpenTransport.Session.Rest.RestOperation.Descriptor.get -> OpenTransport.Session.OperationDescriptor!
 OpenTransport.Session.Rest.RestOperation.Invoke.get -> OpenTransport.Session.Rest.RestInvoke?
+OpenTransport.Session.Rest.RestOperation.IsRawFileUpload.get -> bool
 OpenTransport.Session.Rest.RestOperation.Method.get -> string!
-OpenTransport.Session.Rest.RestOperation.RestOperation(string! method, string! template, OpenTransport.Session.OperationDescriptor! descriptor, OpenTransport.Session.Rest.RestInvoke? invoke = null) -> void
+OpenTransport.Session.Rest.RestOperation.RestOperation(string! method, string! template, OpenTransport.Session.OperationDescriptor! descriptor, OpenTransport.Session.Rest.RestInvoke? invoke = null, bool isRawFileUpload = false) -> void
 OpenTransport.Session.Rest.RestOperation.Template.get -> string!
+OpenTransport.Session.Rest.RestServiceCollectionExtensions
 const OpenTransport.Session.Rest.KestrelServerLimitsExtensions.AuthorizationFieldBytes = 8217 -> int
 const OpenTransport.Session.Rest.RestHostOptions.DefaultClientStreamLimit = 67108864 -> long
 static OpenTransport.Session.Rest.KestrelServerLimitsExtensions.ConfigureOpenTransportKestrelLimits(this Microsoft.AspNetCore.Server.Kestrel.Core.KestrelServerLimits! limits) -> Microsoft.AspNetCore.Server.Kestrel.Core.KestrelServerLimits!
@@ -49,14 +59,6 @@ static OpenTransport.Session.Rest.RestEndpointRouteBuilderExtensions.MapOpenTran
 static OpenTransport.Session.Rest.RestEndpointRuntime.HandleAsync(Microsoft.AspNetCore.Http.HttpContext! context, OpenTransport.Session.Rest.RestOperation! operation, OpenTransport.Session.Rest.RestHost! host) -> System.Threading.Tasks.Task!
 static OpenTransport.Session.Rest.RestEndpointRuntime.NotAllowedAsync(Microsoft.AspNetCore.Http.HttpContext! context) -> System.Threading.Tasks.Task!
 static OpenTransport.Session.Rest.RestEndpointRuntime.UnknownOperationAsync(Microsoft.AspNetCore.Http.HttpContext! context) -> System.Threading.Tasks.Task!
-OpenTransport.Session.Rest.RestServiceCollectionExtensions
-static OpenTransport.Session.Rest.RestServiceCollectionExtensions.AddOpenTransportRest(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
-OpenTransport.Session.Rest.RestHost
-OpenTransport.Session.Rest.RestHost.CountBySubject(string! subject, string! issuer) -> int
-OpenTransport.Session.Rest.RestHost.ExpiryGrace.get -> System.TimeSpan
-OpenTransport.Session.Rest.RestHost.MaximumCredentialLifetime.get -> System.TimeSpan
-OpenTransport.Session.Rest.RestHost.RevokeBySubjectAsync(string! subject, string! issuer, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<int>
-OpenTransport.Session.Rest.RestHost.TerminalWriteDeadline.get -> System.TimeSpan
-OpenTransport.Session.Rest.RestHost.CredentialValidationDeadline.get -> System.TimeSpan
-OpenTransport.Session.Rest.RestHost.DisposeAsync() -> System.Threading.Tasks.ValueTask
 static OpenTransport.Session.Rest.RestHost.Start(OpenTransport.Session.Rest.RestHostOptions! options, System.TimeSpan? maximumCredentialLifetime = null, System.TimeSpan? expiryGrace = null, System.TimeSpan? terminalWriteDeadline = null, System.TimeSpan? credentialValidationDeadline = null) -> OpenTransport.Session.Rest.RestHost!
+static OpenTransport.Session.Rest.RestServiceCollectionExtensions.AddOpenTransportRest(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+virtual OpenTransport.Session.Rest.RestInvoke.Invoke(OpenTransport.Session.Rest.RestInvocation! invocation, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask

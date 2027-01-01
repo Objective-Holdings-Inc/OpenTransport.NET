@@ -45,6 +45,8 @@
     <Project Path="tests/OpenTransport.Session.WebSocket.Tests/OpenTransport.Session.WebSocket.Tests.csproj" />
     <Project Path="tests/OpenTransport.Session.Rest.Tests/OpenTransport.Session.Rest.Tests.csproj" />
     <Project Path="tests/OpenTransport.Session.AspNetCore.Tests/OpenTransport.Session.AspNetCore.Tests.csproj" />
+    <Project Path="tests/OpenTransport.Session.Rest.Generated.Contracts/OpenTransport.Session.Rest.Generated.Contracts.csproj" />
+    <Project Path="tests/OpenTransport.Session.Rest.Generated.Tests/OpenTransport.Session.Rest.Generated.Tests.csproj" />
     <Project Path="tests/AotSmoke.SessionWebSocket/AotSmoke.SessionWebSocket.csproj" />
     <Project Path="tests/AotSmoke.SessionRest/AotSmoke.SessionRest.csproj" />
   </Folder>

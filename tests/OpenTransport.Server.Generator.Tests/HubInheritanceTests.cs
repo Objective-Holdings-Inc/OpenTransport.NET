@@ -967,6 +967,109 @@ internal sealed class HubInheritanceTests
         return problem!;
     }
 
+    [Test]
+    public void InheritedFileDownloadAndUpload_OverrideNoOverrideAndClassLevelAttribute()
+    {
+        const string source = """
+            namespace InheritedFiles;
+
+            [DataContract]
+            public sealed record Receipt
+            {
+                [DataMember]
+                public required bool Ok { get; init; }
+            }
+
+            [OpenTransportService("files", "api", "files/s", Roles = ["User"])]
+            public sealed class FilesService { }
+
+            public abstract class BaseFilesHub
+            {
+                [OpenTransportOperation("FetchBase", "fetch-base", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.All)]
+                [OpenTransportFile("application/pdf", MaxBytes = 1024)]
+                public ValueTask<TransferFile> FetchBaseAsync(CancellationToken ct) =>
+                    ValueTask.FromResult(new TransferFile(new System.IO.MemoryStream(), "application/pdf"));
+
+                [OpenTransportOperation("FetchOverride", "fetch-override", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.All)]
+                [OpenTransportFile("application/pdf", MaxBytes = 1024)]
+                public virtual ValueTask<TransferFile> FetchOverrideAsync(CancellationToken ct) =>
+                    ValueTask.FromResult(new TransferFile(new System.IO.MemoryStream(), "application/pdf"));
+
+                [OpenTransportOperation("UploadBase", "upload-base", Method = OpenTransportMethod.Post, Transports = OpenTransportTransports.All)]
+                [OpenTransportFile("text/plain", MaxFileBytes = 512, MaxTotalBytes = 512)]
+                public ValueTask<Receipt> UploadBaseAsync(TransferFile file, CancellationToken ct) =>
+                    ValueTask.FromResult(new Receipt { Ok = true });
+
+                [OpenTransportOperation("UploadOverride", "upload-override", Method = OpenTransportMethod.Post, Transports = OpenTransportTransports.All)]
+                [OpenTransportFile("text/plain", MaxFileBytes = 512, MaxTotalBytes = 512)]
+                public virtual ValueTask<Receipt> UploadOverrideAsync(TransferFile file, CancellationToken ct) =>
+                    ValueTask.FromResult(new Receipt { Ok = true });
+            }
+
+            [OpenTransportHub(typeof(FilesService), "docs", "docs")]
+            public sealed class DocsHub : BaseFilesHub
+            {
+                public override ValueTask<TransferFile> FetchOverrideAsync(CancellationToken ct) =>
+                    ValueTask.FromResult(new TransferFile(new System.IO.MemoryStream(), "application/pdf"));
+
+                public override ValueTask<Receipt> UploadOverrideAsync(TransferFile file, CancellationToken ct) =>
+                    ValueTask.FromResult(new Receipt { Ok = true });
+            }
+
+            public abstract class BaseClassLevelHub
+            {
+                [OpenTransportOperation("GetClassLevel", "get", Method = OpenTransportMethod.Get, Transports = OpenTransportTransports.All)]
+                public ValueTask<TransferFile> GetAsync(CancellationToken ct) =>
+                    ValueTask.FromResult(new TransferFile(new System.IO.MemoryStream(), "application/pdf"));
+            }
+
+            [OpenTransportHub(typeof(FilesService), "classlevel", "classlevel")]
+            [OpenTransportFile("application/pdf", MaxBytes = 2048)]
+            public sealed class ClassLevelHub : BaseClassLevelHub { }
+            """;
+
+        var run = ServerHarness.GenerateCatalog(source);
+        Expect.That(
+            run.GeneratorDiagnostics.Length == 0,
+            string.Join("\n", run.GeneratorDiagnostics)
+        );
+        Expect.That(run.CompileProblems.Count == 0, string.Join("\n", run.CompileProblems));
+
+        var rest = run.Files["FilesRest.g.cs"];
+        Expect.That(
+            rest.Contains(
+                "((global::InheritedFiles.BaseFilesHub)stub).FetchBaseAsync(",
+                StringComparison.Ordinal
+            ),
+            "REST file-download must invoke non-overridden base method through InvokeReceiver"
+        );
+        Expect.That(
+            rest.Contains(
+                "((global::InheritedFiles.BaseFilesHub)stub).UploadBaseAsync(",
+                StringComparison.Ordinal
+            ),
+            "REST file-upload must invoke non-overridden base method through InvokeReceiver"
+        );
+        Expect.That(
+            rest.Contains(
+                "((global::InheritedFiles.BaseClassLevelHub)stub).GetAsync(",
+                StringComparison.Ordinal
+            ),
+            "REST file-download with class-level [OpenTransportFile] on concrete hub must invoke through InvokeReceiver"
+        );
+        Expect.That(
+            rest.Contains(
+                "((global::InheritedFiles.BaseFilesHub)stub).FetchOverrideAsync(",
+                StringComparison.Ordinal
+            )
+                && rest.Contains(
+                    "((global::InheritedFiles.BaseFilesHub)stub).UploadOverrideAsync(",
+                    StringComparison.Ordinal
+                ),
+            "overridden file-download and file-upload must inherit base [OpenTransportFile] and emit REST invokers through InvokeReceiver"
+        );
+    }
+
     private sealed class TestUserValidator : ICredentialValidator
     {
         public ValueTask<CredentialValidation> ValidateAsync(

@@ -61,6 +61,9 @@ below one or above 16 MiB is refused before the server serves. Past it the sessi
 closes `overloaded`. The other ceilings are the section 12 table: a `MESSAGE` or `PUSH` is at most
 4 MiB, control frames 16 KiB, a `PROBLEM` 64 KiB, a token 8 KiB, and 98 operation streams at once
 ([OT-SES-951](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
+The message limit of a `file-download` or `file-upload` is 4 MiB by default. `SessionOptions.FileMessageLimitBytes` lowers
+it to no less than 98,304 bytes and never raises it; a value outside that range is refused before the server serves
+([OT-SES-328](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)).
 
 Every frame the server holds, received or to send, counts its payload plus 64 bytes against the budget (OT-SES-930), on both
 transports: a push queued for a client channel, each message a record hub holds, a frame queued for a stream that has not read

@@ -113,7 +113,8 @@ internal static partial class ServerDispatchEmitter
     ) =>
         PushHubs(services)
             .SelectMany(p => p.Hub.Operations.Where(o => o.Shape == "push"))
-            .Select(o => o.Response);
+            .Select(o => o.Response)
+            .OfType<ITypeSymbol>();
 
     internal static bool ImplementsPushHub(INamedTypeSymbol type) =>
         type.AllInterfaces.Any(i => i.ToDisplayString() == PushHubType);
@@ -412,7 +413,12 @@ internal static partial class ServerDispatchEmitter
     private static bool OnRest(CatalogOperationInput op) =>
         op.Transports.Contains("rest", StringComparer.Ordinal)
         && op.Method is "GET" or "POST" or "PATCH" or "DELETE"
-        && op.Shape is "unary" or "server-stream" or "client-stream";
+        && op.Shape
+            is "unary"
+                or "server-stream"
+                or "client-stream"
+                or "file-download"
+                or "file-upload";
 
     private static IEnumerable<SessionOp> RestOperations(CatalogServiceInput service)
     {
@@ -569,15 +575,7 @@ internal static partial class ServerDispatchEmitter
 
     private static string Descriptor(SessionOp op)
     {
-        var shape = op.Operation.Shape switch
-        {
-            "unary" => "Unary",
-            "server-stream" => "ServerStream",
-            "client-stream" => "ClientStream",
-            "duplex" => "Duplex",
-            "push" => "Push",
-            _ => "Unary",
-        };
+        var shape = CallShapeName(op.Operation.Shape);
         var slots = string.Join(
             ", ",
             op.Operation.Parameters.Select(
@@ -602,7 +600,44 @@ internal static partial class ServerDispatchEmitter
                         op.Operation.Problems.Select(p => p.ToString(CultureInfo.InvariantCulture))
                     )
                     + "]";
-        return $"[{op.Constant}] = new({op.Constant}, {S}.CallShape.{shape}, [{slots}], {roles}{hub}{record}, problems: {problems})";
+        var file = FileContractLiteral(op.Operation);
+        return $"[{op.Constant}] = new({op.Constant}, {S}.CallShape.{shape}, [{slots}], {roles}{hub}{record}, problems: {problems}{file})";
+    }
+
+    private static string CallShapeName(string shape) =>
+        shape switch
+        {
+            "unary" => "Unary",
+            "server-stream" => "ServerStream",
+            "client-stream" => "ClientStream",
+            "duplex" => "Duplex",
+            "push" => "Push",
+            "file-download" => "FileDownload",
+            "file-upload" => "FileUpload",
+            _ => "Unary",
+        };
+
+    private static string FileContractLiteral(CatalogOperationInput op)
+    {
+        var expression = FileContractExpression(op);
+        return expression is null ? string.Empty : ", file: " + expression;
+    }
+
+    private static string? FileContractExpression(CatalogOperationInput op)
+    {
+        if (op.File is not { } f)
+        {
+            return null;
+        }
+
+        var media = string.Join(", ", f.MediaTypes.Select(Quote));
+        if (op.Shape == "file-download")
+        {
+            var disp = f.Disposition == "inline" ? "Inline" : "Attachment";
+            return $"{S}.FileContract.ForDownload([{media}], {f.MaxFileBytes.ToString(CultureInfo.InvariantCulture)}L, {S}.FileDisposition.{disp})";
+        }
+
+        return $"{S}.FileContract.ForUpload([{media}], {f.MaxFileBytes.ToString(CultureInfo.InvariantCulture)}L, {f.MaxTotalBytes.ToString(CultureInfo.InvariantCulture)}L, {f.MinFiles.ToString(CultureInfo.InvariantCulture)}, {f.MaxFiles.ToString(CultureInfo.InvariantCulture)})";
     }
 
     private static IReadOnlyList<string>? EffectiveRoles(

@@ -123,7 +123,7 @@ internal static partial class ServiceEmitter
                 );
             }
 
-            if (!CanWire(op.Response))
+            if (op.Shape != "file-download" && !CanWire(op.Response))
             {
                 findings.Add(
                     new Finding(

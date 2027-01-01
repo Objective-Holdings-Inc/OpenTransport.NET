@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using Microsoft.CodeAnalysis;
 using OpenTransport.Serialization.Generator;
+using OpenTransport.Session.Rest;
 
 namespace OpenTransport.Server.Generator;
 
@@ -58,8 +59,9 @@ internal static partial class ServerDispatchEmitter
         var corsArg = registersCors ? ", boundCorsPolicyName" : string.Empty;
         foreach (var op in restOps.OrderBy(o => o.ComposedPath, StringComparer.Ordinal))
         {
+            var rawArg = IsRawFileUpload(op) ? ", isRawFileUpload: true" : string.Empty;
             code.Line(
-                $"{RestNs}.RestEndpointRouteBuilderExtensions.MapOpenTransportRest(endpoints, new {RestNs}.RestOperation({Quote(op.Operation.Method!)}, {Quote(op.ComposedPath)}, {RestDescriptor(op)}, Invoke_{op.Constant}), host{corsArg});"
+                $"{RestNs}.RestEndpointRouteBuilderExtensions.MapOpenTransportRest(endpoints, new {RestNs}.RestOperation({Quote(op.Operation.Method!)}, {Quote(op.ComposedPath)}, {RestDescriptor(op)}, Invoke_{op.Constant}{rawArg}), host{corsArg});"
             );
         }
 
@@ -176,13 +178,7 @@ internal static partial class ServerDispatchEmitter
 
     private static string RestDescriptor(SessionOp op)
     {
-        var shape = op.Operation.Shape switch
-        {
-            "unary" => "Unary",
-            "server-stream" => "ServerStream",
-            "client-stream" => "ClientStream",
-            _ => "Unary",
-        };
+        var shape = CallShapeName(op.Operation.Shape);
         var slots = string.Join(
             ", ",
             op.Operation.Parameters.Select(p =>
@@ -203,7 +199,8 @@ internal static partial class ServerDispatchEmitter
                         op.Operation.Problems.Select(p => p.ToString(CultureInfo.InvariantCulture))
                     )
                     + "]";
-        return $"new {S}.OperationDescriptor({Quote(op.ComposedPath)}, {S}.CallShape.{shape}, [{slots}], {roles}, problems: {problems})";
+        var file = FileContractLiteral(op.Operation);
+        return $"new {S}.OperationDescriptor({Quote(op.ComposedPath)}, {S}.CallShape.{shape}, [{slots}], {roles}, problems: {problems}{file})";
     }
 
     private static void WriteRestInvoker(
@@ -238,6 +235,12 @@ internal static partial class ServerDispatchEmitter
                 break;
             case "client-stream":
                 RestClientStream(code, op, stubType, method, callContext, cancellationToken);
+                break;
+            case "file-download":
+                RestFileDownload(code, op, stubType, method, callContext, cancellationToken);
+                break;
+            case "file-upload":
+                RestFileUpload(code, op, stubType, method, callContext, cancellationToken);
                 break;
         }
 
@@ -314,7 +317,7 @@ internal static partial class ServerDispatchEmitter
         code.Line($"invocation.CompleteServerStream(Encode_{op.Constant}(invocation, items));");
         code.Close();
         code.Open(
-            $"private static async {Coll}.IAsyncEnumerable<{Sys}.ReadOnlyMemory<byte>> Encode_{op.Constant}({RestNs}.RestInvocation invocation, {Coll}.IAsyncEnumerable<{TypeName(op.Operation.Response)}> items)"
+            $"private static async {Coll}.IAsyncEnumerable<{Sys}.ReadOnlyMemory<byte>> Encode_{op.Constant}({RestNs}.RestInvocation invocation, {Coll}.IAsyncEnumerable<{TypeName(ServerStreamItem(op))}> items)"
         );
         code.Open($"await foreach (var item in {AsyncEnum}.ConfigureAwait(items, false))");
         code.Line($"var payload = new {Buffers}.ArrayBufferWriter<byte>();");
@@ -479,4 +482,213 @@ internal static partial class ServerDispatchEmitter
         code.Close();
         code.Line("invocation.CompleteUnary(payload.WrittenMemory);");
     }
+
+    private static void RestFileDownload(
+        CodeWriter code,
+        SessionOp op,
+        string stubType,
+        IMethodSymbol method,
+        INamedTypeSymbol? callContext,
+        INamedTypeSymbol? cancellationToken
+    )
+    {
+        if (op.Operation.Request is not null)
+        {
+            RestDecodeRequest(code, op.Operation.Request);
+            RestValidate(code, "request", op.Operation.Request);
+        }
+
+        code.Line(
+            $"var stub = {Di}.ServiceProviderServiceExtensions.GetRequiredService<{stubType}>(invocation.RequestServices);"
+        );
+        code.Line("var callContext = invocation.Context;");
+        var callReceiver = InvokeReceiver("stub", method, op.Hub?.Symbol as INamedTypeSymbol);
+        code.Line(
+            $"var fileResult = await {callReceiver}.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}).ConfigureAwait(false);"
+        );
+        code.Line("invocation.CompleteFileDownload(fileResult);");
+    }
+
+    private static void RestFileUpload(
+        CodeWriter code,
+        SessionOp op,
+        string stubType,
+        IMethodSymbol method,
+        INamedTypeSymbol? callContext,
+        INamedTypeSymbol? cancellationToken
+    )
+    {
+        var expectRequest = op.Operation.Request is not null;
+        var contract = FileContractExpression(op.Operation);
+        if (contract is null)
+        {
+            code.Line($"invocation.CompleteProtocolProblem({S}.ProblemCodes.InternalError);");
+            code.Line("return;");
+            return;
+        }
+
+        // OT-SES-814: the catalog fixes the form, so the body is read in the form the server expects and a
+        // request in the other form is refused. The items of FileUploadBody carry the form (0 raw, 1 multipart)
+        // and the part (0 none, 1 request, 2 file, 3 files).
+        var single = TakesSingleFile(op);
+        var raw = IsRawFileUpload(op);
+        var formCode = raw ? FileUploadItems.FormRaw : FileUploadItems.FormMultipart;
+        var headPart =
+            raw ? 0
+            : single ? 2
+            : 3;
+
+        code.Line(
+            "var frameEnumerator = invocation.RequestFrames.GetAsyncEnumerator(cancellationToken);"
+        );
+        code.Line("var incomingFault = false;");
+        // The reader refuses a body with a ProblemException; it is answered here, and the call stops.
+        code.Open($"async {Threading}.Tasks.ValueTask<bool> NextItemAsync()");
+        code.Open("try");
+        code.Line("return await frameEnumerator.MoveNextAsync().ConfigureAwait(false);");
+        code.Close();
+        code.Open($"catch ({S}.ProblemException ex)");
+        code.Line("incomingFault = true;");
+        code.Line("invocation.CompleteProtocolProblem(ex.Problem);");
+        code.Line("throw;");
+        code.Close();
+        code.Close();
+        code.Open("try");
+        code.Open(
+            $"if (!await NextItemAsync().ConfigureAwait(false) || frameEnumerator.Current.Span[{FileUploadItems.TagOffset}] != (byte){S}.FrameType.Open || frameEnumerator.Current.Span[{FileUploadItems.PartOffset}] != {formCode})"
+        );
+        code.Line(
+            $"invocation.CompleteProtocolProblem({S}.ProblemCodes.Create(400, \"unsupported-media-type\"));"
+        );
+        code.Line("return;");
+        code.Close();
+        if (expectRequest)
+        {
+            code.Line($"{TypeName(op.Operation.Request!)} request;");
+            code.Open("if (!await NextItemAsync().ConfigureAwait(false))");
+            code.Line(
+                $"invocation.CompleteProtocolProblem({S}.ProblemCodes.Create(400, \"invalid-data\", {S}.ProblemCodes.FileDetail.MissingRequest));"
+            );
+            code.Line("return;");
+            code.Close();
+            code.Open(
+                $"if (frameEnumerator.Current.Span[{FileUploadItems.TagOffset}] != (byte){S}.FrameType.Message || frameEnumerator.Current.Span[{FileUploadItems.PartOffset}] != {FileUploadItems.PartRequest})"
+            );
+            code.Line(
+                $"var firstDetail = frameEnumerator.Current.Span[{FileUploadItems.TagOffset}] == (byte){S}.FrameType.Message && frameEnumerator.Current.Span[{FileUploadItems.PartOffset}] == {headPart} ? {S}.ProblemCodes.FileDetail.RequestNotFirst : {S}.ProblemCodes.FileDetail.UnknownPart;"
+            );
+            code.Line(
+                $"invocation.CompleteProtocolProblem({S}.ProblemCodes.Create(400, \"invalid-data\", firstDetail));"
+            );
+            code.Line("return;");
+            code.Close();
+            code.Line(
+                $"var requestReason = Read(({S}.SessionCodecKind)frameEnumerator.Current.Span[{FileUploadItems.CodecOffset}], frameEnumerator.Current.Span.Slice({FileUploadItems.HeaderLength}), out request);"
+            );
+            code.Open($"if (requestReason != {Ser}.WireReason.None)");
+            code.Line(
+                $"invocation.CompleteProtocolProblem({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode(requestReason)));"
+            );
+            code.Line("return;");
+            code.Close();
+            RestValidate(code, "request", op.Operation.Request!);
+        }
+
+        code.Line($"var judge = new {S}.FileTransferJudge({contract}, isDownload: false);");
+        code.Line("var sawEnd = false;");
+        code.Open(
+            $"async {Coll}.IAsyncEnumerable<{S}.FilePart> Parts({CancelAttr} {Threading}.CancellationToken ct)"
+        );
+        code.Open("if (incomingFault)");
+        code.Line($"throw new {S}.ProblemException({S}.ProblemCodes.InvalidData);");
+        code.Close();
+        code.Open("if (sawEnd)");
+        code.Line("yield break;");
+        code.Close();
+        code.Open("while (await NextItemAsync().ConfigureAwait(false))");
+        code.Line("ct.ThrowIfCancellationRequested();");
+        code.Line($"{S}.FilePart part;");
+        code.Open(
+            $"if (frameEnumerator.Current.Span[{FileUploadItems.TagOffset}] == (byte){S}.FrameType.Data)"
+        );
+        code.Line(
+            $"part = new {S}.FilePart.Chunk(frameEnumerator.Current.Slice({FileUploadItems.HeaderLength}));"
+        );
+        code.Close();
+        code.Open(
+            $"else if (frameEnumerator.Current.Span[{FileUploadItems.TagOffset}] == (byte){S}.FrameType.Message && frameEnumerator.Current.Span[{FileUploadItems.PartOffset}] == {headPart})"
+        );
+        code.Line(
+            $"var partReason = {S}.ProtocolCodec.ReadFilePart(({S}.SessionCodecKind)frameEnumerator.Current.Span[{FileUploadItems.CodecOffset}], frameEnumerator.Current.Span.Slice({FileUploadItems.HeaderLength}), out var head);"
+        );
+        code.Open($"if (partReason != {Ser}.WireReason.None || head is null)");
+        code.Line("incomingFault = true;");
+        code.Line(
+            $"var otProblem = {S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode(partReason == {Ser}.WireReason.None ? {Ser}.WireReason.WrongType : partReason));"
+        );
+        code.Line("invocation.CompleteProtocolProblem(otProblem);");
+        code.Line($"throw new {S}.ProblemException(otProblem);");
+        code.Close();
+        code.Line("part = head;");
+        code.Close();
+        code.Open("else");
+        code.Line("incomingFault = true;");
+        var wrongPartDetail = expectRequest
+            ? $"frameEnumerator.Current.Span[{FileUploadItems.TagOffset}] == (byte){S}.FrameType.Message && frameEnumerator.Current.Span[{FileUploadItems.PartOffset}] == {FileUploadItems.PartRequest} ? {S}.ProblemCodes.FileDetail.RepeatedRequest : {S}.ProblemCodes.FileDetail.UnknownPart"
+            : $"{S}.ProblemCodes.FileDetail.UnknownPart";
+        code.Line(
+            $"var orderProblem = {S}.ProblemCodes.Create(400, \"invalid-data\", {wrongPartDetail});"
+        );
+        code.Line("invocation.CompleteProtocolProblem(orderProblem);");
+        code.Line($"throw new {S}.ProblemException(orderProblem);");
+        code.Close();
+        code.Open("if (judge.OnPart(part) is { } partFault)");
+        code.Line("incomingFault = true;");
+        code.Line("invocation.CompleteProtocolProblem(partFault);");
+        code.Line($"throw new {S}.ProblemException(partFault);");
+        code.Close();
+        code.Line("yield return part;");
+        code.Close();
+        code.Open("if (judge.OnEnd() is { } endFault)");
+        code.Line("incomingFault = true;");
+        code.Line("invocation.CompleteProtocolProblem(endFault);");
+        code.Line($"throw new {S}.ProblemException(endFault);");
+        code.Close();
+        code.Line("sawEnd = true;");
+        code.Close();
+        WriteUploadFiles(code, op);
+        code.Line(
+            $"var stub = {Di}.ServiceProviderServiceExtensions.GetRequiredService<{stubType}>(invocation.RequestServices);"
+        );
+        code.Line("var callContext = invocation.Context;");
+        var callReceiver = InvokeReceiver("stub", method, op.Hub?.Symbol as INamedTypeSymbol);
+        code.Line(
+            $"var response = await {callReceiver}.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}).ConfigureAwait(false);"
+        );
+        code.Open("if (incomingFault)");
+        code.Line("return;");
+        code.Close();
+        code.Open("if (!sawEnd)");
+        code.Open(
+            $"await foreach (var _ in {AsyncEnum}.ConfigureAwait(Parts(cancellationToken), false))"
+        );
+        code.Close();
+        code.Open("if (incomingFault || !sawEnd)");
+        code.Line("return;");
+        code.Close();
+        code.Close();
+        RestCompleteUnary(code, "response");
+        code.Close();
+        code.Open($"catch ({S}.ProblemException) when (incomingFault)");
+        code.Line("return;");
+        code.Close();
+        code.Open("finally");
+        code.Line("await frameEnumerator.DisposeAsync().ConfigureAwait(false);");
+        code.Close();
+    }
+
+    // Only file operations have no response type, so a server stream always has an item type.
+    private static ITypeSymbol ServerStreamItem(SessionOp op) =>
+        op.Operation.Response
+        ?? throw new InvalidOperationException("A server stream carries an item type.");
 }

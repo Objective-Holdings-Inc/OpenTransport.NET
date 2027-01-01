@@ -44,6 +44,17 @@ public static class RestEndpointRouteBuilderExtensions
         ArgumentNullException.ThrowIfNull(endpoints);
         ArgumentNullException.ThrowIfNull(operation);
         ArgumentNullException.ThrowIfNull(host);
+        if (
+            operation.Descriptor.Shape is CallShape.FileDownload or CallShape.FileUpload
+            && host.Options.MessageLimit < SessionLimits.FileMessageLimitFloorBytes
+        )
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(host),
+                $"MessageLimit must be at least {SessionLimits.FileMessageLimitFloorBytes} for file operations (OT-SES-328)."
+            );
+        }
+
         EnsureRegistered(endpoints);
         var options = ResolveHostOptions(host.Options, corsPolicyName);
         var builder = RestBuilderRoutes.Of(endpoints);
@@ -54,6 +65,7 @@ public static class RestEndpointRouteBuilderExtensions
             operation.Segments,
             operation.Invoke is null ? null : operation.Method,
             options,
+            operation.Descriptor.Shape == CallShape.FileDownload,
             context => RestEndpointRuntime.HandleAsync(context, operation, host, builder, options)
         );
     }
@@ -174,6 +186,7 @@ public static class RestEndpointRouteBuilderExtensions
                 segments,
                 method: null,
                 options,
+                isFileDownload: false,
                 context => RestEndpointRuntime.RefuseMappedAsync(context, builder)
             )
             .ExcludeFromDescription();
@@ -222,6 +235,7 @@ public static class RestEndpointRouteBuilderExtensions
         RestPath.Segment[] template,
         string? method,
         RestHostOptions? options,
+        bool isFileDownload,
         RequestDelegate handler
     )
     {
@@ -234,7 +248,7 @@ public static class RestEndpointRouteBuilderExtensions
             );
         }
 
-        routes.Add(new RestRoute(template, method, options, sequence), pattern);
+        routes.Add(new RestRoute(template, method, options, sequence, isFileDownload), pattern);
         var builder = endpoints.Map(pattern, handler).AllowAnonymous();
         builder.WithMetadata(OpenTransportEndpointMarker.Instance);
         // After every convention, so the group prefix is on the endpoint.
@@ -242,7 +256,13 @@ public static class RestEndpointRouteBuilderExtensions
         {
             var built = ((RouteEndpointBuilder)endpoint).RoutePattern;
             endpoint.Metadata.Add(
-                new RestRoute(RestPath.Compose(built, template), method, options, sequence)
+                new RestRoute(
+                    RestPath.Compose(built, template),
+                    method,
+                    options,
+                    sequence,
+                    isFileDownload
+                )
             );
         });
         return builder;

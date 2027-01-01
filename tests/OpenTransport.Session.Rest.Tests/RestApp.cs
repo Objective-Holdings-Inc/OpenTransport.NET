@@ -267,6 +267,42 @@ internal sealed class RestApp : IAsyncDisposable
             app,
             options,
             "GET",
+            "v1/lounge/hello",
+            Op("v1/lounge/hello", CallShape.Unary, [], null, []),
+            (invocation, _) =>
+            {
+                invocation.CompleteUnary(Wires.JsonString("hello"));
+                return ValueTask.CompletedTask;
+            }
+        );
+        Map(
+            app,
+            options,
+            "GET",
+            "v1/lounge/members",
+            Op("v1/lounge/members", CallShape.Unary, [], ["member"], []),
+            (invocation, _) =>
+            {
+                invocation.CompleteUnary(Wires.JsonString("members"));
+                return ValueTask.CompletedTask;
+            }
+        );
+        Map(
+            app,
+            options,
+            "POST",
+            "v1/lounge/feed",
+            Op("v1/lounge/feed", CallShape.ServerStream, [], null, []),
+            (invocation, _) =>
+            {
+                invocation.CompleteServerStream(LoungeFeedAsync(invocation.Codec));
+                return ValueTask.CompletedTask;
+            }
+        );
+        Map(
+            app,
+            options,
+            "GET",
             "v1/items/label/{text}",
             Op(
                 "v1/items/label/{text}",
@@ -436,6 +472,14 @@ internal sealed class RestApp : IAsyncDisposable
         }
 
         yield return Wires.Tick(invocation.Codec, 2);
+        await Task.CompletedTask.ConfigureAwait(false);
+    }
+
+    private static async IAsyncEnumerable<ReadOnlyMemory<byte>> LoungeFeedAsync(
+        SessionCodecKind codec
+    )
+    {
+        yield return Wires.Tick(codec, 1);
         await Task.CompletedTask.ConfigureAwait(false);
     }
 }

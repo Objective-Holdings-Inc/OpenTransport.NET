@@ -78,6 +78,53 @@ internal sealed class OversizedFrameTests
         await ExpectSessionGoesOnAsync(client, bound.Token).ConfigureAwait(false);
     }
 
+    [Test]
+    public async Task OtSes950_AFileMessageOverItsLimitIsRefusedFromItsHeaderBeforeItsPayloadIsSent()
+    {
+        await using var loop = await Loopback
+            .StartAsync(
+                new RefuseOversizedFileMessageHandler(),
+                fileMessageLimitBytes: SessionLimits.FileMessageLimitFloorBytes
+            )
+            .ConfigureAwait(false);
+        await using var client = await Rfc6455Client.ConnectReadyAsync(loop).ConfigureAwait(false);
+        using var bound = new CancellationTokenSource(TestBounds.Limit);
+        await client
+            .SendBinaryAsync(Frames.SocketMessage(1, Frames.Open("v1/files/import")), bound.Token)
+            .ConfigureAwait(false);
+        // MESSAGE, length 98,305 (the four-byte form): one byte over the file limit of the server. The header alone is
+        // sent in a message that does not end, so the payload is not sent until the refusal has come back.
+        await client
+            .SendPartialBinaryAsync(
+                Frames.SocketMessage(1, Convert.FromHexString("1180018001")),
+                bound.Token
+            )
+            .ConfigureAwait(false);
+        var (id, problem) = Read(
+            await client.ReceiveBinaryAsync(bound.Token).ConfigureAwait(false)
+        );
+        Expect.That(id == 1 && problem.Type == FrameType.Problem, $"stream {id}: {problem.Type}");
+        var body = Frames.ReadProblem(problem);
+        Expect.That(body.Status == 413 && body.Title == "payload-too-large", body.Title);
+        var (resetId, reset) = Read(
+            await client.ReceiveBinaryAsync(bound.Token).ConfigureAwait(false)
+        );
+        Expect.That(
+            resetId == 1
+                && reset.Type == FrameType.Reset
+                && reset.ResetCode == (byte)StreamResetCode.TooLarge,
+            $"stream {resetId}: {reset.Type} {reset.ResetCode}"
+        );
+        // The declared payload is then sent, to end the WebSocket message, and the session goes on.
+        await client
+            .SendFinalContinuationAsync(
+                new byte[SessionLimits.FileMessageLimitFloorBytes + 1],
+                bound.Token
+            )
+            .ConfigureAwait(false);
+        await ExpectSessionGoesOnAsync(client, bound.Token).ConfigureAwait(false);
+    }
+
     private static (ulong Id, SessionFrame Frame) Read(byte[] message)
     {
         var reason = WebsocketMessage.TryRead(
@@ -129,6 +176,39 @@ internal sealed class RefuseOversizedMessageHandler : IOperationHandler
             raw.Span,
             operation.Transport,
             SessionLimits.MessagePayload,
+            out _,
+            out _
+        );
+        Expect.That(
+            reason == FrameReason.FrameTooLarge && raw.Span[0] == (byte)FrameType.Message,
+            $"the handler read {raw.Length} byte(s): {reason}"
+        );
+        await operation
+            .WriteProblemAsync(ProblemCodes.PayloadTooLarge, cancellationToken)
+            .ConfigureAwait(false);
+    }
+}
+
+/// <summary>
+/// Reads the first frame after <c>OPEN</c> of <c>v1/files/import</c>, checks that it is a <c>MESSAGE</c> refused by the
+/// operation's file message limit, and answers <c>PROBLEM</c> 413 as the generated dispatchers do. Every other call is
+/// answered as <see cref="ItemHandler"/> does.
+/// </summary>
+internal sealed class RefuseOversizedFileMessageHandler : IOperationHandler
+{
+    public async ValueTask HandleAsync(OperationCall operation, CancellationToken cancellationToken)
+    {
+        if (operation.Operation.Key != "v1/files/import")
+        {
+            await new ItemHandler().HandleAsync(operation, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        var raw = await operation.Stream.ReadAsync(cancellationToken).ConfigureAwait(false);
+        var reason = FrameCodec.TryRead(
+            raw.Span,
+            operation.Transport,
+            operation.FileMessageLimitBytes,
             out _,
             out _
         );

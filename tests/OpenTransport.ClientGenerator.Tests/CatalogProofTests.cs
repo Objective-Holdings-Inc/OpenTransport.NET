@@ -146,7 +146,21 @@ internal sealed class CatalogProofTests
             "Acme.Defaults"
         );
         var fixture = System.Text.Json.Nodes.JsonNode.Parse(fixtureText)!.AsObject();
-        written["services"] = fixture["services"]!.DeepClone();
+        var services = fixture["services"]!.DeepClone().AsArray();
+        // client-defaults.catalog.json is format 1.0 (where omitting security means deny-all []);
+        // format 1.1 requires roles to be stated (OT-CAT-121).
+        foreach (var svc in services)
+        {
+            if (svc is System.Text.Json.Nodes.JsonObject obj && obj["security"] is null)
+            {
+                obj["security"] = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["roles"] = new System.Text.Json.Nodes.JsonArray(),
+                };
+            }
+        }
+
+        written["services"] = services;
         var spliced = written.ToJsonString();
         var (exit, output) = CatalogCheckTool.Check(spliced);
         Expect.That(exit == 0, "CatalogCheck refuses the spliced catalog:\n" + output);
@@ -554,6 +568,108 @@ internal sealed class CatalogProofTests
         finally
         {
             Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Test]
+    public void AnonymousHubCatalogIsAcceptedAndEmitsClientAndOpenApi()
+    {
+        var path = Path.Combine(
+            SpecLocator.Find(),
+            "conformance",
+            "catalog",
+            "anonymous-hub.catalog.json"
+        );
+        var text = File.ReadAllText(path);
+        var read = CatalogReader.Read(Encoding.UTF8.GetBytes(text));
+        Expect.That(
+            read.Model is not null && read.Findings.Count == 0,
+            string.Join("; ", read.Findings.Select(f => f.Code + " " + f.Path + " " + f.Message))
+        );
+        var model = read.Model!;
+        var front = model.Services.Single(s => s.Id == "front");
+        var lobby = front.Hubs.Single(h => h.Id == "lobby");
+        var desk = front.Hubs.Single(h => h.Id == "desk");
+        Expect.That(lobby.Operations.Single(o => o.Name == "Greet").Roles is null, "lobby/Greet");
+        Expect.That(lobby.Operations.Single(o => o.Name == "Chat").Roles is null, "lobby/Chat");
+        Expect.That(lobby.Operations.Single(o => o.Name == "Watch").Roles is null, "lobby/Watch");
+        Expect.That(
+            lobby.Operations.Single(o => o.Name == "Report").Roles?.SequenceEqual(["Admin"])
+                == true,
+            "lobby/Report"
+        );
+        Expect.That(
+            lobby.Operations.Single(o => o.Name == "Retired").Roles is { Count: 0 },
+            "lobby/Retired"
+        );
+        Expect.That(
+            desk.Operations.Single(o => o.Name == "Profile").Roles?.SequenceEqual(["User"]) == true,
+            "desk/Profile"
+        );
+        var kiosk = model.Services.Single(s => s.Id == "kiosk");
+        Expect.That(
+            kiosk.Hubs.Single(h => h.Id == "counter").Operations.Single(o => o.Name == "Next").Roles
+                is null,
+            "kiosk/counter/Next"
+        );
+        var open = model.Services.Single(s => s.Id == "open");
+        Expect.That(open.Operations.Single(o => o.Name == "About").Roles is null, "open/About");
+        Expect.That(
+            open.Hubs.Single(h => h.Id == "board").Operations.Single(o => o.Name == "Show").Roles
+                is null,
+            "open/board/Show"
+        );
+
+        var openApi = Encoding.UTF8.GetString(OpenTransport.OpenApi.OpenApiEmitter.Emit(text));
+        Expect.That(
+            openApi.Contains("\"/front/lobby/greet\"", StringComparison.Ordinal),
+            "OpenAPI"
+        );
+    }
+
+    [Test]
+    [Arguments("-/-")]
+    [Arguments(".pdf/text")]
+    [Arguments("text/.plain")]
+    public void CatalogShapeRefusesLeadingPunctuationAndOversizedMediaTypes_OtCat067(
+        string badMediaType
+    )
+    {
+        var tooLong = new string('a', 128) + "/" + new string('b', 128);
+        foreach (var mediaType in new[] { badMediaType, tooLong })
+        {
+            var json = $$"""
+                {
+                  "format": "1.1",
+                  "info": { "title": "Bad media", "version": "1.0" },
+                  "types": [],
+                  "services": [
+                    {
+                      "id": "s",
+                      "pattern": "s",
+                      "security": { "roles": ["User"] },
+                      "hubs": [],
+                      "operations": [
+                        {
+                          "name": "Get",
+                          "pattern": "get",
+                          "shape": "file-download",
+                          "method": "GET",
+                          "transports": ["rest"],
+                          "parameters": [],
+                          "problems": [],
+                          "file": { "mediaTypes": ["{{mediaType}}"], "maxBytes": 100 }
+                        }
+                      ]
+                    }
+                  ]
+                }
+                """;
+            var read = CatalogReader.Read(Encoding.UTF8.GetBytes(json));
+            Expect.That(
+                read.Model is null && read.Findings.Count > 0,
+                $"expected refusal for media type '{mediaType}'"
+            );
         }
     }
 

@@ -10,6 +10,16 @@ namespace OpenTransport.ClientGenerator.Catalog;
 /// <summary>A path parameter of an operation, in catalog order (OT-CAT-062).</summary>
 internal sealed record ParameterDecl(string Name, string Type);
 
+/// <summary>The file transfer contract of a <c>file-download</c> or <c>file-upload</c> operation (OT-CAT-065 to 069).</summary>
+internal sealed record FileDecl(
+    IReadOnlyList<string> MediaTypes,
+    long MaxFileBytes,
+    long MaxTotalBytes,
+    int MinFiles,
+    int MaxFiles,
+    string Disposition
+);
+
 /// <summary>One operation of a service or hub after the catalog shape has been accepted.</summary>
 internal sealed record OperationDecl(
     string Name,
@@ -25,7 +35,8 @@ internal sealed record OperationDecl(
     IReadOnlyList<string>? Roles,
     string? Summary,
     string? Description,
-    string? Obsolete
+    string? Obsolete,
+    FileDecl? File = null
 )
 {
     /// <summary>True when the operation lists the session pair.</summary>
@@ -40,7 +51,7 @@ internal sealed record HubDecl(
     string Id,
     string Pattern,
     string ComposedPath,
-    IReadOnlyList<string> Roles,
+    IReadOnlyList<string>? Roles,
     IReadOnlyList<OperationDecl> Operations,
     RecordDecl? Record,
     string? Description,
@@ -56,7 +67,7 @@ internal sealed record ServiceDecl(
     string Id,
     string? Pattern,
     string? Mount,
-    IReadOnlyList<string> Roles,
+    IReadOnlyList<string>? Roles,
     IReadOnlyList<HubDecl> Hubs,
     IReadOnlyList<OperationDecl> Operations,
     string? Description,
@@ -82,7 +93,7 @@ internal static class ServiceModel
     {
         var id = service.Get("id")!.Text;
         var pattern = service.Get("pattern")?.Text;
-        var roles = RolesOf(service) ?? [];
+        var roles = TryReadRoles(service, out var explicitRoles) ? explicitRoles : [];
         var hubs = service.Get("hubs")!.Items.Select(hub => ReadHub(hub, pattern, roles)).ToList();
         var operations = service
             .Get("operations")!
@@ -103,12 +114,12 @@ internal static class ServiceModel
     private static HubDecl ReadHub(
         JsonValue hub,
         string? servicePattern,
-        IReadOnlyList<string> serviceRoles
+        IReadOnlyList<string>? serviceRoles
     )
     {
         var pattern = hub.Get("pattern")!.Text;
         var composed = Join(servicePattern, pattern);
-        var roles = RolesOf(hub) ?? serviceRoles;
+        var roles = TryReadRoles(hub, out var explicitRoles) ? explicitRoles : serviceRoles;
         var operations = hub.Get("operations")!
             .Items.Select(op => ReadOperation(op, servicePattern, pattern, roles))
             .ToList();
@@ -131,21 +142,13 @@ internal static class ServiceModel
         JsonValue operation,
         string? servicePattern,
         string? hubPattern,
-        IReadOnlyList<string> inheritedRoles
+        IReadOnlyList<string>? inheritedRoles
     )
     {
         var pattern = operation.Get("pattern")!.Text;
-        IReadOnlyList<string>? effectiveRoles;
-        if (operation.Get("security") is { } security)
-        {
-            var roles = security.Get("roles")!;
-            effectiveRoles =
-                roles.Kind == JsonValueKind.Null ? null : [.. roles.Items.Select(r => r.Text)];
-        }
-        else
-        {
-            effectiveRoles = inheritedRoles;
-        }
+        var effectiveRoles = TryReadRoles(operation, out var explicitRoles)
+            ? explicitRoles
+            : inheritedRoles;
 
         return new OperationDecl(
             operation.Get("name")!.Text,
@@ -160,19 +163,53 @@ internal static class ServiceModel
                     .Items.Select(p => new ParameterDecl(p.Get("name")!.Text, p.Get("type")!.Text)),
             ],
             operation.Get("request")?.Text,
-            operation.Get("response")!.Text,
+            operation.Get("response")?.Text ?? string.Empty,
             [.. operation.Get("problems")!.Items.Select(p => (int)p.Integer)],
             effectiveRoles,
             operation.Get("summary")?.Text,
             operation.Get("description")?.Text,
-            operation.Get("obsolete")?.Text
+            operation.Get("obsolete")?.Text,
+            ReadFile(operation)
         );
     }
 
-    /// <summary>The listed roles, or null when <c>security</c> is absent (inherit).</summary>
-    private static IReadOnlyList<string>? RolesOf(JsonValue node)
+    private static FileDecl? ReadFile(JsonValue operation)
+    {
+        var file = operation.Get("file");
+        if (file is null)
+        {
+            return null;
+        }
+
+        var isDownload = operation.Get("shape")!.Text == "file-download";
+        var mediaTypes = file.Get("mediaTypes")!.Items.Select(m => m.Text).ToList();
+        var maxFile = isDownload
+            ? (long)file.Get("maxBytes")!.Integer
+            : (long)file.Get("maxFileBytes")!.Integer;
+        var maxTotal = isDownload ? maxFile : (long)file.Get("maxTotalBytes")!.Integer;
+        var minFiles = !isDownload && file.Get("minFiles") is { } min ? (int)min.Integer : 1;
+        var maxFiles = !isDownload && file.Get("maxFiles") is { } max ? (int)max.Integer : 1;
+        var disposition =
+            isDownload && file.Get("disposition") is { } disp ? disp.Text : "attachment";
+        return new FileDecl(mediaTypes, maxFile, maxTotal, minFiles, maxFiles, disposition);
+    }
+
+    /// <summary>
+    /// Reads <c>security.roles</c> when present: returns <see langword="false"/> when <c>security</c> is absent
+    /// (inherit), or <see langword="true"/> with <paramref name="roles"/> equal to <see langword="null"/> for
+    /// anonymous or the listed roles otherwise (OT-CAT-120, OT-CAT-121).
+    /// </summary>
+    private static bool TryReadRoles(JsonValue node, out IReadOnlyList<string>? roles)
     {
         var security = node.Get("security");
-        return security is null ? null : [.. security.Get("roles")!.Items.Select(r => r.Text)];
+        if (security is null)
+        {
+            roles = null;
+            return false;
+        }
+
+        var value = security.Get("roles")!;
+        roles = value.Kind == JsonValueKind.Null ? null : [.. value.Items.Select(r => r.Text)];
+        return true;
     }
 }

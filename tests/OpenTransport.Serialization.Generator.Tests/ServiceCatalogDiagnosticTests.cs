@@ -61,7 +61,7 @@ internal sealed class ServiceCatalogDiagnosticTests
     }
 
     [Test]
-    public void AnonymousRolesOnServiceRaiseOts0039()
+    public void AnonymousRolesOnServiceAreAccepted()
     {
         var (compilation, ack) = CompileAck();
         var services = new[]
@@ -88,7 +88,118 @@ internal sealed class ServiceCatalogDiagnosticTests
                 new CatalogSecurityInput(null)
             ),
         };
-        AssertId(Generate(compilation, ack, services), "OTS0039", "schema");
+        var result = Generate(compilation, ack, services);
+        Expect.That(
+            result.Diagnostics.All(d => d.Id != "OTS0039"),
+            "null roles on a service is anonymous in format 1.1 (OT-CAT-120)"
+        );
+    }
+
+    [Test]
+    public void MissingRolesAcrossServiceAndOperationRaisesOts0039()
+    {
+        var (compilation, ack) = CompileAck();
+        var services = new[]
+        {
+            new CatalogServiceInput(
+                "demo",
+                "api",
+                "demo/session",
+                [],
+                [
+                    new CatalogOperationInput(
+                        "Health",
+                        "health",
+                        "unary",
+                        "GET",
+                        ["rest"],
+                        [],
+                        null,
+                        ack,
+                        [],
+                        security: null
+                    ),
+                ],
+                security: null
+            ),
+        };
+        AssertId(Generate(compilation, ack, services), "OTS0039", "roles-missing");
+    }
+
+    [Test]
+    public void MissingRolesOnPushHubRaisesOts0039()
+    {
+        var (compilation, ack) = CompileAck();
+        var services = new[]
+        {
+            new CatalogServiceInput(
+                "demo",
+                "api",
+                "demo/session",
+                [
+                    new CatalogHubInput(
+                        "events",
+                        "events",
+                        [
+                            new CatalogOperationInput(
+                                "Notify",
+                                "notify",
+                                "push",
+                                null,
+                                ["websocket"],
+                                [],
+                                null,
+                                ack,
+                                [],
+                                new CatalogSecurityInput(["User"])
+                            ),
+                        ],
+                        security: null
+                    ),
+                ],
+                [],
+                security: null
+            ),
+        };
+        AssertId(Generate(compilation, ack, services), "OTS0039", "roles-missing");
+    }
+
+    [Test]
+    public void AnonymousPushHubInheritingFromServiceRaisesOts0039()
+    {
+        var (compilation, ack) = CompileAck();
+        var services = new[]
+        {
+            new CatalogServiceInput(
+                "demo",
+                "api",
+                "demo/session",
+                [
+                    new CatalogHubInput(
+                        "events",
+                        "events",
+                        [
+                            new CatalogOperationInput(
+                                "Notify",
+                                "notify",
+                                "push",
+                                null,
+                                ["websocket"],
+                                [],
+                                null,
+                                ack,
+                                [],
+                                new CatalogSecurityInput(["User"])
+                            ),
+                        ],
+                        security: null
+                    ),
+                ],
+                [],
+                new CatalogSecurityInput(null)
+            ),
+        };
+        AssertId(Generate(compilation, ack, services), "OTS0039", "anonymous-on-push");
     }
 
     [Test]
@@ -137,6 +248,42 @@ internal sealed class ServiceCatalogDiagnosticTests
             ),
         };
         AssertId(Generate(compilation, note, services), "OTS0040", "invalid-record-type");
+    }
+
+    // OT-CAT-095: a file-upload operation's generated method has its own file and files parameters, so a path parameter of
+    // either name is refused here as on the client; the server accepted both before this rule followed the client's.
+    [Test]
+    [Arguments("file")]
+    [Arguments("files")]
+    public void FileUploadPathParameterNamedAsItsOwnFileParameterRaisesOts0037(string name)
+    {
+        var (compilation, ack) = CompileAck();
+        var text = compilation.GetSpecialType(SpecialType.System_String);
+        var upload = new CatalogOperationInput(
+            "Import",
+            "imports/{" + name + "}",
+            "file-upload",
+            "POST",
+            ["rest"],
+            [new CatalogPathParameterInput(name, text)],
+            null,
+            ack,
+            [],
+            new CatalogSecurityInput(["User"]),
+            file: new CatalogFileInput(["application/pdf"], 1_024, 1_024)
+        );
+        var services = new[]
+        {
+            new CatalogServiceInput(
+                "imports",
+                "v1",
+                "imports/session",
+                [],
+                [upload],
+                new CatalogSecurityInput(["User"])
+            ),
+        };
+        AssertId(Generate(compilation, ack, services), "OTS0037", "reserved-parameter-name");
     }
 
     private static (CSharpCompilation Compilation, INamedTypeSymbol Ack) CompileAck()

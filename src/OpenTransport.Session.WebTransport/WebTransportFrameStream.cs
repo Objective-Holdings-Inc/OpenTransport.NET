@@ -99,7 +99,8 @@ internal sealed class WebTransportFrameStream
         Action publishSessionEnd,
         BindingLimits limits,
         bool frameDeadlineClosesSession,
-        StreamRole role
+        StreamRole role,
+        Func<ReadOnlyMemory<byte>, int>? operationMessageLimit = null
     )
     {
         _stream = stream;
@@ -108,7 +109,13 @@ internal sealed class WebTransportFrameStream
         _limits = limits;
         _frameDeadlineClosesSession = frameDeadlineClosesSession;
         _role = role;
+        _operationMessageLimit = operationMessageLimit;
     }
+
+    // OT-SES-950: the message limit of this stream's MESSAGE frames, judged from its OPEN by the duplex (server
+    // operation streams only; null keeps MessagePayload). Set in ReadAsync before any byte after the OPEN is read.
+    private readonly Func<ReadOnlyMemory<byte>, int>? _operationMessageLimit;
+    private int _messageLimit = SessionLimits.MessagePayload;
 
     internal Task WritesClosed => _stream.WritesClosed;
 
@@ -349,6 +356,7 @@ internal sealed class WebTransportFrameStream
                 if (TryTake(out var frame))
                 {
                     NotePeerFrame(frame);
+                    NoteOperationOpen(frame);
                     return frame;
                 }
 
@@ -1145,6 +1153,37 @@ internal sealed class WebTransportFrameStream
         CancellationToken caller
     ) => frameDeadline is { IsCancellationRequested: true } && !caller.IsCancellationRequested;
 
+    /// <summary>
+    /// OT-SES-950: a complete <c>OPEN</c> that is handed on sets the limit of this server operation stream's
+    /// <c>MESSAGE</c> frames, judged from its payload. It runs before the next read from QUIC, which pulls only the
+    /// frame in progress, so no byte after the <c>OPEN</c> is read while the limit is still
+    /// <see cref="SessionLimits.MessagePayload"/>.
+    /// </summary>
+    private void NoteOperationOpen(ReadOnlyMemory<byte> frame)
+    {
+        if (_operationMessageLimit is null)
+        {
+            return;
+        }
+
+        if (
+            FrameCodec.TryRead(
+                frame.Span,
+                SessionTransportKind.WebTransport,
+                SessionLimits.MessagePayload,
+                out var open,
+                out var consumed
+            ) != FrameReason.None
+            || consumed != frame.Length
+            || open is not { Type: FrameType.Open }
+        )
+        {
+            return;
+        }
+
+        _messageLimit = _operationMessageLimit(open.Payload);
+    }
+
     private bool TryTake(out ReadOnlyMemory<byte> frame)
     {
         frame = ReadOnlyMemory<byte>.Empty;
@@ -1226,7 +1265,7 @@ internal sealed class WebTransportFrameStream
         return payloadBytes;
     }
 
-    private static bool RefusesPayload(byte typeByte, ulong length, int headerLength)
+    private bool RefusesPayload(byte typeByte, ulong length, int headerLength)
     {
         if (length > (ulong)SessionLimits.FrameCeiling || length > int.MaxValue)
         {
@@ -1243,7 +1282,7 @@ internal sealed class WebTransportFrameStream
             return true;
         }
 
-        return length > (ulong)SessionLimits.PayloadLimit(type, SessionLimits.MessagePayload);
+        return length > (ulong)SessionLimits.PayloadLimit(type, _messageLimit);
     }
 
     private static bool TryKnowType(byte value, out FrameType type)
@@ -1282,6 +1321,9 @@ internal sealed class WebTransportFrameStream
                 return true;
             case 0x14:
                 type = FrameType.Push;
+                return true;
+            case 0x15:
+                type = FrameType.Data;
                 return true;
             case 0x20:
                 type = FrameType.Reset;

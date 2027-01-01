@@ -18,7 +18,10 @@ internal static partial class ServerDispatchEmitter
                 types.Add(request);
             }
 
-            types.Add(op.Operation.Response);
+            if (op.Operation.Response is { } response)
+            {
+                types.Add(response);
+            }
         }
 
         return DistinctTypes(types);

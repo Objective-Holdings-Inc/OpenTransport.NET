@@ -271,7 +271,10 @@ public static class WireGenerator
                     yield return op.Request;
                 }
 
-                yield return op.Response;
+                if (op.Response is not null)
+                {
+                    yield return op.Response;
+                }
             }
 
             foreach (var hub in service.Hubs)
@@ -294,7 +297,10 @@ public static class WireGenerator
                         yield return op.Request;
                     }
 
-                    yield return op.Response;
+                    if (op.Response is not null)
+                    {
+                        yield return op.Response;
+                    }
                 }
             }
         }

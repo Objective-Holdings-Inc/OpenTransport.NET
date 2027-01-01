@@ -15,7 +15,7 @@ public static class FrameCodec
     /// <summary>Reads one frame from the start of <paramref name="input"/>.</summary>
     /// <param name="input">The bytes of one direction of a stream, or of one WebSocket message after the stream id.</param>
     /// <param name="transport">The session transport; <c>RESET</c> is <see cref="FrameReason.FrameOrder"/> on WebTransport.</param>
-    /// <param name="messageLimit">The payload limit of <c>MESSAGE</c> and <c>PUSH</c>; at most <see cref="SessionLimits.MessagePayload"/>.</param>
+    /// <param name="messageLimit">The payload limit of <c>MESSAGE</c>, <c>DATA</c> and <c>PUSH</c>; at most <see cref="SessionLimits.MessagePayload"/>.</param>
     /// <param name="frame">The frame when the read succeeds.</param>
     /// <param name="consumed">The bytes of the frame when the read succeeds; 0 on a refusal.</param>
     /// <returns>The first fault of OT-SES-106, or <see cref="FrameReason.None"/>.</returns>
@@ -141,6 +141,9 @@ public static class FrameCodec
                 return true;
             case 0x14:
                 type = FrameType.Push;
+                return true;
+            case 0x15:
+                type = FrameType.Data;
                 return true;
             case 0x20:
                 type = FrameType.Reset;

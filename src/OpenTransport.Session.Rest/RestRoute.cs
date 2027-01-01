@@ -14,13 +14,15 @@ internal sealed class RestRoute
         RestPath.Segment[] segments,
         string? method,
         RestHostOptions? options = null,
-        int sequence = 0
+        int sequence = 0,
+        bool isFileDownload = false
     )
     {
         Segments = segments;
         Method = method;
         Options = options;
         Sequence = sequence;
+        IsFileDownload = isFileDownload;
     }
 
     /// <summary>The whole path, with any group prefix.</summary>
@@ -34,6 +36,9 @@ internal sealed class RestRoute
 
     /// <summary>The order of the mapping calls: it decides between paths mapped twice.</summary>
     internal int Sequence { get; }
+
+    /// <summary>Whether this route belongs to a <c>file-download</c> operation (OT-SES-832, OT-SES-834).</summary>
+    internal bool IsFileDownload { get; }
 
     internal static int NextSequence() => Interlocked.Increment(ref _mapped);
 

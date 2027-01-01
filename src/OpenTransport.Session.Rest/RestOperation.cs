@@ -21,11 +21,16 @@ public sealed class RestOperation
     /// <param name="template">The composed path, without a leading slash, with <c>{name}</c> placeholders.</param>
     /// <param name="descriptor">The session descriptor of the operation (roles, shape, parameters, problems).</param>
     /// <param name="invoke">The application handler. Omit for a 405 <c>not-allowed</c> route.</param>
+    /// <param name="isRawFileUpload">
+    /// <see langword="true"/> when this <c>file-upload</c> operation uses the raw-file REST form
+    /// (OT-SES-814, OT-SES-815) so CORS preflight allows <c>Content-Disposition</c> (OT-SES-832).
+    /// </param>
     public RestOperation(
         string method,
         string template,
         OperationDescriptor descriptor,
-        RestInvoke? invoke = null
+        RestInvoke? invoke = null,
+        bool isRawFileUpload = false
     )
     {
         ArgumentException.ThrowIfNullOrEmpty(method);
@@ -40,6 +45,7 @@ public sealed class RestOperation
         Template = template;
         Descriptor = descriptor;
         Invoke = invoke;
+        IsRawFileUpload = isRawFileUpload && descriptor.Shape == CallShape.FileUpload;
         Segments = RestPath.ParseTemplate(template);
     }
 
@@ -54,6 +60,9 @@ public sealed class RestOperation
 
     /// <summary>The application handler, or <see langword="null"/> when the path is 405 <c>not-allowed</c>.</summary>
     public RestInvoke? Invoke { get; }
+
+    /// <summary>Whether this operation is a raw-file REST upload (OT-SES-814, OT-SES-815, OT-SES-832).</summary>
+    public bool IsRawFileUpload { get; }
 
     internal RestPath.Segment[] Segments { get; }
 }

@@ -371,27 +371,33 @@ internal sealed class Catalog
 
     private static CatalogService ReadService(JsonObject o, bool namespaced)
     {
-        IReadOnlyList<string> serviceRoles = TryReadSecurity(
+        var hasServiceSecurity = TryReadSecurity(
             o,
             "service",
-            allowNull: false,
+            allowNull: namespaced,
             out var explicitServiceRoles
-        )
-            ? explicitServiceRoles!
-            : [];
+        );
+        IReadOnlyList<string>? serviceRoles = hasServiceSecurity ? explicitServiceRoles : [];
         var hubs = new List<CatalogHub>();
         foreach (var h in Array(o["hubs"]))
         {
             var hub = Entry(h, "a hub");
-            var read = ReadHub(hub, serviceRoles, namespaced);
-            CheckAnonymous(read.Operations, IsRecordHub(hub, namespaced));
+            var read = ReadHub(hub, serviceRoles, hasServiceSecurity, namespaced);
+            CheckAnonymousHub(read, IsRecordHub(hub, namespaced));
             hubs.Add(read);
         }
 
         var operations = new List<CatalogOperation>();
         foreach (var op in Array(o["operations"]))
         {
-            operations.Add(ReadOperation(Entry(op, "an operation"), serviceRoles, namespaced));
+            operations.Add(
+                ReadOperation(
+                    Entry(op, "an operation"),
+                    serviceRoles,
+                    hasServiceSecurity,
+                    namespaced
+                )
+            );
         }
 
         CheckAnonymous(operations, recordHub: false);
@@ -409,23 +415,34 @@ internal sealed class Catalog
 
     private static CatalogHub ReadHub(
         JsonObject o,
-        IReadOnlyList<string> serviceRoles,
+        IReadOnlyList<string>? serviceRoles,
+        bool hasServiceSecurity,
         bool namespaced
     )
     {
-        // The effective roles are the hub's own, even when empty, else the service's (catalog.md 8.2).
-        IReadOnlyList<string> hubRoles = TryReadSecurity(
+        // The effective roles are the hub's own, even when empty or null, else the service's (catalog.md 8.2).
+        var hasHubSecurity = TryReadSecurity(
             o,
             "hub",
-            allowNull: false,
+            allowNull: namespaced,
             out var explicitHubRoles
-        )
-            ? explicitHubRoles!
-            : serviceRoles;
+        );
+        IReadOnlyList<string>? hubRoles = hasHubSecurity ? explicitHubRoles : serviceRoles;
+        var hasInheritedSecurity = hasHubSecurity || hasServiceSecurity;
         var operations = new List<CatalogOperation>();
         foreach (var op in Array(o["operations"]))
         {
-            operations.Add(ReadOperation(Entry(op, "an operation"), hubRoles, namespaced));
+            operations.Add(
+                ReadOperation(Entry(op, "an operation"), hubRoles, hasInheritedSecurity, namespaced)
+            );
+        }
+
+        if (namespaced && !hasInheritedSecurity && operations.Any(op => op.Shape == "push"))
+        {
+            throw new OpenApiException(
+                "roles-missing",
+                $"hub '{Required(o, "id")}' declares a push operation and states no roles for its client channel (OT-CAT-121)"
+            );
         }
 
         return new CatalogHub
@@ -440,7 +457,8 @@ internal sealed class Catalog
 
     private static CatalogOperation ReadOperation(
         JsonObject o,
-        IReadOnlyList<string> inheritedRoles,
+        IReadOnlyList<string>? inheritedRoles,
+        bool hasInheritedSecurity,
         bool namespaced
     )
     {
@@ -477,25 +495,110 @@ internal sealed class Catalog
         }
 
         var request = o["request"]?.GetValue<string>();
-        var roles = TryReadSecurity(o, "operation", allowNull: true, out var explicitRoles)
-            ? explicitRoles
-            : inheritedRoles;
+        var shape = Required(o, "shape");
+        var responseText =
+            shape == "file-download" ? o["response"]?.GetValue<string>() : Required(o, "response");
+        var hasOpSecurity = TryReadSecurity(o, "operation", allowNull: true, out var explicitRoles);
+        if (namespaced && !hasOpSecurity && !hasInheritedSecurity)
+        {
+            throw new OpenApiException(
+                "roles-missing",
+                $"operation '{Required(o, "name")}' states no roles on itself, its hub or its service (OT-CAT-121)"
+            );
+        }
+
+        var roles = hasOpSecurity ? explicitRoles : inheritedRoles;
+        var file = ReadFile(o, shape);
+        if (file is null && (shape == "file-download" || shape == "file-upload"))
+        {
+            throw Malformed(
+                "an operation",
+                "a file operation has no file (OT-CAT-065, OT-CAT-066)"
+            );
+        }
+
         return new CatalogOperation
         {
             Name = Required(o, "name"),
             Pattern = o["pattern"]?.GetValue<string>() ?? "",
-            Shape = Required(o, "shape"),
+            Shape = shape,
             Method = transports.Contains("rest") ? Required(o, "method") : null,
             Transports = transports,
             Parameters = parameters,
             Request = request is null ? null : TypeExpressions.Parse(request, namespaced),
-            Response = TypeExpressions.Parse(Required(o, "response"), namespaced),
+            Response = responseText is null
+                ? null
+                : TypeExpressions.Parse(responseText, namespaced),
+            File = file,
             Problems = problems,
             Summary = o["summary"]?.GetValue<string>(),
             Description = o["description"]?.GetValue<string>(),
             Obsolete = o["obsolete"] is not null,
             Roles = roles,
         };
+    }
+
+    private static CatalogFile? ReadFile(JsonObject o, string shape)
+    {
+        if (o["file"] is not JsonObject file)
+        {
+            return null;
+        }
+
+        var mediaTypes = new List<string>();
+        foreach (var item in Array(file["mediaTypes"]))
+        {
+            if (item is JsonValue v && v.TryGetValue<string>(out var mt))
+            {
+                mediaTypes.Add(mt);
+            }
+        }
+
+        var isDownload = shape == "file-download";
+        var disposition = file["disposition"]?.GetValue<string>() ?? "attachment";
+        var maxFileBytes = isDownload
+            ? file["maxBytes"]?.GetValue<long>() ?? 0
+            : file["maxFileBytes"]?.GetValue<long>() ?? 0;
+        var maxTotalBytes = isDownload
+            ? maxFileBytes
+            : file["maxTotalBytes"]?.GetValue<long>() ?? 0;
+        var minFiles = isDownload ? 1 : file["minFiles"]?.GetValue<int>() ?? 1;
+        var maxFiles = isDownload ? 1 : file["maxFiles"]?.GetValue<int>() ?? 1;
+        return new CatalogFile(
+            mediaTypes,
+            maxFileBytes,
+            maxTotalBytes,
+            minFiles,
+            maxFiles,
+            disposition
+        );
+    }
+
+    /// <summary>
+    /// OT-CAT-120: a hub with effective <c>security.roles: null</c> holds no push and is no record hub.
+    /// </summary>
+    private static void CheckAnonymousHub(CatalogHub hub, bool recordHub)
+    {
+        if (hub.Roles is null)
+        {
+            if (hub.Operations.Any(o => o.Shape == "push"))
+            {
+                throw new OpenApiException(
+                    "anonymous-on-push",
+                    $"the hub '{hub.Id}' declares a push operation and is marked anonymous (OT-CAT-120)"
+                );
+            }
+
+            if (recordHub)
+            {
+                throw new OpenApiException(
+                    "anonymous-on-record",
+                    $"the hub '{hub.Id}' is a record hub and is marked anonymous (OT-CAT-120)"
+                );
+            }
+        }
+
+        CheckAnonymous(hub.Operations, recordHub);
     }
 
     /// <summary>
@@ -774,7 +877,9 @@ internal sealed class CatalogOperation
 
     public TypeExpr? Request { get; init; }
 
-    public required TypeExpr Response { get; init; }
+    public TypeExpr? Response { get; init; }
+
+    public CatalogFile? File { get; init; }
 
     public required IReadOnlyList<int> Problems { get; init; }
 
@@ -789,6 +894,15 @@ internal sealed class CatalogOperation
 }
 
 internal sealed record CatalogParameter(string Name, TypeExpr Type, string? Description);
+
+internal sealed record CatalogFile(
+    IReadOnlyList<string> MediaTypes,
+    long MaxFileBytes,
+    long MaxTotalBytes,
+    int MinFiles,
+    int MaxFiles,
+    string Disposition
+);
 
 internal static class CatalogPaths
 {

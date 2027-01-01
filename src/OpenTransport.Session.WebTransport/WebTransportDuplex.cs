@@ -38,6 +38,9 @@ internal sealed class WebTransportDuplex
     private readonly Task _watch;
     private Task? _release;
     private readonly WebTransportFrameStream? _clientControl;
+
+    // OT-SES-950: judges the message limit of a server operation stream from its OPEN (null keeps MessagePayload).
+    private readonly Func<ReadOnlyMemory<byte>, int>? _operationMessageLimit;
     private readonly BindingLimits _limits;
     private SessionCloseCode? _closeCode;
     private bool _delivers;
@@ -53,11 +56,13 @@ internal sealed class WebTransportDuplex
         TimeSpan resetDisposeTimeout,
         bool armFrameDeadlines,
         int sessionBufferBytes,
-        WebTransportStream? clientControl
+        WebTransportStream? clientControl,
+        Func<ReadOnlyMemory<byte>, int>? operationMessageLimit = null
     )
     {
         _session = session;
         _server = server;
+        _operationMessageLimit = operationMessageLimit;
         Codec = codec;
         Transport = SessionTransportKind.WebTransport;
         RemoteAddress = CallContext.NormalizeRemoteAddress(session.RemoteEndPoint?.Address);
@@ -100,7 +105,8 @@ internal sealed class WebTransportDuplex
         SessionCodecKind codec,
         TimeProvider deadlines,
         TimeSpan resetDisposeTimeout,
-        int sessionBufferBytes
+        int sessionBufferBytes,
+        Func<ReadOnlyMemory<byte>, int>? operationMessageLimit = null
     ) =>
         new(
             session,
@@ -110,7 +116,8 @@ internal sealed class WebTransportDuplex
             resetDisposeTimeout,
             armFrameDeadlines: true,
             sessionBufferBytes,
-            clientControl: null
+            clientControl: null,
+            operationMessageLimit
         );
 
     internal static WebTransportDuplex ForClient(
@@ -473,7 +480,8 @@ internal sealed class WebTransportDuplex
             PublishFromClosed,
             _limits,
             frameDeadlineClosesSession: false,
-            role: StreamRole.ServerOperation
+            role: StreamRole.ServerOperation,
+            operationMessageLimit: _operationMessageLimit
         );
         try
         {

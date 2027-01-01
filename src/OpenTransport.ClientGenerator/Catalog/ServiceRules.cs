@@ -236,6 +236,7 @@ internal sealed partial class ServiceRules
         var operations = service.Get("operations")!.Items;
         for (var j = 0; j < operations.Count; j++)
         {
+            CheckStatedRoles(operations[j], $"{path}/operations/{Ordinal(j)}", service);
             sessionOperations += CheckOperation(
                 operations[j],
                 $"{path}/operations/{Ordinal(j)}",
@@ -313,10 +314,21 @@ internal sealed partial class ServiceRules
             }
 
             CheckRolesOrder(hub, hubPath);
+            CheckAnonymousHub(hub, service, hubPath, hubId);
+            CheckStatedChannelRoles(hub, service, hubPath, hubId);
             var hubNames = new Dictionary<string, string>(StringComparer.Ordinal);
             var hubOperations = hub.Get("operations")!.Items;
             for (var j = 0; j < hubOperations.Count; j++)
             {
+                if (hub.Get("security") is null)
+                {
+                    CheckStatedRoles(
+                        hubOperations[j],
+                        $"{hubPath}/operations/{Ordinal(j)}",
+                        service
+                    );
+                }
+
                 sessionOperations += CheckOperation(
                     hubOperations[j],
                     $"{hubPath}/operations/{Ordinal(j)}",
@@ -448,10 +460,77 @@ internal sealed partial class ServiceRules
         }
     }
 
+    /// <summary>True when the element carries <c>security: { "roles": null }</c>; an absent <c>security</c> is not null, it inherits.</summary>
+    private static bool HasNullRoles(JsonValue element) =>
+        element.Get("security")?.Get("roles") is { Kind: JsonValueKind.Null };
+
+    /// <summary>OT-CAT-121: in format 1.1, an operation with no <c>security</c> needs one on its hub or service.</summary>
+    private void CheckStatedRoles(JsonValue operation, string path, JsonValue service)
+    {
+        if (_namespaced && operation.Get("security") is null && service.Get("security") is null)
+        {
+            Add(
+                "roles-missing",
+                path,
+                "no roles are stated on the operation, its hub or its service: state an array, or null for anonymous (OT-CAT-121)"
+            );
+        }
+    }
+
+    /// <summary>OT-CAT-121: in format 1.1, the client channel of a hub needs roles stated on the hub or its service.</summary>
+    private void CheckStatedChannelRoles(JsonValue hub, JsonValue service, string path, string id)
+    {
+        if (
+            _namespaced
+            && hub.Get("security") is null
+            && service.Get("security") is null
+            && hub.Get("operations")!.Items.Any(o => o.Get("shape")!.Text == "push")
+        )
+        {
+            Add(
+                "roles-missing",
+                path,
+                $"the hub '{id}' declares a push operation and states no roles for its client channel, and neither does its service (OT-CAT-121)"
+            );
+        }
+    }
+
+    /// <summary>
+    /// OT-CAT-120: a hub whose effective <c>security.roles</c> is <c>null</c>, its own or its service's (format 1.1, the
+    /// schema refuses both in 1.0), makes the operations that inherit it anonymous, so it holds no push and is no record hub.
+    /// </summary>
+    private void CheckAnonymousHub(JsonValue hub, JsonValue service, string path, string id)
+    {
+        var own = HasNullRoles(hub);
+        if (!own && !(hub.Get("security") is null && HasNullRoles(service)))
+        {
+            return;
+        }
+
+        var marker = own ? path + "/security/roles" : path;
+        if (hub.Get("operations")!.Items.Any(o => o.Get("shape")!.Text == "push"))
+        {
+            Add(
+                "anonymous-on-push",
+                marker,
+                $"the hub '{id}' declares a push operation: its client channel takes the roles of the hub and is never anonymous (OT-CAT-120)"
+            );
+        }
+
+        if (hub.Get("record") is not null)
+        {
+            Add(
+                "anonymous-on-record",
+                marker,
+                $"the hub '{id}' is a record hub: every read and write of a record is judged against the principal of the session, which an anonymous caller has none of (OT-CAT-120)"
+            );
+        }
+    }
+
     /// <summary>OT-CAT-120: <c>security.roles: null</c> marks an operation anonymous and is never on a push or a record hub.</summary>
     private void CheckAnonymous(JsonValue operation, string path, bool recordHub)
     {
-        if (operation.Get("security")?.Get("roles") is not { Kind: JsonValueKind.Null })
+        if (!HasNullRoles(operation))
         {
             return;
         }
@@ -633,9 +712,13 @@ internal sealed partial class ServiceRules
             );
         }
 
+        var isFileUpload = operation.Get("shape")!.Text == "file-upload";
         for (var k = 0; k < parameters.Count; k++)
         {
-            if (GeneratedParameters.Contains(names[k]))
+            if (
+                GeneratedParameters.Contains(names[k])
+                || (isFileUpload && names[k] is "file" or "files")
+            )
             {
                 Add(
                     "reserved-parameter-name",
@@ -694,6 +777,8 @@ internal sealed partial class ServiceRules
         var method = operation.Get("method")?.Text;
         var request = operation.Get("request")?.Text;
         var unary = shape == "unary";
+        var isFileDownload = shape == "file-download";
+        var isFileUpload = shape == "file-upload";
         var rest = operation.Get("transports")!.Items.Any(t => t.Text == "rest");
         if (rest && method is null)
         {
@@ -739,7 +824,43 @@ internal sealed partial class ServiceRules
             );
         }
 
-        if (request is null && shape != "push" && (!unary || (rest && method is "POST" or "PATCH")))
+        if (rest && isFileDownload && method is not ("GET" or "POST"))
+        {
+            Add(
+                "invalid-method",
+                path + "/method",
+                "a file-download listed on rest uses GET or POST (OT-CAT-065)"
+            );
+        }
+
+        if (rest && isFileUpload && method != "POST")
+        {
+            Add(
+                "invalid-method",
+                path + "/method",
+                "a file-upload listed on rest uses POST (OT-CAT-066)"
+            );
+        }
+
+        if (rest && isFileDownload && method == "GET" && request is not null)
+        {
+            Add(
+                "request-not-allowed",
+                path + "/request",
+                "a GET file-download has no request (OT-CAT-065)"
+            );
+        }
+
+        if (rest && isFileDownload && method == "POST" && request is null)
+        {
+            Add("request-required", path, "a POST file-download requires a request (OT-CAT-065)");
+        }
+
+        if (
+            request is null
+            && shape is not ("push" or "file-download" or "file-upload")
+            && (!unary || (rest && method is "POST" or "PATCH"))
+        )
         {
             Add(
                 "request-required",
@@ -750,6 +871,11 @@ internal sealed partial class ServiceRules
             );
         }
 
+        if (operation.Get("file") is { Kind: JsonValueKind.Object } fileObj)
+        {
+            CheckFileSpec(fileObj, path + "/file", isFileDownload);
+        }
+
         if (request is not null)
         {
             CheckNotNullable(
@@ -758,14 +884,85 @@ internal sealed partial class ServiceRules
             );
         }
 
-        CheckNotNullable(
-            _types.CheckExpression(
-                operation.Get("response")!.Text,
-                path + "/response",
-                _noParameters
-            ),
-            path + "/response"
-        );
+        if (operation.Get("response") is { Kind: JsonValueKind.String } response)
+        {
+            CheckNotNullable(
+                _types.CheckExpression(response.Text, path + "/response", _noParameters),
+                path + "/response"
+            );
+        }
+    }
+
+    /// <summary>Validates <c>file</c> rules OT-CAT-067 and OT-CAT-068.</summary>
+    private void CheckFileSpec(JsonValue file, string path, bool isDownload)
+    {
+        if (file.Get("mediaTypes") is { Kind: JsonValueKind.Array } mediaTypes)
+        {
+            var items = mediaTypes.Items;
+            for (var i = 1; i < items.Count; i++)
+            {
+                if (
+                    items[i - 1].Kind == JsonValueKind.String
+                    && items[i].Kind == JsonValueKind.String
+                    && string.CompareOrdinal(items[i - 1].Text, items[i].Text) > 0
+                )
+                {
+                    Add(
+                        "media-types-order",
+                        path + "/mediaTypes",
+                        "mediaTypes must be in ascending order of their UTF-8 bytes (OT-CAT-067)"
+                    );
+                    break;
+                }
+            }
+
+            if (isDownload)
+            {
+                for (var i = 0; i < items.Count; i++)
+                {
+                    if (
+                        items[i].Kind == JsonValueKind.String
+                        && CatalogShape.IsActiveMediaType(items[i].Text)
+                    )
+                    {
+                        Add(
+                            "active-media-type",
+                            $"{path}/mediaTypes/{Ordinal(i)}",
+                            $"'{items[i].Text}' is an active media type forbidden on file-download (OT-CAT-067)"
+                        );
+                    }
+                }
+            }
+        }
+
+        if (isDownload)
+        {
+            return;
+        }
+
+        if (
+            file.Get("maxFileBytes") is { Kind: JsonValueKind.Integer } maxFile
+            && file.Get("maxTotalBytes") is { Kind: JsonValueKind.Integer } maxTotal
+            && maxTotal.Integer < maxFile.Integer
+        )
+        {
+            Add(
+                "file-limit-range",
+                path + "/maxTotalBytes",
+                "maxTotalBytes must not be below maxFileBytes (OT-CAT-068)"
+            );
+        }
+
+        var minFiles = file.Get("minFiles") is { Kind: JsonValueKind.Integer } min
+            ? min.Integer
+            : 1;
+        var maxFiles = file.Get("maxFiles") is { Kind: JsonValueKind.Integer } max
+            ? max.Integer
+            : 1;
+        if (maxFiles < minFiles)
+        {
+            Add("file-count-range", path, "maxFiles must not be below minFiles (OT-CAT-068)");
+        }
     }
 
     /// <summary>A pattern as a message shows it: a pattern is up to 8,192 code points, and a message never more than 64 characters of it.</summary>

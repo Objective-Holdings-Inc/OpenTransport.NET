@@ -2,6 +2,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.IO;
 using System.IO.Pipelines;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -74,7 +75,8 @@ public static class RestEndpointRuntime
             selection.Known ? ProblemCodes.NotAllowed : ProblemCodes.UnknownOperation,
             selection.Owners
                 ?? [.. (builder?.ServicesOn(context.Request) ?? own).Union(selection.Offered)],
-            selection.Allow
+            selection.Allow,
+            selection.IsFileDownload
         );
 
     /// <summary>404 <c>unknown-operation</c> (opt-in fallback).</summary>
@@ -93,12 +95,19 @@ public static class RestEndpointRuntime
         HttpContext context,
         Problem problem,
         List<RestHostOptions> hosts,
-        string? allow
+        string? allow,
+        bool isFileDownload = false
     )
     {
+        if (isFileDownload)
+        {
+            context.Response.Headers.CacheControl = FileTransferHeaders.CacheControl;
+            context.Response.Headers["Referrer-Policy"] = FileTransferHeaders.ReferrerPolicy;
+        }
+
         if (!RestRoute.IsPreflight(context.Request))
         {
-            _ = await ApplyOriginAsync(context, hosts).ConfigureAwait(false);
+            _ = await ApplyOriginAsync(context, hosts, isFileDownload).ConfigureAwait(false);
         }
 
         await WriteProblemAsync(context, problem, SessionCodecKind.Json, call: null, allow)
@@ -119,15 +128,29 @@ public static class RestEndpointRuntime
     )
     {
         var options = effectiveOptions ?? host.Options;
+        if (
+            operation.Descriptor.Shape is CallShape.FileDownload or CallShape.FileUpload
+            && options.MessageLimit < SessionLimits.FileMessageLimitFloorBytes
+        )
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(host),
+                $"MessageLimit must be at least {SessionLimits.FileMessageLimitFloorBytes} for file operations (OT-SES-328)."
+            );
+        }
+
+        var isFileDownload = operation.Descriptor.Shape == CallShape.FileDownload;
         var cancellation = context.RequestAborted;
         // Cap the body to the operation ceiling (+1) when the host left Kestrel at 30 MiB.
         var maxBody = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
         if (maxBody is { IsReadOnly: false })
         {
-            maxBody.MaxRequestBodySize =
-                operation.Descriptor.Shape == CallShape.ClientStream
-                    ? options.ClientStreamLimit + 1L
-                    : options.MessageLimit + 1L;
+            maxBody.MaxRequestBodySize = operation.Descriptor.Shape switch
+            {
+                CallShape.ClientStream => options.ClientStreamLimit + 1L,
+                CallShape.FileUpload => null,
+                _ => options.MessageLimit + 1L,
+            };
         }
 
         var rawPath = RestPath.RawPath(context);
@@ -159,15 +182,30 @@ public static class RestEndpointRuntime
             return;
         }
 
+        // OT-SES-834: every response of a file-download route, preflights, problems and anonymous
+        // answers included, carries Cache-Control: no-store and Referrer-Policy: no-referrer.
+        if (isFileDownload)
+        {
+            context.Response.Headers.CacheControl = FileTransferHeaders.CacheControl;
+            context.Response.Headers["Referrer-Policy"] = FileTransferHeaders.ReferrerPolicy;
+        }
+
         if (RestRoute.IsPreflight(context.Request))
         {
-            await WritePreflightAsync(context, operation.Method, options.CorsPolicyName)
+            await WritePreflightAsync(
+                    context,
+                    operation.Method,
+                    options.CorsPolicyName,
+                    isFileDownload,
+                    operation.IsRawFileUpload
+                )
                 .ConfigureAwait(false);
             return;
         }
 
         // From here the response depends on Origin, and an allowed one can read it, a refusal too.
-        var originAllowed = await ApplyOriginAsync(context, [options]).ConfigureAwait(false);
+        var originAllowed = await ApplyOriginAsync(context, [options], isFileDownload)
+            .ConfigureAwait(false);
 
         // 2. Query (OT-SES-802). Decoded keys so access%5Ftoken is token-in-url.
         if (context.Request.QueryString.HasValue)
@@ -829,7 +867,17 @@ public static class RestEndpointRuntime
                 maxBody.MaxRequestBodySize = null;
             }
 
-            if (operation.Descriptor.Shape == CallShape.ClientStream)
+            if (operation.Descriptor.Shape == CallShape.FileUpload)
+            {
+                // The form and the parts are read by FileUploadBody (OT-SES-814 to 816); its errors reach the
+                // generated loop, which answers them.
+                requestFrames = FileUploadBody.Read(
+                    context.Request,
+                    options.MessageLimit,
+                    cancellation
+                );
+            }
+            else if (operation.Descriptor.Shape == CallShape.ClientStream)
             {
                 if (
                     context.Request.ContentLength is > 0 and var length
@@ -1100,6 +1148,39 @@ public static class RestEndpointRuntime
                     )
                     .ConfigureAwait(false);
                 return;
+            case RestCompletion.FileDownload:
+                if (descriptor.Shape != CallShape.FileDownload || descriptor.File is null)
+                {
+                    if (GetLogger(context) is { } fileLogger)
+                    {
+                        RestLog.InvalidInvocationCompletion(
+                            fileLogger,
+                            descriptor.Key,
+                            invocation.Completion
+                        );
+                    }
+
+                    await WriteProblemAsync(
+                            context,
+                            ProblemCodes.InternalError,
+                            codec,
+                            call,
+                            allow: null
+                        )
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                await WriteFileDownloadAsync(
+                        context,
+                        call,
+                        descriptor,
+                        invocation.FileDownload!,
+                        codec,
+                        cancellation
+                    )
+                    .ConfigureAwait(false);
+                return;
             default:
                 if (GetLogger(context) is { } fallbackLogger)
                 {
@@ -1121,6 +1202,245 @@ public static class RestEndpointRuntime
                 return;
         }
     }
+
+    // OT-SES-822, OT-SES-823 and OT-SES-834. The first chunk, or the end of the file, is read before the 200, so a first
+    // chunk or a length that does not fit is a 500. The call's write gate is taken before the first byte and held until
+    // the response is complete: an end of the call during the download aborts it at once (OT-SES-823). An end before the
+    // status writes nothing, and the supervisor answers the call.
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "The chunk source is caller code and may throw any type: every such fault is logged and becomes the 500 problem before the status, or an abort after it (OT-SES-324, OT-SES-822); no narrower type list exists."
+    )]
+    private static async Task WriteFileDownloadAsync(
+        HttpContext context,
+        RestCall? call,
+        OperationDescriptor descriptor,
+        TransferFile result,
+        SessionCodecKind codec,
+        CancellationToken cancellation
+    )
+    {
+        var contract = descriptor.File!;
+        // The chunks end with the call, as the items of a server stream do; the writes end with the request. The file
+        // is disposed on every path, a refused contract included (OT-SES-324).
+        var handler = call?.Token ?? cancellation;
+        IAsyncEnumerator<ReadOnlyMemory<byte>>? enumerator = null;
+        try
+        {
+            long? declared;
+            try
+            {
+                declared = result.Stream.CanSeek
+                    ? result.Stream.Length - result.Stream.Position
+                    : null;
+            }
+            catch (Exception ex)
+            {
+                if ((call?.Logger ?? GetLogger(context)) is { } logger)
+                {
+                    RestLog.ResponseWriteFailed(logger, descriptor.Key, ex);
+                }
+
+                if (call is { IsEnding: true })
+                {
+                    return;
+                }
+
+                await WriteProblemAsync(
+                        context,
+                        ProblemCodes.InternalError,
+                        codec,
+                        call,
+                        allow: null,
+                        operationKey: descriptor.Key
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            if (
+                !contract.AllowsMediaType(result.ContentType)
+                || (result.FileName is { } name && !FileContract.IsValidFileName(name))
+                || declared is < 0
+                || declared is { } limit && limit > contract.MaxFileBytes
+            )
+            {
+                await WriteProblemAsync(
+                        context,
+                        ProblemCodes.InternalError,
+                        codec,
+                        call,
+                        allow: null,
+                        operationKey: descriptor.Key
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            enumerator = ReadFileChunks(result.Stream, default).GetAsyncEnumerator(handler);
+
+            bool hasFirst;
+            try
+            {
+                hasFirst = await enumerator.MoveNextAsync().ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (handler.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                if ((call?.Logger ?? GetLogger(context)) is { } logger)
+                {
+                    RestLog.ResponseWriteFailed(logger, descriptor.Key, ex);
+                }
+
+                // A failure while the call is ending is the call's answer, and nothing more is written.
+                if (call is { IsEnding: true })
+                {
+                    return;
+                }
+
+                await WriteProblemAsync(
+                        context,
+                        ProblemCodes.InternalError,
+                        codec,
+                        call,
+                        allow: null,
+                        operationKey: descriptor.Key
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            if (
+                hasFirst
+                    ? !FitsFileChunk(contract, declared, 0, enumerator.Current)
+                    : declared is > 0
+            )
+            {
+                await WriteProblemAsync(
+                        context,
+                        ProblemCodes.InternalError,
+                        codec,
+                        call,
+                        allow: null,
+                        operationKey: descriptor.Key
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            // Past this point the status is sent: the response is the file, or it is aborted.
+            if (call is not null && !call.TryBeginWrite(RestWrite.Message, stream: false))
+            {
+                return;
+            }
+
+            context.Response.StatusCode = StatusCodes.Status200OK;
+            context.Response.ContentType = result.ContentType;
+            if (declared is { } length)
+            {
+                context.Response.ContentLength = length;
+            }
+
+            context.Response.Headers.ContentDisposition =
+                FileTransferHeaders.FormatContentDisposition(contract.Disposition, result.FileName);
+            context.Response.Headers.XContentTypeOptions = FileTransferHeaders.ContentTypeOptions;
+            if (call is not null)
+            {
+                CloseAfterResponse(context);
+            }
+
+            try
+            {
+                long written = 0;
+                var more = hasFirst;
+                while (more)
+                {
+                    var chunk = enumerator.Current;
+                    if (!FitsFileChunk(contract, declared, written, chunk))
+                    {
+                        context.Abort();
+                        call?.EndWrite(responseOver: true);
+                        return;
+                    }
+
+                    await context
+                        .Response.Body.WriteAsync(chunk, cancellation)
+                        .ConfigureAwait(false);
+                    written += chunk.Length;
+                    more = await enumerator.MoveNextAsync().ConfigureAwait(false);
+                }
+
+                if (declared is { } expected && written != expected)
+                {
+                    context.Abort();
+                    call?.EndWrite(responseOver: true);
+                    return;
+                }
+
+                await context.Response.CompleteAsync().ConfigureAwait(false);
+                call?.EndWrite(responseOver: true);
+            }
+            catch (OperationCanceledException)
+                when (cancellation.IsCancellationRequested || handler.IsCancellationRequested)
+            {
+                context.Abort();
+                call?.EndWrite(responseOver: true);
+            }
+            catch (Exception ex)
+            {
+                AbortFailedWrite(context, descriptor, call, ex);
+            }
+        }
+        finally
+        {
+            try
+            {
+                if (enumerator is not null)
+                {
+                    await enumerator.DisposeAsync().ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                await result.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+    }
+
+    // The bytes of a download's stream, one buffer reused: the writer reads each slice before it asks for the next.
+    private static async IAsyncEnumerable<ReadOnlyMemory<byte>> ReadFileChunks(
+        Stream source,
+        [EnumeratorCancellation] CancellationToken cancellation
+    )
+    {
+        var buffer = new byte[SessionFileStream.MaxChunkBytes(SessionLimits.MessagePayload)];
+        while (true)
+        {
+            var read = await source.ReadAsync(buffer, cancellation).ConfigureAwait(false);
+            if (read == 0)
+            {
+                yield break;
+            }
+
+            yield return buffer.AsMemory(0, read);
+        }
+    }
+
+    // A chunk of the file that is not empty and that the contract's ceiling and the declared length still allow after
+    // the bytes already taken.
+    private static bool FitsFileChunk(
+        FileContract contract,
+        long? declared,
+        long written,
+        ReadOnlyMemory<byte> chunk
+    ) =>
+        !chunk.IsEmpty
+        && chunk.Length <= contract.MaxFileBytes - written
+        && (declared is not { } expected || chunk.Length <= expected - written);
 
     [SuppressMessage(
         "Design",
@@ -1535,10 +1855,20 @@ public static class RestEndpointRuntime
         requestCodec = SessionCodecKind.Json;
         responseCodec = SessionCodecKind.Json;
         problem = null;
-        var responseRow = ResponseRow(operation.Descriptor.Shape);
-        if (!TryAccept(context, responseRow, out responseCodec, out problem))
+        if (operation.Descriptor.Shape == CallShape.FileDownload)
         {
-            return false;
+            if (!TryAcceptFileDownload(context, operation.Descriptor.File!, out problem))
+            {
+                return false;
+            }
+        }
+        else
+        {
+            var responseRow = ResponseRow(operation.Descriptor.Shape);
+            if (!TryAccept(context, responseRow, out responseCodec, out problem))
+            {
+                return false;
+            }
         }
 
         var method = operation.Method;
@@ -1550,6 +1880,12 @@ public static class RestEndpointRuntime
                 return false;
             }
 
+            return true;
+        }
+
+        // A file-upload's form is read from its body (OT-SES-814): a raw file or multipart/form-data.
+        if (operation.Descriptor.Shape == CallShape.FileUpload)
+        {
             return true;
         }
 
@@ -1638,11 +1974,448 @@ public static class RestEndpointRuntime
         return false;
     }
 
+    /// <summary>
+    /// OT-SES-813: a <c>file-download</c> accepts a request whose <c>Accept</c> is absent, <c>*/*</c>, or a valid
+    /// RFC 9110 section 12.5.1 media range list by which at least one declared media type is acceptable: the most
+    /// specific matching range decides, <c>q=0</c> excludes it, and no other weight is read. Any malformed entry
+    /// or a list accepting no declared media type is 400 <c>unsupported-media-type</c>.
+    /// </summary>
+    private static bool TryAcceptFileDownload(
+        HttpContext context,
+        FileContract contract,
+        out Problem? problem
+    )
+    {
+        problem = null;
+        var values = context.Request.Headers.Accept;
+        if (values.Count == 0)
+        {
+            return true;
+        }
+
+        var ranges = new List<AcceptRange>();
+        foreach (var header in values)
+        {
+            if (header is null)
+            {
+                continue;
+            }
+
+            if (!ParseAcceptHeader(header, ranges))
+            {
+                problem = ProblemCodes.UnsupportedMediaType;
+                return false;
+            }
+        }
+
+        if (ranges.Count == 0)
+        {
+            return true;
+        }
+
+        foreach (var allowed in contract.MediaTypes)
+        {
+            var allowedSlash = allowed.IndexOf('/', StringComparison.Ordinal);
+            if (allowedSlash <= 0)
+            {
+                continue;
+            }
+
+            var allowedType = allowed.AsSpan(0, allowedSlash);
+            var allowedSubtype = allowed.AsSpan(allowedSlash + 1);
+            var bestLevel = -1;
+            var bestAccepted = false;
+
+            foreach (var range in ranges)
+            {
+                // Declared FileContract media types carry no parameters, so a range with parameters
+                // does not match them.
+                if (range.HasParameters)
+                {
+                    continue;
+                }
+
+                int level;
+                if (range.Type == "*")
+                {
+                    level = 0;
+                }
+                else if (
+                    range.Subtype == "*"
+                    && range.Type.AsSpan().Equals(allowedType, StringComparison.OrdinalIgnoreCase)
+                )
+                {
+                    level = 1;
+                }
+                else if (
+                    range.Type.AsSpan().Equals(allowedType, StringComparison.OrdinalIgnoreCase)
+                    && range
+                        .Subtype.AsSpan()
+                        .Equals(allowedSubtype, StringComparison.OrdinalIgnoreCase)
+                )
+                {
+                    level = 2;
+                }
+                else
+                {
+                    continue;
+                }
+
+                if (level > bestLevel)
+                {
+                    bestLevel = level;
+                    bestAccepted = !range.Excluded;
+                }
+                else if (level == bestLevel && !range.Excluded)
+                {
+                    bestAccepted = true;
+                }
+            }
+
+            if (bestLevel >= 0 && bestAccepted)
+            {
+                return true;
+            }
+        }
+
+        problem = ProblemCodes.UnsupportedMediaType;
+        return false;
+    }
+
+    private readonly record struct AcceptRange(
+        string Type,
+        string Subtype,
+        bool HasParameters,
+        bool Excluded
+    );
+
+    private static bool ParseAcceptHeader(string header, List<AcceptRange> ranges)
+    {
+        if (!SplitOutsideQuotes(header, ',', out var entries))
+        {
+            return false;
+        }
+
+        foreach (var rawRange in entries)
+        {
+            var range = rawRange.Trim(HttpWhitespace);
+            if (range.Length == 0)
+            {
+                continue;
+            }
+
+            if (!SplitOutsideQuotes(range, ';', out var parts) || parts.Count == 0)
+            {
+                return false;
+            }
+
+            var media = parts[0].Trim(HttpWhitespace);
+            var slash = media.IndexOf('/', StringComparison.Ordinal);
+            if (
+                slash <= 0
+                || slash == media.Length - 1
+                || media.AsSpan(slash + 1).IndexOf('/') >= 0
+            )
+            {
+                return false;
+            }
+
+            var type = media[..slash];
+            var subtype = media[(slash + 1)..];
+            if (!IsHttpToken(type) || !IsHttpToken(subtype))
+            {
+                return false;
+            }
+
+            if (type == "*" && subtype != "*")
+            {
+                return false;
+            }
+
+            var hasParameters = false;
+            var sawQ = false;
+            var excluded = false;
+            for (var i = 1; i < parts.Count; i++)
+            {
+                var param = parts[i].Trim(HttpWhitespace);
+                if (param.Length == 0)
+                {
+                    return false;
+                }
+
+                var eq = param.IndexOf('=', StringComparison.Ordinal);
+                if (!sawQ)
+                {
+                    if (eq <= 0)
+                    {
+                        return false;
+                    }
+
+                    var name = param[..eq];
+                    var value = param[(eq + 1)..];
+                    if (!IsHttpToken(name))
+                    {
+                        return false;
+                    }
+
+                    if (string.Equals(name, "q", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!TryParseQValue(value, out excluded))
+                        {
+                            return false;
+                        }
+
+                        sawQ = true;
+                    }
+                    else
+                    {
+                        if (!IsHttpToken(value) && !IsHttpQuotedString(value))
+                        {
+                            return false;
+                        }
+
+                        hasParameters = true;
+                    }
+                }
+                else
+                {
+                    // RFC 9110 section 12.5.1 accept-ext: token [ "=" ( token / quoted-string ) ].
+                    if (eq < 0)
+                    {
+                        if (!IsHttpToken(param))
+                        {
+                            return false;
+                        }
+                    }
+                    else
+                    {
+                        var name = param[..eq];
+                        var value = param[(eq + 1)..];
+                        if (
+                            !IsHttpToken(name)
+                            || string.Equals(name, "q", StringComparison.OrdinalIgnoreCase)
+                            || (!IsHttpToken(value) && !IsHttpQuotedString(value))
+                        )
+                        {
+                            return false;
+                        }
+                    }
+                }
+            }
+
+            ranges.Add(new AcceptRange(type, subtype, hasParameters, excluded));
+        }
+
+        return true;
+    }
+
+    private static readonly char[] HttpWhitespace = [' ', '\t'];
+
+    private static bool SplitOutsideQuotes(string text, char separator, out List<string> parts)
+    {
+        parts = [];
+        var start = 0;
+        var inQuotes = false;
+        var escaped = false;
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (inQuotes)
+            {
+                if (escaped)
+                {
+                    if (!IsQuotedPairChar(c))
+                    {
+                        return false;
+                    }
+
+                    escaped = false;
+                }
+                else if (c == '\\')
+                {
+                    escaped = true;
+                }
+                else if (c == '"')
+                {
+                    inQuotes = false;
+                }
+                else if (!IsQdTextChar(c))
+                {
+                    return false;
+                }
+            }
+            else if (c == '"')
+            {
+                inQuotes = true;
+            }
+            else if (c == separator)
+            {
+                parts.Add(text[start..i]);
+                start = i + 1;
+            }
+        }
+
+        if (inQuotes || escaped)
+        {
+            return false;
+        }
+
+        parts.Add(text[start..]);
+        return true;
+    }
+
+    // RFC 9110 section 12.4.2: qvalue = ( "0" [ "." 0*3DIGIT ] ) / ( "1" [ "." 0*3("0") ] ).
+    private static bool TryParseQValue(string value, out bool isZero)
+    {
+        isZero = false;
+        if (value.Length == 0)
+        {
+            return false;
+        }
+
+        if (value[0] == '0')
+        {
+            isZero = true;
+            if (value.Length == 1)
+            {
+                return true;
+            }
+
+            if (value[1] != '.' || value.Length > 5)
+            {
+                return false;
+            }
+
+            for (var i = 2; i < value.Length; i++)
+            {
+                var c = value[i];
+                if (c is < '0' or > '9')
+                {
+                    return false;
+                }
+
+                if (c != '0')
+                {
+                    isZero = false;
+                }
+            }
+
+            return true;
+        }
+
+        if (value[0] == '1')
+        {
+            if (value.Length == 1)
+            {
+                return true;
+            }
+
+            if (value[1] != '.' || value.Length > 5)
+            {
+                return false;
+            }
+
+            for (var i = 2; i < value.Length; i++)
+            {
+                if (value[i] != '0')
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsHttpToken(string value)
+    {
+        if (value.Length == 0)
+        {
+            return false;
+        }
+
+        foreach (var c in value)
+        {
+            if (!IsHttpTChar(c))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsHttpTChar(char c) =>
+        c is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or (>= '0' and <= '9')
+        || c
+            is '!'
+                or '#'
+                or '$'
+                or '%'
+                or '&'
+                or '\''
+                or '*'
+                or '+'
+                or '-'
+                or '.'
+                or '^'
+                or '_'
+                or '`'
+                or '|'
+                or '~';
+
+    private static bool IsHttpQuotedString(string value)
+    {
+        if (value.Length < 2 || value[0] != '"' || value[^1] != '"')
+        {
+            return false;
+        }
+
+        var escaped = false;
+        for (var i = 1; i < value.Length - 1; i++)
+        {
+            var c = value[i];
+            if (escaped)
+            {
+                if (!IsQuotedPairChar(c))
+                {
+                    return false;
+                }
+
+                escaped = false;
+            }
+            else if (c == '\\')
+            {
+                escaped = true;
+            }
+            else if (!IsQdTextChar(c))
+            {
+                return false;
+            }
+        }
+
+        return !escaped;
+    }
+
+    private static bool IsQdTextChar(char c) =>
+        c
+            is '\t'
+                or ' '
+                or '!'
+                or (>= '#' and <= '[')
+                or (>= ']' and <= '~')
+                or (>= '\u0080' and <= '\u00ff');
+
+    private static bool IsQuotedPairChar(char c) =>
+        c is '\t' or ' ' or (>= '!' and <= '~') or (>= '\u0080' and <= '\u00ff');
+
     private static (string Json, string MessagePack) ResponseRow(CallShape shape) =>
         shape == CallShape.ServerStream ? (JsonFrames, MessagePackFrames) : (Json, MessagePack);
 
     private static (string Json, string MessagePack) RequestRow(CallShape shape) =>
-        shape == CallShape.ClientStream ? (JsonFrames, MessagePackFrames) : (Json, MessagePack);
+        shape is CallShape.ClientStream ? (JsonFrames, MessagePackFrames) : (Json, MessagePack);
 
     private static bool NeedsRequestBody(RestOperation operation) =>
         operation.Method is "POST" or "PATCH";
@@ -1802,7 +2575,7 @@ public static class RestEndpointRuntime
 
             var buffer = result.Buffer;
             var newlyRead = buffer.Length - buffered;
-            if (newlyRead > 0)
+            if (newlyRead > 0 && streamLimit != long.MaxValue)
             {
                 state.TotalBytes += newlyRead;
                 if (state.TotalBytes > streamLimit)
@@ -2179,7 +2952,9 @@ public static class RestEndpointRuntime
     private static async Task WritePreflightAsync(
         HttpContext context,
         string method,
-        string? policyName
+        string? policyName,
+        bool isFileDownload,
+        bool isRawFileUpload
     )
     {
         var origin =
@@ -2196,8 +2971,12 @@ public static class RestEndpointRuntime
         context.Response.StatusCode = StatusCodes.Status204NoContent;
         context.Response.Headers.AccessControlAllowOrigin = origin;
         context.Response.Headers.AccessControlAllowMethods = method;
-        context.Response.Headers.AccessControlAllowHeaders = "Authorization, Content-Type, Accept";
-        context.Response.Headers.AccessControlExposeHeaders = "Allow, WWW-Authenticate";
+        context.Response.Headers.AccessControlAllowHeaders = isRawFileUpload
+            ? "Authorization, Content-Type, Accept, Content-Disposition"
+            : "Authorization, Content-Type, Accept";
+        context.Response.Headers.AccessControlExposeHeaders = isFileDownload
+            ? "Allow, WWW-Authenticate, Content-Disposition"
+            : "Allow, WWW-Authenticate";
         context.Response.Headers.Append("Vary", "Origin");
     }
 
@@ -2205,7 +2984,8 @@ public static class RestEndpointRuntime
     // one (OT-SES-832). False, with no CORS header, unless every host's policy allows the origin.
     private static async ValueTask<bool> ApplyOriginAsync(
         HttpContext context,
-        List<RestHostOptions> hosts
+        List<RestHostOptions> hosts,
+        bool isFileDownload = false
     )
     {
         context.Response.Headers.Append("Vary", "Origin");
@@ -2245,7 +3025,9 @@ public static class RestEndpointRuntime
         }
 
         context.Response.Headers.AccessControlAllowOrigin = origin;
-        context.Response.Headers.AccessControlExposeHeaders = "Allow, WWW-Authenticate";
+        context.Response.Headers.AccessControlExposeHeaders = isFileDownload
+            ? "Allow, WWW-Authenticate, Content-Disposition"
+            : "Allow, WWW-Authenticate";
         return true;
     }
 

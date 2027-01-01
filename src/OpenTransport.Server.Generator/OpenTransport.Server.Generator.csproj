@@ -55,5 +55,10 @@
       Visible="false"
     />
     <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+    <!-- The upload item layout is one source file, shared with OpenTransport.Session.Rest (linked, not copied). -->
+    <Compile
+      Include="../OpenTransport.Session.Rest/FileUploadItems.cs"
+      Link="Shared/FileUploadItems.cs"
+    />
   </ItemGroup>
 </Project>

@@ -21,6 +21,8 @@ internal sealed partial class CatalogRules
         "client-stream",
         "duplex",
         "push",
+        "file-download",
+        "file-upload",
     };
 
     private static readonly HashSet<string> ValidMethods = new(StringComparer.Ordinal)
@@ -122,7 +124,7 @@ internal sealed partial class CatalogRules
             CheckMount(service, mounts, mountRoutes);
             CheckSecurity(
                 service.Security,
-                allowNull: false,
+                allowNull: true,
                 isPush: false,
                 isRecordHub: false,
                 service.Symbol,
@@ -408,14 +410,54 @@ internal sealed partial class CatalogRules
             hubRoots[foldedRoot] = hub.Id;
         }
 
+        var hubHasPush = hub.Operations.Any(o => o.Shape == "push");
+        var hubIsRecord = hub.Record is not null;
         CheckSecurity(
             hub.Security,
-            allowNull: false,
-            isPush: false,
-            isRecordHub: false,
+            allowNull: true,
+            isPush: hubHasPush,
+            isRecordHub: hubIsRecord,
             hub.Symbol,
             "hub '" + hub.Id + "'"
         );
+        if (hubHasPush && hub.Security is null && service.Security is null)
+        {
+            Fault(
+                OtsDiagnostics.CatalogSecurity,
+                hub.Symbol,
+                "roles-missing",
+                "hub '"
+                    + hub.Id
+                    + "' declares a push operation and states no roles on itself or its service (OT-CAT-121)"
+            );
+        }
+
+        if (hub.Security is null && service.Security is { Roles: null })
+        {
+            if (hubHasPush)
+            {
+                Fault(
+                    OtsDiagnostics.CatalogSecurity,
+                    hub.Symbol,
+                    "anonymous-on-push",
+                    "hub '"
+                        + hub.Id
+                        + "' declares a push operation and inherits anonymous roles from its service (OT-CAT-120)"
+                );
+            }
+
+            if (hubIsRecord)
+            {
+                Fault(
+                    OtsDiagnostics.CatalogSecurity,
+                    hub.Symbol,
+                    "anonymous-on-record",
+                    "hub '"
+                        + hub.Id
+                        + "' is a record hub and inherits anonymous roles from its service (OT-CAT-120)"
+                );
+            }
+        }
 
         if (hub.Operations.Count == 0)
         {
@@ -837,9 +879,28 @@ internal sealed partial class CatalogRules
             CheckOperationType(op.Request, op.Symbol, opLabel + " request");
         }
 
-        CheckOperationType(op.Response, op.Symbol, opLabel + " response");
+        if (op.Response is not null)
+        {
+            CheckOperationType(op.Response, op.Symbol, opLabel + " response");
+        }
+
+        // OT-CAT-067 and OT-CAT-068: file transfer contract
+        if (op.Shape is "file-download" or "file-upload")
+        {
+            CheckOperationFile(op, opLabel);
+        }
 
         // OT-CAT-120 to 122: security
+        if (op.Security is null && hub?.Security is null && service.Security is null)
+        {
+            Fault(
+                OtsDiagnostics.CatalogSecurity,
+                op.Symbol,
+                "roles-missing",
+                opLabel + " states no roles on itself, its hub or its service (OT-CAT-121)"
+            );
+        }
+
         CheckSecurity(
             op.Security,
             allowNull: true,
@@ -851,6 +912,230 @@ internal sealed partial class CatalogRules
 
         return hasSession;
     }
+
+    private static readonly HashSet<string> ActiveDownloadMediaTypes = new(StringComparer.Ordinal)
+    {
+        "application/ecmascript",
+        "application/javascript",
+        "application/x-ecmascript",
+        "application/x-javascript",
+        "application/xhtml+xml",
+        "application/xml",
+        "image/svg+xml",
+        "multipart/x-mixed-replace",
+        "text/ecmascript",
+        "text/html",
+        "text/javascript",
+        "text/javascript1.0",
+        "text/javascript1.1",
+        "text/javascript1.2",
+        "text/javascript1.3",
+        "text/javascript1.4",
+        "text/javascript1.5",
+        "text/jscript",
+        "text/livescript",
+        "text/x-ecmascript",
+        "text/x-javascript",
+        "text/xml",
+        "text/xsl",
+    };
+
+    private void CheckOperationFile(CatalogOperation op, string opLabel)
+    {
+        if (op.File is not { } file)
+        {
+            Fault(
+                OtsDiagnostics.CatalogOperation,
+                op.Symbol,
+                "schema",
+                opLabel + " is a file operation and requires a file contract (OT-CAT-065/066)"
+            );
+            return;
+        }
+
+        if (file.MediaTypes.Count == 0)
+        {
+            Fault(
+                OtsDiagnostics.CatalogOperation,
+                op.Symbol,
+                "schema",
+                opLabel + " must declare at least one media type (OT-CAT-067)"
+            );
+        }
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var mediaType in file.MediaTypes)
+        {
+            if (mediaType is null || !IsValidMediaType(mediaType))
+            {
+                Fault(
+                    OtsDiagnostics.CatalogOperation,
+                    op.Symbol,
+                    "schema",
+                    opLabel
+                        + " declares invalid media type '"
+                        + (mediaType ?? string.Empty)
+                        + "' (OT-CAT-067)"
+                );
+                continue;
+            }
+
+            if (!seen.Add(mediaType))
+            {
+                Fault(
+                    OtsDiagnostics.CatalogOperation,
+                    op.Symbol,
+                    "schema",
+                    opLabel + " duplicates media type '" + mediaType + "' (OT-CAT-067)"
+                );
+            }
+
+            if (op.Shape == "file-download" && IsActiveMediaType(mediaType))
+            {
+                Fault(
+                    OtsDiagnostics.CatalogOperation,
+                    op.Symbol,
+                    "active-media-type",
+                    opLabel
+                        + " declares active media type '"
+                        + mediaType
+                        + "', which is forbidden on file-download (OT-CAT-067)"
+                );
+            }
+        }
+
+        if (op.Shape == "file-download")
+        {
+            if (file.MaxFileBytes <= 0)
+            {
+                Fault(
+                    OtsDiagnostics.CatalogOperation,
+                    op.Symbol,
+                    "schema",
+                    opLabel + " file-download requires MaxBytes greater than 0 (OT-CAT-068)"
+                );
+            }
+
+            return;
+        }
+
+        if (file.MaxFileBytes <= 0)
+        {
+            Fault(
+                OtsDiagnostics.CatalogOperation,
+                op.Symbol,
+                "schema",
+                opLabel + " file-upload requires MaxFileBytes greater than 0 (OT-CAT-068)"
+            );
+        }
+
+        if (file.MaxTotalBytes <= 0)
+        {
+            Fault(
+                OtsDiagnostics.CatalogOperation,
+                op.Symbol,
+                "schema",
+                opLabel + " file-upload requires MaxTotalBytes greater than 0 (OT-CAT-068)"
+            );
+        }
+        else if (file.MaxFileBytes > 0 && file.MaxTotalBytes < file.MaxFileBytes)
+        {
+            Fault(
+                OtsDiagnostics.CatalogOperation,
+                op.Symbol,
+                "file-limit-range",
+                opLabel + " maxTotalBytes must not be below maxFileBytes (OT-CAT-068)"
+            );
+        }
+
+        if (file.MinFiles < 1)
+        {
+            Fault(
+                OtsDiagnostics.CatalogOperation,
+                op.Symbol,
+                "schema",
+                opLabel + " file-upload requires MinFiles of at least 1 (OT-CAT-068)"
+            );
+        }
+
+        if (file.MaxFiles < 1)
+        {
+            Fault(
+                OtsDiagnostics.CatalogOperation,
+                op.Symbol,
+                "schema",
+                opLabel + " file-upload requires MaxFiles of at least 1 (OT-CAT-068)"
+            );
+        }
+        else if (file.MinFiles >= 1 && file.MaxFiles < file.MinFiles)
+        {
+            Fault(
+                OtsDiagnostics.CatalogOperation,
+                op.Symbol,
+                "file-count-range",
+                opLabel + " maxFiles must not be below minFiles (OT-CAT-068)"
+            );
+        }
+    }
+
+    private static bool IsActiveMediaType(string mediaType) =>
+        ActiveDownloadMediaTypes.Contains(mediaType)
+        || mediaType.EndsWith("+xml", StringComparison.Ordinal);
+
+    // Spec mediaType pattern (OT-CAT-067):
+    // ^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$ (maxLength 255).
+    private static bool IsValidMediaType(string mediaType)
+    {
+        if (mediaType.Length is < 3 or > 255)
+        {
+            return false;
+        }
+
+        var slash = mediaType.IndexOf('/');
+        if (slash <= 0 || slash == mediaType.Length - 1 || slash > 127)
+        {
+            return false;
+        }
+
+        if (mediaType.IndexOf('/', slash + 1) >= 0)
+        {
+            return false;
+        }
+
+        var subtypeLen = mediaType.Length - slash - 1;
+        if (subtypeLen > 127)
+        {
+            return false;
+        }
+
+        return IsMediaTypePart(mediaType, 0, slash)
+            && IsMediaTypePart(mediaType, slash + 1, subtypeLen);
+    }
+
+    private static bool IsMediaTypePart(string value, int start, int length)
+    {
+        if (!IsLowerAlphaDigit(value[start]))
+        {
+            return false;
+        }
+
+        for (var i = 1; i < length; i++)
+        {
+            var c = value[start + i];
+            if (
+                !IsLowerAlphaDigit(c)
+                && c is not ('!' or '#' or '$' or '&' or '^' or '_' or '.' or '+' or '-')
+            )
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsLowerAlphaDigit(char c) =>
+        c is (>= 'a' and <= 'z') or (>= '0' and <= '9');
 
     private void CheckOperationParameters(CatalogOperation op, string opLabel)
     {
@@ -916,7 +1201,11 @@ internal sealed partial class CatalogRules
                         + " does not match ^[a-z][A-Za-z0-9]*$ (OT-CAT-010)"
                 );
             }
-            else if (ReservedParameterNames.Contains(param.Name))
+            else if (
+                ReservedParameterNames.Contains(param.Name)
+                // A file-upload method has file and files parameters of its own (the client refuses the same names).
+                || (op.Shape == "file-upload" && param.Name is "file" or "files")
+            )
             {
                 Fault(
                     OtsDiagnostics.CatalogService,
@@ -1203,7 +1492,7 @@ internal sealed partial class CatalogRules
                 openAt,
                 "invalid-record-operation",
                 "Open operation response '"
-                    + open.Response.Text
+                    + (open.Response?.Text ?? "<none>")
                     + "' of record hub '"
                     + hub.Id
                     + "' must be '"
@@ -1515,7 +1804,11 @@ internal sealed partial class CatalogRules
         HashSet<string> readVisitedParent
     )
     {
-        ValueWalkReachability(op.Response, readSet, readVisitedValue, readVisitedParent);
+        if (op.Response is not null)
+        {
+            ValueWalkReachability(op.Response, readSet, readVisitedValue, readVisitedParent);
+        }
+
         if (op.Shape == "push")
         {
             if (op.Request is not null)

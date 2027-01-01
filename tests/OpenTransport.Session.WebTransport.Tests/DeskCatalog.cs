@@ -38,6 +38,17 @@ internal sealed class DeskCatalog : IOperationCatalog
             ["member"],
             problems: [400, 413]
         ),
+        ["v1/files/import"] = new(
+            "v1/files/import",
+            CallShape.FileUpload,
+            [],
+            ["member"],
+            file: FileContract.ForUpload(
+                ["application/octet-stream"],
+                4 * 1024 * 1024,
+                4 * 1024 * 1024
+            )
+        ),
         ["v1/public/announce"] = new("v1/public/announce", CallShape.Push, [], [], "v1/public"),
         ["v1/public/client"] = new(
             "v1/public/client",

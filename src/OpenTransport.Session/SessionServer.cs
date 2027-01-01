@@ -3207,7 +3207,13 @@ public sealed partial class SessionServer : IAsyncDisposable
                     ),
                 _options.OnProblemDowngraded,
                 () => live.ServerEnded || live.HandlerEnded || live.Stopping,
-                (ex, ctx) => ReportCallScopeInitializerFailure(ctx, ex, stream)
+                (ex, ctx) => ReportCallScopeInitializerFailure(ctx, ex, stream),
+                ex =>
+                    _options.OnSessionScopeFault?.Invoke(
+                        SessionScopeFaultKind.AbandonedMoveFailed,
+                        ex
+                    ),
+                _options.FileMessageLimitBytes
             );
             try
             {
@@ -3299,9 +3305,12 @@ public sealed partial class SessionServer : IAsyncDisposable
                 && !IsEnding()
             )
             {
-                var complete =
-                    descriptor.Shape is CallShape.ServerStream or CallShape.Duplex
-                    || live.MessagesWritten > 0;
+                var complete = descriptor.Shape switch
+                {
+                    CallShape.ServerStream or CallShape.Duplex => true,
+                    CallShape.FileDownload => live.IsFileDownloadComplete,
+                    _ => live.MessagesWritten > 0,
+                };
                 BeforeIdleTerminalClaim?.Invoke();
                 var claimed = complete
                     ? await WriteEndOnceAsync(stream, live, cancellationToken, reportContext)
@@ -3895,12 +3904,15 @@ public sealed partial class SessionServer : IAsyncDisposable
     {
         long charge = 0;
         var ended = raw.Length == 0;
+        var frameLimit = live.Descriptor.Shape is CallShape.FileDownload or CallShape.FileUpload
+            ? live.FileMessageLimit
+            : SessionLimits.MessagePayload;
         if (
             raw.Length > 0
             && FrameCodec.TryRead(
                 raw.Span,
                 _transport.Transport,
-                SessionLimits.MessagePayload,
+                frameLimit,
                 out var frame,
                 out var consumed
             ) == FrameReason.None
@@ -3912,6 +3924,11 @@ public sealed partial class SessionServer : IAsyncDisposable
             if (frame.Type == FrameType.Message)
             {
                 charge = MessageWalk.Charge(_transport.Codec, frame.Payload.Span);
+            }
+            else if (frame.Type == FrameType.Data)
+            {
+                // A DATA holds no value and is not walked: its payload plus the charge of one value (OT-SES-353).
+                charge = frame.Payload.Length + MessageWalk.BytesPerValue;
             }
         }
 
@@ -4029,6 +4046,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             SessionClosed = () => _transport.CloseCode,
             SessionWithholds = () => Withholds,
             Transport = _transport.Transport,
+            Codec = _transport.Codec,
+            FileMessageLimit = _options.FileMessageLimitBytes,
         };
         live.ChargeRead = raw => ChargeRead(live, raw);
         live.ReleaseRead = () => ReleaseRefusedMessage(live);
@@ -4084,6 +4103,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         private readonly TimeSpan _heldBound;
         private readonly Action _heldBoundArmed;
         private readonly TimeSpan _terminalWriteDeadline;
+        private readonly FileTransferJudge? _fileDownloadJudge;
+        private bool _fileDownloadInvalid;
         private CancellationTokenSource Ending { get; } = new();
         private ITimer? _endingTimer;
         private ITimer? _heldTimer;
@@ -4111,6 +4132,10 @@ public sealed partial class SessionServer : IAsyncDisposable
             Completed = new TaskCompletionSource(
                 TaskCreationOptions.RunContinuationsAsynchronously
             );
+            if (descriptor.Shape == CallShape.FileDownload && descriptor.File is not null)
+            {
+                _fileDownloadJudge = new FileTransferJudge(descriptor.File, isDownload: true);
+            }
         }
 
         internal void ArmWriteGate(TaskCompletionSource? block, TaskCompletionSource? entered)
@@ -4262,10 +4287,29 @@ public sealed partial class SessionServer : IAsyncDisposable
         /// <summary>True once the call ended: nothing more is retained (OT-SES-353).</summary>
         internal bool RetainClosed { get; set; }
 
+        internal SessionCodecKind Codec { get; set; }
+
         /// <summary>The <c>MESSAGE</c> frames the application wrote on this stream (OT-SES-334).</summary>
         internal int MessagesWritten => Volatile.Read(ref _messagesWritten);
 
         private int _messagesWritten;
+
+        internal bool IsFileDownloadComplete
+        {
+            get
+            {
+                if (_fileDownloadJudge is null)
+                {
+                    return false;
+                }
+
+                lock (_fileDownloadJudge)
+                {
+                    return !Volatile.Read(ref _fileDownloadInvalid)
+                        && _fileDownloadJudge.OnEnd() is null;
+                }
+            }
+        }
 
         internal void CountWrittenFrame(ReadOnlyMemory<byte> frame)
         {
@@ -4274,9 +4318,58 @@ public sealed partial class SessionServer : IAsyncDisposable
                 return;
             }
 
-            if (frame.Span[0] == (byte)FrameType.Message)
+            var type = frame.Span[0];
+            if (type == (byte)FrameType.Message)
             {
                 Interlocked.Increment(ref _messagesWritten);
+            }
+
+            if (
+                _fileDownloadJudge is null
+                || (type != (byte)FrameType.Message && type != (byte)FrameType.Data)
+            )
+            {
+                return;
+            }
+
+            lock (_fileDownloadJudge)
+            {
+                if (_fileDownloadInvalid)
+                {
+                    return;
+                }
+
+                var reason = FrameCodec.TryRead(
+                    frame.Span,
+                    Transport,
+                    FileMessageLimit,
+                    out var parsed,
+                    out var consumed
+                );
+                if (reason != FrameReason.None || parsed is null || consumed != frame.Length)
+                {
+                    Volatile.Write(ref _fileDownloadInvalid, true);
+                    return;
+                }
+
+                // A DATA is the bytes of the file (OT-SES-114); a MESSAGE is its FileHead (OT-SES-113).
+                FilePart? part;
+                if (parsed.Type == FrameType.Data)
+                {
+                    part = new FilePart.Chunk(parsed.Payload);
+                }
+                else if (
+                    ProtocolCodec.ReadFilePart(Codec, parsed.Payload.Span, out part)
+                    != WireReason.None
+                )
+                {
+                    part = null;
+                }
+
+                if (part is null || _fileDownloadJudge.OnPart(part) is not null)
+                {
+                    Volatile.Write(ref _fileDownloadInvalid, true);
+                }
             }
         }
 
@@ -4346,6 +4439,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
 
         internal SessionTransportKind Transport { get; init; }
+
+        // The server's file message limit (OT-SES-328): the written file chunks of this stream are judged against it.
+        internal int FileMessageLimit { get; init; } = SessionLimits.FileMessageLimitBytes;
 
         /// <summary>The close code once the session ended.</summary>
         internal Func<SessionCloseCode?> SessionClosed { get; init; } = static () => null;

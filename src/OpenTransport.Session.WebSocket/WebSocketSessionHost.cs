@@ -565,7 +565,14 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
             SilenceClock,
             _options.WebSocketPingInterval,
             _options.SessionBufferBytes,
-            remoteAddress
+            remoteAddress,
+            payload =>
+                OperationMessageLimit.Judge(
+                    codec,
+                    _catalog,
+                    _options.FileMessageLimitBytes,
+                    payload.Span
+                )
         );
         SessionServer? server = null;
         Activity? activity = null;

@@ -4,6 +4,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using OpenTransport.Serialization;
 
 namespace OpenTransport.Session;
@@ -130,6 +131,10 @@ public static class ProblemCodes
             && (
                 problem.Detail is null
                 || (code == "invalid-data" && ReasonCodes.Contains(problem.Detail))
+                || (
+                    code == "payload-too-large"
+                    && PayloadTooLargeFileDetails.Contains(problem.Detail)
+                )
             );
     }
 
@@ -148,12 +153,159 @@ public static class ProblemCodes
         && !requested.HasReservedType
         && !IsInternalErrorRow(requested);
 
-    // The detail texts of an invalid-data protocol problem: every reason code of the two codecs.
+    /// <summary>The closed <c>detail</c> codes for a file-transfer refusal (spec/session.md OT-SES-113, 114, 325, 343, 815, 816, section 14).</summary>
+    [SuppressMessage(
+        "Design",
+        "CA1034:Nested types should not be visible",
+        Justification = "The closed file detail codes are one nested static class of ProblemCodes, the approved name ProblemCodes.FileDetail."
+    )]
+    public static class FileDetail
+    {
+        /// <summary>A <c>DATA</c> frame arrived before any <c>head</c>.</summary>
+        public const string DataBeforeHead = "data-before-head";
+
+        /// <summary>A multipart delimiter line exceeded 100 bytes after its boundary (413 <c>payload-too-large</c>).</summary>
+        public const string DelimiterTooLong = "delimiter-too-long";
+
+        /// <summary>A <c>DATA</c> frame had an empty payload.</summary>
+        public const string EmptyData = "empty-data";
+
+        /// <summary>A multipart epilogue exceeded 16,384 bytes (413 <c>payload-too-large</c>).</summary>
+        public const string EpilogueTooLarge = "epilogue-too-large";
+
+        /// <summary>A multipart part carried a forbidden <c>filename*</c> parameter.</summary>
+        public const string ExtendedFileName = "extended-file-name";
+
+        /// <summary>A <c>fileName</c> contained a forbidden character (<c>/</c>, <c>\</c>, <c>Cc</c> or <c>Bidi_Control</c>).</summary>
+        public const string FileNameCharacter = "file-name-character";
+
+        /// <summary>A <c>fileName</c> was empty or exceeded 255 UTF-8 bytes.</summary>
+        public const string FileNameLength = "file-name-length";
+
+        /// <summary>A <c>fileName</c> was the reserved name <c>.</c> or <c>..</c>.</summary>
+        public const string FileNameReserved = "file-name-reserved";
+
+        /// <summary>All files of an upload together exceeded <c>maxTotalBytes</c> (413 <c>payload-too-large</c>).</summary>
+        public const string FilesTooLarge = "files-too-large";
+
+        /// <summary>A file exceeded <c>maxFileBytes</c> (413 <c>payload-too-large</c>).</summary>
+        public const string FileTooLarge = "file-too-large";
+
+        /// <summary>A file ran past its declared <c>contentLength</c>.</summary>
+        public const string FileTooLong = "file-too-long";
+
+        /// <summary>A file ended short of its declared <c>contentLength</c>.</summary>
+        public const string FileTooShort = "file-too-short";
+
+        /// <summary>A <c>fileName</c> held invalid UTF-8 bytes.</summary>
+        public const string InvalidUtf8 = "invalid-utf8";
+
+        /// <summary>A raw upload's <c>Content-Disposition</c> did not match the one required form.</summary>
+        public const string MalformedContentDisposition = "malformed-content-disposition";
+
+        /// <summary>A multipart delimiter line held unexpected trailing bytes.</summary>
+        public const string MalformedDelimiter = "malformed-delimiter";
+
+        /// <summary>A multipart part header broke the header syntax.</summary>
+        public const string MalformedPartHeader = "malformed-part-header";
+
+        /// <summary>A multipart body ended without its close delimiter.</summary>
+        public const string MissingCloseDelimiter = "missing-close-delimiter";
+
+        /// <summary>A multipart part lacked a <c>Content-Disposition</c> header.</summary>
+        public const string MissingContentDisposition = "missing-content-disposition";
+
+        /// <summary>A multipart part's <c>Content-Disposition</c> lacked a <c>name</c> parameter.</summary>
+        public const string MissingPartName = "missing-part-name";
+
+        /// <summary>A multipart upload for an operation with a <c>request</c> had no <c>request</c> part.</summary>
+        public const string MissingRequest = "missing-request";
+
+        /// <summary>A file <c>head</c> declared a negative <c>contentLength</c>.</summary>
+        public const string NegativeLength = "negative-length";
+
+        /// <summary>A raw upload's <c>Content-Disposition</c> held non-canonical percent-encoding.</summary>
+        public const string NonCanonicalText = "non-canonical-text";
+
+        /// <summary>A multipart part had more than 16 header fields or more than 16,384 header bytes (413 <c>payload-too-large</c>).</summary>
+        public const string PartHeadersTooLarge = "part-headers-too-large";
+
+        /// <summary>A multipart preamble exceeded 16,384 bytes (413 <c>payload-too-large</c>).</summary>
+        public const string PreambleTooLarge = "preamble-too-large";
+
+        /// <summary>A raw upload carried more than one <c>Content-Disposition</c> header.</summary>
+        public const string RepeatedContentDisposition = "repeated-content-disposition";
+
+        /// <summary>A multipart part repeated <c>Content-Disposition</c>, <c>Content-Type</c> or <c>Content-Transfer-Encoding</c>.</summary>
+        public const string RepeatedPartHeader = "repeated-part-header";
+
+        /// <summary>A multipart part's <c>Content-Disposition</c> repeated <c>name</c> or <c>filename</c>.</summary>
+        public const string RepeatedPartParameter = "repeated-part-parameter";
+
+        /// <summary>A multipart upload carried a second <c>request</c> part.</summary>
+        public const string RepeatedRequest = "repeated-request";
+
+        /// <summary>A multipart upload placed a file part before the required <c>request</c> part.</summary>
+        public const string RequestNotFirst = "request-not-first";
+
+        /// <summary>The upload contained fewer than <c>minFiles</c> files.</summary>
+        public const string TooFewFiles = "too-few-files";
+
+        /// <summary>The upload contained more than <c>maxFiles</c> files.</summary>
+        public const string TooManyFiles = "too-many-files";
+
+        /// <summary>A multipart part had a <c>name</c> other than the operation's expected part names.</summary>
+        public const string UnknownPart = "unknown-part";
+
+        /// <summary>A multipart part's <c>name</c> or <c>filename</c> parameter was not a quoted string.</summary>
+        public const string UnquotedPartParameter = "unquoted-part-parameter";
+    }
+
+    private static readonly HashSet<string> PayloadTooLargeFileDetails = new(StringComparer.Ordinal)
+    {
+        FileDetail.DelimiterTooLong,
+        FileDetail.EpilogueTooLarge,
+        FileDetail.FilesTooLarge,
+        FileDetail.FileTooLarge,
+        FileDetail.PartHeadersTooLarge,
+        FileDetail.PreambleTooLarge,
+    };
+
+    // The detail texts of an invalid-data protocol problem: every reason code of the two codecs plus file details.
     private static readonly HashSet<string> ReasonCodes = CreateReasonCodes();
 
     private static HashSet<string> CreateReasonCodes()
     {
-        var codes = new HashSet<string>(StringComparer.Ordinal);
+        var codes = new HashSet<string>(StringComparer.Ordinal)
+        {
+            FileDetail.DataBeforeHead,
+            FileDetail.EmptyData,
+            FileDetail.ExtendedFileName,
+            FileDetail.FileNameCharacter,
+            FileDetail.FileNameLength,
+            FileDetail.FileNameReserved,
+            FileDetail.FileTooLong,
+            FileDetail.FileTooShort,
+            FileDetail.InvalidUtf8,
+            FileDetail.MalformedContentDisposition,
+            FileDetail.MalformedDelimiter,
+            FileDetail.MalformedPartHeader,
+            FileDetail.MissingCloseDelimiter,
+            FileDetail.MissingContentDisposition,
+            FileDetail.MissingPartName,
+            FileDetail.MissingRequest,
+            FileDetail.NegativeLength,
+            FileDetail.NonCanonicalText,
+            FileDetail.RepeatedContentDisposition,
+            FileDetail.RepeatedPartHeader,
+            FileDetail.RepeatedPartParameter,
+            FileDetail.RepeatedRequest,
+            FileDetail.RequestNotFirst,
+            FileDetail.TooFewFiles,
+            FileDetail.TooManyFiles,
+            FileDetail.UnknownPart,
+            FileDetail.UnquotedPartParameter,
+        };
         foreach (var reason in Enum.GetValues<WireReason>())
         {
             if (reason != WireReason.None)

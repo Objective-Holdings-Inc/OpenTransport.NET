@@ -253,7 +253,7 @@ internal sealed class ScriptableHandler : IOperationHandler
             return;
         }
 
-        if (operation.Operation.Key is "v1/public/welcome" or "v1/items/audit")
+        if (operation.Operation.Key is "v1/public/welcome" or "v1/items/audit" or "v1/lounge/hello")
         {
             await operation
                 .WriteMessageAsync(WelcomePayload(operation.Codec), cancellationToken)

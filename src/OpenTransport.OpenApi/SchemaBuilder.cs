@@ -140,7 +140,10 @@ internal sealed class SchemaBuilder
             Reach(op.Request);
         }
 
-        Reach(op.Response);
+        if (op.Response is not null)
+        {
+            Reach(op.Response);
+        }
     }
 
     // The bounds of OT-CAT-022 and OT-CAT-053 that the catalog check holds an expression to: at most 1,024 parts, at most

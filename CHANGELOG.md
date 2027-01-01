@@ -4,6 +4,19 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Streamed file upload and download and anonymous hubs (`OpenTransport.Session`, `OpenTransport.Session.Rest`, generators, `OpenTransport.OpenApi`; #279, #336, #351)
+
+- Catalog shapes `file-download` and `file-upload` (format `1.1`, OT-CAT-065 to 069): `TransferFile`, untagged `FileHead`
+  and raw `DATA` (`0x15`) frames, `FileContract` / `FileTransferJudge`, REST raw-byte download headers and raw/multipart
+  upload (OT-SES-814 to 816), all 33 file-transfer refusal detail codes (`ProblemCodes.FileDetail`), and client / server
+  generator emission for authored and catalog-driven handlers.
+- `SessionOptions.FileMessageLimitBytes` (OT-SES-328, OT-SES-950; #351): the operation message limit of a `file-download`
+  and a `file-upload`, 4 MiB by default. A server may lower it to no less than 98,304 bytes and never raise it; a value
+  outside that range is refused before the server serves. The server reads and writes its file chunks against it.
+- Anonymous hubs and services in format `1.1` (OT-CAT-120, OT-CAT-121; #336): `security: { "roles": null }` on a hub or
+  service is anonymous; omitted roles in format `1.1` are refused as `roles-missing`.
+- Spec pin moves to OpenTransport `ca3fd6e6637422f7589c13dc7f3eedafb475dc01` (P144, C36).
+
 ### Refresh re-judge and hooks no longer wait for `REFRESHED` write (`OpenTransport.Session`; #332)
 
 - Security fix (OT-SES-253, OT-SES-260): after storing an accepted `REFRESH`, `SessionServer` starts the `REFRESHED`

@@ -8,8 +8,8 @@ namespace OpenTransport.Serialization.Generator;
 
 /// <summary>
 /// The unified three-state <c>security.roles</c> specification on a service, hub or operation (OT-CAT-120 to 122).
-/// <see cref="Roles"/> is <see langword="null"/> for anonymous (allowed on operations only), empty for deny-all,
-/// or a non-empty list of role names.
+/// <see cref="Roles"/> is <see langword="null"/> for anonymous (allowed on operations, and in format 1.1 on hubs and services),
+/// empty for deny-all, or a non-empty list of role names.
 /// </summary>
 public sealed class CatalogSecurityInput
 {
@@ -79,7 +79,47 @@ public sealed class CatalogRecordHubInput
     public ISymbol? Symbol { get; }
 }
 
-/// <summary>One operation of a service or hub (OT-CAT-060 to 064).</summary>
+/// <summary>The file transfer contract input on an operation (OT-CAT-065 to 069).</summary>
+public sealed class CatalogFileInput
+{
+    /// <summary>Initializes a new instance of <see cref="CatalogFileInput"/>.</summary>
+    public CatalogFileInput(
+        IReadOnlyList<string> mediaTypes,
+        long maxFileBytes,
+        long maxTotalBytes,
+        int minFiles = 1,
+        int maxFiles = 1,
+        string? disposition = null
+    )
+    {
+        MediaTypes = mediaTypes ?? throw new ArgumentNullException(nameof(mediaTypes));
+        MaxFileBytes = maxFileBytes;
+        MaxTotalBytes = maxTotalBytes;
+        MinFiles = minFiles;
+        MaxFiles = maxFiles;
+        Disposition = disposition;
+    }
+
+    /// <summary>Allowed media types (OT-CAT-067).</summary>
+    public IReadOnlyList<string> MediaTypes { get; }
+
+    /// <summary>Maximum bytes per file (equals <c>maxBytes</c> for <c>file-download</c>).</summary>
+    public long MaxFileBytes { get; }
+
+    /// <summary>Maximum total bytes across all files (equals <c>maxBytes</c> for <c>file-download</c>).</summary>
+    public long MaxTotalBytes { get; }
+
+    /// <summary>Minimum file count for <c>file-upload</c>.</summary>
+    public int MinFiles { get; }
+
+    /// <summary>Maximum file count for <c>file-upload</c>.</summary>
+    public int MaxFiles { get; }
+
+    /// <summary>Download disposition (<c>attachment</c> or <c>inline</c>), or <see langword="null"/>.</summary>
+    public string? Disposition { get; }
+}
+
+/// <summary>One operation of a service or hub (OT-CAT-060 to 069).</summary>
 public sealed class CatalogOperationInput
 {
     /// <summary>Initializes a new instance of <see cref="CatalogOperationInput"/>.</summary>
@@ -91,13 +131,14 @@ public sealed class CatalogOperationInput
         IReadOnlyList<string> transports,
         IReadOnlyList<CatalogPathParameterInput> parameters,
         ITypeSymbol? request,
-        ITypeSymbol response,
+        ITypeSymbol? response,
         IReadOnlyList<int> problems,
         CatalogSecurityInput? security = null,
         string? summary = null,
         string? description = null,
         string? obsolete = null,
-        ISymbol? symbol = null
+        ISymbol? symbol = null,
+        CatalogFileInput? file = null
     )
     {
         Name = name ?? throw new ArgumentNullException(nameof(name));
@@ -107,13 +148,17 @@ public sealed class CatalogOperationInput
         Transports = transports ?? throw new ArgumentNullException(nameof(transports));
         Parameters = parameters ?? throw new ArgumentNullException(nameof(parameters));
         Request = request;
-        Response = response ?? throw new ArgumentNullException(nameof(response));
+        Response =
+            shape == "file-download"
+                ? response
+                : response ?? throw new ArgumentNullException(nameof(response));
         Problems = problems ?? throw new ArgumentNullException(nameof(problems));
         Security = security;
         Summary = summary;
         Description = description;
         Obsolete = obsolete;
         Symbol = symbol;
+        File = file;
     }
 
     /// <summary>The PascalCase operation name.</summary>
@@ -137,8 +182,11 @@ public sealed class CatalogOperationInput
     /// <summary>The optional request body or client-stream frame type.</summary>
     public ITypeSymbol? Request { get; }
 
-    /// <summary>The response body or server-stream/push frame type.</summary>
-    public ITypeSymbol Response { get; }
+    /// <summary>The response body or server-stream/push frame type, or <see langword="null"/> on <c>file-download</c>.</summary>
+    public ITypeSymbol? Response { get; }
+
+    /// <summary>The file transfer contract for <c>file-download</c> or <c>file-upload</c>.</summary>
+    public CatalogFileInput? File { get; }
 
     /// <summary>The declared HTTP problem status codes.</summary>
     public IReadOnlyList<int> Problems { get; }
@@ -297,6 +345,28 @@ internal sealed class CatalogRecordHub(TypeExpr recordType, TypeExpr patchType, 
     internal ISymbol? Symbol { get; } = symbol;
 }
 
+internal sealed class CatalogFileSpec(
+    IReadOnlyList<string> mediaTypes,
+    long maxFileBytes,
+    long maxTotalBytes,
+    int minFiles,
+    int maxFiles,
+    string? disposition
+)
+{
+    internal IReadOnlyList<string> MediaTypes { get; } = mediaTypes;
+
+    internal long MaxFileBytes { get; } = maxFileBytes;
+
+    internal long MaxTotalBytes { get; } = maxTotalBytes;
+
+    internal int MinFiles { get; } = minFiles;
+
+    internal int MaxFiles { get; } = maxFiles;
+
+    internal string? Disposition { get; } = disposition;
+}
+
 internal sealed class CatalogOperation(
     string name,
     string pattern,
@@ -306,13 +376,14 @@ internal sealed class CatalogOperation(
     IReadOnlyList<string> transports,
     IReadOnlyList<CatalogPathParameter> parameters,
     TypeExpr? request,
-    TypeExpr response,
+    TypeExpr? response,
     IReadOnlyList<int> problems,
     CatalogSecurity? security,
     string? summary,
     string? description,
     string? obsolete,
-    ISymbol? symbol
+    ISymbol? symbol,
+    CatalogFileSpec? file = null
 )
 {
     internal string Name { get; } = name;
@@ -331,7 +402,9 @@ internal sealed class CatalogOperation(
 
     internal TypeExpr? Request { get; } = request;
 
-    internal TypeExpr Response { get; } = response;
+    internal TypeExpr? Response { get; } = response;
+
+    internal CatalogFileSpec? File { get; } = file;
 
     internal IReadOnlyList<int> Problems { get; } = problems;
 

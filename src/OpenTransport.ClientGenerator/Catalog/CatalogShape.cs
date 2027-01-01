@@ -34,6 +34,50 @@ internal sealed partial class CatalogShape
         "duplex",
         "push",
     ];
+    private static readonly string[] _shapes11 =
+    [
+        "unary",
+        "server-stream",
+        "client-stream",
+        "duplex",
+        "push",
+        "file-download",
+        "file-upload",
+    ];
+    private static readonly string[] _dispositions = ["attachment", "inline"];
+    private static readonly HashSet<string> _activeMediaTypes = new(StringComparer.Ordinal)
+    {
+        "application/ecmascript",
+        "application/javascript",
+        "application/x-ecmascript",
+        "application/x-javascript",
+        "application/xhtml+xml",
+        "application/xml",
+        "image/svg+xml",
+        "multipart/x-mixed-replace",
+        "text/ecmascript",
+        "text/html",
+        "text/javascript",
+        "text/javascript1.0",
+        "text/javascript1.1",
+        "text/javascript1.2",
+        "text/javascript1.3",
+        "text/javascript1.4",
+        "text/javascript1.5",
+        "text/jscript",
+        "text/livescript",
+        "text/x-ecmascript",
+        "text/x-javascript",
+        "text/xml",
+        "text/xsl",
+    };
+
+    [GeneratedRegex(
+        @"^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}\z",
+        RegexOptions.CultureInvariant
+    )]
+    private static partial Regex MediaTypePattern();
+
     private static readonly string[] _methods = ["GET", "DELETE", "POST", "PATCH"];
     private static readonly string[] _underlying =
     [
@@ -507,7 +551,7 @@ internal sealed partial class CatalogShape
                     Text(value, 1);
                     break;
                 case "security":
-                    Security(value, allowNull: false);
+                    Security(value, allowNull: _namespaced == true);
                     break;
                 case "hubs":
                     Array(value, 0, Hub);
@@ -583,7 +627,7 @@ internal sealed partial class CatalogShape
                     Text(value, 1, MAX_PATTERN_LENGTH);
                     break;
                 case "security":
-                    Security(value, allowNull: false);
+                    Security(value, allowNull: _namespaced == true);
                     break;
                 case "record":
                     Record(value);
@@ -623,13 +667,29 @@ internal sealed partial class CatalogShape
 
     private void Operation(JsonValue operation)
     {
-        if (
-            !Closed(
-                operation,
-                ["name", "pattern", "shape", "transports", "parameters", "response", "problems"],
-                out var keys
-            )
-        )
+        var shapeValue = operation.Get("shape");
+        var shapeText =
+            _namespaced == true && shapeValue is { Kind: JsonValueKind.String } s ? s.Text : null;
+        var isDownload = shapeText == "file-download";
+        var isUpload = shapeText == "file-upload";
+        var isFile = isDownload || isUpload;
+        string[] required =
+            isDownload
+                ? ["name", "pattern", "shape", "transports", "parameters", "file", "problems"]
+            : isUpload
+                ?
+                [
+                    "name",
+                    "pattern",
+                    "shape",
+                    "transports",
+                    "parameters",
+                    "response",
+                    "file",
+                    "problems",
+                ]
+            : ["name", "pattern", "shape", "transports", "parameters", "response", "problems"];
+        if (!Closed(operation, required, out var keys))
         {
             return;
         }
@@ -650,7 +710,7 @@ internal sealed partial class CatalogShape
                     Text(value, 0, MAX_PATTERN_LENGTH);
                     break;
                 case "shape":
-                    OneOf(value, _shapes);
+                    OneOf(value, _namespaced == true ? _shapes11 : _shapes);
                     break;
                 case "method":
                     OneOf(value, _methods);
@@ -661,8 +721,14 @@ internal sealed partial class CatalogShape
                 case "parameters":
                     Array(value, 0, PathParameter);
                     break;
-                case "request" or "response":
+                case "request":
                     Expression(value);
+                    break;
+                case "response" when !isDownload:
+                    Expression(value);
+                    break;
+                case "file" when isFile:
+                    FileSpec(value, isDownload);
                     break;
                 case "problems":
                     Problems(value);
@@ -679,6 +745,82 @@ internal sealed partial class CatalogShape
             }
         }
     }
+
+    private void FileSpec(JsonValue file, bool isDownload)
+    {
+        string[] required = isDownload
+            ? ["mediaTypes", "maxBytes"]
+            : ["mediaTypes", "maxFileBytes", "maxTotalBytes"];
+        if (!Closed(file, required, out var keys))
+        {
+            return;
+        }
+
+        foreach (var (name, value) in keys)
+        {
+            switch (name)
+            {
+                case "mediaTypes":
+                    if (Array(value, 1, MediaType))
+                    {
+                        Unique(value, SCHEMA, "mediaTypes must be unique (OT-CAT-067)");
+                    }
+
+                    break;
+                case "maxBytes" when isDownload:
+                    PositiveInt(value, long.MaxValue);
+                    break;
+                case "disposition" when isDownload:
+                    OneOf(value, _dispositions);
+                    break;
+                case "maxFileBytes" or "maxTotalBytes" when !isDownload:
+                    PositiveInt(value, long.MaxValue);
+                    break;
+                case "minFiles" or "maxFiles" when !isDownload:
+                    PositiveInt(value, int.MaxValue);
+                    break;
+                default:
+                    Unknown(file, name);
+                    break;
+            }
+        }
+    }
+
+    private void MediaType(JsonValue value)
+    {
+        if (value.Kind != JsonValueKind.String || value.Text.Length is < 3 or > 255)
+        {
+            Add(
+                SCHEMA,
+                value.Path,
+                "a lower-case media type type/subtype with no parameter or wildcard (OT-CAT-067)"
+            );
+            return;
+        }
+
+        Pattern(
+            value,
+            MediaTypePattern(),
+            SCHEMA,
+            "a lower-case media type type/subtype with no parameter or wildcard (OT-CAT-067)"
+        );
+    }
+
+    private void PositiveInt(JsonValue value, long max)
+    {
+        if (value.Kind != JsonValueKind.Integer || value.Integer < 1 || value.Integer > max)
+        {
+            Add(
+                SCHEMA,
+                value.Path,
+                $"expected an integer from 1 to {max.ToString(CultureInfo.InvariantCulture)} (OT-CAT-068)"
+            );
+        }
+    }
+
+    internal static bool IsActiveMediaType(string mediaType) =>
+        _activeMediaTypes.Contains(mediaType)
+        || mediaType.EndsWith("+xml", StringComparison.Ordinal);
 
     private void Transports(JsonValue transports)
     {

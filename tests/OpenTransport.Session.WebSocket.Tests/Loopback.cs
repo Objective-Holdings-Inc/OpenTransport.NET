@@ -109,7 +109,8 @@ internal sealed class Loopback : IAsyncDisposable
         ICredentialValidator? validator = null,
         Task? holdAuthentication = null,
         IOpenTransportAuthorizer? authorizer = null,
-        IOpenTransportRateLimiter? rateLimiter = null
+        IOpenTransportRateLimiter? rateLimiter = null,
+        int fileMessageLimitBytes = SessionLimits.FileMessageLimitBytes
     )
     {
         var time = new ManualTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
@@ -165,6 +166,7 @@ internal sealed class Loopback : IAsyncDisposable
             HoldAuthentication = holdAuthentication,
             Authorizer = authorizer ?? DefaultOpenTransportAuthorizer.Instance,
             RateLimiter = rateLimiter,
+            FileMessageLimitBytes = fileMessageLimitBytes,
         };
         var endpoints = routeOn?.Invoke(app) ?? app;
         var host = scopeFactory is null

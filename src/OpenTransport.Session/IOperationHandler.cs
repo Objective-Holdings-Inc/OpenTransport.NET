@@ -50,7 +50,9 @@ public sealed class OperationCall
         >? mapUnhandledException = null,
         Action<string>? problemDowngraded = null,
         Func<bool>? isEnded = null,
-        Action<Exception, CallContext>? reportCallScopeInitializerFailure = null
+        Action<Exception, CallContext>? reportCallScopeInitializerFailure = null,
+        Action<Exception>? reportAbandonedFault = null,
+        int fileMessageLimitBytes = SessionLimits.FileMessageLimitBytes
     )
     {
         _retain = retain ?? throw new ArgumentNullException(nameof(retain));
@@ -59,6 +61,8 @@ public sealed class OperationCall
         _problemDowngraded = problemDowngraded;
         _isEnded = isEnded;
         _reportCallScopeInitializerFailure = reportCallScopeInitializerFailure;
+        _reportAbandonedFault = reportAbandonedFault;
+        FileMessageLimitBytes = fileMessageLimitBytes;
         Operation = operation;
         Open = open;
         Principal = principal;
@@ -85,12 +89,21 @@ public sealed class OperationCall
 
     private readonly Action<Exception, CallContext>? _reportCallScopeInitializerFailure;
 
+    private readonly Action<Exception>? _reportAbandonedFault;
+
     private static readonly object WriteFaultMarker = new();
 
     private static readonly object PostFrameStopFaultMarker = new();
 
     // Weak keys: a fault the handler swallows is not kept for the rest of the call.
     private ConditionalWeakTable<Exception, object>? _transportWriteFaults;
+
+    /// <summary>
+    /// Reports a fault that no caller of this call will observe: the late fault of a file download's pending chunk move
+    /// or its dispose, after the write gave up waiting for it. The host's report hook receives it.
+    /// </summary>
+    internal void ReportAbandonedFault(Exception exception) =>
+        _reportAbandonedFault?.Invoke(exception);
 
     /// <summary>
     /// True when <paramref name="exception"/> is the failure of one of this call's own <c>MESSAGE</c>, <c>END</c>
@@ -168,6 +181,13 @@ public sealed class OperationCall
     /// <summary>The catalog descriptor.</summary>
     public OperationDescriptor Operation { get; }
 
+    /// <summary>
+    /// The operation message limit of this call's <c>file-download</c> or <c>file-upload</c> in bytes: the
+    /// <see cref="SessionOptions.FileMessageLimitBytes"/> of the server that accepted the call (OT-SES-328), 4 MiB by
+    /// default. The generated dispatch reads it for each chunk it writes or reads; a call of another shape does not use it.
+    /// </summary>
+    public int FileMessageLimitBytes { get; }
+
     /// <summary>The <c>OPEN</c>.</summary>
     public Open Open { get; }
 
@@ -195,12 +215,29 @@ public sealed class OperationCall
     /// <summary>Writes one <c>MESSAGE</c> whose payload is already encoded.</summary>
     /// <param name="payload">The encoded value.</param>
     /// <param name="cancellationToken">Cancels the write.</param>
-    public async ValueTask WriteMessageAsync(
+    public ValueTask WriteMessageAsync(
+        ReadOnlyMemory<byte> payload,
+        CancellationToken cancellationToken
+    ) => WriteFrameAsync(FrameType.Message, payload, cancellationToken);
+
+    /// <summary>
+    /// Writes one <c>DATA</c> whose payload is the next raw bytes of the file whose <c>head</c> came before it (OT-SES-114).
+    /// The payload is not encoded.
+    /// </summary>
+    /// <param name="payload">The bytes of the file.</param>
+    /// <param name="cancellationToken">Cancels the write.</param>
+    internal ValueTask WriteDataAsync(
+        ReadOnlyMemory<byte> payload,
+        CancellationToken cancellationToken
+    ) => WriteFrameAsync(FrameType.Data, payload, cancellationToken);
+
+    private async ValueTask WriteFrameAsync(
+        FrameType type,
         ReadOnlyMemory<byte> payload,
         CancellationToken cancellationToken
     )
     {
-        var frame = FrameBytes.Encode(new SessionFrame(FrameType.Message, payload));
+        var frame = FrameBytes.Encode(new SessionFrame(type, payload));
         try
         {
             await Stream.WriteAsync(frame, cancellationToken).ConfigureAwait(false);

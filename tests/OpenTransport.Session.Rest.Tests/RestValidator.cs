@@ -43,6 +43,7 @@ internal sealed class RestValidator : ICredentialValidator
                 ),
                 "admin" => Member("s2", ["admin"], now, now.AddSeconds(300)),
                 "outsider" => Member("s3", [], now, now.AddSeconds(300)),
+                "member-no-expiry" => Member("s1", ["member"], now, null),
                 _ => CredentialValidation.Refused,
             }
         );
@@ -52,7 +53,7 @@ internal sealed class RestValidator : ICredentialValidator
         string subject,
         string[] roles,
         DateTimeOffset issuedAt,
-        DateTimeOffset expiry,
+        DateTimeOffset? expiry,
         IReadOnlyDictionary<string, IReadOnlyList<string>>? claims = null
     ) =>
         CredentialValidation.Accept(

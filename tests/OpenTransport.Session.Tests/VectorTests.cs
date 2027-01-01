@@ -27,7 +27,7 @@ internal sealed class VectorTests
             ran++;
         }
 
-        Expect.That(ran == 83, $"expected 83 session.json cases, ran {ran}");
+        Expect.That(ran == 108, $"expected 108 session.json cases, ran {ran}");
     }
 
     [Test]
@@ -152,6 +152,22 @@ internal sealed class VectorTests
             limit = limitElement.GetInt32();
         }
 
+        if (element.TryGetProperty("payload", out var payloadKind))
+        {
+            var kind = payloadKind.GetString();
+            if (kind == "fileHead")
+            {
+                RunFilePartCase(element, transport, bytes, limit, id, hex);
+                return;
+            }
+
+            if (kind == "fileData")
+            {
+                RunFileDataCase(element, transport, bytes, limit, id, hex);
+                return;
+            }
+        }
+
         if (expect == "refuse")
         {
             var wanted = element.GetProperty("reason").GetString();
@@ -233,6 +249,194 @@ internal sealed class VectorTests
             EncodeGolden(element, catalog, hex, id);
         }
     }
+
+    /// <summary>
+    /// A frame whose message is a file part: a golden part round-trips through <c>ProtocolCodec</c> to its bytes; a
+    /// refused part gives its wire reason, or, for a file-level rule, the reason <see cref="FileTransferJudge"/> answers.
+    /// </summary>
+    private static void RunFilePartCase(
+        JsonElement element,
+        SessionTransportKind transport,
+        byte[] bytes,
+        int limit,
+        string id,
+        string hex
+    )
+    {
+        var codec =
+            element.TryGetProperty("codec", out var codecElement)
+            && codecElement.GetString() == "json"
+                ? SessionCodecKind.Json
+                : SessionCodecKind.MessagePack;
+        var frameReason = FrameCodec.TryRead(
+            bytes,
+            transport,
+            limit,
+            out var frame,
+            out var consumed
+        );
+        Expect.That(frameReason == FrameReason.None, $"{id}: {frameReason.ToCode()}");
+        Expect.That(frame is not null && consumed == bytes.Length, $"{id}: no frame");
+        Expect.That(frame!.Type == FrameType.Message, $"{id}: type {frame.Type}");
+        var payload = frame.Payload;
+
+        var contract = FileContract.ForUpload(
+            ["application/pdf", "image/png", "text/plain"],
+            maxFileBytes: 1_048_576,
+            maxTotalBytes: 1_048_576,
+            minFiles: 1,
+            maxFiles: 2
+        );
+
+        if (element.GetProperty("expect").GetString() == "refuse")
+        {
+            var wanted = element.GetProperty("reason").GetString();
+            var wire = ProtocolCodec.ReadFilePart(codec, payload.Span, out var refused);
+            if (wire != WireReason.None)
+            {
+                Expect.That(wire.ToCode() == wanted, $"{id}: wanted {wanted}, got {wire.ToCode()}");
+                return;
+            }
+
+            var judge = new FileTransferJudge(contract, isDownload: false);
+            if (refused is FilePart.Chunk)
+            {
+                // A chunk is judged inside a file, so a valid head opens one first.
+                Expect.That(
+                    judge.OnPart(new FilePart.Head(null, "application/pdf", null)) is null,
+                    $"{id}: the head before the chunk was refused"
+                );
+            }
+
+            var problem = judge.OnPart(refused!);
+            Expect.That(
+                problem?.Detail == wanted,
+                $"{id}: wanted {wanted}, got {problem?.Detail ?? "accepted"}"
+            );
+            return;
+        }
+
+        var expected = ReadFilePartValue(element.GetProperty("frame").GetProperty("value"));
+        var decodeReason = ProtocolCodec.ReadFilePart(codec, payload.Span, out var decoded);
+        Expect.That(decodeReason == WireReason.None, $"{id}: {decodeReason.ToCode()}");
+        Expect.That(decoded is not null && SamePart(decoded, expected), $"{id}: decoded part");
+        var written = new ArrayBufferWriter<byte>();
+        var writeReason = ProtocolCodec.WriteFilePart(codec, written, expected);
+        Expect.That(writeReason == WireReason.None, $"{id}: write {writeReason.ToCode()}");
+        var framed = FrameBytes.Encode(new SessionFrame(FrameType.Message, written.WrittenMemory));
+        Expect.That(Hex.Format(framed) == hex, $"{id}: golden write mismatch");
+    }
+
+    private static void RunFileDataCase(
+        JsonElement element,
+        SessionTransportKind transport,
+        byte[] bytes,
+        int limit,
+        string id,
+        string hex
+    )
+    {
+        SessionFrame frame;
+        if (transport == SessionTransportKind.WebSocket)
+        {
+            var wsReason = WebsocketMessage.TryRead(
+                bytes,
+                limit,
+                out var streamId,
+                out var wsFrame
+            );
+            Expect.That(wsReason == FrameReason.None, $"{id}: {wsReason.ToCode()}");
+            Expect.That(wsFrame is not null, $"{id}: no frame");
+            var stream = element.GetProperty("stream").GetInt32();
+            Expect.That((int)streamId == stream, $"{id}: stream {streamId}");
+            frame = wsFrame!;
+        }
+        else
+        {
+            var frameReason = FrameCodec.TryRead(
+                bytes,
+                transport,
+                limit,
+                out var readFrame,
+                out var consumed
+            );
+            Expect.That(frameReason == FrameReason.None, $"{id}: {frameReason.ToCode()}");
+            Expect.That(readFrame is not null && consumed == bytes.Length, $"{id}: no frame");
+            frame = readFrame!;
+        }
+
+        Expect.That(frame.Type == FrameType.Data, $"{id}: type {frame.Type}");
+        if (element.GetProperty("expect").GetString() == "refuse")
+        {
+            var wanted = element.GetProperty("reason").GetString();
+            var contract = FileContract.ForUpload(
+                ["application/pdf"],
+                maxFileBytes: 1_048_576,
+                maxTotalBytes: 1_048_576
+            );
+            var judge = new FileTransferJudge(contract, isDownload: false);
+            Expect.That(
+                judge.OnPart(new FilePart.Head(null, "application/pdf", null)) is null,
+                $"{id}: head refused"
+            );
+            var problem = judge.OnPart(new FilePart.Chunk(frame.Payload));
+            Expect.That(
+                problem?.Detail == wanted,
+                $"{id}: wanted {wanted}, got {problem?.Detail ?? "accepted"}"
+            );
+            return;
+        }
+
+        var expectedData = Convert.FromBase64String(
+            element.GetProperty("frame").GetProperty("data").GetString()!
+        );
+        Expect.That(frame.Payload.Span.SequenceEqual(expectedData), $"{id}: payload mismatch");
+        var outFrame = new SessionFrame(FrameType.Data, expectedData);
+        if (transport == SessionTransportKind.WebSocket)
+        {
+            var stream = (ulong)element.GetProperty("stream").GetInt32();
+            var ws = new ArrayBufferWriter<byte>();
+            WebsocketMessage.Write(ws, stream, outFrame);
+            Expect.That(Hex.Format(ws.WrittenSpan) == hex, $"{id}: websocket write mismatch");
+        }
+        else
+        {
+            var written = FrameBytes.Encode(outFrame);
+            Expect.That(Hex.Format(written) == hex, $"{id}: raw write mismatch");
+        }
+    }
+
+    private static FilePart ReadFilePartValue(JsonElement value)
+    {
+        if (value.TryGetProperty("$type", out var typeProp))
+        {
+            var kind = typeProp.GetString();
+            if (kind == "chunk")
+            {
+                return new FilePart.Chunk(
+                    Convert.FromBase64String(value.GetProperty("data").GetString()!)
+                );
+            }
+        }
+
+        var length = value.GetProperty("contentLength");
+        var name = value.TryGetProperty("fileName", out var fileName) ? fileName : default;
+        return new FilePart.Head(
+            length.ValueKind == JsonValueKind.Null ? null : length.GetInt64(),
+            value.GetProperty("contentType").GetString()!,
+            name.ValueKind is JsonValueKind.String ? name.GetString() : null
+        );
+    }
+
+    private static bool SamePart(FilePart left, FilePart right) =>
+        (left, right) switch
+        {
+            (FilePart.Head a, FilePart.Head b) => a.ContentLength == b.ContentLength
+                && a.ContentType == b.ContentType
+                && a.FileName == b.FileName,
+            (FilePart.Chunk a, FilePart.Chunk b) => a.Data.Span.SequenceEqual(b.Data.Span),
+            _ => false,
+        };
 
     private static void EncodeGolden(
         JsonElement element,
@@ -481,6 +685,7 @@ internal sealed class VectorTests
             "end" => FrameType.End,
             "problem" => FrameType.Problem,
             "push" => FrameType.Push,
+            "data" => FrameType.Data,
             "reset" => FrameType.Reset,
             _ => throw new InvalidOperationException(name),
         };

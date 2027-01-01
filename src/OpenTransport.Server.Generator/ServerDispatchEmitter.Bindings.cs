@@ -278,6 +278,7 @@ internal static partial class ServerDispatchEmitter
         var pushTypes = service
             .Hubs.SelectMany(h => h.Operations.Where(o => o.Shape == "push" && OnSession(o)))
             .Select(o => o.Response)
+            .OfType<ITypeSymbol>()
             .ToList();
         WireHelpers(code, DistinctTypes(pushTypes), service.SharedNames);
         code.Close();
@@ -831,7 +832,12 @@ internal static partial class ServerDispatchEmitter
     {
         foreach (var op in hub.Operations.Where(o => o.Shape == "push" && OnSession(o)))
         {
-            var payloadType = TypeName(op.Response);
+            var payloadType = TypeName(
+                op.Response
+                    ?? throw new InvalidOperationException(
+                        "A push operation carries a payload type."
+                    )
+            );
             code.Line($"/// <summary>Queues the <c>{op.Name}</c> push (OT-SES-611).</summary>");
             code.Open(
                 $"{access} static {Tasks}.ValueTask<{S}.ClientPushResult> {PushMethodName(hub.Id, op.Name)}({S}.SessionServer server, {payloadType} value, {Threading}.CancellationToken cancellationToken)"
@@ -895,7 +901,11 @@ internal static partial class ServerDispatchEmitter
         );
         WireHelpers(
             code,
-            DistinctTypes(hub.Operations.Where(o => o.Shape == "push").Select(o => o.Response)),
+            DistinctTypes(
+                hub.Operations.Where(o => o.Shape == "push")
+                    .Select(o => o.Response)
+                    .OfType<ITypeSymbol>()
+            ),
             service.SharedNames
         );
         code.Close();

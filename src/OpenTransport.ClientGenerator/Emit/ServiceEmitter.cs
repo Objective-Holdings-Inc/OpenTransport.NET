@@ -290,6 +290,8 @@ internal static partial class ServiceEmitter
             "client-stream" => "ClientStream",
             "duplex" => "Duplex",
             "push" => "Push",
+            "file-download" => "FileDownload",
+            "file-upload" => "FileUpload",
             _ => throw new ArgumentOutOfRangeException(nameof(op)),
         };
         var slots = string.Join(
@@ -312,7 +314,24 @@ internal static partial class ServiceEmitter
                         op.Operation.Problems.Select(p => p.ToString(CultureInfo.InvariantCulture))
                     )
                     + "]";
-        return $"[{op.Constant}] = new({op.Constant}, {S}.CallShape.{shape}, [{slots}], {roles}{hub}{record}, problems: {problems})";
+        var file = string.Empty;
+        if (op.Operation.File is { } f)
+        {
+            var media = string.Join(", ", f.MediaTypes.Select(DtoEmitter.CSharpString));
+            if (op.Operation.Shape == "file-download")
+            {
+                var disp = f.Disposition == "inline" ? "Inline" : "Attachment";
+                file =
+                    $", file: {S}.FileContract.ForDownload([{media}], {f.MaxFileBytes.ToString(CultureInfo.InvariantCulture)}L, {S}.FileDisposition.{disp})";
+            }
+            else
+            {
+                file =
+                    $", file: {S}.FileContract.ForUpload([{media}], {f.MaxFileBytes.ToString(CultureInfo.InvariantCulture)}L, {f.MaxTotalBytes.ToString(CultureInfo.InvariantCulture)}L, {f.MinFiles.ToString(CultureInfo.InvariantCulture)}, {f.MaxFiles.ToString(CultureInfo.InvariantCulture)})";
+            }
+        }
+
+        return $"[{op.Constant}] = new({op.Constant}, {S}.CallShape.{shape}, [{slots}], {roles}{hub}{record}, problems: {problems}{file})";
     }
 
     private static string RolesLiteral(IReadOnlyList<string>? roles) =>
@@ -348,7 +367,10 @@ internal static partial class ServiceEmitter
         var name = Ident(op.Operation.Name) + "Async";
         var parameters = PathParameters(op);
         var request = op.Operation.Request;
-        var response = CSharpType(op.Model, op.Operation.Response);
+        var response =
+            op.Operation.Shape == "file-download"
+                ? $"{S}.TransferFile"
+                : CSharpType(op.Model, op.Operation.Response);
         var call = $"{S}.OperationCall call";
         var cancel = $"{Threading}.CancellationToken cancellationToken";
         var problems =
@@ -409,6 +431,41 @@ internal static partial class ServiceEmitter
                     $"public abstract {Coll}.IAsyncEnumerable<{response}> {name}({string.Join(", ", parameters)});"
                 );
                 break;
+            case "file-download":
+                if (request is not null)
+                {
+                    parameters.Add($"{CSharpType(op.Model, request)} request");
+                }
+
+                parameters.Add(call);
+                parameters.Add(cancel);
+                code.Line(
+                    $"/// <summary>Handles <c>{op.Operation.Name}</c>. Catalog problems: {problems}.</summary>"
+                );
+                code.Line(
+                    $"public abstract {Tasks}.Task<{S}.TransferFile> {name}({string.Join(", ", parameters)});"
+                );
+                break;
+            case "file-upload":
+                if (request is not null)
+                {
+                    parameters.Add($"{CSharpType(op.Model, request)} request");
+                }
+
+                parameters.Add(
+                    TakesOneFile(op)
+                        ? $"{S}.TransferFile file"
+                        : $"{Coll}.IAsyncEnumerable<{S}.TransferFile> files"
+                );
+                parameters.Add(call);
+                parameters.Add(cancel);
+                code.Line(
+                    $"/// <summary>Handles <c>{op.Operation.Name}</c>. Catalog problems: {problems}.</summary>"
+                );
+                code.Line(
+                    $"public abstract {Tasks}.Task<{response}> {name}({string.Join(", ", parameters)});"
+                );
+                break;
             default:
                 break;
         }
@@ -420,6 +477,28 @@ internal static partial class ServiceEmitter
                 $"{CSharpType(op.Model, op.IsRecordOpen && p.Name == "id" ? "nullable<uuid>" : p.Type)} {Ident(p.Name)}"
             ),
         ];
+
+    /// <summary>
+    /// A <c>file-upload</c> whose catalog file input has <c>MaxFiles</c> 1 takes one <c>TransferFile</c>; a larger
+    /// <c>MaxFiles</c> takes an <c>IAsyncEnumerable</c> of them.
+    /// </summary>
+    private static bool TakesOneFile(SessionOp op) => op.Operation.File?.MaxFiles is not > 1;
+
+    /// <summary>The argument names of the path parameters and the request, in the order of <see cref="PathParameters"/>.</summary>
+    private static List<string> CallArguments(SessionOp op)
+    {
+        var arguments = op.Operation.Parameters.Select(p => Ident(p.Name)).ToList();
+        if (op.Operation.Request is not null)
+        {
+            arguments.Add("request");
+        }
+
+        return arguments;
+    }
+
+    /// <summary>The frame type of one file part (OT-SES-113, OT-SES-114): a chunk is <c>DATA</c>, a head a <c>MESSAGE</c>.</summary>
+    private static string FrameTypeOf(string part) =>
+        $"{part} is {S}.FilePart.Chunk ? {S}.FrameType.Data : {S}.FrameType.Message";
 
     private static string DispatcherText(
         CatalogModel model,
@@ -539,6 +618,12 @@ internal static partial class ServiceEmitter
             case "duplex":
                 DuplexHandle(code, op, stub, method);
                 break;
+            case "file-download":
+                FileDownloadHandle(code, op, stub, method);
+                break;
+            case "file-upload":
+                FileUploadHandle(code, op, stub, method);
+                break;
             default:
                 break;
         }
@@ -580,6 +665,300 @@ internal static partial class ServiceEmitter
         }
 
         code.Line($"var {name} = {name}Value.Value;");
+    }
+
+    private static void FileDownloadHandle(
+        CodeBuilder code,
+        SessionOp op,
+        string stub,
+        string method
+    )
+    {
+        var expect = op.Operation.Request is not null;
+        code.Line(
+            $"var requestBytes = await DrainUnaryAsync(operation, {(expect ? "true" : "false")}, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Open("if (requestBytes is null)");
+        code.Line("return;");
+        code.Close();
+        var args = PathArgs(op);
+        if (expect)
+        {
+            code.Line($"{CSharpType(op.Model, op.Operation.Request!)} request;");
+            code.Line("var requestReason = Read(operation.Codec, requestBytes, out request);");
+            code.Line(
+                "operation.ReleaseRetained((int)(requestBytes.Length + 64 * CountValues(operation.Codec, requestBytes)));"
+            );
+            code.Open($"if (requestReason != {Ser}.WireReason.None)");
+            code.Line(
+                $"await operation.WriteProblemAsync({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode(requestReason)), cancellationToken).ConfigureAwait(false);"
+            );
+            code.Line("return;");
+            code.Close();
+            args.Add("request");
+        }
+
+        args.Add("operation");
+        args.Add("cancellationToken");
+        code.Open("try");
+        ReturnIfInputWithheld(code);
+        code.Line(
+            $"var fileResult = await {stub}.{method}({string.Join(", ", args)}).ConfigureAwait(false);"
+        );
+        // WriteDownloadAsync releases the chunk source of a call that ended while the handler ran.
+        code.Line(
+            $"await {S}.SessionFileStream.WriteDownloadAsync(operation, fileResult, operation.FileMessageLimitBytes, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        StubFaults(code);
+    }
+
+    private static void FileUploadHandle(CodeBuilder code, SessionOp op, string stub, string method)
+    {
+        var expect = op.Operation.Request is not null;
+        var args = PathArgs(op);
+        if (expect)
+        {
+            code.Line($"{CSharpType(op.Model, op.Operation.Request!)} request = default!;");
+            code.Open("while (true)");
+            code.Line(
+                "var requestRaw = await operation.Stream.ReadAsync(cancellationToken).ConfigureAwait(false);"
+            );
+            code.Open("if (requestRaw.Length == 0)");
+            code.Open("if (operation.Stream.PeerReset is not null)");
+            code.Line("return;");
+            code.Close();
+            code.Line(
+                $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
+            );
+            code.Line("return;");
+            code.Close();
+            code.Line(
+                $"var requestFrameReason = {S}.FrameCodec.TryRead(requestRaw.Span, operation.Transport, operation.FileMessageLimitBytes, out var requestFrame, out var requestConsumed);"
+            );
+            code.Open($"if (requestFrameReason == {S}.FrameReason.FrameTooLarge)");
+            code.Open(
+                $"if (requestRaw.Span[0] is (byte){S}.FrameType.Message or (byte){S}.FrameType.Data)"
+            );
+            code.Line(
+                $"await operation.WriteProblemAsync({S}.ProblemCodes.PayloadTooLarge, cancellationToken).ConfigureAwait(false);"
+            );
+            code.Close();
+            code.Open("else");
+            code.Line(
+                $"await operation.Stream.ResetAsync({S}.StreamResetCode.TooLarge, cancellationToken).ConfigureAwait(false);"
+            );
+            code.Close();
+            code.Line("return;");
+            code.Close();
+            code.Open("if (operation.Stream.PeerReset is not null && requestFrame is null)");
+            code.Line("return;");
+            code.Close();
+            code.Open(
+                $"if (requestFrameReason != {S}.FrameReason.None || requestFrame is null || requestConsumed != requestRaw.Length)"
+            );
+            code.Line(
+                $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
+            );
+            code.Line("return;");
+            code.Close();
+            code.Open($"if (requestFrame.Type == {S}.FrameType.Data)");
+            code.Line(
+                $"await operation.WriteProblemAsync({S}.ProblemCodes.Create(400, \"invalid-data\", {S}.ProblemCodes.FileDetail.DataBeforeHead), cancellationToken).ConfigureAwait(false);"
+            );
+            code.Line("return;");
+            code.Close();
+            code.Open($"if (requestFrame.Type != {S}.FrameType.Message)");
+            code.Line(
+                $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
+            );
+            code.Line("return;");
+            code.Close();
+            code.Line(
+                "var requestReason = Read(operation.Codec, requestFrame.Payload.Span, out request);"
+            );
+            code.Open($"if (requestReason != {Ser}.WireReason.None)");
+            code.Line(
+                $"await operation.WriteProblemAsync({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode(requestReason)), cancellationToken).ConfigureAwait(false);"
+            );
+            code.Line("return;");
+            code.Close();
+            code.Line("break;");
+            code.Close();
+            args.Add("request");
+        }
+
+        code.Line(
+            $"var judge = new {S}.FileTransferJudge(operation.Operation.File!, isDownload: false);"
+        );
+        code.Line("var incomingFault = false;");
+        code.Line($"{Sys}.OperationCanceledException? incomingAbort = null;");
+        code.Line("var sawEnd = false;");
+        code.Line($"{Tasks}.Task<{Sys}.ReadOnlyMemory<byte>>? pendingRead = null;");
+        code.Open(
+            $"async {Coll}.IAsyncEnumerable<{S}.FilePart> Parts({CancelAttr} {Threading}.CancellationToken ct)"
+        );
+        code.Open("if (incomingFault)");
+        code.Line($"incomingAbort ??= new {Sys}.OperationCanceledException();");
+        code.Line("throw incomingAbort;");
+        code.Close();
+        code.Open("if (sawEnd)");
+        code.Line("yield break;");
+        code.Close();
+        code.Open("while (true)");
+        code.Open("if (ct != cancellationToken && !cancellationToken.IsCancellationRequested)");
+        code.Line("ct.ThrowIfCancellationRequested();");
+        code.Close();
+        code.Line("pendingRead ??= operation.Stream.ReadAsync(cancellationToken).AsTask();");
+        code.Line(
+            "var incoming = await (ct.CanBeCanceled && ct != cancellationToken && !cancellationToken.IsCancellationRequested ? pendingRead.WaitAsync(ct) : pendingRead).ConfigureAwait(false);"
+        );
+        code.Line("pendingRead = null;");
+        code.Open("if (incoming.Length == 0)");
+        code.Line("incomingFault = true;");
+        code.Open("if (operation.Stream.PeerReset is null)");
+        code.Line(
+            $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        code.Line($"incomingAbort ??= new {Sys}.OperationCanceledException();");
+        code.Line("throw incomingAbort;");
+        code.Close();
+        code.Line(
+            $"var frameReason = {S}.FrameCodec.TryRead(incoming.Span, operation.Transport, operation.FileMessageLimitBytes, out var frame, out var consumed);"
+        );
+        code.Open($"if (frameReason == {S}.FrameReason.FrameTooLarge)");
+        code.Line("incomingFault = true;");
+        code.Open(
+            $"if (incoming.Span[0] is (byte){S}.FrameType.Message or (byte){S}.FrameType.Data)"
+        );
+        code.Line(
+            $"await operation.WriteProblemAsync({S}.ProblemCodes.PayloadTooLarge, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        code.Open("else");
+        code.Line(
+            $"await operation.Stream.ResetAsync({S}.StreamResetCode.TooLarge, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        code.Line($"incomingAbort ??= new {Sys}.OperationCanceledException();");
+        code.Line("throw incomingAbort;");
+        code.Close();
+        code.Open("if (operation.Stream.PeerReset is not null && frame is null)");
+        code.Line("incomingFault = true;");
+        code.Line($"incomingAbort ??= new {Sys}.OperationCanceledException();");
+        code.Line("throw incomingAbort;");
+        code.Close();
+        code.Open(
+            $"if (frameReason != {S}.FrameReason.None || frame is null || consumed != incoming.Length)"
+        );
+        code.Line("incomingFault = true;");
+        code.Line(
+            $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Line($"incomingAbort ??= new {Sys}.OperationCanceledException();");
+        code.Line("throw incomingAbort;");
+        code.Close();
+        code.Open($"if (frame.Type == {S}.FrameType.End)");
+        code.Open("if (judge.OnEnd() is { } endFault)");
+        code.Line("incomingFault = true;");
+        code.Line(
+            "await operation.WriteProblemAsync(endFault, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Line($"incomingAbort ??= new {Sys}.OperationCanceledException();");
+        code.Line("throw incomingAbort;");
+        code.Close();
+        code.Line("sawEnd = true;");
+        code.Line("yield break;");
+        code.Close();
+        code.Line($"{S}.FilePart part;");
+        code.Open($"if (frame.Type == {S}.FrameType.Data)");
+        code.Line($"part = new {S}.FilePart.Chunk(frame.Payload);");
+        code.Close();
+        code.Open($"else if (frame.Type == {S}.FrameType.Message)");
+        code.Line(
+            $"var partReason = {S}.ProtocolCodec.ReadFilePart(operation.Codec, frame.Payload.Span, out var head);"
+        );
+        code.Open($"if (partReason != {Ser}.WireReason.None || head is null)");
+        code.Line("incomingFault = true;");
+        code.Line(
+            $"await operation.WriteProblemAsync({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode(partReason == {Ser}.WireReason.None ? {Ser}.WireReason.WrongType : partReason)), cancellationToken).ConfigureAwait(false);"
+        );
+        code.Line($"incomingAbort ??= new {Sys}.OperationCanceledException();");
+        code.Line("throw incomingAbort;");
+        code.Close();
+        code.Line("part = head;");
+        code.Close();
+        code.Open("else");
+        code.Line("incomingFault = true;");
+        code.Line(
+            $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Line($"incomingAbort ??= new {Sys}.OperationCanceledException();");
+        code.Line("throw incomingAbort;");
+        code.Close();
+        code.Open("if (judge.OnPart(part) is { } partFault)");
+        code.Line("incomingFault = true;");
+        code.Line(
+            "await operation.WriteProblemAsync(partFault, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Line($"incomingAbort ??= new {Sys}.OperationCanceledException();");
+        code.Line("throw incomingAbort;");
+        code.Close();
+        code.Line("yield return part;");
+        code.Close();
+        code.Close();
+        if (TakesOneFile(op))
+        {
+            // One file: the first of the upload, read to the handler; the rest of the upload is judged by Parts (OT-SES-325).
+            code.Line(
+                $"await using var uploads = {S}.SessionFileStream.OpenUpload(Parts(cancellationToken), cancellationToken).GetAsyncEnumerator(cancellationToken);"
+            );
+            code.Open("if (!await uploads.MoveNextAsync().ConfigureAwait(false))");
+            code.Line(
+                $"throw new {Sys}.InvalidOperationException({S}.ProblemCodes.FileDetail.TooFewFiles);"
+            );
+            code.Close();
+            code.Line("var file = uploads.Current;");
+            args.Add("file");
+        }
+        else
+        {
+            code.Line(
+                $"var files = {S}.SessionFileStream.OpenUpload(Parts(cancellationToken), cancellationToken);"
+            );
+            args.Add("files");
+        }
+
+        args.Add("operation");
+        args.Add("cancellationToken");
+        code.Open("try");
+        ReturnIfInputWithheld(code);
+        code.Line(
+            $"var response = await {stub}.{method}({string.Join(", ", args)}).ConfigureAwait(false);"
+        );
+        code.Open("if (incomingFault || operation.ServerEnded)");
+        code.Line("return;");
+        code.Close();
+        code.Open("if (!sawEnd)");
+        code.Open(
+            $"await foreach (var _ in {AsyncEnum}.ConfigureAwait(Parts(cancellationToken), false))"
+        );
+        code.Close();
+        code.Open("if (incomingFault || !sawEnd || operation.ServerEnded)");
+        code.Line("return;");
+        code.Close();
+        code.Close();
+        WriteResponse(code, "response");
+        code.Close();
+        StubFaults(code, hasIncomingFault: true);
+        code.Open("finally");
+        code.Open("if (pendingRead is not null)");
+        code.Line(
+            $"_ = pendingRead.ContinueWith(static t => _ = t.Exception, {Threading}.CancellationToken.None, {Tasks}.TaskContinuationOptions.OnlyOnFaulted | {Tasks}.TaskContinuationOptions.ExecuteSynchronously, {Tasks}.TaskScheduler.Default);"
+        );
+        code.Close();
+        code.Close();
     }
 
     private static void UnaryHandle(CodeBuilder code, SessionOp op, string stub, string method)
@@ -816,13 +1195,22 @@ internal static partial class ServiceEmitter
         StubFaults(code);
     }
 
-    private static void StubFaults(CodeBuilder code)
+    private static void StubFaults(CodeBuilder code, bool hasIncomingFault = false)
     {
         code.Open($"catch ({S}.ProblemException ex)");
         code.Line(
             "await operation.WriteUnhandledExceptionAsync(ex, cancellationToken).ConfigureAwait(false);"
         );
         code.Close();
+        if (hasIncomingFault)
+        {
+            code.Open(
+                $"catch ({Sys}.OperationCanceledException ex) when (ReferenceEquals(ex, incomingAbort))"
+            );
+            code.Line("return;");
+            code.Close();
+        }
+
         code.Open(
             $"catch ({Sys}.OperationCanceledException) when (cancellationToken.IsCancellationRequested)"
         );
@@ -1050,7 +1438,10 @@ internal static partial class ServiceEmitter
                 types.Add(request);
             }
 
-            types.Add(op.Operation.Response);
+            if (!string.IsNullOrEmpty(op.Operation.Response))
+            {
+                types.Add(op.Operation.Response);
+            }
         }
 
         return [.. types.OrderBy(t => t, StringComparer.Ordinal)];
@@ -1509,13 +1900,24 @@ internal static partial class ServiceEmitter
                 types.Add(request);
             }
 
-            types.Add(op.Operation.Response);
+            if (!string.IsNullOrEmpty(op.Operation.Response))
+            {
+                types.Add(op.Operation.Response);
+            }
         }
 
         WireHelpers(model, code, [.. types.OrderBy(t => t, StringComparer.Ordinal)]);
         ClientFrameHelpers(
             code,
-            ops.Any(o => o.Operation.Shape is "unary" or "server-stream" or "client-stream")
+            ops.Any(o =>
+                o.Operation.Shape
+                    is "unary"
+                        or "server-stream"
+                        or "client-stream"
+                        or "file-download"
+                        or "file-upload"
+            ),
+            hasFileUpload: ops.Any(o => o.Operation.Shape == "file-upload")
         );
         code.Close();
         return code.ToString();
@@ -1629,6 +2031,410 @@ internal static partial class ServiceEmitter
                 code.Line(
                     $"await ResetOnTheWireAsync(stream, {S}.StreamResetCode.Cancel).ConfigureAwait(false);"
                 );
+                code.Close();
+                code.Close();
+                code.Close();
+                break;
+            case "file-download":
+                if (op.Operation.Request is not null)
+                {
+                    parameters.Add($"{CSharpType(op.Model, op.Operation.Request)} request");
+                }
+
+                var downloadParameters = new List<string>(parameters)
+                {
+                    $"{Threading}.CancellationToken cancellationToken",
+                };
+                parameters.Add($"{CancelAttr} {Threading}.CancellationToken cancellationToken");
+                var partsArguments = CallArguments(op);
+                partsArguments.Add("cancellationToken");
+                code.Line($"/// <summary>Calls <c>{op.Operation.Name}</c>.</summary>");
+                code.Open(
+                    $"public async {Tasks}.Task<{S}.TransferFile> {name}({string.Join(", ", downloadParameters)})"
+                );
+                code.Line(
+                    $"return await {S}.SessionFileStream.OpenDownload({Ident(op.Operation.Name)}Parts({string.Join(", ", partsArguments)}), cancellationToken).ConfigureAwait(false);"
+                );
+                code.Close();
+                code.Line(
+                    "/// <summary>The <c>FilePart</c> sequence of the call: its head, then its chunks, as the call reads them.</summary>"
+                );
+                code.Open(
+                    $"private async {Coll}.IAsyncEnumerable<{S}.FilePart> {Ident(op.Operation.Name)}Parts({string.Join(", ", parameters)})"
+                );
+                if (op.Operation.Request is not null)
+                {
+                    EncodeBeforeOpen(code, "request");
+                }
+
+                OpenCall(code, catalogName, op);
+                code.Line("var open = true;");
+                code.Open("try");
+                code.Open("try");
+                if (op.Operation.Request is not null)
+                {
+                    WriteEncoded(code, guarded: true);
+                }
+
+                GuardedEnd(code);
+                code.Close();
+                code.Open(
+                    $"catch ({Sys}.Exception ex) when (ex is not {Sys}.OperationCanceledException || !cancellationToken.IsCancellationRequested)"
+                );
+                code.Line("open = false;");
+                code.Line("throw;");
+                code.Close();
+                code.Line(
+                    $"var judge = new {S}.FileTransferJudge((new {catalogName}().TryGet({catalogName}.{op.Constant}, out var opDesc) ? opDesc!.File! : throw new {Sys}.InvalidOperationException()), isDownload: true);"
+                );
+                code.Open("while (true)");
+                code.Line($"{S}.SessionFrame frame;");
+                code.Open("try");
+                code.Line(
+                    "frame = await ReadFrameAsync(stream, cancellationToken, sendEnded: true).ConfigureAwait(false);"
+                );
+                code.Close();
+                code.Open(
+                    $"catch ({Sys}.Exception ex) when (ex is not {Sys}.OperationCanceledException || !cancellationToken.IsCancellationRequested)"
+                );
+                code.Line("open = false;");
+                code.Line("throw;");
+                code.Close();
+                code.Open($"if (frame.Type == {S}.FrameType.End)");
+                code.Line("open = false;");
+                code.Open("if (judge.OnEnd() is { } endFault)");
+                code.Line(
+                    $"throw await RefusedAsync(stream, endFault.Detail ?? endFault.Title, sendEnded: true, suppressReset: _session.Transport == {S}.SessionTransportKind.WebSocket).ConfigureAwait(false);"
+                );
+                code.Close();
+                code.Line("yield break;");
+                code.Close();
+                code.Line($"{S}.FilePart part;");
+                code.Open($"if (frame.Type == {S}.FrameType.Data)");
+                code.Line($"part = new {S}.FilePart.Chunk(frame.Payload);");
+                code.Close();
+                code.Open("else");
+                code.Open($"if (frame.Type != {S}.FrameType.Message)");
+                code.Line("open = false;");
+                code.Line(
+                    "throw await RefusedAsync(stream, frame.Type.ToString(), sendEnded: true).ConfigureAwait(false);"
+                );
+                code.Close();
+                // OT-SES-113: a MESSAGE of a download holds the head only; the bytes come in DATA.
+                code.Open(
+                    $"if ({S}.ProtocolCodec.ReadFilePart(_session.Codec, frame.Payload.Span, out var head) != {Ser}.WireReason.None || head is not {S}.FilePart.Head)"
+                );
+                code.Line("open = false;");
+                code.Line(
+                    "throw await RefusedAsync(stream, \"invalid-data\", sendEnded: true).ConfigureAwait(false);"
+                );
+                code.Close();
+                code.Line("part = head;");
+                code.Close();
+                code.Open("if (judge.OnPart(part) is { } partFault)");
+                code.Line("open = false;");
+                code.Line(
+                    "throw await RefusedAsync(stream, partFault.Detail ?? partFault.Title, sendEnded: true).ConfigureAwait(false);"
+                );
+                code.Close();
+                code.Line("yield return part;");
+                code.Close();
+                code.Close();
+                code.Open("finally");
+                code.Open("if (open)");
+                code.Line(
+                    $"await ResetOnTheWireAsync(stream, {S}.StreamResetCode.Cancel).ConfigureAwait(false);"
+                );
+                code.Close();
+                code.Close();
+                code.Close();
+                break;
+            case "file-upload":
+                if (op.Operation.Request is not null)
+                {
+                    parameters.Add($"{CSharpType(op.Model, op.Operation.Request)} request");
+                }
+
+                parameters.Add(
+                    TakesOneFile(op)
+                        ? $"{S}.TransferFile file"
+                        : $"{Coll}.IAsyncEnumerable<{S}.TransferFile> files"
+                );
+                parameters.Add($"{Threading}.CancellationToken cancellationToken");
+                code.Line($"/// <summary>Calls <c>{op.Operation.Name}</c>.</summary>");
+                code.Open(
+                    $"public async {Tasks}.Task<{CSharpType(op.Model, op.Operation.Response)}> {name}({string.Join(", ", parameters)})"
+                );
+                // OT-SES-343: encode path parameters before request and first head so an unencodable parameter is reported first.
+                BuildOpen(code, catalogName, op);
+                if (op.Operation.Parameters.Count > 0)
+                {
+                    code.Line($"var openProbe = new {Buffers}.ArrayBufferWriter<byte>();");
+                    code.Line(
+                        $"var openReason = {S}.ProtocolCodec.WriteOpen(_session.Codec, openProbe, openFrame);"
+                    );
+                    code.Open($"if (openReason != {Ser}.WireReason.None)");
+                    code.Line($"throw new {S}.WireEncodeException(openReason);");
+                    code.Close();
+                }
+
+                if (op.Operation.Request is not null)
+                {
+                    EncodeBeforeOpen(code, "request");
+                }
+
+                // OT-SES-343: judge and encode the first FilePart before OPEN so a refused head opens no stream.
+                code.Line(
+                    $"var judge = new {S}.FileTransferJudge((new {catalogName}().TryGet({catalogName}.{op.Constant}, out var opDesc) ? opDesc!.File! : throw new {Sys}.InvalidOperationException()), isDownload: false);"
+                );
+                if (TakesOneFile(op))
+                {
+                    // The one file as the sequence OpenUpload takes. The caller keeps its stream: it is read, never disposed.
+                    code.Open($"async {Coll}.IAsyncEnumerable<{S}.TransferFile> SingleFile()");
+                    code.Line("yield return file;");
+                    code.Close();
+                }
+
+                // The parts are cancelled on their own when the send is abandoned (see RaiseEarlyUploadAnswer).
+                code.Line(
+                    $"using var partsCancellation = {Threading}.CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);"
+                );
+                code.Line(
+                    $"var parts = {S}.SessionFileStream.OpenUpload({(TakesOneFile(op) ? "SingleFile()" : "files")}, partsCancellation.Token).GetAsyncEnumerator({Threading}.CancellationToken.None);"
+                );
+                code.Line("var partsOwned = true;");
+                code.Line($"{Tasks}.Task? abandonedParts = null;");
+                code.Line("var open = 0;");
+                code.Open("try");
+                code.Open("if (!await parts.MoveNextAsync().ConfigureAwait(false))");
+                code.Line(
+                    $"throw new {Sys}.InvalidOperationException({S}.ProblemCodes.FileDetail.TooFewFiles);"
+                );
+                code.Close();
+                code.Line("var firstPart = parts.Current;");
+                code.Open("if (judge.OnPart(firstPart) is { } firstFault)");
+                code.Line(
+                    $"throw new {Sys}.InvalidOperationException(firstFault.Detail ?? firstFault.Title);"
+                );
+                code.Close();
+                code.Line($"var firstBuf = new {Buffers}.ArrayBufferWriter<byte>();");
+                code.Line(
+                    $"var firstWrite = {S}.ProtocolCodec.WriteFilePart(_session.Codec, firstBuf, firstPart);"
+                );
+                code.Open($"if (firstWrite != {Ser}.WireReason.None)");
+                code.Line(
+                    $"throw new {Sys}.InvalidOperationException({Ser}.WireReasonExtensions.ToCode(firstWrite));"
+                );
+                code.Close();
+                code.Line(
+                    "var stream = await _session.OpenCallAsync(openFrame, cancellationToken).ConfigureAwait(false);"
+                );
+                code.Line($"{Threading}.Volatile.Write(ref open, 1);");
+                code.Line(
+                    $"using var sendCancellation = {Threading}.CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);"
+                );
+                code.Line("var sendEnded = 0;");
+                // One reader watches for an early PROBLEM while the file sequence may be idle (OT-SES-332).
+                code.Line(
+                    $"var earlyAnswer = new {Tasks}.TaskCompletionSource<{S}.SessionFrame>({Tasks}.TaskCreationOptions.RunContinuationsAsynchronously);"
+                );
+                code.Line($"{Sys}.Exception? watchRefused = null;");
+                code.Open($"async {Tasks}.Task WatchAsync()");
+                code.Open("try");
+                code.Open("while (true)");
+                code.Line($"{S}.SessionFrame watched;");
+                code.Open("try");
+                code.Line(
+                    $"watched = await ReadFrameAsync(stream, sendCancellation.Token, sendEnded: {Threading}.Volatile.Read(ref sendEnded) != 0).ConfigureAwait(false);"
+                );
+                code.Close();
+                code.Open(
+                    $"catch ({Sys}.Exception ex) when (ex is not {Sys}.OperationCanceledException || !sendCancellation.IsCancellationRequested)"
+                );
+                code.Line("_ = earlyAnswer.TrySetException(ex);");
+                code.Line("return;");
+                code.Close();
+                code.Open(
+                    $"if (watched.Type is {S}.FrameType.Problem or {S}.FrameType.Message or {S}.FrameType.End)"
+                );
+                code.Line("_ = earlyAnswer.TrySetResult(watched);");
+                code.Line("return;");
+                code.Close();
+                code.Line($"{Threading}.Volatile.Write(ref open, 0);");
+                code.Line(
+                    $"var refused = await RefusedAsync(stream, watched.Type.ToString(), sendEnded: {Threading}.Volatile.Read(ref sendEnded) != 0).ConfigureAwait(false);"
+                );
+                code.Line("watchRefused = refused;");
+                code.Line("_ = earlyAnswer.TrySetException(refused);");
+                code.Line("throw refused;");
+                code.Close();
+                code.Close();
+                code.Open(
+                    $"catch ({Sys}.OperationCanceledException) when (sendCancellation.IsCancellationRequested)"
+                );
+                code.Open("if (cancellationToken.IsCancellationRequested)");
+                code.Line("_ = earlyAnswer.TrySetCanceled(cancellationToken);");
+                code.Close();
+                code.Close();
+                code.Close();
+                code.Line($"{Tasks}.Task watch = WatchAsync();");
+                code.Open("try");
+                code.Line(
+                    $"using var callerCancelReg = cancellationToken.Register(static (state, ct) => (({Tasks}.TaskCompletionSource<{S}.SessionFrame>)state!).TrySetCanceled(ct), earlyAnswer);"
+                );
+                if (op.Operation.Request is not null)
+                {
+                    // Concurrent WatchAsync owns the read side; do not RaiseServerAnswer from a guarded write.
+                    code.Open("try");
+                    code.Line(
+                        "await WriteEncodedAsync(stream, payload.WrittenMemory, cancellationToken).ConfigureAwait(false);"
+                    );
+                    code.Close();
+                    code.Open(
+                        $"catch ({Sys}.OperationCanceledException) when (!cancellationToken.IsCancellationRequested)"
+                    );
+                    RaiseEarlyUploadAnswer(code, abandonParts: false);
+                    code.Close();
+                }
+
+                code.Open("try");
+                code.Line(
+                    $"await WriteFrameAsync(stream, {FrameTypeOf("firstPart")}, firstBuf.WrittenMemory, cancellationToken).ConfigureAwait(false);"
+                );
+                code.Close();
+                code.Open(
+                    $"catch ({Sys}.OperationCanceledException) when (!cancellationToken.IsCancellationRequested)"
+                );
+                RaiseEarlyUploadAnswer(code, abandonParts: false);
+                code.Close();
+                code.Open("while (true)");
+                code.Line("var moveNext = parts.MoveNextAsync().AsTask();");
+                code.Line(
+                    $"var finished = await {Tasks}.Task.WhenAny(moveNext, earlyAnswer.Task).ConfigureAwait(false);"
+                );
+                code.Open("if (finished == earlyAnswer.Task)");
+                RaiseEarlyUploadAnswer(code, abandonParts: true);
+                code.Close();
+                code.Open("if (!await moveNext.ConfigureAwait(false))");
+                code.Line("break;");
+                code.Close();
+                code.Line("var part = parts.Current;");
+                code.Open("if (judge.OnPart(part) is { } partFault)");
+                code.Line(
+                    $"throw new {Sys}.InvalidOperationException(partFault.Detail ?? partFault.Title);"
+                );
+                code.Close();
+                code.Line($"var partBuf = new {Buffers}.ArrayBufferWriter<byte>();");
+                code.Line(
+                    $"var writeReason = {S}.ProtocolCodec.WriteFilePart(_session.Codec, partBuf, part);"
+                );
+                code.Open($"if (writeReason != {Ser}.WireReason.None)");
+                code.Line($"throw new {S}.WireEncodeException(writeReason);");
+                code.Close();
+                code.Open("try");
+                code.Line(
+                    $"await WriteFrameAsync(stream, {FrameTypeOf("part")}, partBuf.WrittenMemory, cancellationToken).ConfigureAwait(false);"
+                );
+                code.Close();
+                code.Open(
+                    $"catch ({Sys}.OperationCanceledException) when (!cancellationToken.IsCancellationRequested)"
+                );
+                RaiseEarlyUploadAnswer(code, abandonParts: false);
+                code.Close();
+                code.Close();
+                code.Open("if (judge.OnEnd() is { } endFault)");
+                code.Line(
+                    $"throw new {Sys}.InvalidOperationException(endFault.Detail ?? endFault.Title);"
+                );
+                code.Close();
+                code.Open("try");
+                code.Line("await WriteEndAsync(stream, cancellationToken).ConfigureAwait(false);");
+                code.Close();
+                code.Open(
+                    $"catch ({Sys}.OperationCanceledException) when (!cancellationToken.IsCancellationRequested)"
+                );
+                RaiseEarlyUploadAnswer(code, abandonParts: false);
+                code.Close();
+                code.Line($"{Threading}.Volatile.Write(ref sendEnded, 1);");
+                code.Line($"var answer = await earlyAnswer.Task.ConfigureAwait(false);");
+                code.Open($"if (answer.Type == {S}.FrameType.Problem)");
+                code.Line($"{Threading}.Volatile.Write(ref open, 0);");
+                code.Line("var fault = ProblemFault(_session.Codec, answer);");
+                code.Open($"if (fault is not {S}.RemoteProblemException)");
+                code.Line(
+                    "throw await RefusedAsync(stream, fault.Message, sendEnded: true).ConfigureAwait(false);"
+                );
+                code.Close();
+                code.Line("throw fault;");
+                code.Close();
+                code.Open($"if (answer.Type != {S}.FrameType.Message)");
+                code.Line($"{Threading}.Volatile.Write(ref open, 0);");
+                code.Line(
+                    "throw await RefusedAsync(stream, answer.Type.ToString(), sendEnded: true).ConfigureAwait(false);"
+                );
+                code.Close();
+                code.Line($"{CSharpType(op.Model, op.Operation.Response)} response;");
+                code.Open(
+                    $"if (Read(_session.Codec, answer.Payload.Span, out response) != {Ser}.WireReason.None)"
+                );
+                code.Line($"{Threading}.Volatile.Write(ref open, 0);");
+                code.Line(
+                    "throw await RefusedAsync(stream, \"invalid-data\", sendEnded: true).ConfigureAwait(false);"
+                );
+                code.Close();
+                code.Line(
+                    "var end = await ReadFrameAsync(stream, cancellationToken, sendEnded: true).ConfigureAwait(false);"
+                );
+                code.Open($"if (end.Type != {S}.FrameType.End)");
+                code.Line($"{Threading}.Volatile.Write(ref open, 0);");
+                code.Line(
+                    "throw await RefusedAsync(stream, end.Type.ToString(), sendEnded: true).ConfigureAwait(false);"
+                );
+                code.Close();
+                code.Line($"{Threading}.Volatile.Write(ref open, 0);");
+                code.Line("return response;");
+                code.Close();
+                code.Open("finally");
+                code.Line("sendCancellation.Cancel();");
+                code.Open("try");
+                code.Line("await watch.ConfigureAwait(false);");
+                code.Close();
+                code.Line(
+                    $"catch ({Sys}.OperationCanceledException) when (sendCancellation.IsCancellationRequested) {{ }}"
+                );
+                code.Line(
+                    $"catch ({Sys}.Exception ex) when (ReferenceEquals(ex, watchRefused)) {{ }}"
+                );
+                code.Open($"if ({Threading}.Interlocked.Exchange(ref open, 0) != 0)");
+                code.Line(
+                    $"await ResetOnTheWireAsync(stream, {S}.StreamResetCode.Cancel).ConfigureAwait(false);"
+                );
+                code.Close();
+                code.Close();
+                code.Close();
+                code.Open("finally");
+                code.Open("if (partsOwned)");
+                code.Line("await parts.DisposeAsync().ConfigureAwait(false);");
+                code.Close();
+                // The abandoned parts are disposed by their task, which the call awaits: a fault of it is the call's failure.
+                code.Open("if (abandonedParts is not null)");
+                code.Line("await abandonedParts.ConfigureAwait(false);");
+                code.Close();
+                code.Close();
+                code.Open(
+                    $"async {Tasks}.Task DisposeAbandonedPartsAsync({Coll}.IAsyncEnumerator<{S}.FilePart> abandoned, {Tasks}.Task<bool> pendingMove, {Threading}.CancellationToken abandonment)"
+                );
+                // A fault of the pending move or of the dispose faults this task; the call awaits it in its finally.
+                code.Open("try");
+                code.Line("_ = await pendingMove.ConfigureAwait(false);");
+                code.Close();
+                code.Open(
+                    $"catch ({Sys}.OperationCanceledException) when (abandonment.IsCancellationRequested)"
+                );
+                code.Line("// The abandonment cancelled the pending move: expected.");
+                code.Close();
+                code.Open("finally");
+                code.Line("await abandoned.DisposeAsync().ConfigureAwait(false);");
                 code.Close();
                 code.Close();
                 code.Close();
@@ -1785,6 +2591,41 @@ internal static partial class ServiceEmitter
         GuardedWrite(code, "await WriteEndAsync(stream, cancellationToken).ConfigureAwait(false);");
 
     /// <summary>
+    /// Raises the frame <c>WatchAsync</c> already read (an early <c>PROBLEM</c>, or a frame that is not one) while a
+    /// <c>file-upload</c> send was blocked on an idle file sequence or a write the server stopped reading.
+    /// </summary>
+    private static void RaiseEarlyUploadAnswer(CodeBuilder code, bool abandonParts)
+    {
+        if (abandonParts)
+        {
+            code.Line("partsOwned = false;");
+            // Cancelling the parts' token ends the pending move, so the wait for it in the call's finally is bounded.
+            code.Line("partsCancellation.Cancel();");
+            code.Line(
+                "abandonedParts = DisposeAbandonedPartsAsync(parts, moveNext, partsCancellation.Token);"
+            );
+        }
+
+        code.Open("if (earlyAnswer.Task.IsCanceled)");
+        code.Line("_ = await earlyAnswer.Task.ConfigureAwait(false);");
+        code.Close();
+        code.Line($"{Threading}.Volatile.Write(ref open, 0);");
+        code.Line("var early = await earlyAnswer.Task.ConfigureAwait(false);");
+        code.Open($"if (early.Type == {S}.FrameType.Problem)");
+        code.Line("var earlyFault = ProblemFault(_session.Codec, early);");
+        code.Open($"if (earlyFault is not {S}.RemoteProblemException)");
+        code.Line(
+            "throw await RefusedAsync(stream, earlyFault.Message, sendEnded: false).ConfigureAwait(false);"
+        );
+        code.Close();
+        code.Line("throw earlyFault;");
+        code.Close();
+        code.Line(
+            "throw await RefusedAsync(stream, early.Type.ToString(), sendEnded: false).ConfigureAwait(false);"
+        );
+    }
+
+    /// <summary>
     /// OT-SES-343: the request of a unary or a server-stream call is encoded before any stream is opened, so a value that
     /// cannot be encoded opens no stream, writes no <c>OPEN</c> and fails the call with the refusal.
     /// </summary>
@@ -1857,6 +2698,29 @@ internal static partial class ServiceEmitter
             "throw await RefusedAsync(stream, \"invalid-data\", sendEnded: true).ConfigureAwait(false);"
         );
         code.Close();
+    }
+
+    private static void BuildOpen(CodeBuilder code, string catalogName, SessionOp op)
+    {
+        var slots = new List<string>();
+        foreach (var p in op.Operation.Parameters)
+        {
+            var info = SlotOf(p.Type, op.IsRecordOpen, op.Model)!.Value;
+            var ident = Ident(p.Name);
+            var value = info.Kind switch
+            {
+                SlotKindName.NullableUuid =>
+                    $"{ident} is {{ }} {ident}Opened ? ({S}.SlotValue)new {S}.SlotValue.UuidValue({ident}Opened) : {S}.SlotValue.NullValue.Instance",
+                _ when info.EnumName is not null =>
+                    $"new {S}.SlotValue.{SlotValueType(info.Kind)}(({CSharpType(op.Model, EnumUnderlying(info))}){ident})",
+                _ => $"new {S}.SlotValue.{SlotValueType(info.Kind)}({ident})",
+            };
+            slots.Add($"new {S}.OpenParameter({DtoEmitter.CSharpString(p.Name)}, {value})");
+        }
+
+        code.Line(
+            $"var openFrame = new {S}.Open({catalogName}.{op.Constant}, [{string.Join(", ", slots)}]);"
+        );
     }
 
     private static void OpenCall(CodeBuilder code, string catalogName, SessionOp op)
@@ -2214,7 +3078,11 @@ internal static partial class ServiceEmitter
         code.Close();
     }
 
-    private static void ClientFrameHelpers(CodeBuilder code, bool guardsSends)
+    private static void ClientFrameHelpers(
+        CodeBuilder code,
+        bool guardsSends,
+        bool hasFileUpload = false
+    )
     {
         code.Open(
             $"private static async {Tasks}.ValueTask WriteEncodedAsync({S}.IDuplexStream stream, {Sys}.ReadOnlyMemory<byte> payload, {Threading}.CancellationToken cancellationToken)"
@@ -2227,6 +3095,21 @@ internal static partial class ServiceEmitter
             "await stream.WriteAsync(frame.WrittenMemory, cancellationToken).ConfigureAwait(false);"
         );
         code.Close();
+        if (hasFileUpload)
+        {
+            code.Line(
+                "/// <summary>Writes one frame of the given type on the stream, in order (OT-SES-113, OT-SES-114).</summary>"
+            );
+            code.Open(
+                $"private static async {Tasks}.ValueTask WriteFrameAsync({S}.IDuplexStream stream, {S}.FrameType frameType, {Sys}.ReadOnlyMemory<byte> payload, {Threading}.CancellationToken cancellationToken)"
+            );
+            code.Line($"var frame = new {Buffers}.ArrayBufferWriter<byte>();");
+            code.Line($"{S}.FrameCodec.Write(frame, new {S}.SessionFrame(frameType, payload));");
+            code.Line(
+                "await stream.WriteAsync(frame.WrittenMemory, cancellationToken).ConfigureAwait(false);"
+            );
+            code.Close();
+        }
         code.Line(
             "/// <summary>Writes <c>END</c> and finishes the request direction right after it (OT-SES-330).</summary>"
         );

@@ -54,6 +54,7 @@ internal sealed class NamespaceTests
               "id": "items",
               "pattern": "v1",
               "mount": "items/session",
+              "security": { "roles": [] },
               "hubs": [],
               "operations": [
                 {
@@ -383,6 +384,7 @@ internal sealed class NamespaceTests
                   "id": "svc",
                   "pattern": "v1",
                   "mount": "svc/session",
+                  "security": { "roles": [] },
                   "hubs": [],
                   "operations": [
                     {
@@ -535,6 +537,7 @@ internal sealed class NamespaceTests
                   "id": "main",
                   "pattern": "v1",
                   "mount": "main/session",
+                  "security": { "roles": [] },
                   "hubs": [],
                   "operations": [
                     {
@@ -900,6 +903,7 @@ internal sealed class NamespaceTests
                   "id": "msg",
                   "pattern": "v1",
                   "mount": "msg/session",
+                  "security": { "roles": [] },
                   "hubs": [
                     {
                       "id": "updates",
@@ -1172,6 +1176,7 @@ internal sealed class NamespaceTests
                   "id": "main",
                   "pattern": "v1",
                   "mount": "main/session",
+                  "security": { "roles": [] },
                   "hubs": [
                     {
                       "id": "board",

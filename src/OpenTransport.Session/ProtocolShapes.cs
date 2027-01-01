@@ -29,4 +29,5 @@ internal static class ProtocolShapes
     internal static readonly ObjectShape Board = new("id", "title", "votes");
     internal static readonly UnionShape BoardInput = new("boardDelete", "boardPatch");
     internal static readonly ObjectShape BoardPatch = new("title", "votes");
+    internal static readonly ObjectShape FileHead = new("contentLength", "contentType", "fileName");
 }

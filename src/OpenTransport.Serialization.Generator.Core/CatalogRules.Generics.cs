@@ -131,7 +131,10 @@ internal sealed partial class CatalogRules
             AddExpressionClosedUses(op.Request, op.Symbol, named);
         }
 
-        AddExpressionClosedUses(op.Response, op.Symbol, named);
+        if (op.Response is not null)
+        {
+            AddExpressionClosedUses(op.Response, op.Symbol, named);
+        }
     }
 
     private static void AddExpressionClosedUses(

@@ -259,6 +259,28 @@ internal static partial class ServerDispatchEmitter
             case "duplex":
                 DuplexHandle(code, op, stub, method, validators, callContext, cancellationToken);
                 break;
+            case "file-download":
+                FileDownloadHandle(
+                    code,
+                    op,
+                    stub,
+                    method,
+                    validators,
+                    callContext,
+                    cancellationToken
+                );
+                break;
+            case "file-upload":
+                FileUploadHandle(
+                    code,
+                    op,
+                    stub,
+                    method,
+                    validators,
+                    callContext,
+                    cancellationToken
+                );
+                break;
             default:
                 break;
         }
@@ -359,6 +381,132 @@ internal static partial class ServerDispatchEmitter
                 code.Close();
                 WriteResponse(code, "response");
                 CloseSingleScope(code, useDiScopeFactory, validatorFactory is not null);
+                break;
+            }
+            case "file-download":
+            {
+                var expect = op.Operation.Request is not null;
+                code.Line(
+                    $"var requestBytes = await DrainUnaryAsync(operation, {(expect ? "true" : "false")}, cancellationToken).ConfigureAwait(false);"
+                );
+                code.Open("if (requestBytes is null)");
+                code.Line("return;");
+                code.Close();
+                if (expect)
+                {
+                    DecodeRequest(code, op.Operation.Request!);
+                }
+
+                OpenSingleScope(
+                    code,
+                    useDiScopeFactory,
+                    endpointType,
+                    validatorFactory?.RequestType
+                );
+                if (expect)
+                {
+                    if (useDiScopeFactory)
+                    {
+                        ResolveAndValidateScoped(
+                            code,
+                            "request",
+                            op.Operation.Request!,
+                            "cancellationToken",
+                            "return;"
+                        );
+                    }
+                    else if (validatorFactory is not null)
+                    {
+                        InvokeAndValidateFactory(
+                            code,
+                            "request",
+                            validatorFactory,
+                            "cancellationToken",
+                            "return;"
+                        );
+                    }
+                }
+
+                ResolveSingleEndpoint(code, useDiScopeFactory, endpointType, factoryField);
+                if (!useDiScopeFactory)
+                {
+                    WriteCallContext(code);
+                }
+
+                ReturnIfInputWithheld(code);
+                code.Line(
+                    $"var fileResult = await otEndpoint.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}).ConfigureAwait(false);"
+                );
+                // WriteDownloadAsync releases the chunk source of a call that ended while the handler ran.
+                code.Line(
+                    $"await {S}.SessionFileStream.WriteDownloadAsync(operation, fileResult, operation.FileMessageLimitBytes, cancellationToken).ConfigureAwait(false);"
+                );
+                CloseSingleScope(code, useDiScopeFactory, validatorFactory is not null);
+                break;
+            }
+            case "file-upload":
+            {
+                WriteSessionFileUploadIncoming(code, op);
+                OpenSingleScope(
+                    code,
+                    useDiScopeFactory,
+                    endpointType,
+                    validatorFactory?.RequestType
+                );
+                if (op.Operation.Request is not null)
+                {
+                    if (useDiScopeFactory)
+                    {
+                        ResolveAndValidateScoped(
+                            code,
+                            "request",
+                            op.Operation.Request!,
+                            "cancellationToken",
+                            "return;"
+                        );
+                    }
+                    else if (validatorFactory is not null)
+                    {
+                        InvokeAndValidateFactory(
+                            code,
+                            "request",
+                            validatorFactory,
+                            "cancellationToken",
+                            "return;"
+                        );
+                    }
+                }
+
+                ResolveSingleEndpoint(code, useDiScopeFactory, endpointType, factoryField);
+                if (!useDiScopeFactory)
+                {
+                    WriteCallContext(code);
+                }
+
+                ReturnIfInputWithheld(code);
+                code.Line(
+                    $"var response = await otEndpoint.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}).ConfigureAwait(false);"
+                );
+                code.Open("if (incomingFault || operation.ServerEnded)");
+                code.Line("return;");
+                code.Close();
+                code.Open("if (!sawEnd)");
+                code.Open(
+                    $"await foreach (var _ in {AsyncEnum}.ConfigureAwait(Parts(cancellationToken), false))"
+                );
+                code.Close();
+                code.Open("if (incomingFault || !sawEnd || operation.ServerEnded)");
+                code.Line("return;");
+                code.Close();
+                code.Close();
+                WriteResponse(code, "response");
+                CloseSingleScope(
+                    code,
+                    useDiScopeFactory,
+                    validatorFactory is not null,
+                    hasIncomingFault: true,
+                    hasPendingRead: true
+                );
                 break;
             }
             case "server-stream":
@@ -784,6 +932,326 @@ internal static partial class ServerDispatchEmitter
         StubFaults(code);
     }
 
+    private static void FileDownloadHandle(
+        CodeWriter code,
+        SessionOp op,
+        string stub,
+        IMethodSymbol method,
+        IReadOnlyList<HandlerField> validators,
+        INamedTypeSymbol? callContext,
+        INamedTypeSymbol? cancellationToken
+    )
+    {
+        var expect = op.Operation.Request is not null;
+        code.Line(
+            $"var requestBytes = await DrainUnaryAsync(operation, {(expect ? "true" : "false")}, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Open("if (requestBytes is null)");
+        code.Line("return;");
+        code.Close();
+        if (expect)
+        {
+            DecodeRequest(code, op.Operation.Request!);
+            ValidateValue(
+                code,
+                "request",
+                op.Operation.Request!,
+                validators,
+                "cancellationToken",
+                "return;"
+            );
+        }
+
+        WriteCallContext(code);
+        code.Open("try");
+        ReturnIfInputWithheld(code);
+        code.Line(
+            $"var fileResult = await {stub}.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}).ConfigureAwait(false);"
+        );
+        // WriteDownloadAsync releases the chunk source of a call that ended while the handler ran.
+        code.Line(
+            $"await {S}.SessionFileStream.WriteDownloadAsync(operation, fileResult, operation.FileMessageLimitBytes, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        StubFaults(code);
+    }
+
+    private static void FileUploadHandle(
+        CodeWriter code,
+        SessionOp op,
+        string stub,
+        IMethodSymbol method,
+        IReadOnlyList<HandlerField> validators,
+        INamedTypeSymbol? callContext,
+        INamedTypeSymbol? cancellationToken
+    )
+    {
+        WriteSessionFileUploadIncoming(code, op);
+        if (op.Operation.Request is not null)
+        {
+            ValidateValue(
+                code,
+                "request",
+                op.Operation.Request!,
+                validators,
+                "cancellationToken",
+                "return;"
+            );
+        }
+
+        WriteCallContext(code);
+        code.Open("try");
+        ReturnIfInputWithheld(code);
+        code.Line(
+            $"var response = await {stub}.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}).ConfigureAwait(false);"
+        );
+        code.Open("if (incomingFault || operation.ServerEnded)");
+        code.Line("return;");
+        code.Close();
+        code.Open("if (!sawEnd)");
+        code.Open(
+            $"await foreach (var _ in {AsyncEnum}.ConfigureAwait(Parts(cancellationToken), false))"
+        );
+        code.Close();
+        code.Open("if (incomingFault || !sawEnd || operation.ServerEnded)");
+        code.Line("return;");
+        code.Close();
+        code.Close();
+        WriteResponse(code, "response");
+        code.Close();
+        StubFaults(code, hasIncomingFault: true);
+        code.Open("finally");
+        EmitObservePendingRead(code);
+        code.Close();
+    }
+
+    private static void WriteSessionFileUploadIncoming(CodeWriter code, SessionOp op)
+    {
+        var expect = op.Operation.Request is not null;
+        if (expect)
+        {
+            code.Line($"{TypeName(op.Operation.Request!)} request = default!;");
+            code.Open("while (true)");
+            code.Line(
+                "var requestRaw = await operation.Stream.ReadAsync(cancellationToken).ConfigureAwait(false);"
+            );
+            code.Open("if (requestRaw.Length == 0)");
+            code.Open("if (operation.Stream.PeerReset is not null)");
+            code.Line("return;");
+            code.Close();
+            code.Line(
+                $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
+            );
+            code.Line("return;");
+            code.Close();
+            code.Line(
+                $"var requestFrameReason = {S}.FrameCodec.TryRead(requestRaw.Span, operation.Transport, operation.FileMessageLimitBytes, out var requestFrame, out var requestConsumed);"
+            );
+            code.Open($"if (requestFrameReason == {S}.FrameReason.FrameTooLarge)");
+            code.Open(
+                $"if (requestRaw.Span[0] is (byte){S}.FrameType.Message or (byte){S}.FrameType.Data)"
+            );
+            code.Line(
+                $"await operation.WriteProblemAsync({S}.ProblemCodes.PayloadTooLarge, cancellationToken).ConfigureAwait(false);"
+            );
+            code.Close();
+            code.Open("else");
+            code.Line(
+                $"await operation.Stream.ResetAsync({S}.StreamResetCode.TooLarge, cancellationToken).ConfigureAwait(false);"
+            );
+            code.Close();
+            code.Line("return;");
+            code.Close();
+            code.Open("if (operation.Stream.PeerReset is not null && requestFrame is null)");
+            code.Line("return;");
+            code.Close();
+            code.Open(
+                $"if (requestFrameReason != {S}.FrameReason.None || requestFrame is null || requestConsumed != requestRaw.Length)"
+            );
+            code.Line(
+                $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
+            );
+            code.Line("return;");
+            code.Close();
+            code.Open($"if (requestFrame.Type == {S}.FrameType.End)");
+            code.Line(
+                $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
+            );
+            code.Line("return;");
+            code.Close();
+            code.Open($"if (requestFrame.Type == {S}.FrameType.Data)");
+            code.Line(
+                $"await operation.WriteProblemAsync({S}.ProblemCodes.Create(400, \"invalid-data\", {S}.ProblemCodes.FileDetail.DataBeforeHead), cancellationToken).ConfigureAwait(false);"
+            );
+            code.Line("return;");
+            code.Close();
+            code.Open($"if (requestFrame.Type != {S}.FrameType.Message)");
+            code.Line(
+                $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
+            );
+            code.Line("return;");
+            code.Close();
+            code.Line(
+                "var requestReason = Read(operation.Codec, requestFrame.Payload.Span, out request);"
+            );
+            code.Open($"if (requestReason != {Ser}.WireReason.None)");
+            code.Line(
+                $"await operation.WriteProblemAsync({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode(requestReason)), cancellationToken).ConfigureAwait(false);"
+            );
+            code.Line("return;");
+            code.Close();
+            code.Line("break;");
+            code.Close();
+        }
+
+        code.Line(
+            $"var judge = new {S}.FileTransferJudge(operation.Operation.File!, isDownload: false);"
+        );
+        code.Line("var incomingFault = false;");
+        code.Line($"{Sys}.OperationCanceledException? incomingAbort = null;");
+        code.Line("var sawEnd = false;");
+        code.Line($"{Tasks}.Task<{Sys}.ReadOnlyMemory<byte>>? pendingRead = null;");
+        code.Open(
+            $"async {Coll}.IAsyncEnumerable<{S}.FilePart> Parts({CancelAttr} {Threading}.CancellationToken ct)"
+        );
+        code.Open("if (incomingFault)");
+        ThrowIncomingAbort(code);
+        code.Close();
+        code.Open("if (sawEnd)");
+        code.Line("yield break;");
+        code.Close();
+        code.Open("while (true)");
+        code.Open("if (ct != cancellationToken && !cancellationToken.IsCancellationRequested)");
+        code.Line("ct.ThrowIfCancellationRequested();");
+        code.Close();
+        code.Line("pendingRead ??= operation.Stream.ReadAsync(cancellationToken).AsTask();");
+        code.Line(
+            "var incoming = await (ct.CanBeCanceled && ct != cancellationToken && !cancellationToken.IsCancellationRequested ? pendingRead.WaitAsync(ct) : pendingRead).ConfigureAwait(false);"
+        );
+        code.Line("pendingRead = null;");
+        code.Open("if (incoming.Length == 0)");
+        code.Line("incomingFault = true;");
+        code.Open("if (operation.Stream.PeerReset is null)");
+        code.Line(
+            $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        ThrowIncomingAbort(code);
+        code.Close();
+        code.Line(
+            $"var frameReason = {S}.FrameCodec.TryRead(incoming.Span, operation.Transport, operation.FileMessageLimitBytes, out var frame, out var consumed);"
+        );
+        code.Open($"if (frameReason == {S}.FrameReason.FrameTooLarge)");
+        code.Line("incomingFault = true;");
+        // OT-SES-340: a client MESSAGE or DATA refused from its length header is answered with PROBLEM 413.
+        code.Open(
+            $"if (incoming.Span[0] == (byte){S}.FrameType.Message || incoming.Span[0] == (byte){S}.FrameType.Data)"
+        );
+        code.Line(
+            $"await operation.WriteProblemAsync({S}.ProblemCodes.PayloadTooLarge, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        code.Open("else");
+        code.Line(
+            $"await operation.Stream.ResetAsync({S}.StreamResetCode.TooLarge, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        ThrowIncomingAbort(code);
+        code.Close();
+        code.Open("if (operation.Stream.PeerReset is not null && frame is null)");
+        code.Line("incomingFault = true;");
+        ThrowIncomingAbort(code);
+        code.Close();
+        code.Open(
+            $"if (frameReason != {S}.FrameReason.None || frame is null || consumed != incoming.Length)"
+        );
+        code.Line("incomingFault = true;");
+        code.Line(
+            $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
+        );
+        ThrowIncomingAbort(code);
+        code.Close();
+        code.Open($"if (frame.Type == {S}.FrameType.End)");
+        code.Open("if (judge.OnEnd() is { } endFault)");
+        code.Line("incomingFault = true;");
+        code.Line(
+            "await operation.WriteProblemAsync(endFault, cancellationToken).ConfigureAwait(false);"
+        );
+        ThrowIncomingAbort(code);
+        code.Close();
+        code.Line("sawEnd = true;");
+        code.Line("yield break;");
+        code.Close();
+        code.Open($"if (frame.Type != {S}.FrameType.Message && frame.Type != {S}.FrameType.Data)");
+        code.Line("incomingFault = true;");
+        code.Line(
+            $"await operation.Stream.ResetAsync({S}.StreamResetCode.FrameError, cancellationToken).ConfigureAwait(false);"
+        );
+        ThrowIncomingAbort(code);
+        code.Close();
+        // A DATA payload is the next bytes of the file as they are (OT-SES-114). A MESSAGE is only a head (OT-SES-323).
+        code.Line($"{S}.FilePart part;");
+        code.Open($"if (frame.Type == {S}.FrameType.Data)");
+        code.Line($"part = new {S}.FilePart.Chunk(frame.Payload);");
+        code.Close();
+        code.Open("else");
+        code.Line(
+            $"var partReason = {S}.ProtocolCodec.ReadFilePart(operation.Codec, frame.Payload.Span, out var decoded);"
+        );
+        code.Open($"if (partReason != {Ser}.WireReason.None || decoded is not {S}.FilePart.Head)");
+        code.Line("incomingFault = true;");
+        code.Line(
+            $"await operation.WriteProblemAsync({S}.ProblemCodes.Create(400, \"invalid-data\", {Ser}.WireReasonExtensions.ToCode(partReason == {Ser}.WireReason.None ? {Ser}.WireReason.WrongType : partReason)), cancellationToken).ConfigureAwait(false);"
+        );
+        ThrowIncomingAbort(code);
+        code.Close();
+        code.Line("part = decoded;");
+        code.Close();
+        code.Open("if (judge.OnPart(part) is { } partFault)");
+        code.Line("incomingFault = true;");
+        code.Line(
+            "await operation.WriteProblemAsync(partFault, cancellationToken).ConfigureAwait(false);"
+        );
+        ThrowIncomingAbort(code);
+        code.Close();
+        code.Line("yield return part;");
+        code.Close();
+        code.Close();
+        WriteUploadFiles(code, op);
+    }
+
+    // The handler's files: a collection is the sequence of files; one TransferFile is the first file. The single file's
+    // enumerator lives until the dispatch scope ends, so the handler can read the file to the end of the call.
+    private static void WriteUploadFiles(CodeWriter code, SessionOp op)
+    {
+        if (!TakesSingleFile(op))
+        {
+            code.Line(
+                $"var files = {S}.SessionFileStream.OpenUpload(Parts(cancellationToken), cancellationToken);"
+            );
+            return;
+        }
+
+        code.Line(
+            $"await using var uploads = {S}.SessionFileStream.OpenUpload(Parts(cancellationToken), cancellationToken).GetAsyncEnumerator(cancellationToken);"
+        );
+        // The judge refuses an upload without its one file before the handler is called (OT-SES-325).
+        code.Open("if (!await uploads.MoveNextAsync().ConfigureAwait(false))");
+        code.Line(
+            "throw new global::System.InvalidOperationException(\"The file upload carried no file.\");"
+        );
+        code.Close();
+        code.Line("var file = uploads.Current;");
+    }
+
+    // The catalog's maxFiles decides: 1 (or absent) is one TransferFile parameter; more is IAsyncEnumerable<TransferFile>.
+    // ServerCatalogGenerator refuses a handler whose parameter does not match, so the parameter agrees with this choice.
+    private static bool TakesSingleFile(SessionOp op) => op.Operation.File?.MaxFiles == 1;
+
+    // OT-SES-814: raw REST upload iff file-upload has no request and maxFiles is 1.
+    private static bool IsRawFileUpload(SessionOp op) =>
+        op.Operation.Shape == "file-upload" && op.Operation.Request is null && TakesSingleFile(op);
+
     // OT-SES-266: looked at immediately before every handler call. What made the input go (a revocation, the end of
     // the hold) can come after it was read, while it was decoded or validated.
     private static void ReturnIfInputWithheld(CodeWriter code)
@@ -905,12 +1373,12 @@ internal static partial class ServerDispatchEmitter
         code.Close();
         code.Open("while (true)");
         // The call's own token is judged by the stream: a session that ended still yields what had arrived (OT-SES-266).
-        code.Open("if (ct != cancellationToken)");
+        code.Open("if (ct != cancellationToken && !cancellationToken.IsCancellationRequested)");
         code.Line("ct.ThrowIfCancellationRequested();");
         code.Close();
         code.Line("pendingRead ??= operation.Stream.ReadAsync(cancellationToken).AsTask();");
         code.Line(
-            "var incoming = await (ct.CanBeCanceled && ct != cancellationToken ? pendingRead.WaitAsync(ct) : pendingRead).ConfigureAwait(false);"
+            "var incoming = await (ct.CanBeCanceled && ct != cancellationToken && !cancellationToken.IsCancellationRequested ? pendingRead.WaitAsync(ct) : pendingRead).ConfigureAwait(false);"
         );
         code.Line("pendingRead = null;");
         code.Open("if (incoming.Length == 0)");
@@ -1179,11 +1647,41 @@ internal static partial class ServerDispatchEmitter
                 continue;
             }
 
+            if (op.Operation.Shape == "file-upload" && IsTransferFile(parameter.Type))
+            {
+                args.Add("file");
+                continue;
+            }
+
+            if (
+                op.Operation.Shape == "file-upload"
+                && IsAsyncEnumerableOfTransferFile(parameter.Type)
+            )
+            {
+                args.Add("files");
+                continue;
+            }
+
             args.Add("request");
         }
 
         return string.Join(", ", args);
     }
+
+    private static bool IsTransferFile(ITypeSymbol type) =>
+        type.WithNullableAnnotation(NullableAnnotation.None).ToDisplayString()
+        == ServerCatalogGenerator.TRANSFER_FILE;
+
+    // A list pattern would need System.Index, which the netstandard2.0 generator does not have.
+    private static bool IsAsyncEnumerableOfTransferFile(ITypeSymbol type) =>
+        type
+            is INamedTypeSymbol
+            {
+                IsGenericType: true,
+                Name: "IAsyncEnumerable",
+                TypeArguments: { Length: 1 } arguments,
+            }
+        && IsTransferFile(arguments[0]);
 
     private static void StubFaults(CodeWriter code, bool hasIncomingFault = false)
     {

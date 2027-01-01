@@ -8,8 +8,14 @@ namespace OpenTransport.Session;
 /// <summary>The defaults and ceilings of spec/session.md section 12 (OT-SES-950).</summary>
 public static class SessionLimits
 {
-    /// <summary>Payload of a <c>MESSAGE</c> or <c>PUSH</c>: 4 MiB, also the ceiling.</summary>
+    /// <summary>Payload of a <c>MESSAGE</c>, a <c>DATA</c> or a <c>PUSH</c>: 4 MiB, also the ceiling.</summary>
     public const int MessagePayload = 4 * 1024 * 1024;
+
+    /// <summary>Default operation message limit for a <c>file-download</c> or <c>file-upload</c>: 4 MiB (OT-SES-328).</summary>
+    public const int FileMessageLimitBytes = 4 * 1024 * 1024;
+
+    /// <summary>Floor of <c>fileMessageLimitBytes</c>: 98,304 bytes (96 KiB, OT-SES-328).</summary>
+    public const int FileMessageLimitFloorBytes = 98_304;
 
     /// <summary><c>OPEN</c> after a stream opened, in seconds. The server resets <c>timeout</c> (OT-SES-510).</summary>
     public const int OpenTimeoutSeconds = 10;
@@ -169,7 +175,7 @@ public static class SessionLimits
     /// <summary>Default client <c>refreshBeforeExpiration</c>, in minutes (OT-SES-258).</summary>
     public const int RefreshBeforeExpirationMinutes = 5;
 
-    /// <summary>The payload limit of <paramref name="type"/>, or <paramref name="messageLimit"/> for <c>MESSAGE</c> and <c>PUSH</c>.</summary>
+    /// <summary>The payload limit of <paramref name="type"/>, or <paramref name="messageLimit"/> for <c>MESSAGE</c>, <c>DATA</c> and <c>PUSH</c>.</summary>
     /// <param name="type">The frame type.</param>
     /// <param name="messageLimit">The operation's message limit; at most <see cref="MessagePayload"/>.</param>
     /// <returns>The limit in bytes; 0 for <c>END</c> and <c>DRAIN</c>, 1 for <c>RESET</c>.</returns>
@@ -179,7 +185,7 @@ public static class SessionLimits
             FrameType.End or FrameType.Drain => 0,
             FrameType.Reset => 1,
             FrameType.Problem => ProblemPayload,
-            FrameType.Message or FrameType.Push => messageLimit,
+            FrameType.Message or FrameType.Data or FrameType.Push => messageLimit,
             _ => ControlPayload,
         };
 }

@@ -435,8 +435,10 @@ internal sealed class RolesConstantResolutionTests
                 """,
             properties: catalogOff
         );
-        AssertHasErrorDiagnostic(hubNullRolesRun, "OTS0039", "sets security.roles to null");
-        AssertNoCatalogOrDispatchGenerated(hubNullRolesRun);
+        Expect.That(
+            hubNullRolesRun.GeneratorDiagnostics.All(d => d.Severity != DiagnosticSeverity.Error),
+            "null roles on a non-push non-record hub is anonymous (OT-CAT-120)"
+        );
 
         var serviceNullRolesRun = ServerHarness.GenerateCatalog(
             SharedContracts
@@ -454,8 +456,12 @@ internal sealed class RolesConstantResolutionTests
                 """,
             properties: catalogOff
         );
-        AssertHasErrorDiagnostic(serviceNullRolesRun, "OTS0039", "sets security.roles to null");
-        AssertNoCatalogOrDispatchGenerated(serviceNullRolesRun);
+        Expect.That(
+            serviceNullRolesRun.GeneratorDiagnostics.All(d =>
+                d.Severity != DiagnosticSeverity.Error
+            ),
+            "null roles on a service is anonymous (OT-CAT-120)"
+        );
 
         var emptyRun = ServerHarness.GenerateCatalog(
             SharedContracts

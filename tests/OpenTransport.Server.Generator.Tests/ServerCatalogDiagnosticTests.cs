@@ -59,7 +59,10 @@ internal sealed class ServerCatalogDiagnosticTests
                 }
                 """
         );
-        AssertHasDiagnostic(serviceRun, "OTS0039", "schema");
+        Expect.That(
+            serviceRun.GeneratorDiagnostics.All(d => d.Id != "OTS0039"),
+            "null roles on a service is anonymous (OT-CAT-120)"
+        );
 
         var hubRun = ServerHarness.GenerateCatalog(
             BASE_TYPES
@@ -75,7 +78,10 @@ internal sealed class ServerCatalogDiagnosticTests
                 }
                 """
         );
-        AssertHasDiagnostic(hubRun, "OTS0039", "schema");
+        Expect.That(
+            hubRun.GeneratorDiagnostics.All(d => d.Id != "OTS0039"),
+            "null roles on a non-push non-record hub is anonymous (OT-CAT-120)"
+        );
 
         var recordRun = ServerHarness.GenerateCatalog(
             BASE_TYPES

@@ -61,7 +61,7 @@ internal sealed class RefusalTests
     }
 
     /// <summary>The cases of <c>refusals.json</c> at the spec commit of <c>build/spec-pin.txt</c>.</summary>
-    private const int SpecCases = 497;
+    private const int SpecCases = 572;
 
     [Test]
     public void EveryRefusedCatalogIsRefusedWithItsFindings()

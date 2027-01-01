@@ -534,7 +534,7 @@ internal static class ClientDefaultRules
         private void Consider(JsonValue operation)
         {
             var push = operation.Get("shape")!.Text == "push";
-            Root(operation.Get("response")!.Text, request: false);
+            Root(operation.Get("response")?.Text, request: false);
             Root(operation.Get("request")?.Text, request: !push);
             foreach (var parameter in operation.Get("parameters")!.Items)
             {

@@ -287,13 +287,12 @@ internal sealed partial class PathBuilder
             return null;
         }
 
-        if (op.Shape == "client-stream")
+        if (op.Shape is "client-stream" or "file-upload")
         {
             _schemas.Charge(RequestBodyBytes);
-            return Nodes.Obj(
-                ("required", JsonValue.Create(true)),
-                ("content", FramesContent(op.Request!))
-            );
+            var content =
+                op.Shape == "file-upload" ? FileUploadFramesContent() : FramesContent(op.Request!);
+            return Nodes.Obj(("required", JsonValue.Create(true)), ("content", content));
         }
 
         if (op.Request is null)
@@ -310,16 +309,25 @@ internal sealed partial class PathBuilder
 
     private JsonObject Responses(CatalogOperation op)
     {
-        var successContent =
-            op.Shape == "server-stream" ? FramesContent(op.Response) : ValueContent(op.Response);
-        _schemas.Charge(SuccessBytes);
-        var responses = new JsonObject
+        var successContent = op.Shape switch
         {
-            ["200"] = Nodes.Obj(
-                ("description", JsonValue.Create("success")),
-                ("content", successContent)
-            ),
+            "server-stream" => FramesContent(op.Response!),
+            "file-download" => FileDownloadContent(op.File!),
+            _ => ValueContent(op.Response!),
         };
+        _schemas.Charge(SuccessBytes);
+        var successResponse =
+            op.Shape == "file-download"
+                ? Nodes.Obj(
+                    ("description", JsonValue.Create("success")),
+                    ("headers", FileDownloadHeaders()),
+                    ("content", successContent)
+                )
+                : Nodes.Obj(
+                    ("description", JsonValue.Create("success")),
+                    ("content", successContent)
+                );
+        var responses = new JsonObject { ["200"] = successResponse };
         var statuses = new SortedSet<int>(ImpliedProblems);
         foreach (var status in op.Problems)
         {
@@ -354,6 +362,17 @@ internal sealed partial class PathBuilder
     {
         _schemas.Charge(FramesBytes);
         var schema = _schemas.SchemaWrittenTwice(item);
+        return FramesContentFromSchema(schema);
+    }
+
+    private JsonObject FileUploadFramesContent()
+    {
+        _schemas.Charge(FramesBytes);
+        return FramesContentFromSchema(FilePartSchema());
+    }
+
+    private static JsonObject FramesContentFromSchema(JsonNode schema)
+    {
         JsonObject Media() =>
             Nodes.Obj(("x-opentransport-frames", Nodes.Obj(("item", schema.DeepClone()))));
         return Nodes.Obj(
@@ -375,6 +394,117 @@ internal sealed partial class PathBuilder
         + Utf8(hub?.Id)
         + Utf8(service.Id)
         + Utf8(sessionKey);
+
+    private static JsonObject FileDownloadContent(CatalogFile file)
+    {
+        var content = new JsonObject();
+        foreach (var mediaType in file.MediaTypes)
+        {
+            content[mediaType] = Nodes.Obj(
+                (
+                    "schema",
+                    Nodes.Obj(
+                        ("type", JsonValue.Create("string")),
+                        ("contentMediaType", JsonValue.Create(mediaType))
+                    )
+                )
+            );
+        }
+
+        return Nodes.Sorted(content);
+    }
+
+    private static JsonObject FileDownloadHeaders() =>
+        Nodes.Obj(
+            (
+                "Cache-Control",
+                Nodes.Obj(("schema", Nodes.Obj(("type", JsonValue.Create("string")))))
+            ),
+            (
+                "Content-Disposition",
+                Nodes.Obj(("schema", Nodes.Obj(("type", JsonValue.Create("string")))))
+            ),
+            (
+                "Referrer-Policy",
+                Nodes.Obj(("schema", Nodes.Obj(("type", JsonValue.Create("string")))))
+            ),
+            (
+                "X-Content-Type-Options",
+                Nodes.Obj(("schema", Nodes.Obj(("type", JsonValue.Create("string")))))
+            )
+        );
+
+    private static JsonObject FilePartSchema() =>
+        Nodes.Obj(
+            (
+                "oneOf",
+                Nodes.Arr(
+                    Nodes.Obj(
+                        ("type", JsonValue.Create("object")),
+                        (
+                            "required",
+                            Nodes.Arr(JsonValue.Create("$type"), JsonValue.Create("data"))
+                        ),
+                        (
+                            "properties",
+                            Nodes.Obj(
+                                ("$type", Nodes.Obj(("const", JsonValue.Create("chunk")))),
+                                (
+                                    "data",
+                                    Nodes.Obj(
+                                        ("type", JsonValue.Create("string")),
+                                        ("contentEncoding", JsonValue.Create("base64"))
+                                    )
+                                )
+                            )
+                        )
+                    ),
+                    Nodes.Obj(
+                        ("type", JsonValue.Create("object")),
+                        (
+                            "required",
+                            Nodes.Arr(
+                                JsonValue.Create("$type"),
+                                JsonValue.Create("contentLength"),
+                                JsonValue.Create("contentType"),
+                                JsonValue.Create("fileName")
+                            )
+                        ),
+                        (
+                            "properties",
+                            Nodes.Obj(
+                                ("$type", Nodes.Obj(("const", JsonValue.Create("head")))),
+                                (
+                                    "contentLength",
+                                    Nodes.Obj(
+                                        (
+                                            "type",
+                                            Nodes.Arr(
+                                                JsonValue.Create("integer"),
+                                                JsonValue.Create("null")
+                                            )
+                                        )
+                                    )
+                                ),
+                                ("contentType", Nodes.Obj(("type", JsonValue.Create("string")))),
+                                (
+                                    "fileName",
+                                    Nodes.Obj(
+                                        (
+                                            "type",
+                                            Nodes.Arr(
+                                                JsonValue.Create("string"),
+                                                JsonValue.Create("null")
+                                            )
+                                        )
+                                    )
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+        );
 
     private static JsonObject Extension(
         CatalogService service,

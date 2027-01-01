@@ -1076,6 +1076,86 @@ internal sealed class RestScenarioTests
         }
     }
 
+    [Test]
+    public async Task RestAnonymousHub_RestJson()
+    {
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
+        var ok = await RestHttp
+            .SendAsync(
+                host.Client,
+                "GET",
+                "/v1/lounge/hello",
+                principal: null,
+                new Dictionary<string, string> { ["accept"] = "application/json" }
+            )
+            .ConfigureAwait(false);
+        Expect.That(ok.Status == 200, "hello status " + ok.Status);
+        Expect.That(BytesEqual.Of(ok.Body, Wires.JsonString("hello")), "hello body");
+
+        var denied = await RestHttp
+            .SendAsync(
+                host.Client,
+                "GET",
+                "/v1/lounge/members",
+                principal: null,
+                new Dictionary<string, string> { ["accept"] = "application/json" }
+            )
+            .ConfigureAwait(false);
+        Expect.That(denied.Status == 401, "members status " + denied.Status);
+        Expect.That(
+            denied.Header("WWW-Authenticate") == "Bearer",
+            "WWW-Authenticate: " + denied.Header("WWW-Authenticate")
+        );
+    }
+
+    [Test]
+    public async Task RestAnonymousHubServerStream_RestJson()
+    {
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
+        var answer = await RestHttp
+            .SendAsync(
+                host.Client,
+                "POST",
+                "/v1/lounge/feed",
+                principal: null,
+                new Dictionary<string, string>
+                {
+                    ["content-type"] = "application/json",
+                    ["accept"] = "application/vnd.opentransport.json-frames",
+                },
+                Encoding.UTF8.GetBytes("{}")
+            )
+            .ConfigureAwait(false);
+        Expect.That(answer.Status == 200, "feed status " + answer.Status);
+        var frames = ReadFrames(answer.Body);
+        Expect.That(
+            frames.Count == 2
+                && frames[0].Type == FrameType.Message
+                && frames[1].Type == FrameType.End,
+            "frames: " + frames.Count
+        );
+    }
+
+    [Test]
+    public async Task RestAnonymousHubRefusedToken_RestJson()
+    {
+        await using var host = await RestApp.StartAsync().ConfigureAwait(false);
+        var denied = await RestHttp
+            .SendAsync(
+                host.Client,
+                "GET",
+                "/v1/lounge/hello",
+                principal: "refused",
+                new Dictionary<string, string> { ["accept"] = "application/json" }
+            )
+            .ConfigureAwait(false);
+        Expect.That(denied.Status == 401, "refused token status " + denied.Status);
+        Expect.That(
+            denied.Header("WWW-Authenticate") == "Bearer",
+            "WWW-Authenticate: " + denied.Header("WWW-Authenticate")
+        );
+    }
+
     private static List<SessionFrame> ReadFrames(byte[] body)
     {
         var frames = new List<SessionFrame>();

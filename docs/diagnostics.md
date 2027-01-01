@@ -421,9 +421,9 @@ Fix: Match the method and request to the shape and transports, declare only vali
 
 ## OTS0039
 
-`catalog-security`. A `security.roles` declaration the catalog format refuses (OT-CAT-120 to OT-CAT-122): `schema` (`roles: null` on a service or hub, or duplicate role names), `anonymous-on-push`, or `anonymous-on-record`.
+`catalog-security`. A `security.roles` declaration the catalog format refuses (OT-CAT-120 to OT-CAT-122): `roles-missing` (an operation or push hub states no roles on itself, its hub, or its service in format `1.1`), `anonymous-on-push` (`roles: null` on a push operation or a hub that declares a push, including when inherited from its service), `anonymous-on-record` (`roles: null` on a record hub or its operation, including when inherited from its service), or `schema` (duplicate or invalid role names).
 
-Fix: Only set `Roles = null` on non-push, non-record-hub operations, and list unique valid role names.
+Fix: State roles on the service, hub, or operation (using `Roles = null` only on non-push, non-record-hub scopes), and list unique valid role names.
 
 ## OTS0040
 

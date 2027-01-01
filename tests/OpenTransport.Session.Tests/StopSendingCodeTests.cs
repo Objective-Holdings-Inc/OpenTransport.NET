@@ -77,7 +77,12 @@ internal sealed class StopSendingCodeTests
         Expect.That(stream.StopSending == StreamResetCode.Cancel, $"{shape}: {stream.StopSending}");
     }
 
-    internal static OperationCall Call(IDuplexStream stream, OperationDescriptor operation) =>
+    internal static OperationCall Call(
+        IDuplexStream stream,
+        OperationDescriptor operation,
+        Action<Exception>? reportAbandonedFault = null,
+        int fileMessageLimitBytes = SessionLimits.FileMessageLimitBytes
+    ) =>
         new(
             operation,
             new Open(operation.Key, []),
@@ -86,7 +91,9 @@ internal sealed class StopSendingCodeTests
             SessionCodecKind.Json,
             SessionTransportKind.WebTransport,
             _ => true,
-            _ => { }
+            _ => { },
+            reportAbandonedFault: reportAbandonedFault,
+            fileMessageLimitBytes: fileMessageLimitBytes
         );
 
     internal sealed class RecordingTerminalStream : IDuplexStream, ITerminalStream

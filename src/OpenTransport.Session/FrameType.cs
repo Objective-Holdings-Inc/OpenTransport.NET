@@ -56,6 +56,12 @@ public enum FrameType : byte
     /// <summary><c>PUSH</c> (14), server, a client channel.</summary>
     Push = 0x14,
 
+    /// <summary>
+    /// <c>DATA</c> (15), client on a file-upload, server on a file-download, after the <c>head</c> of its file, the raw bytes
+    /// of the file.
+    /// </summary>
+    Data = 0x15,
+
     /// <summary><c>RESET</c> (20), WebSocket only, one-byte payload.</summary>
     Reset = 0x20,
 }

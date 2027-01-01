@@ -27,9 +27,11 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
     private const string HUB_ATTR = "OpenTransport.Session.OpenTransportHubAttribute";
     private const string RECORD_HUB_ATTR = "OpenTransport.Session.OpenTransportRecordHubAttribute";
     private const string OPERATION_ATTR = "OpenTransport.Session.OpenTransportOperationAttribute";
+    private const string FILE_ATTR = "OpenTransport.Session.OpenTransportFileAttribute";
     private const string PUSH_ATTR = "OpenTransport.Session.OpenTransportPushAttribute";
     private const string CLIENT_PUSH_RESULT = "OpenTransport.Session.ClientPushResult";
     private const string CALL_CONTEXT = "OpenTransport.Session.CallContext";
+    internal const string TRANSFER_FILE = "OpenTransport.Session.TransferFile";
     private const string RECORD_HANDLER = "OpenTransport.Session.IRecordHubHandler`2";
     private const string CANCELLATION_TOKEN = "System.Threading.CancellationToken";
     private const string TASK_OF_T = "System.Threading.Tasks.Task`1";
@@ -362,6 +364,7 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
         var asyncEnumOfT = compilation.GetTypeByMetadataName(ASYNC_ENUMERABLE_OF_T);
         var cancellationTokenType = compilation.GetTypeByMetadataName(CANCELLATION_TOKEN);
         var callContextType = compilation.GetTypeByMetadataName(CALL_CONTEXT);
+        var transferFileType = compilation.GetTypeByMetadataName(TRANSFER_FILE);
         var clientPushResultType = compilation.GetTypeByMetadataName(CLIENT_PUSH_RESULT);
         var recordHandlerType = compilation.GetTypeByMetadataName(RECORD_HANDLER);
 
@@ -471,7 +474,7 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
                 id,
                 pattern,
                 mount,
-                security,
+                security ?? new CatalogSecurityInput([]),
                 description,
                 obsolete,
                 serviceType,
@@ -754,6 +757,8 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
 
             var op = BuildOperationFromMethod(
                 handleMethods[0],
+                handleMethods[0],
+                endpointType,
                 metadata,
                 ownerService.Pattern,
                 hubPattern: null,
@@ -762,6 +767,7 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
                 asyncEnumOfT,
                 cancellationTokenType,
                 callContextType,
+                transferFileType,
                 diagnostics
             );
             if (op is not null)
@@ -1003,6 +1009,7 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
                 asyncEnumOfT,
                 cancellationTokenType,
                 callContextType,
+                transferFileType,
                 clientPushResultType,
                 reportedExternalBoth,
                 diagnostics
@@ -1096,6 +1103,8 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
 
     private static CatalogOperationInput? BuildOperation(
         IMethodSymbol method,
+        IMethodSymbol attributedMethod,
+        INamedTypeSymbol hubType,
         AttributeData? attr,
         string? servicePattern,
         string? hubPattern,
@@ -1104,6 +1113,7 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
         INamedTypeSymbol? asyncEnumOfT,
         INamedTypeSymbol? cancellationTokenType,
         INamedTypeSymbol? callContextType,
+        INamedTypeSymbol? transferFileType,
         List<Diagnostic> diagnostics
     )
     {
@@ -1136,6 +1146,8 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
 
         return BuildOperationFromMethod(
             method,
+            attributedMethod,
+            hubType,
             metadata,
             servicePattern,
             hubPattern,
@@ -1144,12 +1156,15 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
             asyncEnumOfT,
             cancellationTokenType,
             callContextType,
+            transferFileType,
             diagnostics
         );
     }
 
     private static CatalogOperationInput? BuildOperationFromMethod(
         IMethodSymbol method,
+        IMethodSymbol fileAttributeMethod,
+        INamedTypeSymbol fileAttributeOwner,
         OperationMetadata metadata,
         string? servicePattern,
         string? hubPattern,
@@ -1158,6 +1173,7 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
         INamedTypeSymbol? asyncEnumOfT,
         INamedTypeSymbol? cancellationTokenType,
         INamedTypeSymbol? callContextType,
+        INamedTypeSymbol? transferFileType,
         List<Diagnostic> diagnostics
     )
     {
@@ -1219,16 +1235,168 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
         }
 
         var remaining = parameters.Count - pathCount;
-        bool isClientStream;
+        var fileInput =
+            ReadFileAttribute(method)
+            ?? ReadFileAttribute(fileAttributeMethod)
+            ?? ReadFileAttribute(fileAttributeOwner);
         ITypeSymbol? requestType;
-        if (remaining == 0)
+        string shape;
+        if (
+            fileInput is not null
+            && transferFileType is not null
+            && SymbolEqualityComparer.Default.Equals(responseType, transferFileType)
+        )
         {
-            isClientStream = false;
+            if (isServerStream)
+            {
+                Add(
+                    diagnostics,
+                    OtsvDiagnostics.InvalidSignature,
+                    method,
+                    "operation "
+                        + label
+                        + " file-download must return Task<TransferFile> or ValueTask<TransferFile>"
+                );
+                return null;
+            }
+
+            if (remaining == 0)
+            {
+                requestType = null;
+            }
+            else if (
+                remaining == 1
+                && !TryUnwrapGeneric1(parameters[pathCount].Type, asyncEnumOfT, out _)
+            )
+            {
+                requestType = parameters[pathCount].Type;
+            }
+            else
+            {
+                Add(
+                    diagnostics,
+                    OtsvDiagnostics.InvalidSignature,
+                    method,
+                    "operation "
+                        + label
+                        + " file-download takes at most one typed request parameter before CancellationToken"
+                );
+                return null;
+            }
+
+            shape = "file-download";
+        }
+        else if (fileInput is not null)
+        {
+            if (isServerStream)
+            {
+                Add(
+                    diagnostics,
+                    OtsvDiagnostics.InvalidSignature,
+                    method,
+                    "operation " + label + " file-upload must return Task<T> or ValueTask<T>"
+                );
+                return null;
+            }
+
+            // Optional typed request, then the files: one TransferFile, or IAsyncEnumerable<TransferFile> (a collection).
+            if (remaining is < 1 or > 2)
+            {
+                Add(
+                    diagnostics,
+                    OtsvDiagnostics.InvalidSignature,
+                    method,
+                    "operation "
+                        + label
+                        + " file-upload takes an optional typed request and TransferFile or IAsyncEnumerable<TransferFile> before CancellationToken"
+                );
+                return null;
+            }
+
+            var filesType = parameters[pathCount + remaining - 1].Type;
+            var isCollection = TryUnwrapGeneric1(filesType, asyncEnumOfT, out var filesInner);
+            var typedRequestFirst =
+                remaining == 2
+                && !TryUnwrapGeneric1(parameters[pathCount].Type, asyncEnumOfT, out _);
+            if (
+                (remaining == 2 && !typedRequestFirst)
+                || transferFileType is null
+                || !SymbolEqualityComparer.Default.Equals(
+                    isCollection ? filesInner : filesType,
+                    transferFileType
+                )
+            )
+            {
+                Add(
+                    diagnostics,
+                    OtsvDiagnostics.InvalidSignature,
+                    method,
+                    "operation "
+                        + label
+                        + " file-upload takes an optional typed request and TransferFile or IAsyncEnumerable<TransferFile> before CancellationToken"
+                );
+                return null;
+            }
+
+            // The attribute's MaxFiles (absent is 1, OT-CAT-068) decides the parameter: 1 takes one TransferFile, more takes a collection.
+            var takesOneFile = fileInput.MaxFiles == 1;
+            if (isCollection == takesOneFile)
+            {
+                Add(
+                    diagnostics,
+                    OtsvDiagnostics.InvalidSignature,
+                    method,
+                    "operation "
+                        + label
+                        + " file-upload with maxFiles "
+                        + fileInput.MaxFiles.ToString(CultureInfo.InvariantCulture)
+                        + " must take "
+                        + (takesOneFile ? "one TransferFile" : "IAsyncEnumerable<TransferFile>")
+                        + " before CancellationToken"
+                );
+                return null;
+            }
+
+            // OT-CAT-068: maxFiles MUST NOT be below minFiles (each 1 when absent). This is checked before a single
+            // TransferFile resets both to 1, so a contradictory attribute is refused, not silently narrowed.
+            if (fileInput.MinFiles >= 1 && fileInput.MaxFiles < fileInput.MinFiles)
+            {
+                Add(
+                    diagnostics,
+                    OtsvDiagnostics.InvalidSignature,
+                    method,
+                    "operation "
+                        + label
+                        + " file-upload maxFiles must not be below minFiles (file-count-range, OT-CAT-068)"
+                );
+                return null;
+            }
+
+            requestType = typedRequestFirst ? parameters[pathCount].Type : null;
+            if (!isCollection)
+            {
+                // One TransferFile is exactly one file: MinFiles and MaxFiles apply only to a collection.
+                fileInput = new CatalogFileInput(
+                    fileInput.MediaTypes,
+                    fileInput.MaxFileBytes,
+                    fileInput.MaxTotalBytes,
+                    minFiles: 1,
+                    maxFiles: 1,
+                    disposition: fileInput.Disposition
+                );
+            }
+
+            shape = "file-upload";
+        }
+        else if (remaining == 0)
+        {
             requestType = null;
+            shape = isServerStream ? "server-stream" : "unary";
         }
         else if (remaining == 1)
         {
             var reqParam = parameters[pathCount];
+            bool isClientStream;
             if (TryUnwrapGeneric1(reqParam.Type, asyncEnumOfT, out var reqInner))
             {
                 isClientStream = true;
@@ -1239,6 +1407,14 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
                 isClientStream = false;
                 requestType = reqParam.Type;
             }
+
+            shape = (isClientStream, isServerStream) switch
+            {
+                (false, false) => "unary",
+                (false, true) => "server-stream",
+                (true, false) => "client-stream",
+                (true, true) => "duplex",
+            };
         }
         else
         {
@@ -1255,14 +1431,6 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
             return null;
         }
 
-        var shape = (isClientStream, isServerStream) switch
-        {
-            (false, false) => "unary",
-            (false, true) => "server-stream",
-            (true, false) => "client-stream",
-            (true, true) => "duplex",
-        };
-
         return new CatalogOperationInput(
             metadata.Name,
             metadata.Pattern,
@@ -1271,13 +1439,77 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
             metadata.Transports,
             pathParams,
             requestType,
-            responseType,
+            shape == "file-download" ? null : responseType,
             metadata.Problems,
             metadata.Security,
             metadata.Summary,
             metadata.Description,
             metadata.Obsolete,
-            method
+            method,
+            fileInput
+        );
+    }
+
+    private static CatalogFileInput? ReadFileAttribute(ISymbol symbol)
+    {
+        var attr = symbol
+            .GetAttributes()
+            .FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == FILE_ATTR);
+        if (attr is null)
+        {
+            return null;
+        }
+
+        var mediaTypes = new List<string>();
+        if (attr.ConstructorArguments.Length == 1 && !attr.ConstructorArguments[0].IsNull)
+        {
+            foreach (var item in attr.ConstructorArguments[0].Values)
+            {
+                if (item.Value is string mt)
+                {
+                    mediaTypes.Add(mt);
+                }
+            }
+        }
+
+        long maxBytes = 0;
+        long maxFileBytes = 0;
+        long maxTotalBytes = 0;
+        var minFiles = 1;
+        var maxFiles = 1;
+        string? disposition = null;
+        foreach (var named in attr.NamedArguments)
+        {
+            switch (named.Key)
+            {
+                case "MaxBytes" when named.Value.Value is long mb:
+                    maxBytes = mb;
+                    break;
+                case "MaxFileBytes" when named.Value.Value is long mfb:
+                    maxFileBytes = mfb;
+                    break;
+                case "MaxTotalBytes" when named.Value.Value is long mtb:
+                    maxTotalBytes = mtb;
+                    break;
+                case "MinFiles" when named.Value.Value is int min:
+                    minFiles = min;
+                    break;
+                case "MaxFiles" when named.Value.Value is int max:
+                    maxFiles = max;
+                    break;
+                case "Disposition" when named.Value.Value is int disp:
+                    disposition = disp == 1 ? "inline" : "attachment";
+                    break;
+            }
+        }
+
+        return new CatalogFileInput(
+            mediaTypes,
+            maxFileBytes > 0 ? maxFileBytes : maxBytes,
+            maxTotalBytes > 0 ? maxTotalBytes : maxBytes,
+            minFiles,
+            maxFiles,
+            disposition
         );
     }
 
@@ -2083,6 +2315,7 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
         INamedTypeSymbol? asyncEnumOfT,
         INamedTypeSymbol? cancellationTokenType,
         INamedTypeSymbol? callContextType,
+        INamedTypeSymbol? transferFileType,
         INamedTypeSymbol? clientPushResultType,
         HashSet<IMethodSymbol> reportedExternalBoth,
         List<Diagnostic> diagnostics
@@ -2269,6 +2502,8 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
 
                     var op = BuildOperation(
                         method,
+                        attributedMethod,
+                        hubBuilder.Symbol,
                         opAttr,
                         hubBuilder.Owner.Pattern,
                         hubBuilder.Pattern,
@@ -2277,6 +2512,7 @@ public sealed partial class ServerCatalogGenerator : IIncrementalGenerator
                         asyncEnumOfT,
                         cancellationTokenType,
                         callContextType,
+                        transferFileType,
                         diagnostics
                     );
                     if (op is not null)

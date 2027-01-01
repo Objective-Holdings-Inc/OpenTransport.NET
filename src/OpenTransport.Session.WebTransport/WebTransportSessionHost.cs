@@ -980,7 +980,14 @@ public sealed class WebTransportSessionHost : IAsyncDisposable
                 codec,
                 _options.TimeProvider,
                 _options.StreamResetDisposeTimeout,
-                _options.SessionBufferBytes
+                _options.SessionBufferBytes,
+                payload =>
+                    OperationMessageLimit.Judge(
+                        codec,
+                        _catalog,
+                        _options.FileMessageLimitBytes,
+                        payload.Span
+                    )
             );
             // The activity of the session runs until its transport closes (SessionTelemetry). WebTransport runs over
             // HTTP/3.

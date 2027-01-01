@@ -327,6 +327,43 @@ internal static class CatalogJson
         json.Append("\n        }");
     }
 
+    private static void WriteFile(StringBuilder json, CatalogFileSpec file, bool isDownload)
+    {
+        var mediaTypes = file
+            .MediaTypes.OrderBy(m => m, Comparer<string>.Create(MemberOrdering.CompareUtf8))
+            .Select(Quote);
+        json.Append("{ \"mediaTypes\": [").Append(string.Join(", ", mediaTypes)).Append(']');
+        if (isDownload)
+        {
+            json.Append(", \"maxBytes\": ")
+                .Append(file.MaxFileBytes.ToString(CultureInfo.InvariantCulture));
+            if (file.Disposition is not null)
+            {
+                json.Append(", \"disposition\": ").Append(Quote(file.Disposition));
+            }
+        }
+        else
+        {
+            json.Append(", \"maxFileBytes\": ")
+                .Append(file.MaxFileBytes.ToString(CultureInfo.InvariantCulture));
+            json.Append(", \"maxTotalBytes\": ")
+                .Append(file.MaxTotalBytes.ToString(CultureInfo.InvariantCulture));
+            if (file.MinFiles != 1)
+            {
+                json.Append(", \"minFiles\": ")
+                    .Append(file.MinFiles.ToString(CultureInfo.InvariantCulture));
+            }
+
+            if (file.MaxFiles != 1)
+            {
+                json.Append(", \"maxFiles\": ")
+                    .Append(file.MaxFiles.ToString(CultureInfo.InvariantCulture));
+            }
+        }
+
+        json.Append(" }");
+    }
+
     private static void WriteOperation(StringBuilder json, CatalogOperation op, string indent)
     {
         var inner = indent + "  ";
@@ -379,7 +416,19 @@ internal static class CatalogJson
             json.Append(",\n").Append(inner).Append("\"request\": ").Append(Quote(op.Request.Text));
         }
 
-        json.Append(",\n").Append(inner).Append("\"response\": ").Append(Quote(op.Response.Text));
+        if (op.Response is not null)
+        {
+            json.Append(",\n")
+                .Append(inner)
+                .Append("\"response\": ")
+                .Append(Quote(op.Response.Text));
+        }
+
+        if (op.File is not null)
+        {
+            json.Append(",\n").Append(inner).Append("\"file\": ");
+            WriteFile(json, op.File, op.Shape == "file-download");
+        }
 
         var problems = op.Problems.OrderBy(p => p).ToList();
         json.Append(",\n")
