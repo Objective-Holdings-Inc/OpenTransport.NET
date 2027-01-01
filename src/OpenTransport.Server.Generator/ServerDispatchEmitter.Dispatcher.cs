@@ -104,6 +104,15 @@ internal static partial class ServerDispatchEmitter
         }
 
         var optionalFields = validators.Concat(singleValidatorFactories).ToList();
+        var hasHubOps = dispatchable.Any(o => o.Hub is not null);
+        var hasSequentialHubUnary = sequentialHubGates.Count > 0;
+        var hookParamDecls = hasHubOps
+            ? new[]
+            {
+                $"{Sys}.IServiceProvider? hubServices = null",
+                $"{Coll}.IReadOnlyList<{S}.IOpenTransportHubOperationHook>? hubOperationHooks = null",
+            }
+            : [];
 
         code.Line(
             "/// <summary>Dispatches accepted calls to the authored handlers. No reflection.</summary>"
@@ -117,6 +126,14 @@ internal static partial class ServerDispatchEmitter
         foreach (var field in optionalFields)
         {
             code.Line($"private readonly {field.Type} {field.Name};");
+        }
+
+        if (hasHubOps)
+        {
+            code.Line($"private readonly {Sys}.IServiceProvider? _hubServices;");
+            code.Line(
+                $"private readonly {Coll}.IReadOnlyList<{S}.IOpenTransportHubOperationHook>? _hubOperationHooks;"
+            );
         }
 
         foreach (
@@ -134,6 +151,7 @@ internal static partial class ServerDispatchEmitter
             fields
                 .Select(f => $"{f.Type} {f.Param}")
                 .Concat(optionalFields.Select(f => $"{f.Type} {f.Param} = null"))
+                .Concat(hookParamDecls)
         );
         code.Line("/// <summary>Binds the authored handlers this dispatcher calls.</summary>");
         code.Open($"public {dispatcherName}({ctorParams})");
@@ -146,6 +164,22 @@ internal static partial class ServerDispatchEmitter
         foreach (var field in optionalFields)
         {
             code.Line($"{field.Name} = {field.Param};");
+        }
+
+        if (hasHubOps)
+        {
+            code.Open("if (hubOperationHooks is { Count: > 0 })");
+            code.Line($"{Sys}.ArgumentNullException.ThrowIfNull(hubServices);");
+            code.Open("for (var otIndex = 0; otIndex < hubOperationHooks.Count; otIndex++)");
+            code.Open("if (hubOperationHooks[otIndex] is null)");
+            code.Line(
+                $"throw new {Sys}.ArgumentException(\"Hub operation hook list cannot contain null entries.\", nameof(hubOperationHooks));"
+            );
+            code.Close();
+            code.Close();
+            code.Line("_hubServices = hubServices;");
+            code.Line("_hubOperationHooks = hubOperationHooks;");
+            code.Close();
         }
 
         code.Close();
@@ -188,6 +222,11 @@ internal static partial class ServerDispatchEmitter
                 useDiScopeFactory,
                 unaryGateField
             );
+        }
+
+        if (hasHubOps)
+        {
+            EmitRunHubOperationHooks(code, includeDeferred: hasSequentialHubUnary);
         }
 
         if (useDiScopeFactory)
@@ -987,6 +1026,7 @@ internal static partial class ServerDispatchEmitter
             }
 
             WriteCallContext(code);
+            EmitInvokeHubOperationHooks(code);
             code.Open("try");
             ReturnIfInputWithheld(code);
             code.Line(
@@ -1002,7 +1042,7 @@ internal static partial class ServerDispatchEmitter
         }
 
         // Hold the raw request bytes in the session byte budget while queued (OT-SES-353);
-        // decode, validate, run the handler, and encode the response under the gate, then
+        // decode, validate, run hooks and handler, and encode the response under the gate, then
         // release the gate before writing MESSAGE/END or PROBLEM so a non-reading peer cannot stall it.
         code.Line($"{Sys}.ReadOnlyMemory<byte> otResponsePayload = default;");
         code.Line("var otHasResponse = false;");
@@ -1011,6 +1051,7 @@ internal static partial class ServerDispatchEmitter
             code.Line($"{S}.Problem? otDeferredProblem = null;");
         }
 
+        code.Line($"{Sys}.Exception? otDeferredHookException = null;");
         code.Line($"{Sys}.Exception? otDeferredException = null;");
         code.Line(
             $"await {unaryGateField}.WaitAsync(operation.InputCancellationToken).ConfigureAwait(false);"
@@ -1052,7 +1093,12 @@ internal static partial class ServerDispatchEmitter
         }
 
         WriteCallContext(code);
-        code.Open("if (operation.TryRetain(0))");
+        code.Open("if (_hubOperationHooks is not null && operation.TryRetain(0))");
+        code.Line(
+            "otDeferredHookException = await RunHubOperationHooksDeferredAsync(callContext, operation, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        code.Open("if (otDeferredHookException is null && operation.TryRetain(0))");
         code.Line(
             $"var response = await {stub}.{method.Name}({InvokeArgs(op, method, callContext, cancellationToken)}).ConfigureAwait(false);"
         );
@@ -1086,9 +1132,17 @@ internal static partial class ServerDispatchEmitter
         code.Open("finally");
         code.Line($"{unaryGateField}.Release();");
         code.Close();
+        code.Open("if (otDeferredHookException is not null)");
+        code.Open("try");
+        code.Line(
+            "await operation.WriteHubOperationHookFailureAsync(otDeferredHookException, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        StubFaults(code);
+        code.Close();
         if (expect)
         {
-            code.Open("if (otDeferredProblem is not null)");
+            code.Open("else if (otDeferredProblem is not null)");
             code.Open("try");
             code.Line(
                 "await operation.WriteProblemAsync(otDeferredProblem, cancellationToken).ConfigureAwait(false);"
@@ -1096,13 +1150,9 @@ internal static partial class ServerDispatchEmitter
             code.Close();
             StubFaults(code);
             code.Close();
-            code.Open("else if (otDeferredException is not null)");
-        }
-        else
-        {
-            code.Open("if (otDeferredException is not null)");
         }
 
+        code.Open("else if (otDeferredException is not null)");
         code.Open("try");
         code.Line(
             "await operation.WriteUnhandledExceptionAsync(otDeferredException, cancellationToken).ConfigureAwait(false);"
@@ -1152,6 +1202,7 @@ internal static partial class ServerDispatchEmitter
         }
 
         WriteCallContext(code);
+        EmitInvokeHubOperationHooks(code);
         code.Open("try");
         ReturnIfInputWithheld(code);
         code.Line(
@@ -1189,6 +1240,7 @@ internal static partial class ServerDispatchEmitter
         }
 
         WriteCallContext(code);
+        EmitInvokeHubOperationHooks(code);
         code.Open("try");
         ReturnIfInputWithheld(code);
         code.Line(
@@ -1441,6 +1493,72 @@ internal static partial class ServerDispatchEmitter
     private static bool IsRawFileUpload(SessionOp op) =>
         op.Operation.Shape == "file-upload" && op.Operation.Request is null && TakesSingleFile(op);
 
+    private static void EmitInvokeHubOperationHooks(CodeWriter code)
+    {
+        code.Open("if (_hubOperationHooks is not null)");
+        ReturnIfInputWithheld(code);
+        code.Open(
+            "if (!await RunHubOperationHooksAsync(callContext, operation, cancellationToken).ConfigureAwait(false))"
+        );
+        code.Line("return;");
+        code.Close();
+        code.Close();
+    }
+
+    private static void EmitRunHubOperationHooks(CodeWriter code, bool includeDeferred)
+    {
+        code.Open(
+            $"private async {Tasks}.ValueTask<bool> RunHubOperationHooksAsync({S}.CallContext callContext, {S}.OperationCall operation, {Threading}.CancellationToken cancellationToken)"
+        );
+        code.Open("try");
+        code.Line("var otHooks = _hubOperationHooks!;");
+        code.Open("for (var otIndex = 0; otIndex < otHooks.Count; otIndex++)");
+        code.Line(
+            "await otHooks[otIndex].BeforeOperationAsync(_hubServices!, callContext, operation.Operation, operation.InputCancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        code.Line("return true;");
+        code.Close();
+        code.Open(
+            $"catch ({Sys}.OperationCanceledException) when (cancellationToken.IsCancellationRequested || operation.InputCancellationToken.IsCancellationRequested)"
+        );
+        code.Line("throw;");
+        code.Close();
+        code.Open($"catch ({Sys}.Exception ex)");
+        code.Line(
+            "await operation.WriteHubOperationHookFailureAsync(ex, cancellationToken).ConfigureAwait(false);"
+        );
+        code.Line("return false;");
+        code.Close();
+        code.Close();
+        if (!includeDeferred)
+        {
+            return;
+        }
+
+        code.Open(
+            $"private async {Tasks}.ValueTask<{Sys}.Exception?> RunHubOperationHooksDeferredAsync({S}.CallContext callContext, {S}.OperationCall operation, {Threading}.CancellationToken cancellationToken)"
+        );
+        code.Open("try");
+        code.Line("var otHooks = _hubOperationHooks!;");
+        code.Open("for (var otIndex = 0; otIndex < otHooks.Count; otIndex++)");
+        code.Line(
+            "await otHooks[otIndex].BeforeOperationAsync(_hubServices!, callContext, operation.Operation, operation.InputCancellationToken).ConfigureAwait(false);"
+        );
+        code.Close();
+        code.Line("return null;");
+        code.Close();
+        code.Open(
+            $"catch ({Sys}.OperationCanceledException) when (cancellationToken.IsCancellationRequested || operation.InputCancellationToken.IsCancellationRequested)"
+        );
+        code.Line("throw;");
+        code.Close();
+        code.Open($"catch ({Sys}.Exception ex)");
+        code.Line("return ex;");
+        code.Close();
+        code.Close();
+    }
+
     // OT-SES-266: looked at immediately before every handler call. What made the input go (a revocation, the end of
     // the hold) can come after it was read, while it was decoded or validated.
     private static void ReturnIfInputWithheld(CodeWriter code)
@@ -1476,6 +1594,7 @@ internal static partial class ServerDispatchEmitter
             "return;"
         );
         WriteCallContext(code);
+        EmitInvokeHubOperationHooks(code);
         code.Open("try");
         ReturnIfInputWithheld(code);
         code.Open(
@@ -1511,6 +1630,7 @@ internal static partial class ServerDispatchEmitter
         code.Line($"{Tasks}.Task<{Sys}.ReadOnlyMemory<byte>>? pendingRead = null;");
         EmitStreamIncoming(code, requestType, validatorField?.Name);
         WriteCallContext(code);
+        EmitInvokeHubOperationHooks(code);
         code.Open("try");
         ReturnIfInputWithheld(code);
         code.Line(
@@ -1713,6 +1833,7 @@ internal static partial class ServerDispatchEmitter
         code.Line($"{Tasks}.Task<{Sys}.ReadOnlyMemory<byte>>? pendingRead = null;");
         EmitStreamIncoming(code, requestType, validatorField?.Name);
         WriteCallContext(code);
+        EmitInvokeHubOperationHooks(code);
         code.Open("try");
         ReturnIfInputWithheld(code);
         code.Open(

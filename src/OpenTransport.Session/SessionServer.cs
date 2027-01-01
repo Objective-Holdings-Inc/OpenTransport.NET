@@ -376,6 +376,29 @@ public sealed partial class SessionServer : IAsyncDisposable
         );
     }
 
+    // A failed hub operation hook is only reported: it is never offered to the mapper, and a
+    // ProblemException it raises is not an application problem.
+    private void ReportHubOperationHookFailure(
+        CallContext context,
+        Exception exception,
+        IDuplexStream peerStream,
+        bool ownerStopping
+    )
+    {
+        ThrowIfEndedByOwner(exception, transportWriteFault: false, peerStream, ownerStopping);
+        _options.OnExceptionMapped?.Invoke(
+            context,
+            exception,
+            new ExceptionMappingOutcome(
+                ProblemCodes.InternalError,
+                MapperFound: false,
+                MapperException: null,
+                ResultCollapsed: false,
+                HubOperationHookFault: true
+            )
+        );
+    }
+
     // A cancellation while the session is ending, of a write the peer's reset stopped, or while the
     // call is Stopping from an owner path before CallCts cancels, is no handler failure: it goes on
     // as the cancellation it is, unmapped and unreported (OT-SES-410). ownerStopping is
@@ -3829,6 +3852,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                         ex
                     ),
                 _options.FileMessageLimitBytes,
+                (ex, ctx) => ReportHubOperationHookFailure(ctx, ex, stream, live.Stopping),
                 inputLinked.Token
             );
             try

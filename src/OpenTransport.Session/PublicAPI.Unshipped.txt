@@ -146,6 +146,8 @@ OpenTransport.Session.IOpenTransportCallScopeInitializer
 OpenTransport.Session.IOpenTransportCallScopeInitializer.InitializeAsync(System.IServiceProvider! services, OpenTransport.Session.CallContext! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.IOpenTransportExceptionMapper
 OpenTransport.Session.IOpenTransportExceptionMapper.MapAsync(System.Exception! exception, OpenTransport.Session.CallContext! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<OpenTransport.Session.Problem?>
+OpenTransport.Session.IOpenTransportHubOperationHook
+OpenTransport.Session.IOpenTransportHubOperationHook.BeforeOperationAsync(System.IServiceProvider! services, OpenTransport.Session.CallContext! context, OpenTransport.Session.OperationDescriptor! operation, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.IOpenTransportOriginPolicy
 OpenTransport.Session.IOpenTransportOriginPolicy.IsAllowedAsync(OpenTransport.Session.SessionConnectRequest! request, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
 OpenTransport.Session.IOpenTransportPushHub
@@ -305,6 +307,7 @@ OpenTransport.Session.OperationCall.Transport.get -> OpenTransport.Session.Sessi
 OpenTransport.Session.OperationCall.TryRetain(int bytes) -> bool
 OpenTransport.Session.OperationCall.WriteCallScopeInitializerFailureAsync(System.Exception! exception, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.OperationCall.WriteEndAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.OperationCall.WriteHubOperationHookFailureAsync(System.Exception! exception, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.OperationCall.WriteMessageAsync(System.ReadOnlyMemory<byte> payload, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.OperationCall.WriteProblemAsync(OpenTransport.Session.Problem! problem, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.OperationCall.WriteUnhandledExceptionAsync(System.Exception! exception, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask

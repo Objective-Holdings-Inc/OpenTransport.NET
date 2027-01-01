@@ -115,6 +115,16 @@ internal static partial class ServerDispatchEmitter
             }
         }
 
+        var hasHubOps = dispatchable.Any(o => o.Hub is not null);
+        var hookParams = hasHubOps
+            ? new[]
+            {
+                $"{Sys}.IServiceProvider? hubServices = null",
+                $"{Coll}.IReadOnlyList<{S}.IOpenTransportHubOperationHook>? hubOperationHooks = null",
+            }
+            : [];
+        var hookArgs = hasHubOps ? new[] { "hubServices", "hubOperationHooks" } : [];
+
         code.Line(
             "/// <summary>Typed registration of this service: catalog, dispatcher and record hubs, no reflection.</summary>"
         );
@@ -122,7 +132,7 @@ internal static partial class ServerDispatchEmitter
         code.Line(
             "/// <summary>Builds the catalog, the dispatcher and the record hubs a <c>SessionServer</c> takes.</summary>"
         );
-        var bindAllParams = bindParams.Concat(validatorParams).ToList();
+        var bindAllParams = bindParams.Concat(validatorParams).Concat(hookParams).ToList();
         var bindSignature =
             bindAllParams.Count == 0
                 ? $"{access} static ({S}.IOperationCatalog Catalog, {S}.IOperationHandler Handler, {Coll}.IReadOnlyList<{S}.IRecordHub> Records) Bind()"
@@ -133,7 +143,7 @@ internal static partial class ServerDispatchEmitter
             code.Line($"{Sys}.ArgumentNullException.ThrowIfNull({name});");
         }
 
-        var dispatcherArgs = bindArgs.Concat(validatorArgs).ToList();
+        var dispatcherArgs = bindArgs.Concat(validatorArgs).Concat(hookArgs).ToList();
         var handler =
             dispatcherArgs.Count == 0
                 ? $"new {dispatcherName}()"
@@ -147,17 +157,20 @@ internal static partial class ServerDispatchEmitter
                 + S
                 + ".SessionHandlerScope\"/> from authored instances (OT-SES-600).</summary>"
         );
-        var scopeParams =
-            bindAllParams.Count == 0
-                ? $"{Sys}.IAsyncDisposable? owner = null"
-                : string.Join(", ", bindAllParams) + $", {Sys}.IAsyncDisposable? owner = null";
-        code.Open($"{access} static {S}.SessionHandlerScope CreateScope({scopeParams})");
+        var baseScopeParams = bindParams.Concat(validatorParams).ToList();
+        var scopeParamList = baseScopeParams
+            .Concat([$"{Sys}.IAsyncDisposable? owner = null"])
+            .Concat(hookParams)
+            .ToList();
+        code.Open(
+            $"{access} static {S}.SessionHandlerScope CreateScope({string.Join(", ", scopeParamList)})"
+        );
         foreach (var name in bindNullChecks)
         {
             code.Line($"{Sys}.ArgumentNullException.ThrowIfNull({name});");
         }
 
-        var bindCallArgs = bindNullChecks.Concat(validatorArgs).ToList();
+        var bindCallArgs = bindNullChecks.Concat(validatorArgs).Concat(hookArgs).ToList();
         var bindCall =
             bindCallArgs.Count == 0 ? "Bind()" : $"Bind({string.Join(", ", bindCallArgs)})";
         code.Line("var bound = " + bindCall + ";");
@@ -238,7 +251,8 @@ internal static partial class ServerDispatchEmitter
                 records,
                 boundPushHubs,
                 hubNames,
-                useDiScopeFactory
+                useDiScopeFactory,
+                hasHubOps
             );
             WriteDiCreateScopeAsync(
                 code,
@@ -247,8 +261,13 @@ internal static partial class ServerDispatchEmitter
                 dispatchable,
                 records,
                 boundPushHubs,
-                useDiScopeFactory
+                useDiScopeFactory,
+                hasHubOps
             );
+            if (hasHubOps)
+            {
+                WriteResolveHubOperationHooks(code);
+            }
         }
 
         if (di.EndpointRouteBuilder is not null && di.WebSocketHost is not null && emitDiScope)
@@ -602,7 +621,8 @@ internal static partial class ServerDispatchEmitter
         IReadOnlyList<RecordAdapter> records,
         IReadOnlyList<INamedTypeSymbol> boundPushHubs,
         HubNames hubNames,
-        bool useDiScopeFactory
+        bool useDiScopeFactory,
+        bool hasHubOps
     )
     {
         var hubsToResolve = SelectHubsToResolve(service, records, boundPushHubs);
@@ -649,10 +669,13 @@ internal static partial class ServerDispatchEmitter
             args
         );
 
+        var tail = hasHubOps
+            ? "scope, hubServices: provider, hubOperationHooks: ResolveHubOperationHooks(provider)"
+            : "scope";
         var call =
             args.Count == 0
-                ? "CreateScope(scope)"
-                : $"CreateScope({string.Join(", ", args)}, scope)";
+                ? $"CreateScope({tail})"
+                : $"CreateScope({string.Join(", ", args)}, {tail})";
         code.Line("return " + call + ";");
         code.Close();
         code.Open("catch");
@@ -717,7 +740,8 @@ internal static partial class ServerDispatchEmitter
         IReadOnlyList<SessionOp> dispatchable,
         IReadOnlyList<RecordAdapter> records,
         IReadOnlyList<INamedTypeSymbol> boundPushHubs,
-        bool useDiScopeFactory
+        bool useDiScopeFactory,
+        bool hasHubOps
     )
     {
         var hubsToResolve = SelectHubsToResolve(service, records, boundPushHubs);
@@ -786,10 +810,13 @@ internal static partial class ServerDispatchEmitter
             args
         );
 
+        var tail = hasHubOps
+            ? "otScope, hubServices: otProvider, hubOperationHooks: ResolveHubOperationHooks(otProvider)"
+            : "otScope";
         var call =
             args.Count == 0
-                ? "CreateScope(otScope)"
-                : $"CreateScope({string.Join(", ", args)}, otScope)";
+                ? $"CreateScope({tail})"
+                : $"CreateScope({string.Join(", ", args)}, {tail})";
         code.Line("var otCreated = " + call + ";");
         code.Line(
             $"return new {S}.SessionHandlerScope(otCreated.Handler, otCreated.RecordHubs, otCreated.Owner, otCreated.Attach)"
@@ -820,6 +847,26 @@ internal static partial class ServerDispatchEmitter
         code.Line("await otScope.DisposeAsync().ConfigureAwait(false);");
         code.Line("throw;");
         code.Close();
+        code.Close();
+    }
+
+    private static void WriteResolveHubOperationHooks(CodeWriter code)
+    {
+        code.Open(
+            $"private static {S}.IOpenTransportHubOperationHook[]? ResolveHubOperationHooks({Sys}.IServiceProvider provider)"
+        );
+        code.Line(
+            $"var otHooks = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<{Coll}.IEnumerable<{S}.IOpenTransportHubOperationHook>>(provider);"
+        );
+        code.Open("if (otHooks is null)");
+        code.Line("return null;");
+        code.Close();
+        code.Line($"{Coll}.List<{S}.IOpenTransportHubOperationHook>? list = null;");
+        code.Open("foreach (var otHook in otHooks)");
+        code.Line("list ??= [];");
+        code.Line("list.Add(otHook);");
+        code.Close();
+        code.Line("return list is null ? null : list.ToArray();");
         code.Close();
     }
 

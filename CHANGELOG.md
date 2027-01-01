@@ -4,6 +4,20 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Opt-in per-operation hook before hub operations (`OpenTransport.Session`, `OpenTransport.Session.WebSocket`, `OpenTransport.Server.Generator`; #278)
+
+- New `IOpenTransportHubOperationHook` (`BeforeOperationAsync(IServiceProvider, CallContext, OperationDescriptor, CancellationToken)`):
+  invoked before each dispatched session hub operation (`unary`, `server-stream`, `client-stream`, `duplex`,
+  `file-download`, `file-upload`) inside a session hub scope after authentication, authorization, and rate-limit
+  checks, and inside any per-hub unary serialization gate (`SequentialUnaryCalls = true`). Streaming and
+  file-transfer shapes do not take that gate. Record hubs and REST projections are excluded (use
+  `IOpenTransportCallScopeInitializer` for REST).
+- New `OperationCall.WriteHubOperationHookFailureAsync` and `WebSocketLog` EventId 17 (`HubOperationHookFailed`):
+  fails closed with `500 internal-error` (without consulting `IOpenTransportExceptionMapper` and without sending
+  exception text on the wire) when a hook throws anything other than caller cancellation.
+- Rejects `null` entries in `hubOperationHooks` with `ArgumentException` and incurs zero per-operation DI lookup,
+  allocation, or extra `TryRetain(0)` overhead when no hook is registered.
+
 ### Opt-in serialized unary execution per hub instance (`OpenTransport.Session`, `OpenTransport.Server.Generator`; #277)
 
 - New `OpenTransportHubAttribute.SequentialUnaryCalls` (default `false`): when `true`, the generated session

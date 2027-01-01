@@ -173,6 +173,17 @@ internal static partial class WebSocketLog
         }
     }
 
+    [LoggerMessage(
+        EventId = 17,
+        Level = LogLevel.Error,
+        Message = "Hub operation hook failed for WebSocket operation {OperationKey}."
+    )]
+    internal static partial void HubOperationHookFailed(
+        ILogger logger,
+        string operationKey,
+        Exception exception
+    );
+
     internal static void ReportScopeFault(
         ILogger logger,
         SessionScopeFaultKind kind,
@@ -220,6 +231,12 @@ internal static partial class WebSocketLog
         if (outcome.CallScopeInitializerFault)
         {
             CallScopeInitializerFailed(logger, context.OperationKey, exception);
+            return;
+        }
+
+        if (outcome.HubOperationHookFault)
+        {
+            HubOperationHookFailed(logger, context.OperationKey, exception);
             return;
         }
 

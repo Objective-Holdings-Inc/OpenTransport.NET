@@ -975,6 +975,8 @@ internal static partial class ServerDispatchEmitter
                 "scope",
                 "provider",
                 "serviceScopeFactory",
+                "hubServices",
+                "hubOperationHooks",
                 "operation",
                 "cancellationToken",
             };

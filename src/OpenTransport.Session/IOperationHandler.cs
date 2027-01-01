@@ -53,6 +53,7 @@ public sealed class OperationCall
         Action<Exception, CallContext>? reportCallScopeInitializerFailure = null,
         Action<Exception>? reportAbandonedFault = null,
         int fileMessageLimitBytes = SessionLimits.FileMessageLimitBytes,
+        Action<Exception, CallContext>? reportHubOperationHookFailure = null,
         CancellationToken inputCancellationToken = default
     )
     {
@@ -64,6 +65,7 @@ public sealed class OperationCall
         _reportCallScopeInitializerFailure = reportCallScopeInitializerFailure;
         _reportAbandonedFault = reportAbandonedFault;
         FileMessageLimitBytes = fileMessageLimitBytes;
+        _reportHubOperationHookFailure = reportHubOperationHookFailure;
         Operation = operation;
         Open = open;
         Principal = principal;
@@ -92,6 +94,8 @@ public sealed class OperationCall
     private readonly Action<Exception, CallContext>? _reportCallScopeInitializerFailure;
 
     private readonly Action<Exception>? _reportAbandonedFault;
+
+    private readonly Action<Exception, CallContext>? _reportHubOperationHookFailure;
 
     private static readonly object WriteFaultMarker = new();
 
@@ -388,6 +392,40 @@ public sealed class OperationCall
     {
         ArgumentNullException.ThrowIfNull(exception);
         _reportCallScopeInitializerFailure?.Invoke(
+            exception,
+            new CallContext(
+                Operation.Key,
+                Principal,
+                CallContext.FromSession(Transport),
+                Codec,
+                RemoteAddress
+            )
+        );
+
+        if (!IsCallEnded())
+        {
+            await WriteProblemAsync(ProblemCodes.InternalError, cancellationToken)
+                .ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Answers an <paramref name="exception"/> from an <see cref="IOpenTransportHubOperationHook"/>:
+    /// reports it to the host's log and writes 500 <c>internal-error</c> when the stream has no
+    /// ending yet (OT-SES-410). The exception is never offered to the
+    /// <see cref="IOpenTransportExceptionMapper"/>, and the problem of a
+    /// <see cref="ProblemException"/> is not used. A cancellation while the session is ending is
+    /// rethrown and not reported.
+    /// </summary>
+    /// <param name="exception">The exception thrown by the hub operation hook.</param>
+    /// <param name="cancellationToken">Cancels the write.</param>
+    public async ValueTask WriteHubOperationHookFailureAsync(
+        Exception exception,
+        CancellationToken cancellationToken
+    )
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        _reportHubOperationHookFailure?.Invoke(
             exception,
             new CallContext(
                 Operation.Key,

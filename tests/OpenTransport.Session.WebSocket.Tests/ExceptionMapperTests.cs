@@ -246,6 +246,44 @@ internal sealed class ExceptionMapperTests
     }
 
     [Test]
+    public async Task HubOperationHookFailure_IsNotOfferedToTheMapper_AndIsLogged()
+    {
+        var fault = new InvalidOperationException("hook-failed");
+        var mapperCalls = 0;
+        var mapper = new ScriptableMapper(
+            (_, _, _) =>
+            {
+                Interlocked.Increment(ref mapperCalls);
+                return new ValueTask<Problem?>(
+                    new Problem(null, [], 409, "conflict", "https://app.example/problems/conflict")
+                );
+            }
+        );
+        var logged = new ConcurrentQueue<Exception?>();
+
+        var (problem, events) = await RunOneFaultAsync(
+                mapper,
+                handler: new HubOperationHookFailingHandler(fault),
+                logged: logged
+            )
+            .ConfigureAwait(false);
+
+        Expect.That(
+            problem is { Status: 500, Title: "internal-error" },
+            $"hook: {problem.Status} {problem.Title}"
+        );
+        Expect.That(Volatile.Read(ref mapperCalls) == 0, $"mapper calls: {mapperCalls}");
+        Expect.That(
+            events.Count == 1 && events[0] == (LogLevel.Error, 17),
+            $"events: {string.Join(",", events)}"
+        );
+        Expect.That(
+            logged.TryPeek(out var exception) && ReferenceEquals(exception, fault),
+            "logged exception"
+        );
+    }
+
+    [Test]
     public async Task ExplicitMapperTakesPrecedenceOverDi()
     {
         var diCalls = 0;
@@ -737,6 +775,21 @@ internal sealed class ExceptionMapperTests
         {
             _ = await operation.Stream.ReadAsync(cancellationToken).ConfigureAwait(false);
             throw new InvalidOperationException("ws-boom");
+        }
+    }
+
+    // What a generated dispatcher does when a hub operation hook throws.
+    private sealed class HubOperationHookFailingHandler(Exception fault) : IOperationHandler
+    {
+        public async ValueTask HandleAsync(
+            OperationCall operation,
+            CancellationToken cancellationToken
+        )
+        {
+            _ = await operation.Stream.ReadAsync(cancellationToken).ConfigureAwait(false);
+            await operation
+                .WriteHubOperationHookFailureAsync(fault, cancellationToken)
+                .ConfigureAwait(false);
         }
     }
 

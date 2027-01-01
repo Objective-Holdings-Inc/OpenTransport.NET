@@ -164,6 +164,20 @@ Register an implementation of either interface as a scoped or singleton service:
   `AUTHENTICATE`, before hubs and hub validators are resolved. It gets a `SessionScopeContext`: the principal (null on
   an anonymous session), its claims, the transport, the codec and the remote address. A failure closes the session
   `internal-error`.
+- `IOpenTransportHubOperationHook` runs before each dispatched session hub operation (`unary`, `server-stream`,
+  `client-stream`, `duplex`, `file-download`, `file-upload`) inside a session hub DI scope, after authentication,
+  authorization and rate limiting — and inside any per-hub unary serialization gate
+  (`SequentialUnaryCalls = true`). `BeforeOperationAsync` receives the session `IServiceProvider`, `CallContext`,
+  `OperationDescriptor`, and `OperationCall.InputCancellationToken` (which stays live across a delivering peer close
+  or lost connection until the hold ends per OT-SES-266, while the handler still receives the call's cancellation
+  token). Record hub `Open` and patch operations (driven directly by `SessionServer` via `IRecordHub`) and hub
+  operations served over REST do not invoke this hook; use `IOpenTransportCallScopeInitializer` for REST and hubless
+  single endpoints. Streaming and file-transfer operations do not acquire the unary gate, so on a hub that mixes
+  those shapes with `SequentialUnaryCalls = true`, the hook must be safe against concurrent non-unary calls.
+  Throwing (other than caller cancellation) fails closed with `500 internal-error` without consulting
+  `IOpenTransportExceptionMapper`, logs `HubOperationHookFailed` (EventId 17) on `WebSocketSessionHost`, and never
+  sends exception text on the wire. When no hook is registered, generated dispatchers incur no per-operation lookup
+  or allocation overhead.
 
 The session scope is created after `AUTHENTICATE` by a
 `Func<SessionScopeContext, CancellationToken, ValueTask<SessionHandlerScope>>`. `SessionServer`, `WebSocketSessionHost`
