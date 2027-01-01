@@ -59,8 +59,24 @@ internal sealed class WebTransportFrameStream
     private byte[] _buffer = new byte[StartCapacity];
     private int _count;
     private int _offset;
+
+    /// <summary>
+    /// Buffered receive bytes (<c>_count - _offset</c>). Updated with a release store on every buffer mutation so
+    /// foreign threads (<see cref="StopSendingAsync"/>, <see cref="ResetAsync"/>) can read emptiness without tearing
+    /// across <see cref="Compact"/>.
+    /// </summary>
+    private int _bufferedBytes;
+
     private readonly object _chargeSync = new();
     private int _charged;
+
+    /// <summary>
+    /// Sticky under <see cref="_chargeSync"/>: set by <see cref="DropBuffered"/> (including from
+    /// <see cref="ResetAsync"/> on another thread) and never cleared. The <see cref="ReadAsync"/> owner clears the
+    /// receive buffer when it observes this; the foreign caller only drains the charge.
+    /// </summary>
+    private bool _dropped;
+
     private bool _peerFinished;
     private StreamResetCode? _peerReset;
     private Action<StreamResetCode>? _resetObserved;
@@ -317,7 +333,16 @@ internal sealed class WebTransportFrameStream
                 // either. The control stream carries the session itself and is not a call's input.
                 if (_role != StreamRole.Control && _limits.Withholds)
                 {
-                    DropBuffered();
+                    DropBufferedApplied();
+                    return ReadOnlyMemory<byte>.Empty;
+                }
+
+                // ResetAsync's drop is sticky: do not TryTake or return a remainder from a buffer that a concurrent
+                // reset already discarded for budget purposes. Uncharge here so a charge committed after the drop
+                // cannot leak for the session lifetime.
+                if (IsDropped())
+                {
+                    DropBufferedApplied();
                     return ReadOnlyMemory<byte>.Empty;
                 }
 
@@ -328,8 +353,28 @@ internal sealed class WebTransportFrameStream
                 }
 
                 // A released stream has nothing more to read: it was released when the call was over.
-                if (_peerFinished || Volatile.Read(ref _released) != 0)
+                // ResetAsync calls DropBuffered before setting _released; re-check the sticky drop after observing
+                // release so a concurrent reset cannot slip TakeRemainder through. ReleaseAsync does not drop, so a
+                // remainder still surfaces when not dropped.
+                if (Volatile.Read(ref _released) != 0)
                 {
+                    if (IsDropped())
+                    {
+                        DropBufferedApplied();
+                        return ReadOnlyMemory<byte>.Empty;
+                    }
+
+                    return _count == _offset ? ReadOnlyMemory<byte>.Empty : TakeRemainder();
+                }
+
+                if (Volatile.Read(ref _peerFinished))
+                {
+                    if (IsDropped())
+                    {
+                        DropBufferedApplied();
+                        return ReadOnlyMemory<byte>.Empty;
+                    }
+
                     return _count == _offset ? ReadOnlyMemory<byte>.Empty : TakeRemainder();
                 }
 
@@ -349,22 +394,25 @@ internal sealed class WebTransportFrameStream
                 // A frame counts its payload plus 64 bytes from its first byte (OT-SES-930): the first byte is held before
                 // it is pulled from QUIC (OT-SES-950), and the rest of the 64 when it has come, so a stream that waits for
                 // a frame holds one byte, not 64. The type byte and the length are inside the 64; the payload bytes are
-                // held before they are pulled.
-                var startsFrame = _charged == 0;
+                // held before they are pulled. startsFrame comes from reader-owned buffer state, not unlocked _charged.
+                var startsFrame = _count == _offset;
                 var charge = payloadBytes + (startsFrame ? 1 : 0);
                 if (!_limits.Budget.TryHold(charge))
                 {
-                    DropBuffered();
+                    DropBufferedApplied();
                     await _limits.Close(SessionCloseCode.Overloaded).ConfigureAwait(false);
                     return ReadOnlyMemory<byte>.Empty;
                 }
 
-                lock (_chargeSync)
+                if (!TryCommitCharge(charge))
                 {
-                    _charged += charge;
+                    _limits.Budget.Release(charge);
+                    DropBufferedApplied();
+                    return ReadOnlyMemory<byte>.Empty;
                 }
 
                 EnsureRoom(want);
+                var readAt = _count;
                 if (_count > _offset)
                 {
                     ArmFrameDeadline(ref frameDeadline);
@@ -384,7 +432,7 @@ internal sealed class WebTransportFrameStream
                 // The release looks at this flag after it set `_released`, and this read looks at `_released` after it set
                 // the flag: one of the two sees the other, so the release never reads beside a read.
                 Interlocked.Exchange(ref _readWaiting, 1);
-                if (Volatile.Read(ref _released) != 0)
+                if (Volatile.Read(ref _released) != 0 || IsDropped())
                 {
                     ReadReturned();
                     linked?.Dispose();
@@ -395,13 +443,13 @@ internal sealed class WebTransportFrameStream
                 int read;
                 try
                 {
-                    read = await ReadQuicAsync(_buffer.AsMemory(_count, want), readToken)
+                    read = await ReadQuicAsync(_buffer.AsMemory(readAt, want), readToken)
                         .ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                     when (DeadlineFired(frameDeadline, cancellationToken))
                 {
-                    DropBuffered();
+                    DropBufferedApplied();
                     if (_frameDeadlineClosesSession)
                     {
                         // OT-SES-202: a control-stream fault closes the session. The stream is not reset alone.
@@ -417,16 +465,26 @@ internal sealed class WebTransportFrameStream
                 }
                 catch (OperationCanceledException)
                 {
-                    DropBuffered();
+                    DropBufferedApplied();
                     throw;
                 }
                 catch (WebTransportException ex)
                     when (PeerResetCode(ex) is not null && !_session.Closed.IsCompleted)
                 {
                     // OT-SES-102: a reset inside a frame ends it as a FIN does. The bytes of the frame so far go to the
-                    // codec, which refuses them (`under-read`); the empty end follows.
+                    // codec, which refuses them (`under-read`); the empty end follows. A concurrent local DropBuffered
+                    // (ResetAsync) wins: the local reset discarded the buffer and this read returns the empty end.
+                    if (IsDropped())
+                    {
+                        DropBufferedApplied();
+                        ObservePeerReset(ex);
+                        DirectionEnded(PeerAborted);
+                        ClientStreamStopped();
+                        return ReadOnlyMemory<byte>.Empty;
+                    }
+
                     Uncharge(charge);
-                    _peerFinished = true;
+                    Volatile.Write(ref _peerFinished, true);
                     var buffered = _count == _offset ? ReadOnlyMemory<byte>.Empty : TakeRemainder();
                     ObservePeerReset(ex);
                     DirectionEnded(PeerAborted);
@@ -437,24 +495,24 @@ internal sealed class WebTransportFrameStream
                 {
                     // The call is over and the release stopped this read (STOP_SENDING with cancel, OT-SES-332):
                     // the stream ends here, and the session does not.
-                    DropBuffered();
+                    DropBufferedApplied();
                     return ReadOnlyMemory<byte>.Empty;
                 }
                 catch (ObjectDisposedException) when (Volatile.Read(ref _released) != 0)
                 {
-                    DropBuffered();
+                    DropBufferedApplied();
                     return ReadOnlyMemory<byte>.Empty;
                 }
                 catch (WebTransportException ex)
                 {
-                    DropBuffered();
+                    DropBufferedApplied();
                     await EndForSessionAsync(SessionIsGone(ex), cancellationToken)
                         .ConfigureAwait(false);
                     return ReadOnlyMemory<byte>.Empty;
                 }
                 catch (ObjectDisposedException)
                 {
-                    DropBuffered();
+                    DropBufferedApplied();
                     await EndForSessionAsync(sessionGone: false, cancellationToken)
                         .ConfigureAwait(false);
                     return ReadOnlyMemory<byte>.Empty;
@@ -464,16 +522,25 @@ internal sealed class WebTransportFrameStream
                     linked?.Dispose();
                 }
 
+                // ResetAsync may have dropped while this read waited: discard what QUIC wrote into the receive buffer
+                // and do not advance _count (that would race Compact / TakeRemainder).
+                if (IsDropped())
+                {
+                    DropBufferedApplied();
+                    continue;
+                }
+
                 if (read == 0)
                 {
                     Uncharge(charge);
-                    _peerFinished = true;
+                    Volatile.Write(ref _peerFinished, true);
                     DirectionEnded(PeerFinSeen);
                     continue;
                 }
 
                 Uncharge(payloadBytes - read);
-                _count += read;
+                _count = readAt + read;
+                NoteBufferedBytes();
                 _limits.StreamBytesBuffered?.Invoke(_count);
                 if (startsFrame)
                 {
@@ -481,14 +548,16 @@ internal sealed class WebTransportFrameStream
                     const int Rest = SessionLimits.HeldFrameOverhead - 1;
                     if (!_limits.Budget.TryHold(Rest))
                     {
-                        DropBuffered();
+                        DropBufferedApplied();
                         await _limits.Close(SessionCloseCode.Overloaded).ConfigureAwait(false);
                         return ReadOnlyMemory<byte>.Empty;
                     }
 
-                    lock (_chargeSync)
+                    if (!TryCommitCharge(Rest))
                     {
-                        _charged += Rest;
+                        _limits.Budget.Release(Rest);
+                        DropBufferedApplied();
+                        return ReadOnlyMemory<byte>.Empty;
                     }
                 }
             }
@@ -590,7 +659,8 @@ internal sealed class WebTransportFrameStream
         // OT-SES-333, OT-SES-342: check any already-received FIN without blocking. A well-framed terminal without FIN
         // leaves the server direction open until FIN arrives or the caller sends STOP_SENDING.
         var fin =
-            _peerFinished || (_count == _offset && _stream.ReadsClosed.IsCompletedSuccessfully);
+            Volatile.Read(ref _peerFinished)
+            || (_count == _offset && _stream.ReadsClosed.IsCompletedSuccessfully);
         DirectionEnded(PeerTerminalRead | (fin ? PeerFinSeen : 0));
         if (isProblem && fin)
         {
@@ -652,7 +722,7 @@ internal sealed class WebTransportFrameStream
 
     private bool IsPeerFinSeen(bool bufferEmpty) =>
         (Volatile.Read(ref _directionsEnded) & PeerFinSeen) != 0
-        || _peerFinished
+        || Volatile.Read(ref _peerFinished)
         || (bufferEmpty && _stream.ReadsClosed.IsCompletedSuccessfully);
 
     public async ValueTask ReleaseAsync()
@@ -806,7 +876,8 @@ internal sealed class WebTransportFrameStream
     public ValueTask StopSendingAsync(StreamResetCode code, CancellationToken cancellationToken)
     {
         _ = cancellationToken;
-        var bufferEmpty = _count == _offset;
+        // Snapshot only: this method does not own the receive buffer. _bufferedBytes is updated with a release store.
+        var bufferEmpty = Volatile.Read(ref _bufferedBytes) == 0;
         var peerFin = IsPeerFinSeen(bufferEmpty);
         if ((Volatile.Read(ref _directionsEnded) & PeerAborted) != 0 || peerFin)
         {
@@ -841,7 +912,8 @@ internal sealed class WebTransportFrameStream
 
     public async ValueTask ResetAsync(StreamResetCode code, CancellationToken cancellationToken)
     {
-        var bufferEmpty = _count == _offset;
+        // Snapshot only: DropBuffered must not mutate _count/_offset here when ReadAsync owns the buffer.
+        var bufferEmpty = Volatile.Read(ref _bufferedBytes) == 0;
         DropBuffered();
         var ended = Volatile.Read(ref _directionsEnded);
         var sendClosed = (ended & (FinishedByUs | SendAborted)) != 0;
@@ -974,8 +1046,8 @@ internal sealed class WebTransportFrameStream
     )
     {
         await WaitForSessionEndAsync(sessionGone, cancellationToken).ConfigureAwait(false);
-        _peerFinished = true;
-        _count = _offset;
+        Volatile.Write(ref _peerFinished, true);
+        ClearReceiveBuffer();
     }
 
     // One bound per stream: the watch, a read and a write of a reset all wait against the same five seconds (OT-SES-266).
@@ -1096,6 +1168,7 @@ internal sealed class WebTransportFrameStream
         {
             frame = Copy(_offset, headerLength);
             _offset += headerLength;
+            NoteBufferedBytes();
             UnchargeAll();
             Compact();
             return true;
@@ -1109,6 +1182,7 @@ internal sealed class WebTransportFrameStream
 
         frame = Copy(_offset, total);
         _offset += total;
+        NoteBufferedBytes();
         UnchargeAll();
         Compact();
         return true;
@@ -1223,6 +1297,7 @@ internal sealed class WebTransportFrameStream
         var length = _count - _offset;
         var copy = Copy(_offset, length);
         _offset = _count;
+        NoteBufferedBytes();
         UnchargeAll();
         return copy;
     }
@@ -1234,11 +1309,70 @@ internal sealed class WebTransportFrameStream
         return copy;
     }
 
+    /// <summary>
+    /// Releases held budget immediately and sets the sticky drop flag. Safe from another thread (notably
+    /// <see cref="ResetAsync"/>): does not touch <see cref="_buffer"/>, <see cref="_offset"/>, or <see cref="_count"/>.
+    /// The flag is strictly monotonic under <see cref="_chargeSync"/> and is never cleared.
+    /// </summary>
     private void DropBuffered()
     {
-        UnchargeAll();
-        _count = _offset;
+        int release;
+        lock (_chargeSync)
+        {
+            _dropped = true;
+            release = _charged;
+            _charged = 0;
+        }
+
+        if (release > 0)
+        {
+            _limits.Budget.Release(release);
+        }
     }
+
+    /// <summary>
+    /// Reader-owned discard of the receive buffer and any remaining charge. Does not touch the sticky
+    /// <see cref="_dropped"/> flag (that stays set for the stream's lifetime once <see cref="DropBuffered"/> ran).
+    /// </summary>
+    private void DropBufferedApplied()
+    {
+        UnchargeAll();
+        ClearReceiveBuffer();
+    }
+
+    private bool IsDropped()
+    {
+        lock (_chargeSync)
+        {
+            return _dropped;
+        }
+    }
+
+    /// <summary>
+    /// Commits held bytes onto this stream's charge account, or refuses when a drop already ran so the caller can
+    /// release them outside the lock.
+    /// </summary>
+    private bool TryCommitCharge(int bytes)
+    {
+        lock (_chargeSync)
+        {
+            if (_dropped)
+            {
+                return false;
+            }
+
+            _charged += bytes;
+            return true;
+        }
+    }
+
+    private void ClearReceiveBuffer()
+    {
+        _count = _offset;
+        Volatile.Write(ref _bufferedBytes, 0);
+    }
+
+    private void NoteBufferedBytes() => Volatile.Write(ref _bufferedBytes, _count - _offset);
 
     private void UnchargeAll() => Uncharge(int.MaxValue);
 
@@ -1279,6 +1413,7 @@ internal sealed class WebTransportFrameStream
         Buffer.BlockCopy(_buffer, _offset, _buffer, 0, remaining);
         _count = remaining;
         _offset = 0;
+        NoteBufferedBytes();
     }
 
     private void EnsureRoom(int want)
