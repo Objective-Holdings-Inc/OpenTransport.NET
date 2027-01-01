@@ -23,8 +23,8 @@ carries no credential, and a fallback policy or an authenticating middleware ref
 `AUTHENTICATE` can run. The mapping returns the host, not a convention builder; map it on an
 `AllowAnonymous` route group. Wiring, Origin and reverse-proxy notes: `docs/adoption.md`, "The
 WebSocket route and authorization". That route group is HTTP only: an anonymous session (OT-SES-226)
-still needs `SessionOptions.AllowAnonymous` and a null `AccessTokenProvider` on the connector
-(`docs/adoption.md`, "Anonymous sessions").
+still needs `SessionOptions.AllowAnonymous`, and on the connector an `AccessTokenProvider` that is null or
+returns `null` for `AUTHENTICATE` (`docs/adoption.md`, "Anonymous sessions").
 
 A refusal is the HTTP status `SessionConnect` named (400, 403, 404, 503) and no upgrade.
 `TakingSessions = false` is 503.

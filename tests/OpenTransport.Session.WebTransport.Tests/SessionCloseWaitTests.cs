@@ -1388,7 +1388,7 @@ internal sealed class SessionCloseWaitTests
                     uri,
                     transportOptions,
                     sessionOptions,
-                    tokens: static (_, _) => new ValueTask<string>("member"),
+                    tokens: static (_, _) => new ValueTask<string?>("member"),
                     [ProtocolTokens.MessagePack],
                     cts.Token
                 )

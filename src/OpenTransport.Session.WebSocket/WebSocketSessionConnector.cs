@@ -35,7 +35,9 @@ public static class WebSocketSessionConnector
     /// <param name="uri">The absolute <c>ws</c> or <c>wss</c> URL of <c>/{mount}-ws</c>. <c>ws</c> only for a loopback host; a remote host needs <c>wss</c>. No query, fragment, or user info.</param>
     /// <param name="sessionOptions">The session client options.</param>
     /// <param name="tokens">
-    /// The access-token provider, or <see langword="null"/> for an anonymous session (OT-SES-226).
+    /// The access-token provider, or <see langword="null"/> for an anonymous session (OT-SES-226). A provider that
+    /// returns <see langword="null"/> for <c>AUTHENTICATE</c> asks for an anonymous session too; an empty string fails
+    /// the handshake (OT-SES-228).
     /// </param>
     /// <param name="offeredProtocols">The protocol tokens, in preference order.</param>
     /// <param name="cancellationToken">Cancels the connect.</param>
@@ -199,6 +201,7 @@ public sealed class WebSocketClientSession : IAsyncDisposable
             return;
         }
 
+        await Client.HandshakeCloseEnded.ConfigureAwait(false);
         await _transport.DisposeAsync().ConfigureAwait(false);
         await Client.DisposeAsync().ConfigureAwait(false);
     }

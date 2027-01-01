@@ -231,7 +231,7 @@ internal sealed class RecordHubContractTests
                 CatalogVersion = new DeskCatalog().Version,
                 EnableAutoRefresh = false,
             },
-            (_, _) => new ValueTask<string>("member")
+            (_, _) => new ValueTask<string?>("member")
         );
         await client
             .HandshakeAsync(CancellationToken.None)
@@ -329,7 +329,7 @@ internal sealed class RecordHubContractTests
                 CatalogVersion = new DeskCatalog().Version,
                 EnableAutoRefresh = false,
             },
-            (_, _) => new ValueTask<string>("member")
+            (_, _) => new ValueTask<string?>("member")
         );
         await client
             .HandshakeAsync(CancellationToken.None)

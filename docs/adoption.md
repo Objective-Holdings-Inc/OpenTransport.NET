@@ -948,7 +948,9 @@ servers, the test server among them, end a response only when its request return
 
 A client with no token opens an anonymous session ([OT-SES-226](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)):
 pass `null` as the `AccessTokenProvider` to `SessionClient`, `WebSocketSessionConnector.ConnectAsync`
-or `WebTransportSessionConnector.ConnectAsync`, and `AUTHENTICATE` carries a null token. The client
+or `WebTransportSessionConnector.ConnectAsync`, and `AUTHENTICATE` carries a null token. A provider that
+returns `null` (`AccessTokenProvider` returns `ValueTask<string?>`) for `AUTHENTICATE` does the same: the server
+decides whether to accept the session. Either way the client
 schedules no refresh, and `RefreshAuthenticationAsync` throws `InvalidOperationException`. A client that
 gets a token later opens a new session.
 
@@ -976,8 +978,12 @@ handshake budget. A peer with no credential that opens N sessions with `HELLO` a
 `AUTHENTICATE` fills a cap of N for that hour. Set `AllowAnonymous` only for a host whose catalog marks
 an operation anonymous: with none the option buys nothing. The spec asks a server to rate an anonymous
 caller by something other than a principal (the session), and no limit keyed by principal may be skipped
-because there is none (`session.md` section 14). A provider that returns null is not an anonymous client: the
-client throws `InvalidOperationException`; pass no provider for an anonymous session.
+because there is none (`session.md` section 14).
+
+A provider that throws or returns an empty string for `AUTHENTICATE` fails the handshake: the client closes the session
+`internal-error` and `HandshakeAsync` throws the exception (`InvalidOperationException` for empty) at once. Dispose the
+client session afterwards: the dispose waits until the close has gone out, for at most 2 s on the WebSocket and 5 s on
+WebTransport.
 
 ### Refresh callbacks
 
@@ -990,7 +996,7 @@ take it. It drops its own stop (a cancellation while the client is stopping), a 
 the session as a lost connection (OT-SES-264). `AuthenticationRefreshFailed` is raised after the refresh gate is let go,
 so a handler may wait for another refresh.
 
-A token provider that fails in an automatic refresh (a null token, an exception, a timeout of the provider's own) is
+A token provider that fails in an automatic refresh (no token, an exception, a timeout of the provider's own) is
 not kept ([OT-SES-263](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/spec/session.md)). The client
 sends no `REFRESH` for that attempt and raises `AuthenticationRefreshFailed` once, with a problem built in the client:
 503 `token-provider-failed`, `detail` null. Nothing of the provider's exception is in it, and it never goes on the wire.

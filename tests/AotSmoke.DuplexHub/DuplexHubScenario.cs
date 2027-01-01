@@ -333,7 +333,7 @@ internal static class DuplexHubScenario
                     CatalogVersion = AccountsCatalog.Version,
                     EnableAutoRefresh = false,
                 },
-                (_, _) => ValueTask.FromResult(token)
+                (_, _) => ValueTask.FromResult<string?>(token)
             ),
             new SessionServer(
                 pair.Server,

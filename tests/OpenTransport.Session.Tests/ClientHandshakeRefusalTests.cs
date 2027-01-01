@@ -43,6 +43,33 @@ internal sealed class ClientHandshakeRefusalTests
         );
     }
 
+    /// <summary>
+    /// The server decides on a client whose provider returned <see langword="null"/> (OT-SES-226): one that refuses
+    /// anonymous sessions refuses it like a bad token, and the handshake ends with the server's close and no exception.
+    /// </summary>
+    [Test]
+    [Arguments(SessionTransportKind.WebTransport)]
+    [Arguments(SessionTransportKind.WebSocket)]
+    public async Task OtSes226_TheServerMayRefuseAClientWhoseProviderReturnsNoToken(
+        SessionTransportKind transport
+    )
+    {
+        var pair = new MemoryDuplexPair(transport);
+        await WriteHelloAndProblemAsync(pair, ProblemCodes.Unauthenticated).ConfigureAwait(false);
+        await using var client = NewClient(pair, token: null);
+
+        var handshake = client.HandshakeAsync(CancellationToken.None).AsTask();
+        await pair
+            .Server.CloseAsync(SessionCloseCode.Unauthenticated, CancellationToken.None)
+            .ConfigureAwait(false);
+        await handshake.WaitAsync(Wait).ConfigureAwait(false);
+
+        Expect.That(
+            client.CloseCode == SessionCloseCode.Unauthenticated,
+            $"client close code {client.CloseCode}"
+        );
+    }
+
     [Test]
     public async Task OtSes412_ARefusalOfAReservedTypeIsAProtocolViolation()
     {
@@ -252,10 +279,10 @@ internal sealed class ClientHandshakeRefusalTests
             {
                 providerCalls++;
                 return kind == "provider-throws"
-                    ? ValueTask.FromException<string>(
+                    ? ValueTask.FromException<string?>(
                         new InvalidOperationException("provider failed")
                     )
-                    : new ValueTask<string>("member");
+                    : new ValueTask<string?>("member");
             }
         );
 
@@ -389,7 +416,8 @@ internal sealed class ClientHandshakeRefusalTests
     private static SessionClient NewClient(
         MemoryDuplexPair pair,
         ManualTimeProvider? time = null,
-        Action? provided = null
+        Action? provided = null,
+        string? token = "refused"
     ) =>
         new(
             pair.Client,
@@ -406,7 +434,7 @@ internal sealed class ClientHandshakeRefusalTests
             (_, _) =>
             {
                 provided?.Invoke();
-                return new ValueTask<string>("refused");
+                return new ValueTask<string?>(token);
             }
         );
 

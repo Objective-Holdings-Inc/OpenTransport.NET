@@ -185,23 +185,35 @@ internal sealed class AnonymousSessionTests
     }
 
     /// <summary>
-    /// A client built without a token source opens an anonymous session: its <c>AUTHENTICATE</c> carries null, it
-    /// reads the cap as its lifetime, it never schedules a <c>REFRESH</c> (OT-SES-250), and an explicit refresh is
+    /// A client built without a token source, or whose source returns <see langword="null"/> for
+    /// <c>AUTHENTICATE</c>, opens an anonymous session: its <c>AUTHENTICATE</c> carries null, it reads the cap as its
+    /// lifetime, it never schedules a <c>REFRESH</c> (OT-SES-250) or asks its source again, and an explicit refresh is
     /// refused locally without a frame.
     /// </summary>
     [Test]
-    [Arguments(SessionTransportKind.WebTransport)]
-    [Arguments(SessionTransportKind.WebSocket)]
+    [Arguments(SessionTransportKind.WebTransport, false)]
+    [Arguments(SessionTransportKind.WebSocket, false)]
+    [Arguments(SessionTransportKind.WebTransport, true)]
+    [Arguments(SessionTransportKind.WebSocket, true)]
     public async Task AnonymousClientSendsNullAndNeverRefreshes_OtSes226(
-        SessionTransportKind transport
+        SessionTransportKind transport,
+        bool hasProvider
     )
     {
+        var calls = 0;
+        AccessTokenProvider? tokens = hasProvider
+            ? (_, _) =>
+            {
+                Interlocked.Increment(ref calls);
+                return ValueTask.FromResult<string?>(null);
+            }
+            : null;
         var time = new ManualTimeProvider(SessionHarness.Start);
         var duplex = new MemoryDuplexPair(transport);
         await using var client = new SessionClient(
             duplex.Client,
             new SessionClientOptions { CatalogVersion = "2.1", TimeProvider = time },
-            null
+            tokens
         );
         var handshake = client.HandshakeAsync(CancellationToken.None).AsTask();
         var hello = await ReadServerControlAsync(duplex).ConfigureAwait(false);
@@ -245,6 +257,52 @@ internal sealed class AnonymousSessionTests
         await client.CloseAsync(CancellationToken.None).ConfigureAwait(false);
         var next = await ReadServerControlAsync(duplex).ConfigureAwait(false);
         Expect.That(next is null, $"the anonymous client wrote {next?.Type}");
+        Expect.That(calls == (hasProvider ? 1 : 0), $"provider calls {calls}");
+    }
+
+    /// <summary>
+    /// An empty string is not "no token" (OT-SES-226) and not a usable token: it fails the handshake with
+    /// <see cref="InvalidOperationException"/>, closes <see cref="SessionCloseCode.InternalError"/>, and writes no
+    /// <c>AUTHENTICATE</c> (OT-SES-228).
+    /// </summary>
+    [Test]
+    [Arguments(SessionTransportKind.WebTransport)]
+    [Arguments(SessionTransportKind.WebSocket)]
+    public async Task EmptyInitialTokenFailsHandshakeWithInternalError_OtSes228(
+        SessionTransportKind transport
+    )
+    {
+        var duplex = new MemoryDuplexPair(transport);
+        await using var client = new SessionClient(
+            duplex.Client,
+            new SessionClientOptions { CatalogVersion = "2.1" },
+            static (_, _) => new ValueTask<string?>(string.Empty)
+        );
+        var handshake = client.HandshakeAsync(CancellationToken.None).AsTask();
+        var hello = await ReadServerControlAsync(duplex).ConfigureAwait(false);
+        Expect.That(hello?.Type == FrameType.Hello, $"got {hello?.Type}");
+
+        Exception? thrown = null;
+        try
+        {
+            await handshake.WaitAsync(Bound).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException ex)
+        {
+            thrown = ex;
+        }
+
+        Expect.That(thrown is not null, "an empty initial token did not fail the handshake");
+        Expect.That(
+            client.CloseCode == SessionCloseCode.InternalError,
+            $"client close code {client.CloseCode}"
+        );
+        Expect.That(
+            duplex.Server.CloseCode == SessionCloseCode.InternalError,
+            $"server close code {duplex.Server.CloseCode}"
+        );
+        var next = await ReadServerControlAsync(duplex).ConfigureAwait(false);
+        Expect.That(next is null, $"an AUTHENTICATE followed the empty token: {next?.Type}");
     }
 
     private static async Task<SessionFrame?> ReadServerControlAsync(MemoryDuplexPair duplex)

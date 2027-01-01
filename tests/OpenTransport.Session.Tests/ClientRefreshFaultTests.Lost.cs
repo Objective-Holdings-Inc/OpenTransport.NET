@@ -29,7 +29,7 @@ internal sealed partial class ClientRefreshFaultTests
                 TimeProvider = time,
                 EnableAutoRefresh = auto,
             },
-            (_, _) => new ValueTask<string>("member-" + Guid.NewGuid())
+            (_, _) => new ValueTask<string?>("member-" + Guid.NewGuid())
         );
 
     // The connection was ended through the transport's lost-connection capability (no close code is sent); the peer reads

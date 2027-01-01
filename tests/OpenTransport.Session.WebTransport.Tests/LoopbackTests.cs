@@ -476,7 +476,7 @@ internal sealed class LoopbackTests
             new Uri($"https://127.0.0.1:{listener.LocalEndPoint.Port}/desk"),
             transport,
             new SessionClientOptions { CatalogVersion = "2.1", EnableAutoRefresh = false },
-            static (_, _) => new ValueTask<string>("member"),
+            static (_, _) => new ValueTask<string?>("member"),
             [ProtocolTokens.MessagePack]
         );
         var request = await listener.AcceptAsync().AsTask().Bound().ConfigureAwait(false);
@@ -1002,7 +1002,7 @@ internal sealed class LoopbackTests
                     uri,
                     transport,
                     new SessionClientOptions { CatalogVersion = "2.1", EnableAutoRefresh = false },
-                    static (_, _) => new ValueTask<string>("member"),
+                    static (_, _) => new ValueTask<string?>("member"),
                     [ProtocolTokens.MessagePack]
                 )
                 .Bound()

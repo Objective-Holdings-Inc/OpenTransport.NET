@@ -66,7 +66,7 @@ try
             new Uri("http://127.0.0.1/desk"),
             new WebTransportClientOptions(),
             options,
-            static (_, _) => new ValueTask<string>("member"),
+            static (_, _) => new ValueTask<string?>("member"),
             ["opentransport.1.msgpack"]
         )
         .ConfigureAwait(false);

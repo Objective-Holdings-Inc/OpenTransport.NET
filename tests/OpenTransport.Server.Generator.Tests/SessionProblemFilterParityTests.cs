@@ -194,7 +194,7 @@ internal sealed class SessionProblemFilterParityTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("user-token")
+            static (_, _) => new ValueTask<string?>("user-token")
         );
         await using var clientLifetime = client.ConfigureAwait(false);
         await client

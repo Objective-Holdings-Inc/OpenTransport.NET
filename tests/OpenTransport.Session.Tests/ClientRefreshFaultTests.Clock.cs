@@ -34,7 +34,7 @@ internal sealed partial class ClientRefreshFaultTests
             pair,
             time,
             auto: true,
-            (_, _) => new ValueTask<string>("member-" + Interlocked.Increment(ref calls))
+            (_, _) => new ValueTask<string?>("member-" + Interlocked.Increment(ref calls))
         );
         await HandshakeAsync(pair, client, TimeSpan.FromHours(1)).ConfigureAwait(false);
 

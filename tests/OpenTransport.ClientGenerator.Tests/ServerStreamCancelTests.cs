@@ -132,7 +132,7 @@ internal sealed class ServerStreamCancelTests
                     await using var client = new SessionClient(
                         blocking,
                         new SessionClientOptions { CatalogVersion = DemoCatalog.Version, EnableAutoRefresh = false },
-                        (_, _) => ValueTask.FromResult("reader")
+                        (_, _) => ValueTask.FromResult<string?>("reader")
                     );
                     server.Start();
                     await client.HandshakeAsync(cancellationToken).ConfigureAwait(false);
@@ -189,7 +189,7 @@ internal sealed class ServerStreamCancelTests
                     await using var client = new SessionClient(
                         pair.Client,
                         new SessionClientOptions { CatalogVersion = DemoCatalog.Version, EnableAutoRefresh = false },
-                        (_, _) => ValueTask.FromResult("reader")
+                        (_, _) => ValueTask.FromResult<string?>("reader")
                     );
                     server.Start();
                     await client.HandshakeAsync(cancellationToken).ConfigureAwait(false);
@@ -292,7 +292,7 @@ internal sealed class ServerStreamCancelTests
                     await using var client = new SessionClient(
                         pair.Client,
                         new SessionClientOptions { CatalogVersion = DemoCatalog.Version, EnableAutoRefresh = false },
-                        (_, _) => ValueTask.FromResult("reader")
+                        (_, _) => ValueTask.FromResult<string?>("reader")
                     );
                     server.Start();
                     await client.HandshakeAsync(cancellationToken).ConfigureAwait(false);
@@ -359,7 +359,7 @@ internal sealed class ServerStreamCancelTests
                     await using var client = new SessionClient(
                         pair.Client,
                         new SessionClientOptions { CatalogVersion = DemoCatalog.Version, EnableAutoRefresh = false },
-                        (_, _) => ValueTask.FromResult("reader")
+                        (_, _) => ValueTask.FromResult<string?>("reader")
                     );
                     server.Start();
                     await client.HandshakeAsync(cancellationToken).ConfigureAwait(false);

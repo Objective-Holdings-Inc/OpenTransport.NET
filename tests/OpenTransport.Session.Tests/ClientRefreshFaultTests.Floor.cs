@@ -24,7 +24,7 @@ internal sealed partial class ClientRefreshFaultTests
             (_, _) =>
             {
                 _ = counter();
-                return new ValueTask<string>("member-" + Guid.NewGuid());
+                return new ValueTask<string?>("member-" + Guid.NewGuid());
             }
         );
 

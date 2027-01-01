@@ -392,11 +392,11 @@ internal sealed class NamedTokens
 
     internal string Next { get; set; }
 
-    internal ValueTask<string> Provide(bool forceRefresh, CancellationToken cancellationToken)
+    internal ValueTask<string?> Provide(bool forceRefresh, CancellationToken cancellationToken)
     {
         _ = forceRefresh;
         _ = cancellationToken;
-        return new ValueTask<string>(Next);
+        return new ValueTask<string?>(Next);
     }
 }
 

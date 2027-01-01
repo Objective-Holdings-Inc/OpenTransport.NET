@@ -47,7 +47,7 @@ internal sealed partial class ClientRefreshFaultTests
                 TimeProvider = time,
                 EnableAutoRefresh = false,
             },
-            (_, _) => new ValueTask<string>("member-" + Interlocked.Increment(ref calls))
+            (_, _) => new ValueTask<string?>("member-" + Interlocked.Increment(ref calls))
         );
         Exception? raised;
         try
@@ -148,7 +148,7 @@ internal sealed partial class ClientRefreshFaultTests
                 TimeProvider = time,
                 EnableAutoRefresh = true,
             },
-            (_, _) => new ValueTask<string>("member")
+            (_, _) => new ValueTask<string?>("member")
         );
         await HandshakeAsync(pair, client, TimeSpan.FromSeconds(300)).ConfigureAwait(false);
         await client.DisposeAsync().ConfigureAwait(false);
@@ -177,7 +177,7 @@ internal sealed partial class ClientRefreshFaultTests
                 TimeProvider = time,
                 EnableAutoRefresh = false,
             },
-            (_, _) => new ValueTask<string>("member-" + Guid.NewGuid())
+            (_, _) => new ValueTask<string?>("member-" + Guid.NewGuid())
         );
         await HandshakeAsync(pair, client, TimeSpan.FromSeconds(300)).ConfigureAwait(false);
         var refresh = client.RefreshAuthenticationAsync(CancellationToken.None).AsTask();
@@ -218,7 +218,7 @@ internal sealed partial class ClientRefreshFaultTests
                 TimeProvider = time,
                 EnableAutoRefresh = false,
             },
-            (_, _) => new ValueTask<string>("member-" + Guid.NewGuid())
+            (_, _) => new ValueTask<string?>("member-" + Guid.NewGuid())
         );
         await HandshakeAsync(pair, client, TimeSpan.FromSeconds(300)).ConfigureAwait(false);
         var first = client.RefreshAuthenticationAsync(CancellationToken.None).AsTask();
@@ -278,7 +278,7 @@ internal sealed partial class ClientRefreshFaultTests
             {
                 if (Interlocked.Increment(ref calls) < 3)
                 {
-                    return new ValueTask<string>("member-" + calls);
+                    return new ValueTask<string?>("member-" + calls);
                 }
 
                 autoEntered.TrySetResult();
@@ -570,7 +570,7 @@ internal sealed partial class ClientRefreshFaultTests
                 TimeProvider = time,
                 EnableAutoRefresh = autoRefresh,
             },
-            (_, _) => new ValueTask<string>("member-" + Guid.NewGuid())
+            (_, _) => new ValueTask<string?>("member-" + Guid.NewGuid())
         );
         await HandshakeAsync(pair, client, TimeSpan.FromSeconds(300)).ConfigureAwait(false);
         return (pair, client);
@@ -663,40 +663,349 @@ internal sealed partial class ClientRefreshFaultTests
         return await refresh.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
     }
 
-    // OpenTransport.NET-archive#171: a provider that returns null is refused; it does not quietly open an anonymous session.
+    /// <summary>
+    /// OT-SES-228: a provider that throws for <c>AUTHENTICATE</c> fails the handshake with its own exception, and the
+    /// client closes the session <c>internal-error</c> without an <c>AUTHENTICATE</c>.
+    /// </summary>
     [Test]
-    public async Task AProviderThatReturnsNullIsRefusedAtTheHandshake()
+    [Arguments(SessionTransportKind.WebTransport)]
+    [Arguments(SessionTransportKind.WebSocket)]
+    public async Task OtSes228_AProviderThatThrowsAtTheHandshakeClosesInternalError(
+        SessionTransportKind transport
+    )
     {
-        var time = new ManualTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
-        var pair = new MemoryDuplexPair(
-            SessionTransportKind.WebTransport,
-            SessionCodecKind.MessagePack
+        var pair = new MemoryDuplexPair(transport, SessionCodecKind.MessagePack);
+        var answer = new TaskCompletionSource<string?>(
+            TaskCreationOptions.RunContinuationsAsynchronously
         );
         await using var client = new SessionClient(
             pair.Client,
-            new SessionClientOptions
-            {
-                CatalogVersion = "2.1",
-                TimeProvider = time,
-                EnableAutoRefresh = true,
-            },
-            (_, _) => new ValueTask<string>((string)null!)
+            new SessionClientOptions { CatalogVersion = "2.1" },
+            (_, _) => new ValueTask<string?>(answer.Task)
         );
+        var handshake = client.HandshakeAsync(CancellationToken.None).AsTask();
+        var hello = await ReadServerControlAsync(pair).ConfigureAwait(false);
+        Expect.That(hello.Type == FrameType.Hello, $"got {hello.Type}");
+
+        var failure = new InvalidOperationException("the token source is down");
+        answer.SetException(failure);
         Exception? caught = null;
         try
         {
-            await client.HandshakeAsync(CancellationToken.None).ConfigureAwait(false);
+            await handshake.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
         }
         catch (InvalidOperationException ex)
         {
             caught = ex;
         }
 
-        Expect.That(caught is not null, "the handshake took a null token");
+        Expect.That(ReferenceEquals(caught, failure), $"the handshake threw {caught}");
+        Expect.That(
+            client.CloseCode == SessionCloseCode.InternalError,
+            $"client close code {client.CloseCode}"
+        );
+        Expect.That(
+            pair.Server.CloseCode == SessionCloseCode.InternalError,
+            $"server close code {pair.Server.CloseCode}"
+        );
+        Expect.That(client.RunToken.IsCancellationRequested, "the run token is not cancelled");
+        var next = await pair
+            .Server.Control.ReadAsync(CancellationToken.None)
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(10))
+            .ConfigureAwait(false);
+        Expect.That(next.Length == 0, "an AUTHENTICATE followed the failure of the provider");
+    }
+
+    /// <summary>
+    /// OT-SES-228: the failure of the provider is thrown while the close is still pending in the transport. Neither a
+    /// caller that cancels then nor a close that fails replaces it, the client session has ended, and the dispose waits
+    /// for the close.
+    /// </summary>
+    [Test]
+    [Arguments(false, false)]
+    [Arguments(true, false)]
+    [Arguments(false, true)]
+    public async Task OtSes228_AProviderThatThrowsIsReportedWhileTheCloseIsPending(
+        bool callerCancels,
+        bool closeFails
+    )
+    {
+        var pair = new MemoryDuplexPair(
+            SessionTransportKind.WebTransport,
+            SessionCodecKind.MessagePack
+        );
+        using var caller = new CancellationTokenSource();
+        PendingCloseSession? transport = null;
+        SessionClient? client = null;
+        try
+        {
+            transport = new PendingCloseSession(
+                pair.Client,
+                () =>
+                {
+                    if (callerCancels)
+                    {
+                        caller.Cancel();
+                    }
+                }
+            );
+            var failure = new InvalidOperationException("the token source is down");
+            var calls = 0;
+            client = new SessionClient(
+                transport,
+                new SessionClientOptions { CatalogVersion = "2.1" },
+                (_, _) =>
+                {
+                    Interlocked.Increment(ref calls);
+                    return ValueTask.FromException<string?>(failure);
+                }
+            );
+
+            var thrown = await Catch(client.HandshakeAsync(caller.Token).AsTask())
+                .ConfigureAwait(false);
+            Expect.That(ReferenceEquals(thrown, failure), $"the handshake threw {thrown}");
+            Expect.That(
+                transport.CloseCode == SessionCloseCode.InternalError,
+                $"close code {transport.CloseCode}"
+            );
+            Expect.That(!client.HandshakeCloseEnded.IsCompleted, "the close is not pending");
+            Expect.That(client.RunToken.IsCancellationRequested, "the run token is not cancelled");
+
+            var refresh = await Catch(
+                    client.RefreshAuthenticationAsync(CancellationToken.None).AsTask()
+                )
+                .ConfigureAwait(false);
+            Expect.That(
+                refresh is SessionClosedException { CloseCode: SessionCloseCode.InternalError },
+                $"the refresh threw {refresh}"
+            );
+            Expect.That(calls == 1, $"provider calls {calls}");
+
+            var disposedClient = client;
+            var dispose = disposedClient.DisposeAsync().AsTask();
+            client = null;
+            Expect.That(!dispose.IsCompleted, "the dispose left the close running");
+            transport.EndClose(closeFails ? new InvalidOperationException("close-boom") : null);
+            var raised = await Catch(dispose).ConfigureAwait(false);
+            Expect.That(raised is null, $"the dispose raised {raised}");
+            Expect.That(
+                disposedClient.HandshakeCloseEnded.IsCompleted,
+                "the close is still running"
+            );
+        }
+        finally
+        {
+            if (client is not null)
+            {
+                transport?.EndClose(null);
+                await client.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>
+    /// OT-SES-228: while the failed-provider close is still pending, an explicit <see cref="SessionClient.CloseAsync"/>
+    /// must not overwrite <c>internal-error</c> with <c>done</c> or send a second transport close.
+    /// </summary>
+    [Test]
+    public async Task OtSes228_CloseAsyncDuringPendingProviderFailureCloseDoesNotSendDone()
+    {
+        var pair = new MemoryDuplexPair(
+            SessionTransportKind.WebTransport,
+            SessionCodecKind.MessagePack
+        );
+        PendingCloseSession? transport = null;
+        SessionClient? client = null;
+        try
+        {
+            transport = new PendingCloseSession(pair.Client, static () => { });
+            var failure = new InvalidOperationException("the token source is down");
+            client = new SessionClient(
+                transport,
+                new SessionClientOptions { CatalogVersion = "2.1" },
+                (_, _) => ValueTask.FromException<string?>(failure)
+            );
+
+            var thrown = await Catch(client.HandshakeAsync(CancellationToken.None).AsTask())
+                .ConfigureAwait(false);
+            Expect.That(ReferenceEquals(thrown, failure), $"the handshake threw {thrown}");
+            Expect.That(
+                transport.CloseCode == SessionCloseCode.InternalError,
+                $"close code {transport.CloseCode}"
+            );
+            Expect.That(transport.CloseCount == 1, $"close count {transport.CloseCount}");
+            Expect.That(!client.HandshakeCloseEnded.IsCompleted, "the close is not pending");
+
+            await client.CloseAsync(CancellationToken.None).ConfigureAwait(false);
+
+            Expect.That(
+                transport.CloseCode == SessionCloseCode.InternalError,
+                $"close code after CloseAsync {transport.CloseCode}"
+            );
+            Expect.That(
+                transport.CloseCount == 1,
+                $"CloseAsync sent a second close (count {transport.CloseCount})"
+            );
+            Expect.That(
+                transport.CloseCodes.All(code => code == SessionCloseCode.InternalError),
+                $"close codes {string.Join(',', transport.CloseCodes)}"
+            );
+
+            var dispose = client.DisposeAsync().AsTask();
+            client = null;
+            transport.EndClose(null);
+            var raised = await Catch(dispose).ConfigureAwait(false);
+            Expect.That(raised is null, $"the dispose raised {raised}");
+        }
+        finally
+        {
+            if (client is not null)
+            {
+                transport?.EndClose(null);
+                await client.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>A provider that fails after its caller cancelled has still failed: the session is closed.</summary>
+    [Test]
+    public async Task OtSes228_AProviderThatThrowsAfterTheCallerCancelledStillCloses()
+    {
+        var pair = new MemoryDuplexPair(
+            SessionTransportKind.WebTransport,
+            SessionCodecKind.MessagePack
+        );
+        using var caller = new CancellationTokenSource();
+        var failure = new InvalidOperationException("the token source is down");
+        await using var client = new SessionClient(
+            pair.Client,
+            new SessionClientOptions { CatalogVersion = "2.1" },
+            async (_, _) =>
+            {
+                await caller.CancelAsync().ConfigureAwait(false);
+                throw failure;
+            }
+        );
+
+        var thrown = await Catch(client.HandshakeAsync(caller.Token).AsTask())
+            .ConfigureAwait(false);
+        Expect.That(ReferenceEquals(thrown, failure), $"the handshake threw {thrown}");
+        Expect.That(
+            pair.Server.CloseCode == SessionCloseCode.InternalError,
+            $"server close code {pair.Server.CloseCode}"
+        );
+    }
+
+    /// <summary>
+    /// A session that records its close code at once and whose close then stays pending until the test ends it or its
+    /// token is cancelled, as a WebTransport close does while the peer leaves the CONNECT stream open.
+    /// </summary>
+    private sealed class PendingCloseSession(IDuplexSession inner, Action closing) : IDuplexSession
+    {
+        private readonly TaskCompletionSource _end = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        private readonly List<SessionCloseCode> _closeCodes = [];
+        private SessionCloseCode? _closeCode;
+
+        internal int CloseCount => _closeCodes.Count;
+
+        internal IReadOnlyList<SessionCloseCode> CloseCodes => _closeCodes;
+
+        internal void EndClose(Exception? fault)
+        {
+            if (fault is null)
+            {
+                _end.TrySetResult();
+            }
+            else
+            {
+                _end.TrySetException(fault);
+            }
+        }
+
+        public SessionTransportKind Transport => inner.Transport;
+
+        public SessionCodecKind Codec => inner.Codec;
+
+        public IDuplexStream Control => inner.Control;
+
+        public SessionCloseCode? CloseCode => _closeCode ?? inner.CloseCode;
+
+        public Task WhenClosed => inner.WhenClosed;
+
+        public event Action<ReadOnlyMemory<byte>>? DatagramReceived
+        {
+            add => inner.DatagramReceived += value;
+            remove => inner.DatagramReceived -= value;
+        }
+
+        public ValueTask<IDuplexStream> OpenStreamAsync(CancellationToken cancellationToken) =>
+            inner.OpenStreamAsync(cancellationToken);
+
+        public IAsyncEnumerable<IDuplexStream> AcceptStreamsAsync(
+            CancellationToken cancellationToken
+        ) => inner.AcceptStreamsAsync(cancellationToken);
+
+        public ValueTask SendDatagramAsync(
+            ReadOnlyMemory<byte> payload,
+            CancellationToken cancellationToken
+        ) => inner.SendDatagramAsync(payload, cancellationToken);
+
+        public void ObservePeerClose(SessionCloseCode code) => inner.ObservePeerClose(code);
+
+        public async ValueTask CloseAsync(
+            SessionCloseCode code,
+            CancellationToken cancellationToken
+        )
+        {
+            _closeCodes.Add(code);
+            _closeCode = code;
+            closing();
+            await _end.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await inner.CloseAsync(code, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>A handshake that its caller cancels is no failure of the provider: no <c>internal-error</c> is sent.</summary>
+    [Test]
+    public async Task OtSes228_ACancelledHandshakeIsNoFailureOfTheProvider()
+    {
+        var pair = new MemoryDuplexPair(
+            SessionTransportKind.WebTransport,
+            SessionCodecKind.MessagePack
+        );
+        await using var client = new SessionClient(
+            pair.Client,
+            new SessionClientOptions { CatalogVersion = "2.1" },
+            async (_, cancellationToken) =>
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+                return "never";
+            }
+        );
+        using var caller = new CancellationTokenSource();
+        var handshake = client.HandshakeAsync(caller.Token).AsTask();
         var hello = await ReadServerControlAsync(pair).ConfigureAwait(false);
         Expect.That(hello.Type == FrameType.Hello, $"got {hello.Type}");
-        var next = pair.Server.Control.ReadAsync(CancellationToken.None).AsTask();
-        Expect.That(!next.IsCompleted, "an AUTHENTICATE followed the refused token");
+
+        await caller.CancelAsync().ConfigureAwait(false);
+        var cancelled = false;
+        try
+        {
+            await handshake.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            cancelled = true;
+        }
+
+        Expect.That(cancelled, "the cancelled handshake did not throw");
+        Expect.That(
+            pair.Server.CloseCode is null,
+            $"the client closed {pair.Server.CloseCode} for a cancelled handshake"
+        );
     }
 
     private static async Task HandshakeAsync(

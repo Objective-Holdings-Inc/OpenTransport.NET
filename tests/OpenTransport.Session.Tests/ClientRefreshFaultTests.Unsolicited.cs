@@ -237,7 +237,7 @@ internal sealed partial class ClientRefreshFaultTests
                 TimeProvider = new ManualTimeProvider(SessionHarness.Start),
                 EnableAutoRefresh = false,
             },
-            (_, _) => new ValueTask<string>("member-" + Guid.NewGuid())
+            (_, _) => new ValueTask<string?>("member-" + Guid.NewGuid())
         );
         var events = Watch(client);
         await HandshakeAsync(pair, client, TimeSpan.FromHours(1)).ConfigureAwait(false);
@@ -289,7 +289,7 @@ internal sealed partial class ClientRefreshFaultTests
                 TimeProvider = new ManualTimeProvider(SessionHarness.Start),
                 EnableAutoRefresh = false,
             },
-            (_, _) => new ValueTask<string>("member-" + Guid.NewGuid())
+            (_, _) => new ValueTask<string?>("member-" + Guid.NewGuid())
         );
         await HandshakeAsync(pair, client, TimeSpan.FromHours(1)).ConfigureAwait(false);
         var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -361,7 +361,7 @@ internal sealed partial class ClientRefreshFaultTests
                 TimeProvider = new ManualTimeProvider(SessionHarness.Start),
                 EnableAutoRefresh = false,
             },
-            anonymous ? null : (_, _) => new ValueTask<string>("member-" + Guid.NewGuid())
+            anonymous ? null : (_, _) => new ValueTask<string?>("member-" + Guid.NewGuid())
         );
 
     private static ClientEvents Watch(SessionClient client)

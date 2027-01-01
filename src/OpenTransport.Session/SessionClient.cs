@@ -57,6 +57,13 @@ public sealed class SessionClient : IAsyncDisposable
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
     private string? _lastToken;
 
+    // Set by the handshake when the provider returned null: AUTHENTICATE carried null, so the session is anonymous
+    // like one of a client without a provider, and it cannot be refreshed (OT-SES-226).
+    private bool _providedNoToken;
+
+    // The close of a handshake whose provider failed. The handshake does not wait for it; the dispose does.
+    private Task? _handshakeClose;
+
     private readonly object _scheduleGate = new();
     private ITimer? _refreshTimer;
 
@@ -109,8 +116,11 @@ public sealed class SessionClient : IAsyncDisposable
     /// <param name="transport">The abstract duplex session.</param>
     /// <param name="options">The client options.</param>
     /// <param name="tokens">
-    /// The token source; invoked for every <c>REFRESH</c> (OT-SES-258). <see langword="null"/> opens an anonymous
-    /// session (OT-SES-226): <c>AUTHENTICATE</c> carries a null token, and the session is never refreshed.
+    /// The token source; invoked for <c>AUTHENTICATE</c> and for every <c>REFRESH</c> (OT-SES-258).
+    /// <see langword="null"/>, or a source that returns <see langword="null"/> for <c>AUTHENTICATE</c>, asks for an
+    /// anonymous session (OT-SES-226): <c>AUTHENTICATE</c> carries a null token, the server decides whether to accept
+    /// it, and the session is never refreshed. An empty string for <c>AUTHENTICATE</c> fails the handshake
+    /// (OT-SES-228).
     /// </param>
     public SessionClient(
         IDuplexSession transport,
@@ -209,7 +219,15 @@ public sealed class SessionClient : IAsyncDisposable
     /// <c>PROBLEM</c> is read; <see cref="CloseCode"/> is then the server's code.
     /// </para>
     /// <para>
-    /// Any exception this method throws ends the client session.
+    /// A token provider that throws, or returns an empty string, fails the handshake: the client closes
+    /// <see cref="SessionCloseCode.InternalError"/>, the client session ends and this throws the exception
+    /// (OT-SES-228). It does not wait for the close; <see cref="DisposeAsync"/> does. A provider that returns
+    /// <see langword="null"/> has not failed: <c>AUTHENTICATE</c> carries a null token, as for a client without a
+    /// provider (OT-SES-226).
+    /// </para>
+    /// <para>
+    /// Cancelling <paramref name="cancellationToken"/>, or a failure of the transport, during the wait for the close
+    /// throws and ends the client session. Any exception this method throws ends the client session.
     /// </para>
     /// </remarks>
     public async ValueTask HandshakeAsync(CancellationToken cancellationToken)
@@ -229,9 +247,41 @@ public sealed class SessionClient : IAsyncDisposable
             );
             await WriteControlAsync(hello, cancellationToken).ConfigureAwait(false);
 
-            var token = _tokens is null
-                ? null
-                : await ProvideAsync(_tokens, false, cancellationToken).ConfigureAwait(false);
+            string? token = null;
+            if (_tokens is not null)
+            {
+                try
+                {
+                    token = await _tokens(false, cancellationToken).ConfigureAwait(false);
+                    // Only null is "no token" (OT-SES-226); an empty string is a provider failure (OT-SES-228).
+                    if (token is { Length: 0 })
+                    {
+                        throw new InvalidOperationException(
+                            "The access token provider returned an empty token for AUTHENTICATE; return null for an anonymous session (OT-SES-226, OT-SES-228)."
+                        );
+                    }
+                }
+                catch (Exception ex)
+                    when (ex is not OperationCanceledException
+                        || !cancellationToken.IsCancellationRequested
+                    )
+                {
+                    // OT-SES-228: the failure is reported now, not after the peer or the transport has taken the close.
+                    // Claim the public close so an explicit CloseAsync while the failed-provider close is still
+                    // pending cannot overwrite _localClose with Done or send a second transport close.
+                    _localClose = SessionCloseCode.InternalError;
+                    Interlocked.Exchange(ref _closed, 1);
+                    Volatile.Write(ref _handshakeClose, CloseAfterProviderFailureAsync());
+                    await EndHandshakeAsync().ConfigureAwait(false);
+                    throw;
+                }
+
+                if (token is null)
+                {
+                    _providedNoToken = true;
+                }
+            }
+
             _lastToken = token;
             var authenticate = FrameBytes.Encode(
                 FrameType.Authenticate,
@@ -394,6 +444,31 @@ public sealed class SessionClient : IAsyncDisposable
         }
     }
 
+    // Ignores the caller's token: a caller that cancels now must not cut off the close.
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "The handshake throws the provider's exception, which is the failure to report (OT-SES-228): raising a failure of the close from the dispose would replace it in an await using. The client session has ended either way, and the dispose of the transport releases the connection."
+    )]
+    private async Task CloseAfterProviderFailureAsync()
+    {
+        try
+        {
+            await CloseAsync(SessionCloseCode.InternalError, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Not reported, see the justification above.
+        }
+    }
+
+    /// <summary>
+    /// Completes when the close of a handshake whose token provider failed has ended, and never faults. The owner of the
+    /// transport waits for it before it disposes the transport, which would cut the close off.
+    /// </summary>
+    internal Task HandshakeCloseEnded => Volatile.Read(ref _handshakeClose) ?? Task.CompletedTask;
+
     private async ValueTask EndHandshakeAsync()
     {
         EndSession();
@@ -413,8 +488,9 @@ public sealed class SessionClient : IAsyncDisposable
     /// </param>
     /// <returns>The new remaining lifetime.</returns>
     /// <exception cref="InvalidOperationException">
-    /// The session is anonymous (OT-SES-226): it cannot be refreshed. Or the token source returned the token of the
-    /// last <c>REFRESH</c> again after the client asked for a new one: a token is never sent twice (OT-SES-258), and
+    /// The session is anonymous (OT-SES-226), because the client has no token source or the source returned
+    /// <see langword="null"/> for <c>AUTHENTICATE</c>: it cannot be refreshed. Or the token source returned no token, or returned the token of
+    /// the last <c>REFRESH</c> again after the client asked for a new one: a token is never sent twice (OT-SES-258), and
     /// no <c>REFRESH</c> was written.
     /// </exception>
     /// <remarks>
@@ -442,7 +518,7 @@ public sealed class SessionClient : IAsyncDisposable
         CancellationToken cancellationToken
     )
     {
-        if (_tokens is null)
+        if (_tokens is null || _providedNoToken)
         {
             throw new InvalidOperationException(
                 "An anonymous session cannot be refreshed (OT-SES-226); open a new session with a token."
@@ -681,7 +757,10 @@ public sealed class SessionClient : IAsyncDisposable
     }
 
     /// <inheritdoc />
-    /// <remarks>Raises the exception a refresh callback threw when no <see cref="RefreshAuthenticationAsync"/> took it.</remarks>
+    /// <remarks>
+    /// Raises the exception a refresh callback threw when no <see cref="RefreshAuthenticationAsync"/> took it. After a
+    /// handshake that failed because the token provider threw, it waits until the transport has ended the close.
+    /// </remarks>
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -711,6 +790,7 @@ public sealed class SessionClient : IAsyncDisposable
             }
         }
 
+        await HandshakeCloseEnded.ConfigureAwait(false);
         Interlocked.Exchange(ref _callbackFault, null)?.Throw();
     }
 
@@ -951,7 +1031,7 @@ public sealed class SessionClient : IAsyncDisposable
     private void ApplyLifetime(TimeSpan lifetime, long floorFrom)
     {
         Volatile.Write(ref _lifetimeTicks, lifetime.Ticks);
-        if (_options.EnableAutoRefresh && _tokens is not null)
+        if (_options.EnableAutoRefresh && _tokens is not null && !_providedNoToken)
         {
             // OT-SES-258 and OT-SES-265: the later of the schedule and the floor, on the monotonic clock. The lifetime the
             // peer sends never moves the floor.
@@ -1102,8 +1182,8 @@ public sealed class SessionClient : IAsyncDisposable
         Keep(failure);
     }
 
-    // A provider that returns null (a nullable-oblivious caller, or null!) would quietly make an anonymous session
-    // and schedule refreshes with no credential; an anonymous client passes no provider at all (OpenTransport.NET-archive#171).
+    // The token of a REFRESH, which is never null: a provider that returns none has failed this refresh (OT-SES-263).
+    // Only AUTHENTICATE may go without a token (OT-SES-226).
     private static async ValueTask<string> ProvideAsync(
         AccessTokenProvider tokens,
         bool forceRefresh,
@@ -1113,7 +1193,7 @@ public sealed class SessionClient : IAsyncDisposable
         var token = await tokens(forceRefresh, cancellationToken).ConfigureAwait(false);
         return string.IsNullOrEmpty(token)
             ? throw new InvalidOperationException(
-                "The access token provider returned no token; an anonymous session passes no provider."
+                "The access token provider returned no token for a REFRESH (OT-SES-263)."
             )
             : token;
     }

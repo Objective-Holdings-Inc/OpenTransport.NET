@@ -840,7 +840,7 @@ internal sealed partial class CrossAssemblyCompositionTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("user-token")
+            static (_, _) => new ValueTask<string?>("user-token")
         );
         await using var clientLifetime = client.ConfigureAwait(false);
         await client
@@ -1091,7 +1091,7 @@ internal sealed partial class CrossAssemblyCompositionTests
                     CatalogVersion = catalog.Version,
                     EnableAutoRefresh = false,
                 },
-                token is null ? null : (_, _) => new ValueTask<string>(token)
+                token is null ? null : (_, _) => new ValueTask<string?>(token)
             );
             await using var clientLifetime = client.ConfigureAwait(false);
             await client

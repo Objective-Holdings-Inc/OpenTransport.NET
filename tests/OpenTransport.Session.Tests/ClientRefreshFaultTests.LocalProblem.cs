@@ -43,7 +43,7 @@ internal sealed partial class ClientRefreshFaultTests
             pair,
             time,
             auto: false,
-            (_, _) => new ValueTask<string>("member-" + Guid.NewGuid())
+            (_, _) => new ValueTask<string?>("member-" + Guid.NewGuid())
         );
         using var reported = new SemaphoreSlim(0);
         client.AuthenticationRefreshFailed += _ => reported.Release();
@@ -85,7 +85,7 @@ internal sealed partial class ClientRefreshFaultTests
             pair,
             time,
             auto: false,
-            (_, _) => new ValueTask<string>("member-" + Guid.NewGuid())
+            (_, _) => new ValueTask<string?>("member-" + Guid.NewGuid())
         );
         var told = new System.Collections.Generic.List<Problem?>();
         using var reported = new SemaphoreSlim(0);
@@ -143,7 +143,7 @@ internal sealed partial class ClientRefreshFaultTests
             pair,
             time,
             auto: true,
-            (_, _) => new ValueTask<string>("member-" + Guid.NewGuid())
+            (_, _) => new ValueTask<string?>("member-" + Guid.NewGuid())
         );
         var told = new System.Collections.Generic.List<Problem?>();
         using var reported = new SemaphoreSlim(0);
@@ -197,7 +197,7 @@ internal sealed partial class ClientRefreshFaultTests
             pair,
             time,
             auto: true,
-            (_, _) => new ValueTask<string>("member-" + Guid.NewGuid())
+            (_, _) => new ValueTask<string?>("member-" + Guid.NewGuid())
         );
         var told = new System.Collections.Generic.List<Problem?>();
         using var reported = new SemaphoreSlim(0);

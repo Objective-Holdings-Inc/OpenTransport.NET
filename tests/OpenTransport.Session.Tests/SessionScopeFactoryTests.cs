@@ -45,7 +45,7 @@ internal sealed class SessionScopeFactoryTests
                     CatalogVersion = catalog.Version,
                     EnableAutoRefresh = false,
                 },
-                static (_, _) => new ValueTask<string>("refused")
+                static (_, _) => new ValueTask<string?>("refused")
             )
         )
         {
@@ -104,7 +104,7 @@ internal sealed class SessionScopeFactoryTests
                     CatalogVersion = catalog.Version,
                     EnableAutoRefresh = false,
                 },
-                static (_, _) => new ValueTask<string>("member")
+                static (_, _) => new ValueTask<string?>("member")
             )
         )
         {
@@ -233,7 +233,7 @@ internal sealed class SessionScopeFactoryTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("member")
+            static (_, _) => new ValueTask<string?>("member")
         );
         timeoutServer.Start();
         var handshakeTask = timeoutClient.HandshakeAsync(CancellationToken.None).AsTask();
@@ -303,7 +303,7 @@ internal sealed class SessionScopeFactoryTests
             (_, _) =>
             {
                 var current = Interlocked.Increment(ref tokenIndex);
-                return new ValueTask<string>(
+                return new ValueTask<string?>(
                     current == 1 ? "member"
                     : current == 2 ? "member-promoted"
                     : "member-demoted"
@@ -386,7 +386,7 @@ internal sealed class SessionScopeFactoryTests
                 EnableAutoRefresh = false,
             },
             (_, _) =>
-                new ValueTask<string>(
+                new ValueTask<string?>(
                     Interlocked.Increment(ref tokenIndex) == 1 ? "member" : "member-demoted"
                 )
         );
@@ -449,7 +449,7 @@ internal sealed class SessionScopeFactoryTests
                         CatalogVersion = catalog.Version,
                         EnableAutoRefresh = false,
                     },
-                    static (_, _) => new ValueTask<string>("member")
+                    static (_, _) => new ValueTask<string?>("member")
                 )
             )
             {
@@ -1312,7 +1312,7 @@ internal sealed class SessionScopeFactoryTests
                 CatalogVersion = new DeskCatalog().Version,
                 EnableAutoRefresh = false,
             },
-            (_, _) => new ValueTask<string>(token)
+            (_, _) => new ValueTask<string?>(token)
         );
 
     /// <summary>A session whose scope has a refresh hook that stays until the test releases
@@ -1364,7 +1364,7 @@ internal sealed class SessionScopeFactoryTests
                     EnableAutoRefresh = false,
                 },
                 (_, _) =>
-                    new ValueTask<string>(Interlocked.Increment(ref tokens) == 1 ? first : next)
+                    new ValueTask<string?>(Interlocked.Increment(ref tokens) == 1 ? first : next)
             );
         }
 
@@ -1620,7 +1620,7 @@ internal sealed class SessionScopeFactoryTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("member")
+            static (_, _) => new ValueTask<string?>("member")
         );
         server.Start();
         var threwClosed = false;

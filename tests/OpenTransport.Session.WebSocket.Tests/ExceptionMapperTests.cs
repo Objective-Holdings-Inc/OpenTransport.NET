@@ -503,7 +503,7 @@ internal sealed class ExceptionMapperTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("member")
+            static (_, _) => new ValueTask<string?>("member")
         );
         await using var clientLifetime = client.ConfigureAwait(false);
         server.Start();

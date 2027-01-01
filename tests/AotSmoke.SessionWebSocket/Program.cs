@@ -50,7 +50,7 @@ try
         .ConnectAsync(
             new Uri("http://127.0.0.1/desk-ws"),
             options,
-            static (_, _) => new ValueTask<string>("member"),
+            static (_, _) => new ValueTask<string?>("member"),
             ["opentransport.1.msgpack"]
         )
         .ConfigureAwait(false);
@@ -88,7 +88,7 @@ try
         .ConnectAsync(
             address.Uri,
             new SessionClientOptions { CatalogVersion = "2.1", EnableAutoRefresh = false },
-            static (_, _) => new ValueTask<string>("member"),
+            static (_, _) => new ValueTask<string?>("member"),
             [ProtocolTokens.Json],
             cancellationToken: stop.Token
         )

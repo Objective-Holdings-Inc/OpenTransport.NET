@@ -69,7 +69,7 @@ internal sealed partial class ClientRefreshFaultTests
             pair,
             time,
             auto: false,
-            (_, _) => new ValueTask<string>("member-" + Guid.NewGuid())
+            (_, _) => new ValueTask<string?>("member-" + Guid.NewGuid())
         );
         Problem? reported = null;
         client.AuthenticationRefreshFailed += problem => reported = problem;

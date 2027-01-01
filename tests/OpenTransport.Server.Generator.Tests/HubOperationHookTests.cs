@@ -187,7 +187,7 @@ internal sealed class HubOperationHookTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("t1")
+            static (_, _) => new ValueTask<string?>("t1")
         );
         await using var clientLifetime = client.ConfigureAwait(false);
         await client
@@ -442,7 +442,7 @@ internal sealed class HubOperationHookTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            (_, _) => new ValueTask<string>(currentToken)
+            (_, _) => new ValueTask<string?>(currentToken)
         );
         await using var clientLifetime = client.ConfigureAwait(false);
         await client
@@ -592,7 +592,7 @@ internal sealed class HubOperationHookTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("t1")
+            static (_, _) => new ValueTask<string?>("t1")
         );
         await using var clientLifetime = client.ConfigureAwait(false);
         await client
@@ -728,7 +728,7 @@ internal sealed class HubOperationHookTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("t1")
+            static (_, _) => new ValueTask<string?>("t1")
         );
         await using var clientLifetime = client.ConfigureAwait(false);
         await client
@@ -900,7 +900,7 @@ internal sealed class HubOperationHookTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("t1")
+            static (_, _) => new ValueTask<string?>("t1")
         );
         await using var clientLifetime = client.ConfigureAwait(false);
         await client
@@ -1063,7 +1063,7 @@ internal sealed class HubOperationHookTests
                     CatalogVersion = catalog.Version,
                     EnableAutoRefresh = false,
                 },
-                static (_, _) => new ValueTask<string>("t1")
+                static (_, _) => new ValueTask<string?>("t1")
             );
             await using var clientLifetime = client.ConfigureAwait(false);
             await client
@@ -1207,7 +1207,7 @@ internal sealed class HubOperationHookTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("t1")
+            static (_, _) => new ValueTask<string?>("t1")
         );
         await using var clientLifetime = client.ConfigureAwait(false);
         await client
@@ -1344,7 +1344,7 @@ internal sealed class HubOperationHookTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("t1")
+            static (_, _) => new ValueTask<string?>("t1")
         );
         await using var clientDispose = client.ConfigureAwait(false);
         await client
@@ -1470,7 +1470,7 @@ internal sealed class HubOperationHookTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("t1")
+            static (_, _) => new ValueTask<string?>("t1")
         );
         await using var clientDispose = client.ConfigureAwait(false);
         await client

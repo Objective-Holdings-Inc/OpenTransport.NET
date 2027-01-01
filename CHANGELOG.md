@@ -4,6 +4,23 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### A token provider returning null at connect (`OpenTransport.Session`; `OpenTransport#145`, OT-SES-226, OT-SES-228)
+
+- **Breaking change:** `AccessTokenProvider` now returns `ValueTask<string?>` instead of `ValueTask<string>`. Because
+  `ValueTask<T>` is invariant, method groups and non-`async` lambdas returning `ValueTask<string>` must change their
+  return type to `ValueTask<string?>`. Only `null` means "no token" (owner decision 2026-12-29).
+- **Behaviour change:** an `AccessTokenProvider` that returns `null` for `AUTHENTICATE` no longer fails the handshake
+  with `InvalidOperationException`. The client sends a null token, as a client without a provider does, and the server
+  decides: with `SessionOptions.AllowAnonymous` the session is anonymous, without it the server refuses it 401
+  `unauthenticated`. The client never refreshes an anonymous session, and `RefreshAuthenticationAsync` throws
+  `InvalidOperationException` on it.
+- **Behaviour change:** a provider that throws for `AUTHENTICATE` still fails the handshake with its exception, and the
+  client now closes the session `internal-error`. It left the session open. The exception does not wait for the close;
+  the dispose of the client session does.
+- **Behaviour change (owner decision N9, 2026-12-29, relayed):** an empty string for `AUTHENTICATE` is a provider
+  failure (`InvalidOperationException`, closes `internal-error`, writes no `AUTHENTICATE`).
+- Null or empty for a `REFRESH` is a failed refresh, as before (OT-SES-263; awaiting owner confirmation in P139).
+
 ### Opt-in per-operation hook before hub operations (`OpenTransport.Session`, `OpenTransport.Session.WebSocket`, `OpenTransport.Server.Generator`; #278)
 
 - New `IOpenTransportHubOperationHook` (`BeforeOperationAsync(IServiceProvider, CallContext, OperationDescriptor, CancellationToken)`):

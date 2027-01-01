@@ -199,7 +199,7 @@ internal sealed partial class ClientRefreshFaultTests
                     pair,
                     time,
                     false,
-                    (_, _) => new ValueTask<string>("m" + Guid.NewGuid())
+                    (_, _) => new ValueTask<string?>("m" + Guid.NewGuid())
                 );
                 await HandshakeAsync(pair, client, TimeSpan.FromSeconds(300)).ConfigureAwait(false);
                 var refresh = client.RefreshAuthenticationAsync(CancellationToken.None).AsTask();
@@ -236,7 +236,7 @@ internal sealed partial class ClientRefreshFaultTests
                     pair,
                     time,
                     false,
-                    (_, _) => new ValueTask<string>("m" + Guid.NewGuid())
+                    (_, _) => new ValueTask<string?>("m" + Guid.NewGuid())
                 );
                 await HandshakeAsync(pair, client, TimeSpan.FromSeconds(300)).ConfigureAwait(false);
                 var refresh = client.RefreshAuthenticationAsync(CancellationToken.None).AsTask();
@@ -271,7 +271,7 @@ internal sealed partial class ClientRefreshFaultTests
                     pair,
                     time,
                     false,
-                    (_, _) => new ValueTask<string>("m" + Guid.NewGuid())
+                    (_, _) => new ValueTask<string?>("m" + Guid.NewGuid())
                 );
                 await HandshakeAsync(pair, client, TimeSpan.FromSeconds(300)).ConfigureAwait(false);
                 var first = client.RefreshAuthenticationAsync(CancellationToken.None).AsTask();
@@ -373,7 +373,7 @@ internal sealed partial class ClientRefreshFaultTests
                     pair,
                     time,
                     false,
-                    (_, _) => new ValueTask<string>("m" + Guid.NewGuid())
+                    (_, _) => new ValueTask<string?>("m" + Guid.NewGuid())
                 );
                 await HandshakeAsync(pair, client, TimeSpan.FromSeconds(300)).ConfigureAwait(false);
                 var refresh = client.RefreshAuthenticationAsync(CancellationToken.None).AsTask();
@@ -531,7 +531,7 @@ internal sealed partial class ClientRefreshFaultTests
                     pair,
                     time,
                     false,
-                    (_, _) => new ValueTask<string>("m" + Guid.NewGuid())
+                    (_, _) => new ValueTask<string?>("m" + Guid.NewGuid())
                 );
                 client.AuthenticationRefreshed += _ =>
                     throw new ArgumentOutOfRangeException("x", "cb");
@@ -580,7 +580,7 @@ internal sealed partial class ClientRefreshFaultTests
                     pair,
                     time,
                     false,
-                    (_, _) => new ValueTask<string>("m" + Guid.NewGuid())
+                    (_, _) => new ValueTask<string?>("m" + Guid.NewGuid())
                 );
                 client.AuthenticationRefreshed += _ =>
                     throw new ArgumentOutOfRangeException("x", "cb");
@@ -676,7 +676,7 @@ internal sealed partial class ClientRefreshFaultTests
                     pair,
                     time,
                     i % 2 == 0,
-                    (_, _) => new ValueTask<string>("m" + Guid.NewGuid())
+                    (_, _) => new ValueTask<string?>("m" + Guid.NewGuid())
                 );
                 await HandshakeAsync(pair, client, TimeSpan.FromSeconds(300)).ConfigureAwait(false);
                 Exception? e;
@@ -732,7 +732,7 @@ internal sealed partial class ClientRefreshFaultTests
                     pair,
                     time,
                     false,
-                    (_, _) => new ValueTask<string>("m" + Guid.NewGuid())
+                    (_, _) => new ValueTask<string?>("m" + Guid.NewGuid())
                 );
                 await HandshakeAsync(pair, client, TimeSpan.FromSeconds(300)).ConfigureAwait(false);
                 using var start = new Barrier(3);

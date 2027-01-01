@@ -51,7 +51,9 @@ public static class WebTransportSessionConnector
     /// (OT-SES-021). A value outside those bounds throws here.
     /// </param>
     /// <param name="tokens">
-    /// The access-token provider, or <see langword="null"/> for an anonymous session (OT-SES-226).
+    /// The access-token provider, or <see langword="null"/> for an anonymous session (OT-SES-226). A provider that
+    /// returns <see langword="null"/> for <c>AUTHENTICATE</c> asks for an anonymous session too; an empty string fails
+    /// the handshake (OT-SES-228).
     /// </param>
     /// <param name="offeredProtocols">The protocol tokens, in preference order.</param>
     /// <param name="cancellationToken">Cancels the connect.</param>
@@ -372,6 +374,7 @@ public sealed class WebTransportClientSession : IAsyncDisposable
             return;
         }
 
+        await Client.HandshakeCloseEnded.ConfigureAwait(false);
         await _transport.DisposeAsync().ConfigureAwait(false);
         await Client.DisposeAsync().ConfigureAwait(false);
     }

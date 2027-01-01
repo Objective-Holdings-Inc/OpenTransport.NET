@@ -324,7 +324,7 @@ internal sealed class ScopeInitializerTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("u1")
+            static (_, _) => new ValueTask<string?>("u1")
         );
         await using var clientLifetime = client.ConfigureAwait(false);
         await client
@@ -568,7 +568,7 @@ internal sealed class ScopeInitializerTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("u1")
+            static (_, _) => new ValueTask<string?>("u1")
         );
         await using var clientLifetime = client.ConfigureAwait(false);
         await client
@@ -808,7 +808,7 @@ internal sealed class ScopeInitializerTests
                     EnableAutoRefresh = false,
                 },
                 (_, _) =>
-                    new ValueTask<string>(
+                    new ValueTask<string?>(
                         Interlocked.Increment(ref tokenIndex) == 1 ? "u1" : "u1-r"
                     )
             );
@@ -867,7 +867,7 @@ internal sealed class ScopeInitializerTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("u1")
+            static (_, _) => new ValueTask<string?>("u1")
         );
         await using var failClientLifetime = failClient.ConfigureAwait(false);
         failServer.Start();
@@ -1164,7 +1164,7 @@ internal sealed class ScopeInitializerTests
                     CatalogVersion = catalog.Version,
                     EnableAutoRefresh = false,
                 },
-                (_, _) => new ValueTask<string>($"t{Interlocked.Increment(ref tokenCalls)}"),
+                (_, _) => new ValueTask<string?>($"t{Interlocked.Increment(ref tokenCalls)}"),
                 [ProtocolTokens.Json]
             )
             .AsTask()
@@ -1392,7 +1392,7 @@ internal sealed class ScopeInitializerTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            (_, _) => new ValueTask<string>(token)
+            (_, _) => new ValueTask<string?>(token)
         );
 
     private static async Task ExpectDisposalsAsync(SemaphoreSlim disposals, int count)

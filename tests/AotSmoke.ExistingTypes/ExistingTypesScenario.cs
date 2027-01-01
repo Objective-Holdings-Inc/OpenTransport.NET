@@ -433,7 +433,7 @@ internal static class ExistingTypesScenario
                     CatalogVersion = LinksCatalog.Version,
                     EnableAutoRefresh = false,
                 },
-                (_, _) => ValueTask.FromResult("user")
+                (_, _) => ValueTask.FromResult<string?>("user")
             ),
             new SessionServer(
                 pair.Server,

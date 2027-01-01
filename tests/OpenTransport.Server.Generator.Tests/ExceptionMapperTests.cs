@@ -152,7 +152,7 @@ internal sealed class ExceptionMapperTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("u1")
+            static (_, _) => new ValueTask<string?>("u1")
         );
         await using var clientLifetime = client.ConfigureAwait(false);
         server.Start();
@@ -524,7 +524,7 @@ internal sealed class ExceptionMapperTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("u1")
+            static (_, _) => new ValueTask<string?>("u1")
         );
         await using var clientLifetime = client.ConfigureAwait(false);
         server.Start();
@@ -733,7 +733,7 @@ internal sealed class ExceptionMapperTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("u1")
+            static (_, _) => new ValueTask<string?>("u1")
         );
         await using var clientLifetime = client.ConfigureAwait(false);
         server.Start();
@@ -946,7 +946,7 @@ internal sealed class ExceptionMapperTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("u1")
+            static (_, _) => new ValueTask<string?>("u1")
         );
         await using var validatingClientLifetime = validatingClient.ConfigureAwait(false);
         validatingServer.Start();
@@ -1114,7 +1114,7 @@ internal sealed class ExceptionMapperTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("u1")
+            static (_, _) => new ValueTask<string?>("u1")
         );
         await using var clientLifetime = client.ConfigureAwait(false);
         server.Start();
@@ -1252,7 +1252,7 @@ internal sealed class ExceptionMapperTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("u1")
+            static (_, _) => new ValueTask<string?>("u1")
         );
         await using var clientLifetime = client.ConfigureAwait(false);
         server.Start();
@@ -1498,7 +1498,7 @@ internal sealed class ExceptionMapperTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("u1")
+            static (_, _) => new ValueTask<string?>("u1")
         );
         await using var clientLifetime = client.ConfigureAwait(false);
         server.Start();

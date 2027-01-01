@@ -939,7 +939,7 @@ internal sealed class SessionHardeningTests
         await using var client = new SessionClient(
             pair.Client,
             ClientOptions(time),
-            (_, _) => new ValueTask<string>("member")
+            (_, _) => new ValueTask<string?>("member")
         );
         var handshake = client.HandshakeAsync(CancellationToken.None).AsTask();
         await ReadOneAsync(pair.Server.Control).ConfigureAwait(false);
@@ -977,7 +977,7 @@ internal sealed class SessionHardeningTests
         await using var client = new SessionClient(
             pair.Client,
             ClientOptions(time),
-            (_, _) => new ValueTask<string>("member")
+            (_, _) => new ValueTask<string?>("member")
         );
         var handshake = client.HandshakeAsync(CancellationToken.None).AsTask();
         await ReadOneAsync(pair.Server.Control).ConfigureAwait(false);
@@ -1015,7 +1015,7 @@ internal sealed class SessionHardeningTests
         await using var client = new SessionClient(
             pair.Client,
             ClientOptions(time),
-            (_, _) => new ValueTask<string>("member")
+            (_, _) => new ValueTask<string?>("member")
         );
         var handshake = client.HandshakeAsync(CancellationToken.None).AsTask();
         await ReadOneAsync(pair.Server.Control).ConfigureAwait(false);
@@ -1230,7 +1230,7 @@ internal sealed class SessionHardeningTests
         SessionClient? client = new SessionClient(
             pair.Client,
             ClientOptions(time),
-            (_, _) => new ValueTask<string>("member-" + Guid.NewGuid())
+            (_, _) => new ValueTask<string?>("member-" + Guid.NewGuid())
         );
         try
         {

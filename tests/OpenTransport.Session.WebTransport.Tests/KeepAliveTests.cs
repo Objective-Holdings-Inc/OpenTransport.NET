@@ -257,7 +257,7 @@ internal sealed class KeepAliveTests
                     new Uri("https://127.0.0.1/desk"),
                     new WebTransportClientOptions(),
                     options,
-                    static (_, _) => new ValueTask<string>("member"),
+                    static (_, _) => new ValueTask<string?>("member"),
                     [ProtocolTokens.MessagePack]
                 )
                 .Within("refused connect")

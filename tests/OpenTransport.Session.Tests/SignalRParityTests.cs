@@ -51,7 +51,7 @@ internal sealed class SignalRParityTests
             (forceRefresh, _) =>
             {
                 calls.Add(forceRefresh);
-                return new ValueTask<string>(tokens.Dequeue());
+                return new ValueTask<string?>(tokens.Dequeue());
             }
         );
         var refreshedLifetime = new Box<TimeSpan?>();
@@ -89,10 +89,10 @@ internal sealed class SignalRParityTests
                 calls++;
                 if (calls == 1)
                 {
-                    return new ValueTask<string>("member");
+                    return new ValueTask<string?>("member");
                 }
 
-                return new ValueTask<string>(forceRefresh ? "member-renewed" : "member");
+                return new ValueTask<string?>(forceRefresh ? "member-renewed" : "member");
             }
         );
         await client.HandshakeAsync(CancellationToken.None).ConfigureAwait(false);
@@ -124,7 +124,7 @@ internal sealed class SignalRParityTests
             (forceRefresh, _) =>
             {
                 forces.Add(forceRefresh);
-                return new ValueTask<string>("member");
+                return new ValueTask<string?>("member");
             }
         );
         var failed = new Box<Problem?>();
@@ -170,7 +170,7 @@ internal sealed class SignalRParityTests
                 TimeProvider = harness.Time,
                 EnableAutoRefresh = false,
             },
-            (_, _) => new ValueTask<string>(tokens.Dequeue())
+            (_, _) => new ValueTask<string?>(tokens.Dequeue())
         );
         var failed = new Box<Problem?>();
         client.AuthenticationRefreshFailed += problem => failed.Value = problem;
@@ -209,7 +209,7 @@ internal sealed class SignalRParityTests
                 TimeProvider = harness.Time,
                 EnableAutoRefresh = true,
             },
-            (_, _) => new ValueTask<string>(tokens.Dequeue())
+            (_, _) => new ValueTask<string?>(tokens.Dequeue())
         );
         client.AuthenticationRefreshed += lifetime => refreshed.TrySetResult(lifetime);
         await client.HandshakeAsync(CancellationToken.None).ConfigureAwait(false);
@@ -258,9 +258,9 @@ internal sealed class SignalRParityTests
                 step++;
                 return step switch
                 {
-                    1 => new ValueTask<string>("member"),
-                    2 => new ValueTask<string>("member-stale"),
-                    _ => new ValueTask<string>("member-renewed"),
+                    1 => new ValueTask<string?>("member"),
+                    2 => new ValueTask<string?>("member-stale"),
+                    _ => new ValueTask<string?>("member-renewed"),
                 };
             }
         );

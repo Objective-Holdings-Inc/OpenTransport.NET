@@ -102,7 +102,7 @@ internal sealed class ExceptionMapperTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("member")
+            static (_, _) => new ValueTask<string?>("member")
         );
         var activity = source.StartActivity("session-map-test");
         try
@@ -254,7 +254,7 @@ internal sealed class ExceptionMapperTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("member")
+            static (_, _) => new ValueTask<string?>("member")
         );
         server.Start();
         await client
@@ -353,7 +353,7 @@ internal sealed class ExceptionMapperTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("member")
+            static (_, _) => new ValueTask<string?>("member")
         );
         server.Start();
         await client
@@ -460,7 +460,7 @@ internal sealed class ExceptionMapperTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("member")
+            static (_, _) => new ValueTask<string?>("member")
         );
         server.Start();
         await client
@@ -522,7 +522,7 @@ internal sealed class ExceptionMapperTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("member")
+            static (_, _) => new ValueTask<string?>("member")
         );
         server.Start();
         await client
@@ -744,7 +744,7 @@ internal sealed class ExceptionMapperTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("member")
+            static (_, _) => new ValueTask<string?>("member")
         );
         server.Start();
         await client
@@ -832,7 +832,7 @@ internal sealed class ExceptionMapperTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("member")
+            static (_, _) => new ValueTask<string?>("member")
         );
         server.Start();
         await client
@@ -920,7 +920,7 @@ internal sealed class ExceptionMapperTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("member")
+            static (_, _) => new ValueTask<string?>("member")
         );
         server.Start();
         await client
@@ -987,7 +987,7 @@ internal sealed class ExceptionMapperTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("member")
+            static (_, _) => new ValueTask<string?>("member")
         );
         server.Start();
         await client
@@ -1038,7 +1038,7 @@ internal sealed class ExceptionMapperTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("member")
+            static (_, _) => new ValueTask<string?>("member")
         );
         server.Start();
         await client
@@ -1099,7 +1099,7 @@ internal sealed class ExceptionMapperTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("member")
+            static (_, _) => new ValueTask<string?>("member")
         );
         server.Start();
         await client
@@ -1161,7 +1161,7 @@ internal sealed class ExceptionMapperTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("member")
+            static (_, _) => new ValueTask<string?>("member")
         );
         server.Start();
         await client
@@ -1260,7 +1260,7 @@ internal sealed class ExceptionMapperTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("member")
+            static (_, _) => new ValueTask<string?>("member")
         );
         server.Start();
         await client
@@ -1363,7 +1363,7 @@ internal sealed class ExceptionMapperTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("member")
+            static (_, _) => new ValueTask<string?>("member")
         );
         server.Start();
         await client
@@ -1428,7 +1428,7 @@ internal sealed class ExceptionMapperTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("member")
+            static (_, _) => new ValueTask<string?>("member")
         );
         server.Start();
         await client
@@ -1486,7 +1486,7 @@ internal sealed class ExceptionMapperTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("member")
+            static (_, _) => new ValueTask<string?>("member")
         );
         server.Start();
         await client
@@ -1601,7 +1601,7 @@ internal sealed class ExceptionMapperTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("member")
+            static (_, _) => new ValueTask<string?>("member")
         );
         server.Start();
         await client
@@ -1673,7 +1673,7 @@ internal sealed class ExceptionMapperTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("member")
+            static (_, _) => new ValueTask<string?>("member")
         );
         server.Start();
         await client
@@ -1833,7 +1833,7 @@ internal sealed class ExceptionMapperTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("member")
+            static (_, _) => new ValueTask<string?>("member")
         );
         server.Start();
         await client

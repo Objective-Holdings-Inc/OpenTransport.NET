@@ -37,7 +37,7 @@ internal sealed partial class RateLimiterTests
             .ConnectAsync(
                 loop.Target("/desk-ws"),
                 loop.ClientOptions(),
-                (_, _) => new ValueTask<string>("member"),
+                (_, _) => new ValueTask<string?>("member"),
                 [ProtocolTokens.MessagePack]
             )
             .Bound()
@@ -157,7 +157,7 @@ internal sealed partial class RateLimiterTests
             .ConnectAsync(
                 loop.Target("/desk-ws"),
                 loop.ClientOptions(),
-                (_, _) => new ValueTask<string>("member"),
+                (_, _) => new ValueTask<string?>("member"),
                 [ProtocolTokens.MessagePack]
             )
             .Bound()
@@ -225,7 +225,7 @@ internal sealed partial class RateLimiterTests
             .ConnectAsync(
                 loop.Target("/desk-ws"),
                 loop.ClientOptions(),
-                (_, _) => new ValueTask<string>("member"),
+                (_, _) => new ValueTask<string?>("member"),
                 [ProtocolTokens.MessagePack]
             )
             .Bound()
@@ -278,7 +278,7 @@ internal sealed partial class RateLimiterTests
                 .ConnectAsync(
                     loop.Target("/desk-ws"),
                     loop.ClientOptions(),
-                    (_, _) => new ValueTask<string>("member"),
+                    (_, _) => new ValueTask<string?>("member"),
                     [ProtocolTokens.MessagePack]
                 )
                 .Bound()
@@ -334,7 +334,7 @@ internal sealed partial class RateLimiterTests
                 .ConnectAsync(
                     loop.Target("/desk-ws"),
                     loop.ClientOptions(),
-                    (_, _) => new ValueTask<string>("member"),
+                    (_, _) => new ValueTask<string?>("member"),
                     [ProtocolTokens.MessagePack]
                 )
                 .Bound()

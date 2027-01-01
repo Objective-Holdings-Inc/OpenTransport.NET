@@ -7,11 +7,13 @@ using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using OpenTransport.Session;
 using TUnit.Core;
+using NetWebSocket = System.Net.WebSockets.WebSocket;
 
 namespace OpenTransport.Session.WebSocket.Tests;
 
@@ -790,6 +792,81 @@ internal sealed class CloseAcknowledgementTests
         await ExpectCancelledAsync(write).ConfigureAwait(false);
         await ExpectNothingAfterTheCutAsync(pair).ConfigureAwait(false);
         await pair.Server.DisposeAsync().Bound().ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// OT-SES-228: the token provider throws while the transport of the client holds the close frame. The dispose of the
+    /// client session waits for that frame and does not end the connection under it, so the peer reads
+    /// <c>internal-error</c> (4008).
+    /// </summary>
+    [Test]
+    public async Task OtSes228_TheDisposeOfTheClientSessionWaitsForTheCloseOfAFailedProvider()
+    {
+        await using var pair = await DuplexPair
+            .StartAsync(holdOrdinal: 0, holdFirstClose: true, startServer: false)
+            .ConfigureAwait(false);
+        using var peer = NetWebSocket.CreateFromStream(
+            pair.ServerRaw,
+            new WebSocketCreationOptions
+            {
+                IsServer = true,
+                SubProtocol = ProtocolTokens.MessagePack,
+                KeepAliveInterval = Timeout.InfiniteTimeSpan,
+            }
+        );
+        var failure = new InvalidOperationException("the token source is down");
+        await using var client = new SessionClient(
+            pair.Client,
+            new SessionClientOptions { TimeProvider = pair.Time, CatalogVersion = "2.1" },
+            (_, _) => ValueTask.FromException<string?>(failure)
+        );
+        await using var session = new WebSocketClientSession(client, pair.Client);
+        try
+        {
+            Exception? thrown = null;
+            try
+            {
+                await client.HandshakeAsync(CancellationToken.None).Bound().ConfigureAwait(false);
+            }
+            catch (InvalidOperationException ex)
+            {
+                thrown = ex;
+            }
+
+            Expect.That(ReferenceEquals(thrown, failure), $"the handshake threw {thrown}");
+            await pair.Held.CloseHolding.Bound().ConfigureAwait(false);
+
+            // A dispose that does not wait ends the connection before it first yields, so both checks are exact.
+            var dispose = session.DisposeAsync().AsTask();
+            Expect.That(!pair.Held.Ended.IsCompleted, "the dispose ended the connection");
+            Expect.That(!dispose.IsCompleted, "the dispose did not wait for the close frame");
+
+            pair.Held.ReleaseClose();
+            await dispose.Bound().ConfigureAwait(false);
+        }
+        finally
+        {
+            // The clock of the pair stands still: a close still held would hold the disposes below for ever.
+            pair.Held.ReleaseClose();
+        }
+
+        var buffer = new byte[1024];
+        var hello = await peer.ReceiveAsync(buffer.AsMemory(), CancellationToken.None)
+            .Bound()
+            .ConfigureAwait(false);
+        Expect.That(
+            hello.MessageType == WebSocketMessageType.Binary && hello.EndOfMessage,
+            $"got {hello.MessageType} before the close"
+        );
+        var close = await peer.ReceiveAsync(buffer.AsMemory(), CancellationToken.None)
+            .Bound()
+            .ConfigureAwait(false);
+        Expect.That(close.MessageType == WebSocketMessageType.Close, $"got {close.MessageType}");
+        Expect.That((int?)peer.CloseStatus == 4008, $"close status {peer.CloseStatus}");
+        Expect.That(
+            peer.CloseStatusDescription == "internal-error",
+            $"close reason {peer.CloseStatusDescription}"
+        );
     }
 
     // OpenTransport.NET-archive#151: the cut frame is half on the wire, so no byte may follow it (a close frame would be read as its

@@ -36,11 +36,11 @@ internal sealed class NotesTokens
     /// <param name="forceRefresh">The client sets this after <c>stale-credential</c>. This provider always mints.</param>
     /// <param name="cancellationToken">Cancels the fetch. This provider does not block.</param>
     /// <returns>The next token.</returns>
-    public ValueTask<string> Provide(bool forceRefresh, CancellationToken cancellationToken)
+    public ValueTask<string?> Provide(bool forceRefresh, CancellationToken cancellationToken)
     {
         _ = forceRefresh;
         _ = cancellationToken;
-        return new ValueTask<string>(MintNext());
+        return new ValueTask<string?>(MintNext());
     }
 
     private string MintNext()

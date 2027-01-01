@@ -737,7 +737,7 @@ internal sealed class LongLivedTests
                 TimeProvider = harness.Time,
                 EnableAutoRefresh = false,
             },
-            (_, _) => new ValueTask<string>("member")
+            (_, _) => new ValueTask<string?>("member")
         );
         await client.HandshakeAsync(CancellationToken.None).ConfigureAwait(false);
         var stream = await client

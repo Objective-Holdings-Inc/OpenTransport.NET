@@ -46,7 +46,7 @@ internal sealed partial class ClientRefreshFaultTests
                 TimeProvider = time,
                 EnableAutoRefresh = true,
             },
-            (_, _) => new ValueTask<string>("member-" + Interlocked.Increment(ref calls))
+            (_, _) => new ValueTask<string?>("member-" + Interlocked.Increment(ref calls))
         );
         await HandshakeAsync(pair, client, TimeSpan.FromSeconds(300)).ConfigureAwait(false);
         time.Advance(TimeSpan.FromSeconds(150));
@@ -203,7 +203,7 @@ internal sealed partial class ClientRefreshFaultTests
                 TimeProvider = time,
                 EnableAutoRefresh = true,
             },
-            (_, _) => new ValueTask<string>("member-" + Interlocked.Increment(ref calls))
+            (_, _) => new ValueTask<string?>("member-" + Interlocked.Increment(ref calls))
         );
         var problems = new System.Collections.Generic.List<Problem?>();
         using var reported = new SemaphoreSlim(0);

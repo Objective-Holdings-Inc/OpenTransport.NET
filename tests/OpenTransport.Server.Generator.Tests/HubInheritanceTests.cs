@@ -145,7 +145,7 @@ internal sealed class HubInheritanceTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("u1")
+            static (_, _) => new ValueTask<string?>("u1")
         );
         await using var clientLifetime = client.ConfigureAwait(false);
         await client
@@ -278,7 +278,7 @@ internal sealed class HubInheritanceTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("u1")
+            static (_, _) => new ValueTask<string?>("u1")
         );
         await using var clientLifetime = client.ConfigureAwait(false);
         await client
@@ -369,7 +369,7 @@ internal sealed class HubInheritanceTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("u1")
+            static (_, _) => new ValueTask<string?>("u1")
         );
         await using var clientLifetime = client.ConfigureAwait(false);
         await client
@@ -488,7 +488,7 @@ internal sealed class HubInheritanceTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("u1")
+            static (_, _) => new ValueTask<string?>("u1")
         );
         await using var clientLifetime = client.ConfigureAwait(false);
         await client
@@ -625,7 +625,7 @@ internal sealed class HubInheritanceTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("u1")
+            static (_, _) => new ValueTask<string?>("u1")
         );
         await using var clientLifetime = client.ConfigureAwait(false);
         await client

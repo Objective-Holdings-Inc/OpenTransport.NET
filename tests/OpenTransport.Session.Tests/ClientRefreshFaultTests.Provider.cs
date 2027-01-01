@@ -45,11 +45,11 @@ internal sealed partial class ClientRefreshFaultTests
                 var call = Interlocked.Increment(ref calls);
                 return call switch
                 {
-                    1 => new ValueTask<string>("member"),
+                    1 => new ValueTask<string?>("member"),
                     2 => throw new InvalidOperationException(ProviderSecret),
-                    3 => ValueTask.FromException<string>(new IOException(ProviderSecret)),
-                    4 => new ValueTask<string>((string)null!),
-                    _ => new ValueTask<string>("member-renewed"),
+                    3 => ValueTask.FromException<string?>(new IOException(ProviderSecret)),
+                    4 => ValueTask.FromResult<string?>(null),
+                    _ => new ValueTask<string?>("member-renewed"),
                 };
             }
         );
@@ -157,7 +157,7 @@ internal sealed partial class ClientRefreshFaultTests
             auto: true,
             (_, _) =>
                 Interlocked.Increment(ref calls) == 1
-                    ? new ValueTask<string>("member")
+                    ? new ValueTask<string?>("member")
                     : throw new InvalidOperationException(ProviderSecret)
         );
         using var reported = new SemaphoreSlim(0);
@@ -212,7 +212,7 @@ internal sealed partial class ClientRefreshFaultTests
                 return call switch
                 {
                     2 or 5 => throw new InvalidOperationException(ProviderSecret),
-                    _ => new ValueTask<string>("member-" + call),
+                    _ => new ValueTask<string?>("member-" + call),
                 };
             }
         );
@@ -299,7 +299,7 @@ internal sealed partial class ClientRefreshFaultTests
             auto: false,
             (_, _) =>
                 Interlocked.Increment(ref calls) == 1
-                    ? new ValueTask<string>("member")
+                    ? new ValueTask<string?>("member")
                     : throw new InvalidOperationException(ProviderSecret)
         );
         var reports = 0;
@@ -336,7 +336,7 @@ internal sealed partial class ClientRefreshFaultTests
             pair,
             time,
             auto: true,
-            (_, _) => new ValueTask<string>(Interlocked.Increment(ref calls) == 1 ? "member" : "")
+            (_, _) => new ValueTask<string?>(Interlocked.Increment(ref calls) == 1 ? "member" : "")
         );
         using var reported = new SemaphoreSlim(0);
         client.AuthenticationRefreshFailed += _ => reported.Release();
@@ -373,7 +373,7 @@ internal sealed partial class ClientRefreshFaultTests
             auto: true,
             (_, _) =>
                 Interlocked.Increment(ref calls) == 1
-                    ? new ValueTask<string>("member")
+                    ? new ValueTask<string?>("member")
                     : throw new InvalidOperationException(ProviderSecret)
         );
         var handled = new TaskCompletionSource<bool>(
@@ -415,7 +415,7 @@ internal sealed partial class ClientRefreshFaultTests
             pair,
             time,
             auto: true,
-            (_, _) => new ValueTask<string>("member-" + Guid.NewGuid())
+            (_, _) => new ValueTask<string?>("member-" + Guid.NewGuid())
         );
         using var reported = new SemaphoreSlim(0);
         client.AuthenticationRefreshFailed += _ => reported.Release();

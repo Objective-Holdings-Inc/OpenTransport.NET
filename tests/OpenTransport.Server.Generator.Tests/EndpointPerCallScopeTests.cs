@@ -777,7 +777,7 @@ internal sealed class EndpointPerCallScopeTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("user-token")
+            static (_, _) => new ValueTask<string?>("user-token")
         );
         await using var clientLifetime = client.ConfigureAwait(false);
         await client
@@ -1181,7 +1181,7 @@ internal sealed class EndpointPerCallScopeTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("user-token")
+            static (_, _) => new ValueTask<string?>("user-token")
         );
         await using var clientLifetime = client.ConfigureAwait(false);
         await client
@@ -1414,7 +1414,7 @@ internal sealed class EndpointPerCallScopeTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("user-token")
+            static (_, _) => new ValueTask<string?>("user-token")
         );
         await using var clientLifetime = client.ConfigureAwait(false);
         await client
@@ -1714,7 +1714,7 @@ internal sealed class EndpointPerCallScopeTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("user-token")
+            static (_, _) => new ValueTask<string?>("user-token")
         );
         await using var clientLifetime = client.ConfigureAwait(false);
         await client
@@ -2130,7 +2130,7 @@ internal sealed class EndpointPerCallScopeTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("user-token")
+            static (_, _) => new ValueTask<string?>("user-token")
         );
         await using var clientLifetime = client.ConfigureAwait(false);
         await client
@@ -2355,7 +2355,7 @@ internal sealed class EndpointPerCallScopeTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("user-token")
+            static (_, _) => new ValueTask<string?>("user-token")
         );
         await using var authClientLifetime = authClient.ConfigureAwait(false);
         await authClient

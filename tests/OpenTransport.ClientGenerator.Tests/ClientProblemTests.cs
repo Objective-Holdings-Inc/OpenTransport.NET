@@ -2348,7 +2348,7 @@ internal sealed class ClientProblemTests
                     var client = new SessionClient(
                         clientSide,
                         new SessionClientOptions { CatalogVersion = DemoCatalog.Version, EnableAutoRefresh = false },
-                        (_, _) => ValueTask.FromResult(token)
+                        (_, _) => ValueTask.FromResult<string?>(token)
                     );
                     var server = new SessionServer(
                         serverSide,

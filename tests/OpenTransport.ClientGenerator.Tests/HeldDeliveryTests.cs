@@ -303,7 +303,7 @@ internal sealed class HeldDeliveryTests
                     var client = new SessionClient(
                         pair.Client,
                         new SessionClientOptions { CatalogVersion = DemoCatalog.Version, EnableAutoRefresh = false },
-                        (_, _) => ValueTask.FromResult("reader")
+                        (_, _) => ValueTask.FromResult<string?>("reader")
                     );
                     server.Start();
                     await client.HandshakeAsync(ct).ConfigureAwait(false);

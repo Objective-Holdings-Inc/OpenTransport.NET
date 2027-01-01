@@ -46,7 +46,7 @@ internal sealed partial class ClientRefreshFaultTests
                     }
                 }
 
-                return new ValueTask<string>("member-" + Interlocked.Increment(ref calls));
+                return new ValueTask<string?>("member-" + Interlocked.Increment(ref calls));
             }
         );
     }

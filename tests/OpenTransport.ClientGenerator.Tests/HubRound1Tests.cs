@@ -252,7 +252,7 @@ internal sealed class HubRound1Tests
                     CatalogVersion = catalog.Version,
                     EnableAutoRefresh = false,
                 },
-                static (_, _) => new ValueTask<string>("reader")
+                static (_, _) => new ValueTask<string?>("reader")
             );
             await using (client.ConfigureAwait(false))
             {
@@ -604,7 +604,7 @@ internal sealed class HubRound1Tests
             var client = new SessionClient(
                 pair.Client,
                 new SessionClientOptions { CatalogVersion = "1.0", EnableAutoRefresh = false },
-                static (_, _) => ValueTask.FromResult("reader")
+                static (_, _) => ValueTask.FromResult<string?>("reader")
             );
             await using var disposal = client.ConfigureAwait(false);
             var handle = Activator.CreateInstance(

@@ -860,7 +860,7 @@ static OpenTransport.Session.StreamResetCodeExtensions.FromByte(byte value) -> O
 static OpenTransport.Session.StreamResetCodeExtensions.ToReason(this OpenTransport.Session.StreamResetCode code) -> string!
 static OpenTransport.Session.WebsocketMessage.TryRead(System.ReadOnlySpan<byte> input, int messageLimit, out ulong streamId, out OpenTransport.Session.SessionFrame? frame) -> OpenTransport.Session.FrameReason
 static OpenTransport.Session.WebsocketMessage.Write(System.Buffers.IBufferWriter<byte>! output, ulong streamId, OpenTransport.Session.SessionFrame! frame) -> void
-virtual OpenTransport.Session.AccessTokenProvider.Invoke(bool forceRefresh, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<string!>
+virtual OpenTransport.Session.AccessTokenProvider.Invoke(bool forceRefresh, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<string?>
 virtual OpenTransport.Session.ClientPushWrite.Invoke(OpenTransport.Session.SessionCodecKind codec, System.Buffers.IBufferWriter<byte>! output) -> OpenTransport.Serialization.WireReason
 virtual OpenTransport.Session.FilePart.EqualityContract.get -> System.Type!
 virtual OpenTransport.Session.FilePart.Equals(OpenTransport.Session.FilePart? other) -> bool

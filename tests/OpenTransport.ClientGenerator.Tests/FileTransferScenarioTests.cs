@@ -484,7 +484,7 @@ internal sealed class FileTransferScenarioTests
                     var client = new SessionClient(
                         pair.Client,
                         new SessionClientOptions { CatalogVersion = DeskCatalog.Version, EnableAutoRefresh = false },
-                        (_, _) => ValueTask.FromResult("member")
+                        (_, _) => ValueTask.FromResult<string?>("member")
                     );
                     var server = new SessionServer(
                         pair.Server,
@@ -568,7 +568,7 @@ internal sealed class FileTransferScenarioTests
                     var client = new SessionClient(
                         pair.Client,
                         new SessionClientOptions { CatalogVersion = DeskCatalog.Version, EnableAutoRefresh = false },
-                        (_, _) => ValueTask.FromResult("member")
+                        (_, _) => ValueTask.FromResult<string?>("member")
                     );
                     var serverTask = ScriptDownloadThenCloseAsync(
                         pair.Server,
@@ -627,7 +627,7 @@ internal sealed class FileTransferScenarioTests
                     var client = new SessionClient(
                         pair.Client,
                         new SessionClientOptions { CatalogVersion = DeskCatalog.Version, EnableAutoRefresh = false },
-                        (_, _) => ValueTask.FromResult("member")
+                        (_, _) => ValueTask.FromResult<string?>("member")
                     );
                     var serverTask = ScriptDownloadThenCloseAsync(
                         pair.Server,
@@ -1061,7 +1061,7 @@ internal sealed class FileTransferScenarioTests
                     var client = new SessionClient(
                         clientSession,
                         new SessionClientOptions { CatalogVersion = DeskCatalog.Version, EnableAutoRefresh = false },
-                        (_, _) => ValueTask.FromResult("member")
+                        (_, _) => ValueTask.FromResult<string?>("member")
                     );
                     var serverTask = AcceptScriptedServerAsync(pair.Server, probe, steps, id, transport, failures, cancellationToken);
                     await client.HandshakeAsync(cancellationToken).ConfigureAwait(false);
@@ -1569,7 +1569,7 @@ internal sealed class FileTransferScenarioTests
                     var client = new SessionClient(
                         pair.Client,
                         new SessionClientOptions { CatalogVersion = DeskCatalog.Version, EnableAutoRefresh = false },
-                        token is null ? null : (_, _) => ValueTask.FromResult(token)
+                        token is null ? null : (_, _) => ValueTask.FromResult<string?>(token)
                     );
                     var server = new SessionServer(
                         serverSide,

@@ -357,7 +357,7 @@ internal sealed class ProblemFilterTests
                 CatalogVersion = catalog.Version,
                 EnableAutoRefresh = false,
             },
-            static (_, _) => new ValueTask<string>("member")
+            static (_, _) => new ValueTask<string?>("member")
         );
         server.Start();
         await client.HandshakeAsync(CancellationToken.None);

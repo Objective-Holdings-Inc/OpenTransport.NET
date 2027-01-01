@@ -532,7 +532,7 @@ internal sealed class LoopbackTests
                 .ConnectAsync(
                     uri,
                     new SessionClientOptions { CatalogVersion = "2.1", EnableAutoRefresh = false },
-                    static (_, _) => new ValueTask<string>("member"),
+                    static (_, _) => new ValueTask<string?>("member"),
                     [ProtocolTokens.MessagePack]
                 )
                 .Bound()
