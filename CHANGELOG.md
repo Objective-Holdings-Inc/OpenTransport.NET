@@ -4,6 +4,23 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Pre-auth HELLO write bound by the handshake deadline (`OpenTransport.Session`, WebSocket, WebTransport; #368)
+
+- OT-SES-222 / P148 (OpenTransport#159, Round-2 B2 = A): the server's answering `HELLO` (including a refused
+  `AUTHENTICATE` or version-mismatch path waiting on that write) is bounded by the 10 s handshake deadline, not by
+  OT-SES-945's 30 s. A stalled pre-auth `HELLO` closes `handshake-timeout` and tears the transport down when withheld
+  credit keeps the close from going (WebTransport close-capsule bound of OT-SES-240; WebSocket abort after the 2 s
+  close-frame bound of OT-SES-942).
+- OT-SES-221: a refusing `PROBLEM` 401 after a taken answering `HELLO` is bounded by a fixed 5 s (no option); when it
+  passes the session closes `overloaded` (WebSocket aborts with no close frame, whatever pings the peer sends).
+- OT-SES-945 stays post-authentication only (`AUTHENTICATED`, `REFRESH` / `REFRESHED`, `DRAIN`, post-readiness control
+  `PROBLEM`). Client `HELLO` / `AUTHENTICATE` stay on OT-SES-228.
+- Hand-written mirrors of all eight OpenTransport@fef6b1ab pre-auth write-bound conformance scenarios (four in
+  `session.json`, four in `websocket.json`); WebSocket control-write stuck-frame policy is per-write (no ambient
+  next-frame override); WebTransport close-capsule expiry still invokes CONNECT reset; client WebSocket
+  `HELLO` / `AUTHENTICATE` suppress OT-SES-943 under OT-SES-228. Spec pins stay on `ca3fd6e6` until #356 / #357 /
+  #359 land.
+
 ### Cross-server subject revocation (`OpenTransport.Session`; #251 slice 5)
 
 - New `ISubjectRevoker` / `SubjectRevoker` closes attached hosts locally first, then publishes on the

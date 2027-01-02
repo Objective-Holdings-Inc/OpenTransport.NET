@@ -1331,7 +1331,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         Task work,
         CancellationToken deadline,
         CancellationToken sessionToken,
-        Action<Exception?>? onFailure = null
+        Action<Exception?>? onFailure = null,
+        Func<SessionCloseCode>? expiredClose = null
     )
     {
         try
@@ -1354,8 +1355,13 @@ public sealed partial class SessionServer : IAsyncDisposable
             {
                 if (_transport.CloseCode is null)
                 {
-                    await CloseAsync(SessionCloseCode.InternalError, CancellationToken.None)
-                        .ConfigureAwait(false);
+                    // OT-SES-222 / P148: when the answering HELLO is still untaken, a handshake-budget expiry
+                    // during validation closes handshake-timeout (the HELLO bound), not internal-error.
+                    var code =
+                        expired && expiredClose is not null
+                            ? expiredClose()
+                            : SessionCloseCode.InternalError;
+                    await CloseAsync(code, CancellationToken.None).ConfigureAwait(false);
                 }
             }
             finally
@@ -1605,24 +1611,46 @@ public sealed partial class SessionServer : IAsyncDisposable
                 (codec, output) =>
                     ProtocolCodec.WriteHello(codec, output, new Hello(_catalog.Version))
             );
-            // OT-SES-211 / OT-SES-945: hand HELLO to the transport (start the write) without awaiting it, so
-            // OT-SES-222 can still close handshake-timeout at 10 s when AUTHENTICATE has not arrived while the HELLO
-            // write keeps its own 30 s overloaded bound. _controlWrite keeps later control frames behind this write.
-            serverHelloWrite = WriteControlAsync(serverHello, cancellationToken).AsTask();
+            // OT-SES-211 / OT-SES-222 (P148): hand HELLO to the transport without awaiting it so AUTHENTICATE can still
+            // arrive under the handshake deadline. The answering HELLO write is bounded by that deadline (handshakeCts),
+            // not by OT-SES-945. _controlWrite keeps later control frames behind this write.
+            serverHelloWrite = WriteControlAsync(
+                    serverHello,
+                    handshakeCts.Token,
+                    ControlWriteBound.AnsweringHello
+                )
+                .AsTask();
             async ValueTask AwaitServerHelloAsync()
             {
                 serverHelloAwaited = true;
-                await serverHelloWrite!.ConfigureAwait(false);
+                // WaitAsync so a transport write that ignores cancellation still yields at the handshake deadline
+                // (OT-SES-222 / P148), including on the WebSocket where OT-SES-943's stuck-frame timer is longer.
+                await serverHelloWrite!.WaitAsync(handshakeCts.Token).ConfigureAwait(false);
+                // Taken HELLO: drop the handshake timer on every path (accepted, refused, version-mismatch).
+                _handshakeTimer?.Dispose();
+                _handshakeTimer = null;
             }
 
             if (versionMismatch)
             {
-                // OT-SES-210/222: HELLO already arrived; do not let handshake-timeout reclaim a late write fault.
-                _handshakeTimer?.Dispose();
-                _handshakeTimer = null;
+                // OT-SES-210 / OT-SES-222 (P148): the answering HELLO stays under the handshake deadline. A stalled write
+                // closes handshake-timeout; only a taken HELLO is followed by version-mismatch.
                 try
                 {
                     await AwaitServerHelloAsync().ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                    when (handshakeCts.IsCancellationRequested
+                        && !cancellationToken.IsCancellationRequested
+                    )
+                {
+                    if (_transport.CloseCode is null)
+                    {
+                        await CloseAsync(SessionCloseCode.HandshakeTimeout, CancellationToken.None)
+                            .ConfigureAwait(false);
+                    }
+
+                    return;
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                 {
@@ -1698,12 +1726,28 @@ public sealed partial class SessionServer : IAsyncDisposable
                 // from the moment of the send (below), so that expiresIn is the cap itself.
                 if (!_options.AllowAnonymous)
                 {
-                    // OT-SES-222: AUTHENTICATE already arrived — handshake-timeout must not reclaim a late HELLO fault.
-                    _handshakeTimer?.Dispose();
-                    _handshakeTimer = null;
+                    // OT-SES-221 / OT-SES-222 (P148): a refused AUTHENTICATE waits for the answering HELLO under the
+                    // handshake deadline. A stalled HELLO closes handshake-timeout with no PROBLEM; only a taken HELLO
+                    // is followed by the refusing PROBLEM 401.
                     try
                     {
                         await AwaitServerHelloAsync().ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                        when (handshakeCts.IsCancellationRequested
+                            && !cancellationToken.IsCancellationRequested
+                        )
+                    {
+                        if (_transport.CloseCode is null)
+                        {
+                            await CloseAsync(
+                                    SessionCloseCode.HandshakeTimeout,
+                                    CancellationToken.None
+                                )
+                                .ConfigureAwait(false);
+                        }
+
+                        return;
                     }
                     catch (OperationCanceledException)
                         when (!cancellationToken.IsCancellationRequested)
@@ -1731,7 +1775,11 @@ public sealed partial class SessionServer : IAsyncDisposable
                     !await CompletesWithinDeadlineAsync(
                             validating,
                             handshakeCts.Token,
-                            cancellationToken
+                            cancellationToken,
+                            expiredClose: () =>
+                                serverHelloWrite is { IsCompletedSuccessfully: false }
+                                    ? SessionCloseCode.HandshakeTimeout
+                                    : SessionCloseCode.InternalError
                         )
                         .ConfigureAwait(false)
                 )
@@ -1743,12 +1791,28 @@ public sealed partial class SessionServer : IAsyncDisposable
 
                 if (!validation.Accepted || validation.Principal is null)
                 {
-                    // OT-SES-222: AUTHENTICATE already arrived — handshake-timeout must not reclaim a late HELLO fault.
-                    _handshakeTimer?.Dispose();
-                    _handshakeTimer = null;
+                    // OT-SES-221 / OT-SES-222 (P148): a refused AUTHENTICATE waits for the answering HELLO under the
+                    // handshake deadline. A stalled HELLO closes handshake-timeout with no PROBLEM; only a taken HELLO
+                    // is followed by the refusing PROBLEM 401.
                     try
                     {
                         await AwaitServerHelloAsync().ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                        when (handshakeCts.IsCancellationRequested
+                            && !cancellationToken.IsCancellationRequested
+                        )
+                    {
+                        if (_transport.CloseCode is null)
+                        {
+                            await CloseAsync(
+                                    SessionCloseCode.HandshakeTimeout,
+                                    CancellationToken.None
+                                )
+                                .ConfigureAwait(false);
+                        }
+
+                        return;
                     }
                     catch (OperationCanceledException)
                         when (!cancellationToken.IsCancellationRequested)
@@ -1789,12 +1853,28 @@ public sealed partial class SessionServer : IAsyncDisposable
                         _pendingPrincipal = null;
                     }
 
-                    // OT-SES-222: AUTHENTICATE already arrived — handshake-timeout must not reclaim a late HELLO fault.
-                    _handshakeTimer?.Dispose();
-                    _handshakeTimer = null;
+                    // OT-SES-221 / OT-SES-222 (P148): a refused AUTHENTICATE waits for the answering HELLO under the
+                    // handshake deadline. A stalled HELLO closes handshake-timeout with no PROBLEM; only a taken HELLO
+                    // is followed by the refusing PROBLEM 401.
                     try
                     {
                         await AwaitServerHelloAsync().ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                        when (handshakeCts.IsCancellationRequested
+                            && !cancellationToken.IsCancellationRequested
+                        )
+                    {
+                        if (_transport.CloseCode is null)
+                        {
+                            await CloseAsync(
+                                    SessionCloseCode.HandshakeTimeout,
+                                    CancellationToken.None
+                                )
+                                .ConfigureAwait(false);
+                        }
+
+                        return;
                     }
                     catch (OperationCanceledException)
                         when (!cancellationToken.IsCancellationRequested)
@@ -1906,7 +1986,11 @@ public sealed partial class SessionServer : IAsyncDisposable
                                         : SessionScopeFaultKind.FactoryFailed,
                                     ex
                                 );
-                            }
+                            },
+                            expiredClose: () =>
+                                serverHelloWrite is { IsCompletedSuccessfully: false }
+                                    ? SessionCloseCode.HandshakeTimeout
+                                    : SessionCloseCode.InternalError
                         )
                         .ConfigureAwait(false);
                 }
@@ -1982,14 +2066,13 @@ public sealed partial class SessionServer : IAsyncDisposable
                 }
             }
 
-            // OT-SES-222: AUTHENTICATE has arrived and been validated — handshake-timeout no longer applies while the
-            // untaken HELLO write keeps its OT-SES-945 30 s overloaded bound.
-            _handshakeTimer?.Dispose();
-            _handshakeTimer = null;
+            // OT-SES-222 (P148): AUTHENTICATE has arrived, but the answering HELLO is still under the handshake
+            // deadline until the transport has taken it. AwaitServerHelloAsync disposes the timer once taken.
             OnBecameReady?.Invoke();
 
-            // HELLO must finish (or hit its 30 s bound) before AUTHENTICATED: same _controlWrite order. OT-SES-224 /
-            // OT-SES-226: expiresIn counts from the send, so the remaining lifetime is taken only after HELLO completes.
+            // HELLO must finish (or hit the handshake deadline) before AUTHENTICATED: same _controlWrite order.
+            // OT-SES-224 / OT-SES-226: expiresIn counts from the send, so the remaining lifetime is taken only after
+            // HELLO completes.
             await AwaitServerHelloAsync().ConfigureAwait(false);
 
             // The monotonic reading comes first, so the deadline is never later than the lifetime that is sent.
@@ -2090,8 +2173,8 @@ public sealed partial class SessionServer : IAsyncDisposable
                 && _transport.CloseCode is null
             )
         {
-            // OT-SES-222: HELLO or AUTHENTICATE has not arrived (handshake timer fired).
-            // A post-AUTHENTICATE control abort must not close HandshakeTimeout (OT-SES-202/221).
+            // OT-SES-222: HELLO or AUTHENTICATE has not arrived, or the answering HELLO was not taken (handshake timer).
+            // A post-authentication control abort must not close HandshakeTimeout (OT-SES-202 / OT-SES-945).
             await CloseAsync(SessionCloseCode.HandshakeTimeout, CancellationToken.None)
                 .ConfigureAwait(false);
         }
@@ -4306,58 +4389,134 @@ public sealed partial class SessionServer : IAsyncDisposable
     {
         try
         {
-            await WriteProblemAsync(ProblemCodes.Unauthenticated, CancellationToken.None)
+            await WriteProblemAsync(
+                    ProblemCodes.Unauthenticated,
+                    CancellationToken.None,
+                    ControlWriteBound.RefusingProblem401
+                )
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
-            // The control stream write failed; the mandatory unauthenticated close still runs.
+            // The control stream write failed or hit OT-SES-221's 5 s bound (already closed overloaded);
+            // the unauthenticated close below runs only when the transport is still open.
         }
 
-        await CloseAsync(SessionCloseCode.Unauthenticated, CancellationToken.None)
-            .ConfigureAwait(false);
+        if (_transport.CloseCode is null)
+        {
+            await CloseAsync(SessionCloseCode.Unauthenticated, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
     }
 
-    private async ValueTask WriteProblemAsync(Problem problem, CancellationToken cancellationToken)
+    private async ValueTask WriteProblemAsync(
+        Problem problem,
+        CancellationToken cancellationToken,
+        ControlWriteBound bound = ControlWriteBound.PostAuthentication
+    )
     {
         var bytes = FrameBytes.Encode(
             FrameType.Problem,
             _transport.Codec,
             (codec, output) => ProtocolCodec.WriteProblem(codec, output, problem)
         );
-        await WriteControlAsync(bytes, cancellationToken).ConfigureAwait(false);
+        await WriteControlAsync(bytes, cancellationToken, bound).ConfigureAwait(false);
+    }
+
+    private enum ControlWriteBound
+    {
+        /// <summary>OT-SES-945 / post-auth OT-SES-943: 30 s, then <c>overloaded</c>.</summary>
+        PostAuthentication = 0,
+
+        /// <summary>OT-SES-222: answering <c>HELLO</c>; bounded by the caller's handshake token, no 30 s timer.</summary>
+        AnsweringHello = 1,
+
+        /// <summary>OT-SES-221: refusing <c>PROBLEM</c> 401 after a taken answering <c>HELLO</c>; fixed 5 s.</summary>
+        RefusingProblem401 = 2,
     }
 
     private async ValueTask WriteControlAsync(
         ReadOnlyMemory<byte> frame,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ControlWriteBound bound = ControlWriteBound.PostAuthentication
     )
     {
         await _controlWrite.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            // A prior control write may have closed Overloaded (OT-SES-945) while we waited; do not arm another
-            // 30 s bound or write onto a closing session.
+            // A prior control write may have closed Overloaded (OT-SES-945 / OT-SES-221) while we waited; do not arm
+            // another bound or write onto a closing session.
             if (IsEnding())
             {
                 throw new OperationCanceledException();
             }
 
-            // OT-SES-945: "On the WebSocket, a control-stream frame is the next frame written after the frame currently
-            // on the wire, ahead of queued operation data. Once its write to the transport starts, it is governed by
-            // OT-SES-943". Priority on the write lock keeps a queued control frame bounded by the frame ahead (OT-SES-943);
-            // no session-layer 30 s timer before the wire write, and no CloseAsync(4007) that races ArmFrameBound.
+            if (bound == ControlWriteBound.AnsweringHello)
+            {
+                // OT-SES-222 / P148: answering HELLO is bounded by the caller's handshake token on every transport,
+                // not by OT-SES-945 / OT-SES-943's 30 s. WaitAsync releases _controlWrite when the handshake
+                // deadline passes even if the transport WriteAsync ignores cancellation (WebSocket gate).
+                // The suppress is per-write (IControlStreamWriteBound.WriteControlAsync): a concurrent ping or
+                // pre-ready RESET cannot steal or inherit it.
+                ValueTask helloVt = _transport is IControlStreamWriteBound answeringHelloBound
+                    ? answeringHelloBound.WriteControlAsync(
+                        frame,
+                        stuckFrameBound: null,
+                        suppressBound: true,
+                        SessionCloseCode.Overloaded,
+                        cancellationToken
+                    )
+                    : _transport.Control.WriteAsync(frame, cancellationToken);
+                var helloWrite = helloVt.AsTask();
+                try
+                {
+                    await helloWrite.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    if (!helloWrite.IsCompletedSuccessfully)
+                    {
+                        Observe(helloWrite);
+                    }
+                }
+
+                return;
+            }
+
             if (_transport.Transport == SessionTransportKind.WebSocket)
             {
+                // OT-SES-945 / OT-SES-943: priority on the write lock; the stuck-frame bound is armed on the duplex
+                // for this write only. A refusing PROBLEM 401 arms 5 s (OT-SES-221). Post-authentication keeps the
+                // duplex default of 30 s via Control.WriteAsync.
+                if (
+                    bound == ControlWriteBound.RefusingProblem401
+                    && _transport is IControlStreamWriteBound writeBound
+                )
+                {
+                    await writeBound
+                        .WriteControlAsync(
+                            frame,
+                            TimeSpan.FromSeconds(SessionLimits.RefusingProblemWriteSeconds),
+                            suppressBound: false,
+                            SessionCloseCode.Overloaded,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                    return;
+                }
+
                 await _transport.Control.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
                 return;
             }
 
-            // OT-SES-945: 30 s from when writing this frame to the transport starts, fixed, no option. Arm before
-            // WriteAsync so ManualTimeProvider tests cannot advance past an unarmed deadline. WaitAsync enforces the
-            // bound even when the transport WriteAsync ignores cancellation; Observe the abandoned write.
+            var seconds =
+                bound == ControlWriteBound.RefusingProblem401
+                    ? SessionLimits.RefusingProblemWriteSeconds
+                    : SessionLimits.ControlStreamWriteSeconds;
+            // OT-SES-945 / OT-SES-221: arm before WriteAsync so ManualTimeProvider tests cannot advance past an
+            // unarmed deadline. WaitAsync enforces the bound even when the transport WriteAsync ignores cancellation.
             using var deadline = new CancellationTokenSource(
-                TimeSpan.FromSeconds(SessionLimits.ControlStreamWriteSeconds),
+                TimeSpan.FromSeconds(seconds),
                 _options.TimeProvider
             );
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(
@@ -4383,7 +4542,6 @@ public sealed partial class SessionServer : IAsyncDisposable
             }
             finally
             {
-                // Observe every abandoned write: the 30 s path, a cancelled run token, or a dispose race.
                 if (!write.IsCompletedSuccessfully)
                 {
                     Observe(write);

@@ -2257,14 +2257,38 @@ public sealed class SessionClient : IAsyncDisposable
     }
 
     /// <summary>
-    /// Writes one control-stream frame with the fixed 30 s bound of OT-SES-945, counted from the start of this write.
-    /// An untaken write closes <c>overloaded</c>; a transport failure stays OT-SES-264 (<c>going-away</c>).
+    /// Writes one control-stream frame. Post-authentication writes use the fixed 30 s bound of OT-SES-945. Client
+    /// <c>HELLO</c> and <c>AUTHENTICATE</c> stay on the handshake budget of OT-SES-228 (P148). An untaken
+    /// post-authentication write closes <c>overloaded</c>; a transport failure stays OT-SES-264 (<c>going-away</c>).
     /// </summary>
     private async ValueTask WriteControlFrameAsync(
         ReadOnlyMemory<byte> frame,
         CancellationToken cancellationToken
     )
     {
+        // OT-SES-228 (P148): HELLO and AUTHENTICATE are bounded by the handshake timer, not OT-SES-945 / OT-SES-943.
+        // On the WebSocket the per-write suppress keeps the duplex from arming its 30 s stuck-frame timer, so a
+        // HandshakeTimeout of 30 s cannot race Overloaded. RaceHandshakeAsync observes the budget.
+        if (Volatile.Read(ref _handshakeState) == HandshakePending)
+        {
+            if (_transport is IControlStreamWriteBound controlBound)
+            {
+                await controlBound
+                    .WriteControlAsync(
+                        frame,
+                        stuckFrameBound: null,
+                        suppressBound: true,
+                        SessionCloseCode.Overloaded,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            await _transport.Control.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
         // OT-SES-945: on the WebSocket, once the control frame's write to the transport starts it is governed by
         // OT-SES-943 (abort, no close frame). Priority on the write lock keeps a control frame still queued behind the
         // frame on the wire bounded by that frame's OT-SES-943 timer.
@@ -2295,23 +2319,11 @@ public sealed class SessionClient : IAsyncDisposable
             // OT-SES-945: untaken control-stream write closes overloaded (not going-away of OT-SES-264).
             if (_transport.CloseCode is null && Volatile.Read(ref _ended) == 0)
             {
-                if (Volatile.Read(ref _handshakeState) == HandshakePending)
-                {
-                    // Claim overloaded on the handshake state machine so FailHandshake cannot overwrite it
-                    // with GoingAway, and cancel via EndHandshake (non-blocking on user cancel callbacks).
-                    if (TryClaimHandshakeFailure(SessionCloseCode.Overloaded))
-                    {
-                        EndHandshake();
-                    }
-                }
-                else
-                {
-                    TrySetLocalClose(SessionCloseCode.Overloaded);
-                    EndSession();
-                    CloseFireAndForget(SessionCloseCode.Overloaded);
-                    // OT-SES-266: stop ControlLoop / AcceptPeerStreams / abandoned write once overloaded closes.
-                    await CancelRunAsync().ConfigureAwait(false);
-                }
+                TrySetLocalClose(SessionCloseCode.Overloaded);
+                EndSession();
+                CloseFireAndForget(SessionCloseCode.Overloaded);
+                // OT-SES-266: stop ControlLoop / AcceptPeerStreams / abandoned write once overloaded closes.
+                await CancelRunAsync().ConfigureAwait(false);
             }
 
             throw;

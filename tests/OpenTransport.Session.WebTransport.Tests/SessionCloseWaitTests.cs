@@ -1766,7 +1766,7 @@ internal sealed class SessionCloseWaitTests
         }
     }
 
-    private sealed class RawWebTransportPeer : IAsyncDisposable
+    internal sealed class RawWebTransportPeer : IAsyncDisposable
     {
         private readonly QuicConnection _connection;
         private readonly QuicStream _h3Control;
@@ -1921,6 +1921,27 @@ internal sealed class SessionCloseWaitTests
                 )
                 .Bound()
                 .ConfigureAwait(false);
+        }
+
+        internal async Task<QuicException?> ReadConnectUntilAbortedAsync()
+        {
+            var buffer = new byte[64];
+            try
+            {
+                while (
+                    await _connect
+                        .ReadAsync(buffer, CancellationToken.None)
+                        .AsTask()
+                        .WaitAsync(TestBounds.Limit)
+                        .ConfigureAwait(false) > 0
+                ) { }
+            }
+            catch (QuicException ex)
+            {
+                return ex;
+            }
+
+            return null;
         }
 
         public async ValueTask DisposeAsync()

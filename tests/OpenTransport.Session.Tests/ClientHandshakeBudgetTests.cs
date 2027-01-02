@@ -1139,16 +1139,12 @@ internal sealed class ClientHandshakeBudgetTests
     }
 
     [Test]
-    public async Task OtSes945_HandshakePendingControlWriteTimeoutClaimsOverloaded()
+    public async Task OtSes228_HandshakePendingControlWriteTimeoutClaimsHandshakeTimeout()
     {
+        // P148: client AUTHENTICATE stays on OT-SES-228's handshake budget, not OT-SES-945's 30 s overloaded bound.
         var time = new ManualTimeProvider(SessionHarness.Start);
         var pair = new MemoryDuplexPair(SessionTransportKind.WebTransport);
-        // heldWrite: 2 = AUTHENTICATE. On R1, AuthenticateWrite + cause took EndAsLostConnection (GoingAway)
-        // and/or await _runCts.CancelAsync() deadlocked on a blocking RunToken callback.
         var transport = new CancellingHeldWriteSession(pair.Client, heldWrite: 2, holdClose: true);
-        var establishedAt =
-            time.GetTimestamp()
-            + TimeSpan.FromSeconds(10).Ticks * time.TimestampFrequency / TimeSpan.TicksPerSecond;
         using var releaseCallback = new ManualResetEventSlim(false);
         await using var client = new SessionClient(
             transport,
@@ -1157,26 +1153,30 @@ internal sealed class ClientHandshakeBudgetTests
                 CatalogVersion = "2.1",
                 TimeProvider = time,
                 EnableAutoRefresh = false,
-                HandshakeTimeout = TimeSpan.FromSeconds(
-                    SessionLimits.HandshakeTimeoutCeilingSeconds
-                ),
+                HandshakeTimeout = TimeSpan.FromSeconds(SessionLimits.HandshakeTimeoutSeconds),
             },
             static (_, _) => new ValueTask<string?>("member"),
-            establishedAt
+            time.GetTimestamp()
         );
         using var registration = client.RunToken.Register(() => releaseCallback.Wait(Wait + Wait));
         try
         {
             var handshake = client.HandshakeAsync(CancellationToken.None).AsTask();
             await transport.Holding.WaitAsync(Wait).ConfigureAwait(false);
-            time.Advance(TimeSpan.FromSeconds(SessionLimits.ControlStreamWriteSeconds));
+            time.Advance(
+                TimeSpan.FromSeconds(SessionLimits.HandshakeTimeoutSeconds)
+                    - TimeSpan.FromMilliseconds(1)
+            );
+            Expect.That(!handshake.IsCompleted, "handshake ended before the deadline");
+
+            time.Advance(TimeSpan.FromMilliseconds(1));
             var thrown = await CatchAsync(handshake).ConfigureAwait(false);
 
             Expect.That(
                 thrown is not null
                     && thrown.Problem is null
-                    && thrown.CloseCode == SessionCloseCode.Overloaded,
-                $"expected Overloaded, got {thrown}"
+                    && thrown.CloseCode == SessionCloseCode.HandshakeTimeout,
+                $"expected HandshakeTimeout, got {thrown}"
             );
             Expect.That(
                 transport.LostConnections == 0,
@@ -1186,7 +1186,6 @@ internal sealed class ClientHandshakeBudgetTests
                 !client.HandshakeCloseEnded.IsCompleted,
                 "close should still be pending without EndClose"
             );
-            // SessionClient.CloseCode is the transport code; with holdClose it stays unset until EndClose.
             Expect.That(
                 client.CloseCode is null,
                 $"transport closed before EndClose ({client.CloseCode})"
@@ -1197,7 +1196,7 @@ internal sealed class ClientHandshakeBudgetTests
             transport.EndClose(null);
             await dispose.WaitAsync(Wait).ConfigureAwait(false);
             Expect.That(
-                client.CloseCode == SessionCloseCode.Overloaded,
+                client.CloseCode == SessionCloseCode.HandshakeTimeout,
                 $"client close {client.CloseCode}"
             );
         }

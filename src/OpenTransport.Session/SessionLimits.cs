@@ -176,10 +176,18 @@ public static class SessionLimits
     public const int StartedFrameSeconds = 30;
 
     /// <summary>
-    /// A control-stream write the transport has not taken, in seconds: fixed, no option (OT-SES-945). Same duration as
-    /// <see cref="StartedFrameSeconds"/> and the WebSocket bound of OT-SES-943.
+    /// A post-authentication control-stream write the transport has not taken, in seconds: fixed, no option
+    /// (OT-SES-945). Same duration as <see cref="StartedFrameSeconds"/> and the WebSocket bound of OT-SES-943 for
+    /// post-authentication control frames. The answering <c>HELLO</c> is OT-SES-222; a refusing <c>PROBLEM</c> 401 after
+    /// a taken answering <c>HELLO</c> is <see cref="RefusingProblemWriteSeconds"/> (OT-SES-221).
     /// </summary>
     internal const int ControlStreamWriteSeconds = 30;
+
+    /// <summary>
+    /// A refusing <c>PROBLEM</c> 401 of OT-SES-221 the transport has not taken after the answering <c>HELLO</c> was
+    /// taken, in seconds: fixed, no option (Point P148).
+    /// </summary>
+    internal const int RefusingProblemWriteSeconds = 5;
 
     /// <summary>
     /// Sending a WebTransport close capsule on every session close, in seconds (OT-SES-240). Matches the WebSocket close

@@ -21,6 +21,7 @@ internal sealed class WebSocketDuplex
     : IDuplexSession,
         IDeliveringSession,
         ILostConnection,
+        IControlStreamWriteBound,
         IAsyncDisposable
 {
     private const int ReceiveStart = 16 * 1024;
@@ -53,6 +54,13 @@ internal sealed class WebSocketDuplex
     private bool _closeSignaled;
     private ITimer? _stuckFrameBound;
     private long _stuckFrame;
+    private SessionCloseCode _armedStuckClose = SessionCloseCode.Overloaded;
+
+    /// <summary>
+    /// Tests hold a frame write after the stuck-frame bound is armed (or suppressed) and before the bytes reach the
+    /// wire. Production leaves it null.
+    /// </summary>
+    internal Func<Task>? HoldFrameWrite;
     private int _disposed;
     private int _pinging;
     private bool _frameOnWire;
@@ -498,12 +506,49 @@ internal sealed class WebSocketDuplex
         _run.Dispose();
     }
 
+    /// <inheritdoc />
+    public ValueTask WriteControlAsync(
+        ReadOnlyMemory<byte> frame,
+        TimeSpan? stuckFrameBound,
+        bool suppressBound,
+        SessionCloseCode closeCode,
+        CancellationToken cancellationToken
+    )
+    {
+        if (suppressBound && stuckFrameBound is not null)
+        {
+            throw new ArgumentException(
+                "A suppressed control write cannot also name a stuck-frame bound.",
+                nameof(stuckFrameBound)
+            );
+        }
+
+        if (stuckFrameBound is { } named)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(named, TimeSpan.Zero);
+        }
+
+        return SendFrameAsync(
+            _control,
+            frame,
+            charged: 0,
+            bound: false,
+            cancellationToken,
+            suppressStuckBound: suppressBound,
+            stuckFrameBound: stuckFrameBound,
+            stuckCloseCode: closeCode
+        );
+    }
+
     internal async ValueTask SendFrameAsync(
         WebSocketMuxStream stream,
         ReadOnlyMemory<byte> frame,
         int charged,
         bool bound,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool suppressStuckBound = false,
+        TimeSpan? stuckFrameBound = null,
+        SessionCloseCode stuckCloseCode = SessionCloseCode.Overloaded
     )
     {
         // A frame to send counts its payload plus 64 bytes (OT-SES-930); what the session already holds for it is not
@@ -625,8 +670,8 @@ internal sealed class WebSocketDuplex
                     _frameOnWire = true;
                 }
 
-                // The 30 s of OT-SES-943 count from the start of this write, for each frame.
-                ArmFrameBound();
+                // The stuck-frame policy is local to this write (OT-SES-943 / OT-SES-221 / OT-SES-222).
+                ArmFrameBound(suppressStuckBound, stuckFrameBound, stuckCloseCode);
                 try
                 {
                     await SendOnWireAsync(stream, streamId, frame).ConfigureAwait(false);
@@ -677,7 +722,7 @@ internal sealed class WebSocketDuplex
         }
     }
 
-    private ITimer CreateFrameBoundTimer(TimeProvider clock, long frame) =>
+    private ITimer CreateFrameBoundTimer(TimeProvider clock, long frame, TimeSpan bound) =>
         clock.CreateTimer(
             static state =>
             {
@@ -685,17 +730,22 @@ internal sealed class WebSocketDuplex
                 duplex.OnStuckFrameBound(id);
             },
             (this, frame),
-            TimeSpan.FromSeconds(SessionLimits.StartedFrameSeconds),
+            bound,
             Timeout.InfiniteTimeSpan
         );
 
     /// <summary>
     /// Arms the session's bound on the frame whose write starts now (OT-SES-943). The write lock holds one frame at a
-    /// time, so one timer per session is enough. The bound is the 30 s ceiling of a started frame (OT-SES-510, section
-    /// 12), counted on the session clock from the start of the write: a peer that reads every frame within that
-    /// ceiling, as OT-SES-510 asks of a receiver, never trips it. A stream cancel does not change it.
+    /// time, so one timer per session is enough. The default bound is the 30 s ceiling of a started frame (OT-SES-510,
+    /// section 12 / post-auth OT-SES-945). A refusing <c>PROBLEM</c> 401 passes 5 s via
+    /// <see cref="WriteControlAsync"/> (OT-SES-221). Counted on the session clock from the start of the write. Policy
+    /// arguments are strictly for this call: early exit before this method leaves no residual state for a later frame.
     /// </summary>
-    private void ArmFrameBound()
+    private void ArmFrameBound(
+        bool suppressStuckBound = false,
+        TimeSpan? stuckFrameBound = null,
+        SessionCloseCode stuckCloseCode = SessionCloseCode.Overloaded
+    )
     {
         var clock = _limits.Deadlines ?? _limits.Clock;
         lock (_stuckGate)
@@ -705,10 +755,20 @@ internal sealed class WebSocketDuplex
                 return;
             }
 
+            if (suppressStuckBound)
+            {
+                return;
+            }
+
+            var bound = stuckFrameBound ?? TimeSpan.FromSeconds(SessionLimits.StartedFrameSeconds);
+            _armedStuckClose = stuckFrameBound is null
+                ? SessionCloseCode.Overloaded
+                : stuckCloseCode;
+
             // The callback carries the frame it was armed for: a timer that fires as that frame completes
             // (ITimer.Dispose does not stop a callback already dispatched) finds it disarmed (OpenTransport.NET-archive#147).
             var armed = ++_stuckFrame;
-            _stuckFrameBound = CreateFrameBoundTimer(clock, armed);
+            _stuckFrameBound = CreateFrameBoundTimer(clock, armed, bound);
         }
     }
 
@@ -727,8 +787,13 @@ internal sealed class WebSocketDuplex
             }
             else
             {
+                _armedStuckClose = SessionCloseCode.Overloaded;
                 var armed = ++_stuckFrame;
-                _stuckFrameBound = CreateFrameBoundTimer(clock, armed);
+                _stuckFrameBound = CreateFrameBoundTimer(
+                    clock,
+                    armed,
+                    TimeSpan.FromSeconds(SessionLimits.StartedFrameSeconds)
+                );
             }
         }
 
@@ -739,6 +804,7 @@ internal sealed class WebSocketDuplex
 
     private void OnStuckFrameBound(long frame)
     {
+        SessionCloseCode close;
         lock (_stuckGate)
         {
             if (_stuckFrameBound is null || frame != _stuckFrame)
@@ -746,7 +812,8 @@ internal sealed class WebSocketDuplex
                 return;
             }
 
-            _stuckFail = FailStuckWriteAsync();
+            close = _armedStuckClose;
+            _stuckFail = FailStuckWriteAsync(close);
         }
     }
 
@@ -792,10 +859,10 @@ internal sealed class WebSocketDuplex
     /// reaches the peer, which sees the connection end. It runs on a task, like the silence close, so it never
     /// blocks or faults on the timer thread, and <see cref="DisposeAsync"/> joins it before tearing down the wire.
     /// </summary>
-    private Task FailStuckWriteAsync() =>
+    private Task FailStuckWriteAsync(SessionCloseCode close) =>
         Task.Run(() =>
         {
-            ClaimClose(SessionCloseCode.Overloaded, delivers: false);
+            ClaimClose(close, delivers: false);
             AbortWire();
             CompleteClosed();
         });
@@ -832,6 +899,11 @@ internal sealed class WebSocketDuplex
         }
         try
         {
+            if (HoldFrameWrite is { } hold)
+            {
+                await hold().ConfigureAwait(false);
+            }
+
             await _socket
                 .SendAsync(
                     Encode(streamId, frame.Span),

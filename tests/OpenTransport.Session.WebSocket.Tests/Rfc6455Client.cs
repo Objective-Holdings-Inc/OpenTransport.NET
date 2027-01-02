@@ -192,14 +192,17 @@ internal sealed class Rfc6455Client : IAsyncDisposable
         CancellationToken cancellationToken
     ) => SendFrameAsync(opcode: 0xA, payload, fin: true, cancellationToken);
 
+    /// <summary>Sends a ping without waiting for a pong (the peer may be holding the write lock).</summary>
+    internal Task SendPingAsync(CancellationToken cancellationToken) =>
+        SendFrameAsync(opcode: 0x9, ReadOnlyMemory<byte>.Empty, fin: true, cancellationToken);
+
     /// <summary>
     /// Sends a ping and reads its pong. The server reads in order, so it has then read everything sent before the ping.
     /// A message or a close before the pong is an error.
     /// </summary>
     internal async Task PingRoundTripAsync(CancellationToken cancellationToken)
     {
-        await SendFrameAsync(opcode: 0x9, ReadOnlyMemory<byte>.Empty, fin: true, cancellationToken)
-            .ConfigureAwait(false);
+        await SendPingAsync(cancellationToken).ConfigureAwait(false);
         while (true)
         {
             var (opcode, _) = await ReadFrameAsync(cancellationToken).ConfigureAwait(false);

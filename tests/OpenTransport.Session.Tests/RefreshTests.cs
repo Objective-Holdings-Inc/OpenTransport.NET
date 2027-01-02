@@ -1309,10 +1309,10 @@ internal sealed class RefreshTests
     }
 
     [Test]
-    public async Task OtSes945_StalledHelloWriteClosesOverloadedAtThirtySeconds()
+    public async Task OtSes222_StalledHelloWriteClosesHandshakeTimeoutAtDeadline()
     {
-        // HandshakeAsync sends HELLO and AUTHENTICATE: AUTHENTICATE arrived, so OT-SES-222 does not fire; the untaken
-        // server HELLO write closes overloaded at 30 s (OT-SES-945).
+        // session.json::server-stalled-hello-write-closes-handshake-timeout (P148): AUTHENTICATE arrived, but the
+        // answering HELLO is still under the 10 s handshake deadline, not OT-SES-945's 30 s.
         var wait = TimeSpan.FromSeconds(2);
         await using var harness = SessionHarness.Create();
         var write = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1329,18 +1329,16 @@ internal sealed class RefreshTests
 
         var handshake = harness.HandshakeAsync();
         await writeEntered.Task.WaitAsync(wait).ConfigureAwait(false);
-        // AUTHENTICATE must be processed (handshake timer disposed) before advancing past 10 s.
         await becameReady.Task.WaitAsync(wait).ConfigureAwait(false);
 
-        // HELLO write is held: advance just under 30 s — session stays open.
         harness.Time.Advance(
-            TimeSpan.FromSeconds(SessionLimits.ControlStreamWriteSeconds)
+            TimeSpan.FromSeconds(SessionLimits.HandshakeTimeoutSeconds)
                 - TimeSpan.FromMilliseconds(1)
         );
-        Expect.That(harness.Server.CloseCode is null, "closed before the 30 s bound");
+        Expect.That(harness.Server.CloseCode is null, "closed before the handshake deadline");
 
         harness.Time.Advance(TimeSpan.FromMilliseconds(1));
-        await harness.WaitClosedAsync(SessionCloseCode.Overloaded).ConfigureAwait(false);
+        await harness.WaitClosedAsync(SessionCloseCode.HandshakeTimeout).ConfigureAwait(false);
         write.TrySetResult();
         try
         {
@@ -1348,7 +1346,7 @@ internal sealed class RefreshTests
         }
         catch (SessionClosedException)
         {
-            // The handshake ends with the overloaded close.
+            // The handshake ends with the handshake-timeout close.
         }
         catch (OperationCanceledException)
         {
@@ -1356,7 +1354,7 @@ internal sealed class RefreshTests
         }
         catch (InvalidOperationException)
         {
-            // Held HELLO never reached the client: control read returns empty after the overloaded close.
+            // Held HELLO never reached the client: control read returns empty after the close.
         }
     }
 

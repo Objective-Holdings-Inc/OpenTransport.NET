@@ -91,6 +91,19 @@ internal sealed class ManualTimeProvider : TimeProvider
         return timer;
     }
 
+    /// <summary>
+    /// True when a live timer is due exactly <paramref name="due"/> from now: the test sees that the code under
+    /// test has armed it (for example OT-SES-942's close-frame bound after <c>CloseCode</c> is claimed).
+    /// </summary>
+    internal bool HasTimerDueIn(TimeSpan due)
+    {
+        lock (_gate)
+        {
+            var target = _utcNow + due;
+            return _timers.Exists(timer => timer.IsDueAt(target));
+        }
+    }
+
     internal void Advance(TimeSpan delta)
     {
         var fire = new List<(TimerCallback Callback, object? State)>();
@@ -235,6 +248,8 @@ internal sealed class ManualTimeProvider : TimeProvider
             _provider.CompleteWaiters(due, _state);
             return true;
         }
+
+        internal bool IsDueAt(DateTimeOffset moment) => !_disposed && _due == moment;
 
         internal bool IsDueAtOrBefore(DateTimeOffset target) =>
             !_disposed && _due is { } due && due <= target;

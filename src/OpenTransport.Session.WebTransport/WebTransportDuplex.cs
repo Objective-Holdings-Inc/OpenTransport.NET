@@ -179,6 +179,12 @@ internal sealed class WebTransportDuplex
     /// </summary>
     internal Func<Task>? HoldCloseCapsule;
 
+    /// <summary>
+    /// Tests hold each server control-stream write (hold-writes) before it reaches the transport. Production leaves it
+    /// null.
+    /// </summary>
+    internal Func<Task>? HoldControlWrite;
+
     /// <summary>Tests observe when the control stream's send side closed. Production does not read it.</summary>
     internal Task? ControlWritesClosed =>
         (_server ? _serverControl.Inner : _clientControl)?.WritesClosed;
@@ -368,10 +374,21 @@ internal sealed class WebTransportDuplex
         {
             if (HoldCloseCapsule is { } hold)
             {
-                await hold().ConfigureAwait(false);
+                // The hold is under OT-SES-240's 2 s bound: withheld CONNECT credit is the same deadline as an
+                // untaken capsule write (P148 teardown-with-withheld-connect-credit). A hold that times out must
+                // still reach CloseAsync so Quic resets CONNECT under the cancelled token (OT-SES-240).
+                try
+                {
+                    await hold().WaitAsync(bound.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (bound.IsCancellationRequested)
+                {
+                    // Fall through to CloseAsync with the cancelled token.
+                }
             }
 
             // WaitAsync enforces the 2 s bound even if CloseAsync ignores cancellation; Observe the abandoned task.
+            // Always invoke CloseAsync: an already-cancelled bound still resets CONNECT (OT-SES-240).
             close = _session.CloseAsync((uint)code, code.ToReason(), bound.Token).AsTask();
             await close.WaitAsync(bound.Token).ConfigureAwait(false);
         }
@@ -688,6 +705,11 @@ internal sealed class WebTransportDuplex
             CancellationToken cancellationToken
         )
         {
+            if (_duplex.HoldControlWrite is { } hold)
+            {
+                await hold().ConfigureAwait(false);
+            }
+
             var stream =
                 await InnerAsync(cancellationToken).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("The control stream closed before a write.");

@@ -162,7 +162,7 @@ internal sealed class ExactExpiryTests
         await harness.WriteAuthenticateAsync("member").ConfigureAwait(false);
         await becameReady.Task.WaitAsync(wait).ConfigureAwait(false);
 
-        // Past the 5 s credential, still under the 30 s HELLO write bound.
+        // Past the 5 s credential, still under the 10 s handshake deadline for the answering HELLO.
         harness.Time.Advance(TimeSpan.FromSeconds(6));
         write.TrySetResult();
 
