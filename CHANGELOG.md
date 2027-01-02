@@ -4,6 +4,17 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Cross-server subject revocation (`OpenTransport.Session`; #251 slice 5)
+
+- New `ISubjectRevoker` / `SubjectRevoker` closes attached hosts locally first, then publishes on the
+  dedicated backplane `revocation` channel. `IOpenTransportRevocationTarget` is implemented by
+  WebSocket, WebTransport, and REST hosts (including active-subject collect for outage recovery).
+- Required `SubjectRevocationCheck` callback for gap recovery (`OnReconnected` or unreadable/
+  oversized revocation envelopes): fail closed on check faults via `RecoveryFailed`, coalesce
+  overlapping reconnects, never log subjects/issuers/tokens.
+- `AddOpenTransportSubjectRevocation` DI helper + hosted start; Map WebSocket/REST and generated
+  WebTransport attach automatically when registered. Host-level `RevokeBySubjectAsync` stays local.
+
 ### OpenEndpoints leaves the release train
 
 - The owner decided OpenEndpoints gets no tie to OpenTransport. The train packs four repositories (spec, Quic, NET,

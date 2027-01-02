@@ -15,7 +15,7 @@ namespace OpenTransport.Session.Rest;
 /// <see cref="RevokeBySubjectAsync"/> revokes its subject (OT-SES-824). A request without an
 /// <c>Authorization</c> header is anonymous: nothing ends it and it is never counted.
 /// </summary>
-public sealed class RestHost : IAsyncDisposable
+public sealed class RestHost : IAsyncDisposable, IOpenTransportRevocationTarget
 {
     private readonly HashSet<RestCall> _calls = [];
 
@@ -24,6 +24,9 @@ public sealed class RestHost : IAsyncDisposable
     private readonly LinkedList<RestCall> _validating = [];
     private readonly Dictionary<(string Subject, string Issuer), long> _revoked = [];
     private long _revocations;
+    private IDisposable? _revocationAttachment;
+    private SubjectRevoker? _attachedRevoker;
+    private long _recoveryGeneration;
     private Task? _disposal;
 
     private RestHost(
@@ -236,6 +239,98 @@ public sealed class RestHost : IAsyncDisposable
         }
     }
 
+    /// <inheritdoc />
+    public void CollectActiveSubjects(ISet<(string Subject, string Issuer)> destination)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        Interlocked.Increment(ref _recoveryGeneration);
+        lock (_calls)
+        {
+            foreach (var call in _calls)
+            {
+                if (call.TryGetAuthenticatedSubject(out var subject, out var issuer))
+                {
+                    destination.Add((subject, issuer));
+                }
+            }
+        }
+    }
+
+    internal void AttachSubjectRevoker(SubjectRevoker revoker)
+    {
+        ArgumentNullException.ThrowIfNull(revoker);
+        lock (_calls)
+        {
+            if (_disposal is not null)
+            {
+                return;
+            }
+
+            if (_revocationAttachment is not null)
+            {
+                if (!ReferenceEquals(Volatile.Read(ref _attachedRevoker), revoker))
+                {
+                    throw new InvalidOperationException(
+                        "This host is already attached to a different SubjectRevoker."
+                    );
+                }
+
+                return;
+            }
+        }
+
+        var genBefore = Volatile.Read(ref _recoveryGeneration);
+        var created = revoker.Attach(this);
+        try
+        {
+            lock (_calls)
+            {
+                if (_disposal is not null)
+                {
+                    return;
+                }
+
+                if (_revocationAttachment is null)
+                {
+                    _revocationAttachment = created;
+                    Volatile.Write(ref _attachedRevoker, revoker);
+                    created = null;
+                }
+                else if (!ReferenceEquals(Volatile.Read(ref _attachedRevoker), revoker))
+                {
+                    throw new InvalidOperationException(
+                        "This host is already attached to a different SubjectRevoker."
+                    );
+                }
+            }
+        }
+        finally
+        {
+            created?.Dispose();
+        }
+
+        if (Volatile.Read(ref _recoveryGeneration) != genBefore)
+        {
+            revoker.RequestRecovery();
+        }
+    }
+
+    /// <summary>Captures the host recovery generation before credential validation (#251 B3).</summary>
+    internal long CaptureRecoveryGeneration() => Volatile.Read(ref _recoveryGeneration);
+
+    /// <summary>
+    /// Schedules R7 recovery when validation committed after a collect pass that missed this call.
+    /// </summary>
+    internal void NotifyAuthRaceIfNeeded(long generationAtValidateStart)
+    {
+        if (Volatile.Read(ref _recoveryGeneration) == generationAtValidateStart)
+        {
+            return;
+        }
+
+        Volatile.Read(ref _attachedRevoker)?.RequestRecovery();
+    }
+
     /// <summary>Whether <see cref="DisposeAsync"/> has been called: the host takes no new call.</summary>
     internal bool IsDisposed
     {
@@ -263,8 +358,13 @@ public sealed class RestHost : IAsyncDisposable
     /// </returns>
     public ValueTask DisposeAsync()
     {
+        Task disposal;
+        IDisposable? attachment;
         lock (_calls)
         {
+            attachment = _revocationAttachment;
+            _revocationAttachment = null;
+            Volatile.Write(ref _attachedRevoker, null);
             if (_disposal is null)
             {
                 var answered = new List<Task>(_calls.Count);
@@ -277,8 +377,11 @@ public sealed class RestHost : IAsyncDisposable
                 _disposal = Task.WhenAll(answered);
             }
 
-            return new ValueTask(_disposal);
+            disposal = _disposal;
         }
+
+        attachment?.Dispose();
+        return new ValueTask(disposal);
     }
 
     internal void Track(RestCall call)

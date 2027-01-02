@@ -74,6 +74,12 @@ public sealed partial class SessionServer : IAsyncDisposable
     private bool _credentialRevoked;
     private bool _acceptDrained;
     private SessionPrincipal? _principal;
+
+    // Set under _gate as soon as ValidateAsync returns a non-null principal, before HoldAuthentication /
+    // scope factory / AwaitServerHelloAsync. Cleared when the principal commits or the session ends.
+    private SessionPrincipal? _pendingPrincipal;
+    private Func<long>? _captureRecoveryGeneration;
+    private Action? _requestRecoveryAfterAuthRace;
     private HashSet<(string Subject, string Issuer)>? _revokedSubjects;
     private DateTimeOffset? _expiry;
     private ExpiryDeadline? _deadline;
@@ -1126,6 +1132,47 @@ public sealed partial class SessionServer : IAsyncDisposable
     }
 
     /// <summary>
+    /// Whether this session has a non-anonymous principal available for outage recovery collect
+    /// (#251 R7), including ready sessions, post-auth pre-ready handshakes, and held sessions that
+    /// still retain their principal.
+    /// </summary>
+    internal bool TryGetAuthenticatedSubject(
+        [NotNullWhen(true)] out string? subject,
+        [NotNullWhen(true)] out string? issuer
+    )
+    {
+        lock (_gate)
+        {
+            var principal = _principal ?? _pendingPrincipal;
+            if (_disposed != 0 || _anonymous || principal is null)
+            {
+                subject = null;
+                issuer = null;
+                return false;
+            }
+
+            subject = principal.Subject;
+            issuer = principal.Issuer;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Wires the host's recovery-generation counter so a mid-validation race with
+    /// <see cref="IOpenTransportRevocationTarget.CollectActiveSubjects"/> schedules another R7 pass.
+    /// </summary>
+    internal void UseSubjectRevocationRaceGuard(
+        Func<long> captureGeneration,
+        Action requestRecovery
+    )
+    {
+        ArgumentNullException.ThrowIfNull(captureGeneration);
+        ArgumentNullException.ThrowIfNull(requestRecovery);
+        _captureRecoveryGeneration = captureGeneration;
+        _requestRecoveryAfterAuthRace = requestRecovery;
+    }
+
+    /// <summary>
     /// Atomically checks this session against a subject revocation. If the session is ready and matches,
     /// marks it closing and returns <see langword="true"/> so the caller must close it <c>auth-expired</c>.
     /// If the handshake has not finished yet, records the subject so committing readiness closes it
@@ -1194,6 +1241,7 @@ public sealed partial class SessionServer : IAsyncDisposable
 
             _disposed = 1;
             _revokedSubjects = null;
+            _pendingPrincipal = null;
             EndChannelWaitsLocked();
             run = _run;
         }
@@ -1674,6 +1722,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                 // Like the refresh validation (OT-SES-261), the validator runs on the thread pool: one that blocks
                 // its caller or throws before it returns a task still leaves the control loop at the handshake budget.
                 var validateToken = handshakeCts.Token;
+                var recoveryGeneration = _captureRecoveryGeneration?.Invoke() ?? 0L;
                 var validating = Task.Run(
                     () => _validator.ValidateAsync(token, now, validateToken).AsTask(),
                     CancellationToken.None
@@ -1712,6 +1761,22 @@ public sealed partial class SessionServer : IAsyncDisposable
                 }
 
                 principal = validation.Principal;
+                lock (_gate)
+                {
+                    if (_disposed == 0 && !_closing)
+                    {
+                        _pendingPrincipal = principal;
+                    }
+                }
+
+                if (
+                    _captureRecoveryGeneration is not null
+                    && _captureRecoveryGeneration() != recoveryGeneration
+                )
+                {
+                    _requestRecoveryAfterAuthRace?.Invoke();
+                }
+
                 expiry = CredentialExpiry.Cap(
                     now,
                     validation.Expiry,
@@ -1719,6 +1784,11 @@ public sealed partial class SessionServer : IAsyncDisposable
                 );
                 if (!CredentialExpiry.IsLaterThan(expiry, now))
                 {
+                    lock (_gate)
+                    {
+                        _pendingPrincipal = null;
+                    }
+
                     // OT-SES-222: AUTHENTICATE already arrived — handshake-timeout must not reclaim a late HELLO fault.
                     _handshakeTimer?.Dispose();
                     _handshakeTimer = null;
@@ -1775,6 +1845,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                     if (_disposed != 0 || _closing)
                     {
                         _revokedSubjects = null;
+                        _pendingPrincipal = null;
                         preScopeClosing = true;
                     }
                     else if (
@@ -1784,6 +1855,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                     )
                     {
                         _revokedSubjects = null;
+                        _pendingPrincipal = null;
                         _closing = true;
                         EndChannelWaitsLocked();
                         preScopeRevoked = true;
@@ -1944,6 +2016,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                 if (_disposed != 0 || _closing)
                 {
                     _revokedSubjects = null;
+                    _pendingPrincipal = null;
                     alreadyClosing = true;
                 }
                 else if (
@@ -1953,6 +2026,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                 )
                 {
                     _revokedSubjects = null;
+                    _pendingPrincipal = null;
                     _closing = true;
                     EndChannelWaitsLocked();
                     revokedDuringHandshake = true;
@@ -1974,6 +2048,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                     }
 
                     _revokedSubjects = null;
+                    _pendingPrincipal = null;
                     _principal = principal;
                     _principalVersion++;
                     _expiry = expiry;
@@ -2035,6 +2110,11 @@ public sealed partial class SessionServer : IAsyncDisposable
             }
 
             ownedHandshakeCts?.Dispose();
+
+            lock (_gate)
+            {
+                _pendingPrincipal = null;
+            }
 
             // Last, after the closes above, so that a failing disposal stops none of them.
             if (createdScope is not null)

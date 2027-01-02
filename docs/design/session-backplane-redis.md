@@ -56,10 +56,26 @@ groups and reconnection recovery signals (issue `#251`, owner decisions R1–R7 
 ## Security
 
 Redis must be trusted. Any client able to publish to the configured Redis instance and channel
-prefix can inject group messages into subscribed hubs (and, once slice 5 lands, revoke subjects).
-Protect the server with **TLS**, authentication, network isolation, and distinct `ChannelPrefix`
-values per application. Group names and payloads cross the network in clear text unless TLS is
-enabled.
+prefix can inject group messages into subscribed hubs and publish subject revocations on the
+dedicated `revocation` channel. Protect the server with **TLS**, authentication, network isolation,
+and distinct `ChannelPrefix` values per application. Group names, subjects, issuers, and payloads
+cross the network in clear text unless TLS is enabled; they are never written to application logs.
+
+## Cross-server subject revocation (#251 R6/R7)
+
+- `SubjectRevoker` / `ISubjectRevoker` in `OpenTransport.Session` attaches every
+  `IOpenTransportRevocationTarget` host (`WebSocketSessionHost`, `WebTransportSessionHost`,
+  `RestHost`) and closes local sessions first, then publishes `(subject, issuer)` MessagePack
+  envelopes on `BackplaneCodec.REVOCATION_CHANNEL` (`"revocation"`), distinct from `hub:...`.
+- Host-level `RevokeBySubjectAsync` methods stay local-only.
+- `AddOpenTransportSubjectRevocation(isRevokedAsync)` (in `OpenTransport.Session.AspNetCore`)
+  refuses a null recovery callback, registers `SubjectRevoker` + `ISubjectRevoker`, and starts the
+  subscription via `IHostedService`. Mapped WebSocket/REST hosts (and generated WebTransport
+  starts) attach automatically when `SubjectRevoker` is present in DI and detach on host dispose.
+- On `OnReconnected` or an unreadable/oversized revocation envelope, recovery collects distinct
+  active `(Subject, Issuer)` pairs across attached hosts, asks `isRevokedAsync`, and revokes
+  locally when true. A throwing check raises `RecoveryFailed`, fails closed for that subject, and
+  continues. Overlapping reconnect signals coalesce into a follow-up pass so no gap is lost.
 
 ## Contract tests, CI, and AOT smoke
 
@@ -91,8 +107,11 @@ enabled.
   runners run Windows containers only, so on those legs `OT_HOSTED_WITHOUT_LINUX_CONTAINERS`
   leaves the project out. Every other project runs on all three.
 - `tests/AotSmoke.SessionRedis`: `PublishAot=true` smoke project rooting DI registration, options,
-  `RedisBackplane`, `HubContext<T>`, `GroupManager<T>`, and an optional live round-trip when
-  `OPENTRANSPORT_TEST_REDIS` is set.
+  `RedisBackplane`, `HubContext<T>`, `GroupManager<T>`, `SubjectRevoker`, and an optional live
+  round-trip when `OPENTRANSPORT_TEST_REDIS` is set.
+- `SubjectRevoker` contract coverage: `OpenTransport.Session.Tests/SubjectRevokerTests` (in-memory)
+  and `OpenTransport.Session.StackExchangeRedis.Tests/RedisSubjectRevokerContractTests` (Valkey,
+  including `CLIENT KILL` recovery).
 
 ## Remaining live-test gaps
 

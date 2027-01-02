@@ -12,6 +12,8 @@ OpenTransport.Session.WebTransport.WebTransportServerSession.Transport.get -> Op
 OpenTransport.Session.WebTransport.WebTransportSessionConnector
 OpenTransport.Session.WebTransport.WebTransportSessionHost
 OpenTransport.Session.WebTransport.WebTransportSessionHost.AcceptAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<OpenTransport.Session.WebTransport.WebTransportServerSession!>!
+OpenTransport.Session.WebTransport.WebTransportSessionHost.AttachSubjectRevoker(OpenTransport.Session.SubjectRevoker! revoker) -> void
+OpenTransport.Session.WebTransport.WebTransportSessionHost.CollectActiveSubjects(System.Collections.Generic.ISet<(string! Subject, string! Issuer)>! destination) -> void
 OpenTransport.Session.WebTransport.WebTransportSessionHost.CountBySubject(string! subject, string! issuer) -> int
 OpenTransport.Session.WebTransport.WebTransportSessionHost.DisposeAsync() -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.WebTransport.WebTransportSessionHost.Listener.get -> OpenTransport.WebTransport.WebTransportListener!

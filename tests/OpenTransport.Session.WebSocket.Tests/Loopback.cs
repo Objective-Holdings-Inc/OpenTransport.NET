@@ -53,6 +53,8 @@ internal sealed class Loopback : IAsyncDisposable
 
     internal int Port { get; }
 
+    internal WebSocketSessionHost Host => _host;
+
     internal ManualTimeProvider Time { get; }
 
     internal ManualTimeProvider Silence { get; }

@@ -133,6 +133,33 @@ internal sealed partial class RestExpiryTests
     }
 
     [Test]
+    public async Task SubjectRevokerRevokesActiveRestCallAndDetachesOnHostDispose()
+    {
+        var backplane = new InMemoryBackplane();
+        await using var revoker = new SubjectRevoker(
+            backplane,
+            static (_, _, _) => ValueTask.FromResult(false)
+        );
+        await revoker.StartAsync().ConfigureAwait(false);
+
+        var rig = new Rig();
+        rig.Host.AttachSubjectRevoker(revoker);
+        using var matching = rig.Watch("member");
+        rig.Items.Writer.TryWrite(1);
+        var servingMatching = rig.ServeAsync(matching);
+        await rig.Waiting.WaitAsync(Patience).ConfigureAwait(false);
+        Expect.That(rig.Host.CountBySubject("s1", Rig.Issuer) == 1, "active rest call");
+
+        await revoker.RevokeBySubjectAsync("s1", Rig.Issuer).ConfigureAwait(false);
+        await TakenAsync(rig, matching, servingMatching).ConfigureAwait(false);
+        Expect.That(rig.Host.CountBySubject("s1", Rig.Issuer) == 0, "revoked via SubjectRevoker");
+
+        Expect.That(revoker.AttachedHostCount == 1, "rest host attached");
+        await rig.Host.DisposeAsync().ConfigureAwait(false);
+        Expect.That(revoker.AttachedHostCount == 0, "rest host dispose detached");
+    }
+
+    [Test]
     public async Task RevocationEndsOnlyTheMatchingSubjectAndNeverAnAnonymousCall()
     {
         var rig = new Rig();

@@ -387,6 +387,7 @@ public static class RestEndpointRuntime
         long effectiveClientStreamLimit
     )
     {
+        var recoveryGeneration = host.CaptureRecoveryGeneration();
         if (
             await ValidateCredentialAsync(context, host, token, acceptedAt, call, response)
                 .ConfigureAwait(false)
@@ -409,6 +410,8 @@ public static class RestEndpointRuntime
             await WriteUnauthenticatedAsync(context, call, response).ConfigureAwait(false);
             return;
         }
+
+        host.NotifyAuthRaceIfNeeded(recoveryGeneration);
 
         await RunCallAsync(
                 context,

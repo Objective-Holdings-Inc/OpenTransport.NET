@@ -243,6 +243,11 @@ internal sealed class ExceptionMapperTests
             namespace OpenTransport.WebTransport
             {
                 public sealed class WebTransportListenerOptions { }
+
+                public sealed class WebTransportListener : System.IAsyncDisposable
+                {
+                    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+                }
             }
 
             namespace OpenTransport.Session.WebTransport
@@ -259,6 +264,12 @@ internal sealed class ExceptionMapperTests
                     public static SessionOptions? Captured { get; private set; }
 
                     public bool TakingSessions { get; set; } = true;
+
+                    public global::OpenTransport.WebTransport.WebTransportListener Listener { get; } = null!;
+
+                    public void AttachSubjectRevoker(SubjectRevoker revoker) { }
+
+                    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
                     public static Task<WebTransportSessionHost> ListenAsync(
                         global::OpenTransport.WebTransport.WebTransportListenerOptions listenerOptions,
@@ -396,6 +407,11 @@ internal sealed class ExceptionMapperTests
             namespace OpenTransport.WebTransport
             {
                 public sealed class WebTransportListenerOptions { }
+
+                public sealed class WebTransportListener : System.IAsyncDisposable
+                {
+                    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+                }
             }
 
             namespace OpenTransport.Session.WebTransport
@@ -412,6 +428,12 @@ internal sealed class ExceptionMapperTests
                     public static System.Func<SessionScopeContext, CancellationToken, ValueTask<SessionHandlerScope>>? Factory { get; private set; }
 
                     public bool TakingSessions { get; set; } = true;
+
+                    public global::OpenTransport.WebTransport.WebTransportListener Listener { get; } = null!;
+
+                    public void AttachSubjectRevoker(SubjectRevoker revoker) { }
+
+                    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
                     public static Task<WebTransportSessionHost> ListenAsync(
                         global::OpenTransport.WebTransport.WebTransportListenerOptions listenerOptions,

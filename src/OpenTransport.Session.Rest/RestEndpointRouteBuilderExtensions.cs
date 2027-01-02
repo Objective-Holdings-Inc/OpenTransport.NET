@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Timeouts;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using OpenTransport.Session;
 using OpenTransport.Session.AspNetCore;
 
 namespace OpenTransport.Session.Rest;
@@ -138,6 +139,8 @@ public static class RestEndpointRouteBuilderExtensions
             configureOp(builder);
         }
 
+        TryAttachSubjectRevoker(endpoints.ServiceProvider, host);
+
         if (effectiveTimeout is not null)
         {
             // ConfigureEndpoint may run after DisableRequestTimeout; refuse a later WithRequestTimeout
@@ -246,6 +249,8 @@ public static class RestEndpointRouteBuilderExtensions
             builders[i] = endpoints.MapOpenTransportRest(operations[i], host, corsPolicyName);
         }
 
+        // Attach after every route maps successfully (MapOpenTransportRest also attaches; idempotent).
+        TryAttachSubjectRevoker(endpoints.ServiceProvider, host);
         return new CompositeEndpointConventionBuilder(builders);
     }
 
@@ -460,6 +465,14 @@ public static class RestEndpointRouteBuilderExtensions
                 "OpenTransport REST routes need services.AddOpenTransportRest(), which the "
                     + "generated Add{Service} calls."
             );
+        }
+    }
+
+    private static void TryAttachSubjectRevoker(IServiceProvider services, RestHost host)
+    {
+        if (services.GetService<SubjectRevoker>() is { } revoker)
+        {
+            host.AttachSubjectRevoker(revoker);
         }
     }
 

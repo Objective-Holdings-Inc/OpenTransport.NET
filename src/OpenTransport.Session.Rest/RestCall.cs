@@ -233,6 +233,26 @@ internal sealed class RestCall : IDisposable
         }
     }
 
+    internal bool TryGetAuthenticatedSubject(
+        [NotNullWhen(true)] out string? subject,
+        [NotNullWhen(true)] out string? issuer
+    )
+    {
+        lock (_gate)
+        {
+            if (_isFinished || _principal is null || IsEndingLocked())
+            {
+                subject = null;
+                issuer = null;
+                return false;
+            }
+
+            subject = _principal.Subject;
+            issuer = _principal.Issuer;
+            return true;
+        }
+    }
+
     /// <summary>
     /// The validator named a subject that was revoked while it ran: the call ends with the 401 (OT-SES-824).
     /// </summary>

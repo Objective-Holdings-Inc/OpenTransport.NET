@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
 // Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -28,13 +29,23 @@ try
 
     var descriptor = new SmokeDescriptor();
     var context = new HubContext<SmokeHub>(backplane, descriptor, provider);
+    // Root SubjectRevoker against an in-process backplane so Native AOT covers StartAsync without a live Redis.
+    var memoryBackplane = new InMemoryBackplane();
+    var revoker = new SubjectRevoker(
+        memoryBackplane,
+        static (_, _, _) => ValueTask.FromResult(false)
+    );
     try
     {
         var groups = new GroupManager<SmokeHub>(context);
         await groups.DisposeAsync().ConfigureAwait(false);
+        await revoker.StartAsync().ConfigureAwait(false);
+        using var attachment = revoker.Attach(new AotRevocationTarget());
+        await revoker.RevokeBySubjectAsync("aot-sub", "aot-iss").ConfigureAwait(false);
     }
     finally
     {
+        await revoker.DisposeAsync().ConfigureAwait(false);
         await context.DisposeAsync().ConfigureAwait(false);
     }
 }
@@ -133,4 +144,22 @@ file sealed class SmokeSubscriber(Action<ReadOnlyMemory<byte>> onMessage)
     public void OnMessage(ReadOnlyMemory<byte> message) => onMessage(message);
 
     public void OnReconnected() { }
+}
+
+file sealed class AotRevocationTarget : IOpenTransportRevocationTarget
+{
+    public ValueTask<int> RevokeBySubjectAsync(
+        string subject,
+        string issuer,
+        CancellationToken cancellationToken = default
+    )
+    {
+        _ = subject;
+        _ = issuer;
+        _ = cancellationToken;
+        return ValueTask.FromResult(0);
+    }
+
+    public void CollectActiveSubjects(ISet<(string Subject, string Issuer)> destination) =>
+        ArgumentNullException.ThrowIfNull(destination);
 }

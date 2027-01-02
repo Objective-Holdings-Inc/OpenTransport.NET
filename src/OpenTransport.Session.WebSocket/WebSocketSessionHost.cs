@@ -24,7 +24,7 @@ namespace OpenTransport.Session.WebSocket;
 /// Accepts WebSocket upgrades and runs a <see cref="SessionServer"/> on each one the CONNECT checks accept.
 /// Credentials travel in the <c>AUTHENTICATE</c> frame (OT-SES-013).
 /// </summary>
-public sealed class WebSocketSessionHost : IAsyncDisposable
+public sealed class WebSocketSessionHost : IAsyncDisposable, IOpenTransportRevocationTarget
 {
     private readonly string _mount;
     private readonly SessionOptions _options;
@@ -43,6 +43,10 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
     private readonly Channel<WebSocketServerSession> _accepted;
     private readonly List<WebSocketServerSession> _tracked = [];
     private readonly HeldSessions _held = new();
+    private readonly object _revocationGate = new();
+    private IDisposable? _revocationAttachment;
+    private SubjectRevoker? _attachedRevoker;
+    private long _recoveryGeneration;
     private volatile bool _takingSessions = true;
     private int _sessions;
     private int _live;
@@ -195,14 +199,110 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
             cancellationToken
         );
 
+    /// <inheritdoc />
+    public void CollectActiveSubjects(ISet<(string Subject, string Issuer)> destination)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        Interlocked.Increment(ref _recoveryGeneration);
+        lock (_tracked)
+        {
+            foreach (var session in _tracked)
+            {
+                if (session.Server.TryGetAuthenticatedSubject(out var subject, out var issuer))
+                {
+                    destination.Add((subject, issuer));
+                }
+            }
+        }
+
+        _held.CollectActiveSubjects(destination);
+    }
+
+    internal void AttachSubjectRevoker(SubjectRevoker revoker)
+    {
+        ArgumentNullException.ThrowIfNull(revoker);
+        lock (_revocationGate)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
+            if (_revocationAttachment is not null)
+            {
+                if (!ReferenceEquals(Volatile.Read(ref _attachedRevoker), revoker))
+                {
+                    throw new InvalidOperationException(
+                        "This host is already attached to a different SubjectRevoker."
+                    );
+                }
+
+                return;
+            }
+        }
+
+        var genBefore = Volatile.Read(ref _recoveryGeneration);
+        var created = revoker.Attach(this);
+        try
+        {
+            lock (_revocationGate)
+            {
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    return;
+                }
+
+                if (_revocationAttachment is null)
+                {
+                    _revocationAttachment = created;
+                    Volatile.Write(ref _attachedRevoker, revoker);
+                    created = null;
+                }
+                else if (!ReferenceEquals(Volatile.Read(ref _attachedRevoker), revoker))
+                {
+                    throw new InvalidOperationException(
+                        "This host is already attached to a different SubjectRevoker."
+                    );
+                }
+            }
+        }
+        finally
+        {
+            created?.Dispose();
+        }
+
+        if (Volatile.Read(ref _recoveryGeneration) != genBefore)
+        {
+            revoker.RequestRecovery();
+        }
+    }
+
+    private void WireRevocationRaceGuard(SessionServer server) =>
+        server.UseSubjectRevocationRaceGuard(
+            () => Volatile.Read(ref _recoveryGeneration),
+            RequestRecoveryIfAttached
+        );
+
+    private void RequestRecoveryIfAttached() =>
+        Volatile.Read(ref _attachedRevoker)?.RequestRecovery();
+
     /// <summary>Stops accepting and disposes sessions the caller has not disposed.</summary>
     public async ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        IDisposable? attachment;
+        lock (_revocationGate)
         {
-            return;
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            attachment = _revocationAttachment;
+            _revocationAttachment = null;
+            Volatile.Write(ref _attachedRevoker, null);
         }
 
+        attachment?.Dispose();
         _accepted.Writer.TryComplete();
         WebSocketServerSession[] tracked;
         lock (_tracked)
@@ -613,6 +713,7 @@ public sealed class WebSocketSessionHost : IAsyncDisposable
             }
 
             server.UseSessionBuffer(duplex.Budget);
+            WireRevocationRaceGuard(server);
             if (diRateLimiter is not null)
             {
                 server.UseRateLimiter(diRateLimiter);
@@ -749,6 +850,7 @@ public static class WebSocketSessionEndpointRouteBuilderExtensions
         endpoints
             .Map("/" + mount + "-ws", host.HandleAsync)
             .WithMetadata(OpenTransportEndpointMarker.Instance);
+        TryAttachSubjectRevoker(endpoints.ServiceProvider, host);
         return host;
     }
 
@@ -842,6 +944,7 @@ public static class WebSocketSessionEndpointRouteBuilderExtensions
         endpoints
             .Map("/" + mount + "-ws", host.HandleAsync)
             .WithMetadata(OpenTransportEndpointMarker.Instance);
+        TryAttachSubjectRevoker(endpoints.ServiceProvider, host);
         return host;
     }
 
@@ -939,7 +1042,19 @@ public static class WebSocketSessionEndpointRouteBuilderExtensions
         endpoints
             .Map("/" + mount + "-ws", host.HandleAsync)
             .WithMetadata(OpenTransportEndpointMarker.Instance);
+        TryAttachSubjectRevoker(endpoints.ServiceProvider, host);
         return host;
+    }
+
+    private static void TryAttachSubjectRevoker(
+        IServiceProvider services,
+        WebSocketSessionHost host
+    )
+    {
+        if (services.GetService<SubjectRevoker>() is { } revoker)
+        {
+            host.AttachSubjectRevoker(revoker);
+        }
     }
 }
 

@@ -679,10 +679,17 @@ internal static partial class ServerDispatchEmitter
             $"private static async {Tasks}.Task<global::OpenTransport.Session.WebTransport.WebTransportSessionHost> Start{serviceName}WebTransportCoreAsync(global::OpenTransport.WebTransport.WebTransportListenerOptions listenerOptions, {S}.SessionOptions options, {S}.ICredentialValidator validator, {catalogName} catalog, int maxSessions, {Sys}.IServiceProvider services, {Threading}.CancellationToken cancellationToken)"
         );
         code.Line(
+            $"var subjectRevoker = global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<{S}.SubjectRevoker>(services);"
+        );
+        code.Line(
             "var host = await global::OpenTransport.Session.WebTransport.WebTransportSessionHost.ListenAsync(listenerOptions, "
                 + Quote(mount)
                 + ", global::System.Array.Empty<string>(), options, validator, catalog, maxSessions, (context, ct) => CreateScopeAsync(services, context, ct), cancellationToken).ConfigureAwait(false);"
         );
+        code.Open("try");
+        code.Open("if (subjectRevoker is not null)");
+        code.Line("host.AttachSubjectRevoker(subjectRevoker);");
+        code.Close();
         if (hasLifetime)
         {
             code.Line(
@@ -695,6 +702,12 @@ internal static partial class ServerDispatchEmitter
 
         code.Line("_ = DrainWebTransportAsync(host);");
         code.Line("return host;");
+        code.Close();
+        code.Open("catch");
+        code.Line("await host.DisposeAsync().ConfigureAwait(false);");
+        code.Line("await host.Listener.DisposeAsync().ConfigureAwait(false);");
+        code.Line("throw;");
+        code.Close();
         code.Close();
         code.Open(
             $"private static async {Tasks}.Task DrainWebTransportAsync(global::OpenTransport.Session.WebTransport.WebTransportSessionHost host)"

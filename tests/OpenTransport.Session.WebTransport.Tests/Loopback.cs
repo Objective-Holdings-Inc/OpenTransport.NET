@@ -55,6 +55,8 @@ internal sealed class Loopback : IAsyncDisposable
 
     internal NamedTokens Tokens { get; }
 
+    internal WebTransportSessionHost Host => _host;
+
     /// <summary>The listener. Disposing it ends connections with no session close code.</summary>
     internal WebTransportListener Listener => _listener;
 

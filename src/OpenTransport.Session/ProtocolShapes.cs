@@ -15,6 +15,7 @@ internal static class ProtocolShapes
     internal static readonly ObjectShape Open = new("operation", "parameters");
     internal static readonly ObjectShape Push = new("operation", "value");
     internal static readonly ObjectShape BackplanePush = new("group", "operation", "value");
+    internal static readonly ObjectShape BackplaneRevocation = new("subject", "issuer");
     internal static readonly ObjectShape Problem = new(
         "detail",
         "errors",

@@ -45,6 +45,23 @@ internal sealed class HeldSessions
         }
     }
 
+    internal void CollectActiveSubjects(ISet<(string Subject, string Issuer)> destination)
+    {
+        SessionServer[] held;
+        lock (_servers)
+        {
+            held = [.. _servers];
+        }
+
+        foreach (var server in held)
+        {
+            if (server.TryGetAuthenticatedSubject(out var subject, out var issuer))
+            {
+                destination.Add((subject, issuer));
+            }
+        }
+    }
+
     private async Task ForgetWhenSettledAsync(SessionServer server)
     {
         await server.WhenHeldSettled.ConfigureAwait(false);

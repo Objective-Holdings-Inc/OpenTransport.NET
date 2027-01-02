@@ -643,6 +643,11 @@ internal sealed class ServerDispatchEmissionTests
             namespace OpenTransport.WebTransport
             {
                 public sealed class WebTransportListenerOptions { }
+
+                public sealed class WebTransportListener : System.IAsyncDisposable
+                {
+                    public System.Threading.Tasks.ValueTask DisposeAsync() => default;
+                }
             }
 
             namespace OpenTransport.Session.WebTransport
@@ -656,6 +661,12 @@ internal sealed class ServerDispatchEmissionTests
                 public sealed class WebTransportSessionHost
                 {
                     public bool TakingSessions { get; set; }
+
+                    public OpenTransport.WebTransport.WebTransportListener Listener { get; } = null!;
+
+                    public void AttachSubjectRevoker(OpenTransport.Session.SubjectRevoker revoker) { }
+
+                    public System.Threading.Tasks.ValueTask DisposeAsync() => default;
 
                     public static System.Threading.Tasks.Task<WebTransportSessionHost> ListenAsync(
                         OpenTransport.WebTransport.WebTransportListenerOptions listenerOptions,
@@ -734,6 +745,31 @@ internal sealed class ServerDispatchEmissionTests
         Expect.That(
             bindings.Contains("options.WithOriginPolicy(", StringComparison.Ordinal),
             "generated StartWebTransport must attach the DI origin policy via SessionOptions.WithOriginPolicy"
+        );
+        Expect.That(
+            bindings.Contains(
+                "GetService<global::OpenTransport.Session.SubjectRevoker>(services)",
+                StringComparison.Ordinal
+            ),
+            "generated StartWebTransport resolves SubjectRevoker before ListenAsync"
+        );
+        Expect.That(
+            bindings.Contains(
+                "host.AttachSubjectRevoker(subjectRevoker)",
+                StringComparison.Ordinal
+            ),
+            "generated StartWebTransport attaches SubjectRevoker"
+        );
+        Expect.That(
+            bindings.Contains(
+                "await host.DisposeAsync().ConfigureAwait(false);",
+                StringComparison.Ordinal
+            )
+                && bindings.Contains(
+                    "await host.Listener.DisposeAsync().ConfigureAwait(false);",
+                    StringComparison.Ordinal
+                ),
+            "generated StartWebTransport disposes host and Listener when attach fails"
         );
     }
 

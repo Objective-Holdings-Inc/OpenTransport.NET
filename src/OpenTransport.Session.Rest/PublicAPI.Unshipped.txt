@@ -3,6 +3,7 @@ OpenTransport.Session.Rest.KestrelServerLimitsExtensions
 OpenTransport.Session.Rest.RestEndpointRouteBuilderExtensions
 OpenTransport.Session.Rest.RestEndpointRuntime
 OpenTransport.Session.Rest.RestHost
+OpenTransport.Session.Rest.RestHost.CollectActiveSubjects(System.Collections.Generic.ISet<(string! Subject, string! Issuer)>! destination) -> void
 OpenTransport.Session.Rest.RestHost.CountBySubject(string! subject, string! issuer) -> int
 OpenTransport.Session.Rest.RestHost.CredentialValidationDeadline.get -> System.TimeSpan
 OpenTransport.Session.Rest.RestHost.DisposeAsync() -> System.Threading.Tasks.ValueTask

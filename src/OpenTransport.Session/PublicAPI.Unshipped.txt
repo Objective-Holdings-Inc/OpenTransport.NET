@@ -197,6 +197,9 @@ OpenTransport.Session.IOpenTransportPushHub
 OpenTransport.Session.IOpenTransportPushHub.BindOpenTransportSession(OpenTransport.Session.SessionServer! server) -> void
 OpenTransport.Session.IOpenTransportRateLimiter
 OpenTransport.Session.IOpenTransportRateLimiter.AllowAsync(OpenTransport.Session.CallRateLimitContext! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
+OpenTransport.Session.IOpenTransportRevocationTarget
+OpenTransport.Session.IOpenTransportRevocationTarget.CollectActiveSubjects(System.Collections.Generic.ISet<(string! Subject, string! Issuer)>! destination) -> void
+OpenTransport.Session.IOpenTransportRevocationTarget.RevokeBySubjectAsync(string! subject, string! issuer, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<int>
 OpenTransport.Session.IOpenTransportSessionScopeInitializer
 OpenTransport.Session.IOpenTransportSessionScopeInitializer.InitializeAsync(System.IServiceProvider! services, OpenTransport.Session.SessionScopeContext! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.IOpenTransportSessionScopeInitializer.OnCredentialRefreshedAsync(System.IServiceProvider! services, OpenTransport.Session.SessionScopeContext! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
@@ -220,6 +223,8 @@ OpenTransport.Session.IRefreshPolicy
 OpenTransport.Session.IRefreshPolicy.Accept(OpenTransport.Session.SessionPrincipal! previous, OpenTransport.Session.SessionPrincipal! incoming) -> bool
 OpenTransport.Session.IRequestValidator<TRequest>
 OpenTransport.Session.IRequestValidator<TRequest>.ValidateAsync(TRequest request, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<OpenTransport.Session.ProblemError!>?>
+OpenTransport.Session.ISubjectRevoker
+OpenTransport.Session.ISubjectRevoker.RevokeBySubjectAsync(string! subject, string! issuer, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 OpenTransport.Session.InMemoryBackplane
 OpenTransport.Session.InMemoryBackplane.InMemoryBackplane() -> void
 OpenTransport.Session.InMemoryBackplane.PublishAsync(string! channel, System.ReadOnlyMemory<byte> message, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
@@ -698,6 +703,14 @@ OpenTransport.Session.StreamResetCode.Refused = 1 -> OpenTransport.Session.Strea
 OpenTransport.Session.StreamResetCode.Timeout = 4 -> OpenTransport.Session.StreamResetCode
 OpenTransport.Session.StreamResetCode.TooLarge = 3 -> OpenTransport.Session.StreamResetCode
 OpenTransport.Session.StreamResetCodeExtensions
+OpenTransport.Session.SubjectRevocationCheck
+OpenTransport.Session.SubjectRevoker
+OpenTransport.Session.SubjectRevoker.Attach(OpenTransport.Session.IOpenTransportRevocationTarget! host) -> System.IDisposable!
+OpenTransport.Session.SubjectRevoker.DisposeAsync() -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.SubjectRevoker.RecoveryFailed -> System.Action<System.Exception!>?
+OpenTransport.Session.SubjectRevoker.RevokeBySubjectAsync(string! subject, string! issuer, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.SubjectRevoker.StartAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.SubjectRevoker.SubjectRevoker(OpenTransport.Session.IOpenTransportBackplane! backplane, OpenTransport.Session.SubjectRevocationCheck! isRevokedAsync) -> void
 OpenTransport.Session.TransferFile
 OpenTransport.Session.TransferFile.ContentType.get -> string!
 OpenTransport.Session.TransferFile.DisposeAsync() -> System.Threading.Tasks.ValueTask
@@ -920,3 +933,4 @@ virtual OpenTransport.Session.ClientPushWrite<TPush>.Invoke(OpenTransport.Sessio
 virtual OpenTransport.Session.FilePart.EqualityContract.get -> System.Type!
 virtual OpenTransport.Session.FilePart.Equals(OpenTransport.Session.FilePart? other) -> bool
 virtual OpenTransport.Session.FilePart.PrintMembers(System.Text.StringBuilder! builder) -> bool
+virtual OpenTransport.Session.SubjectRevocationCheck.Invoke(string! subject, string! issuer, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
