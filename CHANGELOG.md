@@ -4,6 +4,14 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Refresh hook throw while `REFRESHED` is untaken closes at once (`OpenTransport.Session`, WebSocket, WebTransport; #360)
+
+- OT-SES-260 / N18 (P142): when `OnCredentialRefreshed` throws while the `REFRESHED` write has not been taken by the
+  transport, the server closes `internal-error` at once without re-judging and without waiting for the OT-SES-945 30 s
+  write bound. A throw after `REFRESHED` is taken still re-judges, then closes `internal-error`.
+- Session harness coverage for both branches (untaken vs taken) plus WebTransport and WebSocket mirrors of the
+  OpenTransport@fef6b1ab stalled-write hook-throw scenarios.
+
 ### Pre-auth HELLO write bound by the handshake deadline (`OpenTransport.Session`, WebSocket, WebTransport; #368)
 
 - OT-SES-222 / P148 (OpenTransport#159, Round-2 B2 = A): the server's answering `HELLO` (including a refused

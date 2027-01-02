@@ -164,6 +164,9 @@ internal sealed class ConformanceTests
         "refresh-expired-token",
         "refresh-flood",
         "refresh-hook-throw-closes",
+        // Covered by RefreshTests (MemoryDuplex) and StalledRefreshedHookThrowTests (WebTransport).
+        "server-stalled-refreshed-write-hook-throw-cancels-demoted-stream",
+        "server-stalled-refreshed-write-hook-throw-closes-internal-error",
         "refresh-keeps-session-hot",
         "refresh-old-iat",
         "refresh-other-issuer-closes",
@@ -193,8 +196,6 @@ internal sealed class ConformanceTests
         "server-internal-error-close-with-held-close-capsule-resets-connect",
         "server-stalled-refreshed-write-closes-overloaded",
         "server-stalled-refreshed-write-demotes-live-stream",
-        "server-stalled-refreshed-write-hook-throw-cancels-demoted-stream",
-        "server-stalled-refreshed-write-hook-throw-closes-internal-error",
         "server-stalled-refreshed-write-with-held-close-capsule-resets-connect",
     };
 
@@ -294,6 +295,8 @@ internal sealed class ConformanceTests
         "ws-rate-limit-held-refresh-demotes-then-client-closes-does-not-run-handler",
         "ws-rate-limit-held-revoked-after-client-close-cancels-at-once",
         "ws-rate-limit-held-server-revokes-throw-does-not-invoke-handler",
+        // Covered by StalledRefreshedHookThrowTests (WebSocket).
+        "ws-stalled-refreshed-write-hook-throw-ends-the-session",
     };
 
     // OT-SES-266 close-delivery rows other than the three file scenarios (those run in
@@ -371,7 +374,6 @@ internal sealed class ConformanceTests
         "ws-stalled-hello-before-version-mismatch-ends-at-30-s-although-the-client-pings",
         "ws-stalled-hello-write-ends-at-30-s-although-the-client-pings",
         "ws-stalled-refreshed-write-ends-the-session",
-        "ws-stalled-refreshed-write-hook-throw-ends-the-session",
         "ws-stalled-refusing-problem-write-ends-at-30-s-although-the-client-pings",
         "ws-stalled-subject-changed-problem-ends-at-30-s-although-the-client-pings",
         "ws-stream-message-behind-a-held-frame-resets-timeout",
