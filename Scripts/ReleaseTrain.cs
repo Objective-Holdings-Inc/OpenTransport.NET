@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
 // Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 #pragma warning disable CA1303 // Operator log of a one-file tool, not a localized library.
-// The release train: packs the libraries of five repositories into one folder with one version, checks the folder, and
+// The release train: packs the libraries of four repositories into one folder with one version, checks the folder, and
 // pushes it to one NuGet source in dependency order. The workflow .github/workflows/release.yml calls these commands and
 // nothing else; every rule lives here so that it runs the same on a developer machine.
 //   plan   --net <dir> --event push|workflow_dispatch --ref <ref> [--channel beta|production] [--mode dry-run|publish]
@@ -11,9 +11,9 @@
 //          Validates the trigger, derives the version from VERSION and the tags, reads build/release-pins.txt. With
 //          --published-source (the workflow passes https://api.nuget.org/v3-flatcontainer) the run is refused when any
 //          listed package already exists on that source at the version: a number that is spent is never planned again.
-//   check  --net <dir> --spec <dir> --quic <dir> --serializers <dir> --endpoints <dir>
+//   check  --net <dir> --spec <dir> --quic <dir> --serializers <dir>
 //          Every checkout is clean, sits on its pin, and its commit is an ancestor of origin/main.
-//   pack   --version <v> --net .. --spec .. --quic .. --serializers .. --endpoints .. --output <dir> [--no-smoke]
+//   pack   --version <v> --net .. --spec .. --quic .. --serializers .. --output <dir> [--no-smoke]
 //          check, then dotnet pack of every project of build/release-packages.txt in that order, verify, the manifest
 //          and the consumer smoke of Scripts/PackAll.cs. Pushes nothing. With OpenTransport.Quic.Native on the list it
 //          needs a Mac arm64: the macOS msquic library is built there, must have the hash OpenTransport.Quic pins for
@@ -25,7 +25,7 @@
 //          verify, then (without --dry-run) the licence guard on the packages, then dotnet nuget push in list order with NUGET_API_KEY from the environment. --dry-run starts no
 //          process and needs no key. --resume adds --skip-duplicate, for a re-run of the failed jobs of the same run. Without
 //          --resume, --published-source repeats the plan's check that no listed package exists at the version yet.
-//   licence --net .. --spec .. --quic .. --serializers .. --endpoints .. [--packages <dir>]
+//   licence --net .. --spec .. --quic .. --serializers .. [--packages <dir>]
 //          The licence guard of the publish path: LICENSE.md and CLA.md exist in every checkout, and no licence text
 //          (LICENSE.md, CLA.md, SPEC-LICENSE.md of a checkout; LICENSE.md, SPEC-LICENSE.md, README.md and the nuspec of a
 //          package) still holds a placeholder marker or the words "DRAFT, not yet in force". The workflow runs it before
@@ -194,29 +194,20 @@ internal static partial class Train
     internal const string QUIC = "OpenTransport.Quic";
     internal const string NET = "OpenTransport.NET";
     internal const string SERIALIZERS = "OpenSerializers";
-    internal const string ENDPOINTS = "OpenEndpoints";
     internal const string DEFAULT_SOURCE = "https://api.nuget.org/v3/index.json";
     internal const string MANIFEST = "release-manifest.md";
     private const string NATIVE_PACKAGE = "OpenTransport.Quic.Native";
     private const string MACOS_ENTRY = "runtimes/osx-arm64/native/libmsquic.dylib";
 
-    internal static readonly string[] RootOptions =
-    [
-        "net",
-        "spec",
-        "quic",
-        "serializers",
-        "endpoints",
-    ];
+    internal static readonly string[] RootOptions = ["net", "spec", "quic", "serializers"];
 
-    /// <summary>The five repositories in dependency order, with the option that names each checkout.</summary>
+    /// <summary>The four repositories in dependency order, with the option that names each checkout.</summary>
     private static readonly (string Name, string Option)[] Repositories =
     [
         (SPEC, "spec"),
         (QUIC, "quic"),
         (NET, "net"),
         (SERIALIZERS, "serializers"),
-        (ENDPOINTS, "endpoints"),
     ];
 
     private static readonly string[] Extensions = ["nupkg", "snupkg"];
@@ -231,12 +222,7 @@ internal static partial class Train
     /// The prefixes reserved on nuget.org, and so the ids a key scoped to them can push. Every package of the list has
     /// an id under one of them (or exactly one without its dot), and a dependency on such an id must be on this release.
     /// </summary>
-    private static readonly string[] FamilyPrefixes =
-    [
-        "OpenTransport.",
-        "OpenEndpoints.",
-        "OpenSerializers.",
-    ];
+    private static readonly string[] FamilyPrefixes = ["OpenTransport.", "OpenSerializers."];
 
     // ---- plan -------------------------------------------------------------------------------------------------
 
@@ -269,7 +255,6 @@ internal static partial class Train
             $"spec_sha={pins[SPEC]}",
             $"quic_sha={pins[QUIC]}",
             $"serializers_sha={pins[SERIALIZERS]}",
-            $"endpoints_sha={pins[ENDPOINTS]}",
         };
         foreach (var line in lines)
         {
@@ -568,7 +553,7 @@ internal static partial class Train
         var roots = Roots(options);
         CheckRoots(roots, ReadPins(roots[NET]));
         Console.WriteLine(
-            "checked: five checkouts are clean, on their pins, and in the history of origin/main"
+            "checked: four checkouts are clean, on their pins, and in the history of origin/main"
         );
         return 0;
     }
@@ -662,7 +647,6 @@ internal static partial class Train
         {
             ["OPENTRANSPORT_SPEC"] = roots[SPEC],
             ["OPENTRANSPORT_QUIC"] = roots[QUIC],
-            ["OPENTRANSPORT_NET"] = roots[NET],
         };
         RequireEveryPackableProjectListed(roots, list, environment);
         Directory.CreateDirectory(output);
@@ -740,7 +724,7 @@ internal static partial class Train
             : throw new Refusal("--version must be X.Y.Z or X.Y.Z-beta.N", 2);
 
     /// <summary>
-    /// Every project under src/ of the five repositories that is not on the list must say IsPackable=false. A project
+    /// Every project under src/ of the four repositories that is not on the list must say IsPackable=false. A project
     /// that became packable without a line in build/release-packages.txt would otherwise never be published.
     /// </summary>
     private static void RequireEveryPackableProjectListed(

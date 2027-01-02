@@ -100,7 +100,7 @@ internal sealed class PlanTests
     }
 
     [Test]
-    public void TheFourOtherPinsAreReadFromThePinsFile()
+    public void TheThreeOtherPinsAreReadFromThePinsFile()
     {
         using var train = new Train();
         train.Release("0.1.0");
@@ -113,7 +113,6 @@ internal sealed class PlanTests
             Train.Value(output, "serializers_sha") == train.Head(Train.SERIALIZERS),
             output
         );
-        Expect.That(Train.Value(output, "endpoints_sha") == train.Head(Train.ENDPOINTS), output);
     }
 
     [Test]
@@ -152,7 +151,7 @@ internal sealed class PlanTests
         var other = train.CommitOffMain(Train.SPEC);
         train.Release(
             "0.1.0",
-            pins: $"{Train.SPEC} {other}\n{Train.QUIC} {train.Head(Train.QUIC)}\n{Train.NET} self\n{Train.SERIALIZERS} {train.Head(Train.SERIALIZERS)}\n{Train.ENDPOINTS} {train.Head(Train.ENDPOINTS)}\n"
+            pins: $"{Train.SPEC} {other}\n{Train.QUIC} {train.Head(Train.QUIC)}\n{Train.NET} self\n{Train.SERIALIZERS} {train.Head(Train.SERIALIZERS)}\n"
         );
 
         var (exit, output) = train.Plan("beta");
@@ -176,15 +175,15 @@ internal sealed class PlanTests
     }
 
     [Test]
-    public void APinsFileThatIsNotExactlyFiveRepositoriesWithFullCommitsIsRefusedForThatReason()
+    public void APinsFileThatIsNotExactlyFourRepositoriesWithFullCommitsIsRefusedForThatReason()
     {
         // Each case edits the good file of its own train, whose spec and Quic lines agree with the two pin files, so
         // the only rule that can refuse it is the one under test.
         var cases = new (Func<string, string> Edit, string Reason)[]
         {
             (
-                good => good[..good.LastIndexOf(Train.ENDPOINTS, StringComparison.Ordinal)],
-                $"has no line for {Train.ENDPOINTS}"
+                good => good[..good.LastIndexOf(Train.SERIALIZERS, StringComparison.Ordinal)],
+                $"has no line for {Train.SERIALIZERS}"
             ),
             (good => good + good.Split('\n')[3] + "\n", "listed once"),
             (
@@ -199,7 +198,7 @@ internal sealed class PlanTests
             (
                 good =>
                     good.Replace(
-                        good.Split('\n')[4].Split(' ')[1],
+                        good.Split('\n')[3].Split(' ')[1],
                         "main",
                         StringComparison.Ordinal
                     ),
@@ -215,7 +214,7 @@ internal sealed class PlanTests
                 "the word self"
             ),
             (
-                good => good + "Something.Else " + good.Split('\n')[4].Split(' ')[1] + "\n",
+                good => good + "Something.Else " + good.Split('\n')[3].Split(' ')[1] + "\n",
                 "listed once"
             ),
         };
@@ -223,7 +222,7 @@ internal sealed class PlanTests
         {
             using var train = new Train();
             var good =
-                $"{Train.SPEC} {train.Head(Train.SPEC)}\n{Train.QUIC} {train.Head(Train.QUIC)}\n{Train.NET} self\n{Train.SERIALIZERS} {train.Head(Train.SERIALIZERS)}\n{Train.ENDPOINTS} {train.Head(Train.ENDPOINTS)}\n";
+                $"{Train.SPEC} {train.Head(Train.SPEC)}\n{Train.QUIC} {train.Head(Train.QUIC)}\n{Train.NET} self\n{Train.SERIALIZERS} {train.Head(Train.SERIALIZERS)}\n";
             train.Release("0.1.0", pins: edit(good));
 
             var (exit, output) = train.Plan("beta");

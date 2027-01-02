@@ -14,7 +14,7 @@ using TUnit.Core;
 namespace OpenTransport.ReleaseTrain.Tests;
 
 /// <summary>
-/// Five git repositories named like the real ones, each cloned from its own bare origin so that
+/// Four git repositories named like the real ones, each cloned from its own bare origin so that
 /// <c>origin/main</c> exists, plus the release files in the OpenTransport.NET one. Everything lives in one temp folder.
 /// </summary>
 internal sealed class Train : IDisposable
@@ -23,15 +23,13 @@ internal sealed class Train : IDisposable
     internal const string SPEC = "OpenTransport";
     internal const string QUIC = "OpenTransport.Quic";
     internal const string SERIALIZERS = "OpenSerializers";
-    internal const string ENDPOINTS = "OpenEndpoints";
 
     internal const string DEFAULT_LIST =
         "# id repository project symbols\n"
         + "OpenTransport.Fixture.Base OpenTransport src/OpenTransport.Fixture.Base/OpenTransport.Fixture.Base.csproj none\n"
         + "OpenTransport.Fixture.Quic OpenTransport.Quic src/OpenTransport.Fixture.Quic/OpenTransport.Fixture.Quic.csproj none\n"
         + "OpenTransport.Fixture.Session OpenTransport.NET src/OpenTransport.Fixture.Session/OpenTransport.Fixture.Session.csproj none\n"
-        + "OpenTransport.Fixture.Json OpenSerializers src/OpenTransport.Fixture.Json/OpenTransport.Fixture.Json.csproj none\n"
-        + "OpenTransport.Fixture.Endpoints OpenEndpoints src/OpenTransport.Fixture.Endpoints/OpenTransport.Fixture.Endpoints.csproj none\n";
+        + "OpenTransport.Fixture.Json OpenSerializers src/OpenTransport.Fixture.Json/OpenTransport.Fixture.Json.csproj none\n";
 
     /// <summary>The default list with a symbols package for every package.</summary>
     internal static readonly string SymbolList = DEFAULT_LIST.Replace(
@@ -40,7 +38,7 @@ internal sealed class Train : IDisposable
         StringComparison.Ordinal
     );
 
-    private static readonly string[] Names = [SPEC, QUIC, NET, SERIALIZERS, ENDPOINTS];
+    private static readonly string[] Names = [SPEC, QUIC, NET, SERIALIZERS];
 
     private static readonly string Script = FindScript();
 
@@ -71,7 +69,7 @@ internal sealed class Train : IDisposable
     internal string Repo(string name) => Path.Combine(Root, name);
 
     /// <summary>
-    /// Writes the release files into OpenTransport.NET at the current heads of the other four, then commits and pushes
+    /// Writes the release files into OpenTransport.NET at the current heads of the other three, then commits and pushes
     /// it.
     /// </summary>
     internal void Release(
@@ -89,7 +87,7 @@ internal sealed class Train : IDisposable
             NET,
             "build/release-pins.txt",
             pins
-                ?? $"# test pins\n{SPEC} {spec}\n{QUIC} {quic}\n{NET} self\n{SERIALIZERS} {Head(SERIALIZERS)}\n{ENDPOINTS} {Head(ENDPOINTS)}\n"
+                ?? $"# test pins\n{SPEC} {spec}\n{QUIC} {quic}\n{NET} self\n{SERIALIZERS} {Head(SERIALIZERS)}\n"
         );
         Write(NET, "build/release-packages.txt", packages);
         Commit(NET, "release files");
@@ -189,9 +187,7 @@ internal sealed class Train : IDisposable
             "--quic",
             Repo(QUIC),
             "--serializers",
-            Repo(SERIALIZERS),
-            "--endpoints",
-            Repo(ENDPOINTS)
+            Repo(SERIALIZERS)
         );
 
     internal static string Git(string folder, params string[] arguments)
@@ -340,7 +336,7 @@ internal static class Nupkg
         File.Move(Path.Combine(folder, $"{id}.{nuspecVersion}.nupkg"), named);
     }
 
-    /// <summary>The five default fixture packages at <paramref name="version"/>, in the order of the default list.</summary>
+    /// <summary>The four default fixture packages at <paramref name="version"/>, in the order of the default list.</summary>
     internal static void WriteDefaultSet(string folder, string version)
     {
         Write(folder, "OpenTransport.Fixture.Base", version);
@@ -358,12 +354,6 @@ internal static class Nupkg
             ("OpenTransport.Fixture.Base", version)
         );
         Write(folder, "OpenTransport.Fixture.Json", version);
-        Write(
-            folder,
-            "OpenTransport.Fixture.Endpoints",
-            version,
-            ("OpenTransport.Fixture.Session", version)
-        );
     }
 }
 

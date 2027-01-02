@@ -508,6 +508,8 @@ dynamic profile-guided optimisation chose for a harness with more methods, not a
 
 ## S2-R1. The generator core also returns the walk result (request of the OpenEndpoints owner, 2026-12-01)
 
+**Superseded (2026-12-31).** The owner decided that OpenEndpoints gets no tie to OpenTransport (recorded in `CHANGELOG.md`, entry "OpenEndpoints leaves the release train"). This request is kept as written; it no longer binds this repository.
+
 For S2 (on hold): `OpenTransport.Serialization.Generator.Core` takes `IEnumerable<ITypeSymbol> roots` and also returns,
 per root, the slot-kind tree it walked, so a second consumer (the OpenEndpoints OpenAPI schema writer) reuses the
 same walk instead of walking twice. Agreed in principle; decide the shape of the public model when S2 starts. REST
@@ -583,6 +585,7 @@ edit named in the point.
 - **Default (built).** OpenEndpoints does not need this: it calls Core with its own roots. The generator adds an internal `WireRootsAttribute` to the compilation (post-initialization source, so the
   runtime package has no attribute and `NoConfigurationPointsTests` holds). The type of every parameter and of the return value of a
   method marked `[WireRoots]` is a root, which is also how the operations of a hub will name theirs. It changes no wire form.
+- **Superseded (2026-12-31).** The owner decided that OpenEndpoints gets no tie to OpenTransport (recorded in `CHANGELOG.md`, entry "OpenEndpoints leaves the release train"). The OpenEndpoints sentence above is kept as written and no longer binds this repository.
 - **If flipped.** Delete the attribute source and the second pipeline of `SerializationGenerator`; the vector tests then need another way
   to ask for the codecs of the non-contract slots of `objects.json`.
 
@@ -895,6 +898,7 @@ Design note: `docs/design/catalog-writer.md`. Each question has a recommended de
 ### S2b-Q5. Services
 
 - **Decision.** `services` is `[]`. Hubs and operations are S6 (OpenEndpoints), whose merge adds them.
+- **Superseded (2026-12-31).** The owner decided that OpenEndpoints gets no tie to OpenTransport (recorded in `CHANGELOG.md`, entry "OpenEndpoints leaves the release train"). The S6 reference above is kept as written and no longer binds this repository.
 
 ### S2b-Q6. Name lists are copied, with a drift test
 

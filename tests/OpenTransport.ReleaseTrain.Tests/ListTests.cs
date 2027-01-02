@@ -30,7 +30,9 @@ internal sealed class ListTests
             ("OpenTransport.Fixture.Other OpenTransport src/B/B.csproj", "is not <id>"),
             ("opentransport.fixture.base OpenTransport src/C/C.csproj none", "is not <id>"),
             ("Some.Other.Package OpenTransport src/C/C.csproj none", "reserved prefix"),
-            ("openendpoints-merge OpenEndpoints src/C/C.csproj none", "reserved prefix"),
+            ("openendpoints-merge OpenSerializers src/C/C.csproj none", "reserved prefix"),
+            ("OpenEndpoints.Merge OpenSerializers src/C/C.csproj none", "reserved prefix"),
+            ("OpenTransport.Fixture.Other OpenEndpoints src/B/B.csproj none", "is not <id>"),
         };
         foreach (var (line, reason) in cases)
         {
@@ -56,9 +58,9 @@ internal sealed class ListTests
     public void AnIdEqualToAReservedPrefixWithoutItsDotIsOurs()
     {
         using var train = new Train();
-        train.Release(packages: "OpenEndpoints OpenEndpoints src/E/E.csproj none\n");
+        train.Release(packages: "OpenSerializers OpenSerializers src/S/S.csproj none\n");
         var packages = Path.Combine(train.Root, "out");
-        Nupkg.Write(packages, "OpenEndpoints", "0.1.0-beta.1");
+        Nupkg.Write(packages, "OpenSerializers", "0.1.0-beta.1");
 
         var (exit, output) = Train.Run(
             "verify",

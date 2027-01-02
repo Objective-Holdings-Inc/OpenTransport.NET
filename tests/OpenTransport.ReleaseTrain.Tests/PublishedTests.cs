@@ -48,7 +48,7 @@ internal sealed class PublishedTests
         Expect.That(Train.Value(output, "version") == "0.1.0-beta.1", output);
         var asked = server.Requests.ToArray();
         Expect.That(
-            asked.Length == 5
+            asked.Length == 4
                 && asked.All(path =>
                     path.StartsWith("/opentransport.fixture.", StringComparison.Ordinal)
                 ),

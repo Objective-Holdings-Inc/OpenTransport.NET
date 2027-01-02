@@ -10,7 +10,7 @@ using TUnit.Core;
 namespace OpenTransport.ReleaseTrain.Tests;
 
 /// <summary>
-/// <c>pack</c> against five fixture repositories that hold one tiny library each, wired together the way the real ones
+/// <c>pack</c> against four fixture repositories that hold one tiny library each, wired together the way the real ones
 /// are: through the <c>OPENTRANSPORT_*</c> checkout variables the script sets. Heavy: it runs <c>dotnet pack</c>.
 /// </summary>
 [NotInParallel("dotnet-build")]
@@ -18,7 +18,7 @@ internal sealed class PackTests
 {
     private const string VERSION = "0.1.0-beta.1";
 
-    private static readonly string[] Libraries = ["Base", "Quic", "Session", "Json", "Endpoints"];
+    private static readonly string[] Libraries = ["Base", "Quic", "Session", "Json"];
 
     private static void Library(
         Train train,
@@ -70,12 +70,6 @@ internal sealed class PackTests
             Reference("OPENTRANSPORT_QUIC", "OpenTransport.Fixture.Quic")
         );
         Library(train, Train.SERIALIZERS, "OpenTransport.Fixture.Json");
-        Library(
-            train,
-            Train.ENDPOINTS,
-            "OpenTransport.Fixture.Endpoints",
-            Reference("OPENTRANSPORT_NET", "OpenTransport.Fixture.Session")
-        );
         if (stray)
         {
             Library(
@@ -86,7 +80,7 @@ internal sealed class PackTests
             );
         }
 
-        foreach (var name in new[] { Train.SPEC, Train.QUIC, Train.SERIALIZERS, Train.ENDPOINTS })
+        foreach (var name in new[] { Train.SPEC, Train.QUIC, Train.SERIALIZERS })
         {
             train.Commit(name, "libraries");
             Train.Git(train.Repo(name), "push", "-q", "origin", "main");
@@ -109,8 +103,6 @@ internal sealed class PackTests
             train.Repo(Train.QUIC),
             "--serializers",
             train.Repo(Train.SERIALIZERS),
-            "--endpoints",
-            train.Repo(Train.ENDPOINTS),
             "--output",
             output,
             "--no-smoke"
@@ -150,7 +142,6 @@ internal sealed class PackTests
         Expect.That(
             files.SequenceEqual([
                 $"OpenTransport.Fixture.Base.{VERSION}.nupkg",
-                $"OpenTransport.Fixture.Endpoints.{VERSION}.nupkg",
                 $"OpenTransport.Fixture.Json.{VERSION}.nupkg",
                 $"OpenTransport.Fixture.Quic.{VERSION}.nupkg",
                 $"OpenTransport.Fixture.Session.{VERSION}.nupkg",
@@ -158,21 +149,12 @@ internal sealed class PackTests
             string.Join(", ", files)
         );
         Expect.That(
-            Directory.EnumerateFiles(output, "*.snupkg").Count() == 5,
+            Directory.EnumerateFiles(output, "*.snupkg").Count() == 4,
             "a symbols package is missing"
         );
         var manifest = File.ReadAllText(Path.Combine(output, "release-manifest.md"));
         Expect.That(manifest.Contains(VERSION, StringComparison.Ordinal), manifest);
-        foreach (
-            var name in new[]
-            {
-                Train.SPEC,
-                Train.QUIC,
-                Train.NET,
-                Train.SERIALIZERS,
-                Train.ENDPOINTS,
-            }
-        )
+        foreach (var name in new[] { Train.SPEC, Train.QUIC, Train.NET, Train.SERIALIZERS })
         {
             Expect.That(
                 manifest.Contains(train.Head(name), StringComparison.Ordinal),

@@ -1,5 +1,5 @@
 name: release
-# The release train of the five repositories: one version, one folder of packages, pushed to nuget.org in dependency
+# The release train of the four repositories: one version, one folder of packages, pushed to nuget.org in dependency
 # order after one approval click. See docs/release.md. The rules live in Scripts/ReleaseTrain.cs; this file only
 # runs it. The file name is part of the nuget.org trusted publishing policy: do not rename it.
 #
@@ -68,7 +68,7 @@ jobs:
           dotnet OpenTransport.NET/Scripts/ReleaseTrain.cs plan --net OpenTransport.NET
           --event "$EVENT_NAME" --ref "$REF" --channel "$INPUT_CHANNEL" --mode "$INPUT_MODE"
           --published-source https://api.nuget.org/v3-flatcontainer --github-output "$GITHUB_OUTPUT"
-      # The four other repositories at the commits of build/release-pins.txt. They are public, so the read needs no
+      # The three other repositories at the commits of build/release-pins.txt. They are public, so the read needs no
       # token; the pack step refuses a commit that is not an ancestor of the main branch of its repository.
       - name: Check out OpenTransport (spec)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -94,21 +94,13 @@ jobs:
           path: OpenSerializers
           fetch-depth: 0
           persist-credentials: false
-      - name: Check out OpenEndpoints
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: Objective-Holdings-Inc/OpenEndpoints
-          ref: ${{ steps.plan.outputs.endpoints_sha }}
-          path: OpenEndpoints
-          fetch-depth: 0
-          persist-credentials: false
       - name: Pack, verify and smoke-test
         env:
           VERSION: ${{ steps.plan.outputs.version }}
         run: >
           dotnet OpenTransport.NET/Scripts/ReleaseTrain.cs pack --version "$VERSION"
           --net OpenTransport.NET --spec OpenTransport --quic OpenTransport.Quic
-          --serializers OpenSerializers --endpoints OpenEndpoints --output packages
+          --serializers OpenSerializers --output packages
       # The licence guard: a publish stops here, before the approval and before the upload, while a licence text of a
       # checkout or of a package still holds a placeholder marker or says "DRAFT, not yet in force". A dry run does not run it.
       - name: Licence guard (publish only)
@@ -116,7 +108,7 @@ jobs:
         run: >
           dotnet OpenTransport.NET/Scripts/ReleaseTrain.cs licence
           --net OpenTransport.NET --spec OpenTransport --quic OpenTransport.Quic
-          --serializers OpenSerializers --endpoints OpenEndpoints --packages packages
+          --serializers OpenSerializers --packages packages
       - name: Show what is released
         run: cat packages/release-manifest.md >> "$GITHUB_STEP_SUMMARY"
       - name: Upload the packages
@@ -244,7 +236,7 @@ jobs:
           name: packages
           path: packages
       # One tag and one release, in this repository only: the manifest in the release lists the commit of each of the
-      # five repositories. GH_REPO replaces a checkout.
+      # four repositories. GH_REPO replaces a checkout.
       - name: Tag and release
         env:
           GH_TOKEN: ${{ github.token }}

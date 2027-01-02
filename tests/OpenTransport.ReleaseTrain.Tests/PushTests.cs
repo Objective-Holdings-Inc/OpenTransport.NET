@@ -81,7 +81,6 @@ internal sealed class PushTests
                 $"OpenTransport.Fixture.Quic.{VERSION}.nupkg",
                 $"OpenTransport.Fixture.Session.{VERSION}.nupkg",
                 $"OpenTransport.Fixture.Json.{VERSION}.nupkg",
-                $"OpenTransport.Fixture.Endpoints.{VERSION}.nupkg",
             ]),
             output
         );
@@ -113,7 +112,6 @@ internal sealed class PushTests
                     $"OpenTransport.Fixture.Quic.{VERSION}.nupkg",
                     $"OpenTransport.Fixture.Session.{VERSION}.nupkg",
                     $"OpenTransport.Fixture.Json.{VERSION}.nupkg",
-                    $"OpenTransport.Fixture.Endpoints.{VERSION}.nupkg",
                 ]),
             output
         );
@@ -122,7 +120,7 @@ internal sealed class PushTests
             .Select(Path.GetFileName)
             .Order(StringComparer.Ordinal)
             .ToArray();
-        Expect.That(arrived.Length == 5, string.Join(", ", arrived));
+        Expect.That(arrived.Length == 4, string.Join(", ", arrived));
     }
 
     [Test]
@@ -146,7 +144,7 @@ internal sealed class PushTests
     {
         var (train, packages, feed) = Arrange();
         using var _ = train;
-        File.Delete(Path.Combine(packages, $"OpenTransport.Fixture.Endpoints.{VERSION}.nupkg"));
+        File.Delete(Path.Combine(packages, $"OpenTransport.Fixture.Json.{VERSION}.nupkg"));
 
         var (exit, output) = Push(
             train,
@@ -157,7 +155,7 @@ internal sealed class PushTests
 
         Expect.That(exit == 1, output);
         Expect.That(
-            output.Contains("OpenTransport.Fixture.Endpoints", StringComparison.Ordinal),
+            output.Contains("OpenTransport.Fixture.Json", StringComparison.Ordinal),
             output
         );
         Expect.That(

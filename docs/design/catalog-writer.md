@@ -24,7 +24,7 @@ enum values) and writes them in the format of `spec/catalog.md` (format 1.1: eve
 
 | Piece | Where | Why |
 | --- | --- | --- |
-| The model of the document, the rules, the JSON text, the catalog class | `src/OpenTransport.Serialization.Generator.Core/Catalog*.cs` | The writer reads Roslyn symbols and the walk result, as the codec emitters do. It is compiled as source into the generator, so OpenEndpoints embeds it the same way. |
+| The model of the document, the rules, the JSON text, the catalog class | `src/OpenTransport.Serialization.Generator.Core/Catalog*.cs` | The writer reads Roslyn symbols and the walk result, as the codec emitters do. It is compiled as source into the generator. |
 | The entry | `WireGenerator.Generate(compilation, roots, catalog)` (the third parameter is optional: a caller of the two-argument call recompiles unchanged, and Core is compiled as source into each analyzer, so there is no binary to break) | One walk gives codecs and catalog. A second walk would report every diagnostic twice. `GenerationResult.Catalog` holds the text. |
 | The build integration | `SerializationGenerator` reads the MSBuild properties through `AnalyzerConfigOptionsProvider` and adds the class | A source generator can add source and diagnostics and nothing else. |
 | The file at build time | the command `opentransport-gen extract-catalog` (S7 tool) and `build/OpenTransport.Serialization.Generator.targets` | See "Mechanism". |
@@ -144,8 +144,7 @@ write one catalog and the test can run it on the spec fixtures.
 ## What the document holds
 
 - `format: "1.1"`, `info{title, version}` from the options, `types`, `services: []`, `closedUses` when not empty.
-  **Services, hubs and operations are out of scope** (S6, OpenEndpoints): the catalog the writer emits has no service. A
-  merge adds them.
+  **Services, hubs and operations are out of scope** (S6): the catalog the writer emits has no service. They are added outside this repository.
 - **Types** sorted ascending by the UTF-8 bytes of the namespace and then of the name (ordinal), as the format recommends; members in position order,
   one per line; cases in tag order.
 - **Object**: `name`, `entry`, `abstract` (only `true`), `parent`, `parameters`, `members`. A member is `name` (the wire name:

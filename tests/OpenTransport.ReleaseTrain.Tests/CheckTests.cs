@@ -15,7 +15,7 @@ namespace OpenTransport.ReleaseTrain.Tests;
 internal sealed class CheckTests
 {
     [Test]
-    public void FiveCleanCheckoutsOnTheirPinsPass()
+    public void FourCleanCheckoutsOnTheirPinsPass()
     {
         using var train = new Train();
         train.Release();
@@ -28,13 +28,13 @@ internal sealed class CheckTests
     [Test]
     public void APinThatIsNotAnAncestorOfMainFails()
     {
-        foreach (var name in new[] { Train.SPEC, Train.QUIC, Train.SERIALIZERS, Train.ENDPOINTS })
+        foreach (var name in new[] { Train.SPEC, Train.QUIC, Train.SERIALIZERS })
         {
             using var train = new Train();
             var side = train.CommitOffMain(name);
             Train.Git(train.Repo(name), "checkout", "-q", side);
             train.Release(
-                pins: $"{Train.SPEC} {(name == Train.SPEC ? side : train.Head(Train.SPEC))}\n{Train.QUIC} {(name == Train.QUIC ? side : train.Head(Train.QUIC))}\n{Train.NET} self\n{Train.SERIALIZERS} {(name == Train.SERIALIZERS ? side : train.Head(Train.SERIALIZERS))}\n{Train.ENDPOINTS} {(name == Train.ENDPOINTS ? side : train.Head(Train.ENDPOINTS))}\n"
+                pins: $"{Train.SPEC} {(name == Train.SPEC ? side : train.Head(Train.SPEC))}\n{Train.QUIC} {(name == Train.QUIC ? side : train.Head(Train.QUIC))}\n{Train.NET} self\n{Train.SERIALIZERS} {(name == Train.SERIALIZERS ? side : train.Head(Train.SERIALIZERS))}\n"
             );
 
             var (exit, output) = train.Check();
@@ -64,16 +64,7 @@ internal sealed class CheckTests
     [Test]
     public void ADirtyTreeFailsWhateverTheDirtIs()
     {
-        foreach (
-            var name in new[]
-            {
-                Train.NET,
-                Train.SPEC,
-                Train.QUIC,
-                Train.SERIALIZERS,
-                Train.ENDPOINTS,
-            }
-        )
+        foreach (var name in new[] { Train.NET, Train.SPEC, Train.QUIC, Train.SERIALIZERS })
         {
             foreach (var kind in new[] { "untracked", "modified", "staged" })
             {

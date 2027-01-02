@@ -36,7 +36,7 @@ internal sealed class VerifyTests
         var (exit, output) = Verify(train, packages);
 
         Expect.That(exit == 0, output);
-        Expect.That(output.Contains("5 packages", StringComparison.Ordinal), output);
+        Expect.That(output.Contains("4 packages", StringComparison.Ordinal), output);
     }
 
     [Test]
@@ -68,7 +68,6 @@ internal sealed class VerifyTests
                 ("OpenTransport.Fixture.Quic", VERSION)
             );
             Nupkg.Write(packages, "OpenTransport.Fixture.Json", VERSION);
-            Nupkg.Write(packages, "OpenTransport.Fixture.Endpoints", VERSION);
 
             var (exit, output) = Verify(train, packages);
 
@@ -103,7 +102,6 @@ internal sealed class VerifyTests
             ("OpenTransport.Unlisted", VERSION)
         );
         Nupkg.Write(packages, "OpenTransport.Fixture.Json", VERSION);
-        Nupkg.Write(packages, "OpenTransport.Fixture.Endpoints", VERSION);
 
         var (exit, output) = Verify(train, packages);
 
@@ -172,7 +170,6 @@ internal sealed class VerifyTests
                 ("OpenTransport.Fixture.Quic", VERSION)
             );
             Nupkg.Write(packages, "OpenTransport.Fixture.Json", VERSION);
-            Nupkg.Write(packages, "OpenTransport.Fixture.Endpoints", VERSION);
 
             var (exit, output) = Verify(train, packages);
 
@@ -205,7 +202,6 @@ internal sealed class VerifyTests
             ("OpenTransport.Fixture.Quic", VERSION)
         );
         Nupkg.Write(packages, "OpenTransport.Fixture.Json", VERSION, ("Other.Party", "2.1.0"));
-        Nupkg.Write(packages, "OpenTransport.Fixture.Endpoints", VERSION);
 
         var (exit, output) = Verify(train, packages);
 
@@ -271,7 +267,6 @@ internal sealed class VerifyTests
                 "OpenTransport.Fixture.Quic",
                 "OpenTransport.Fixture.Session",
                 "OpenTransport.Fixture.Json",
-                "OpenTransport.Fixture.Endpoints",
             }
         )
         {

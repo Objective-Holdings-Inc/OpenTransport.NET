@@ -22,7 +22,7 @@ decides none of them, it only chooses which runtime call each member takes and i
 
 How Core is embedded: Core is compiled **as source** into the generator (a linked `Compile Include` of Core's files).
 No second assembly has to sit beside the analyzer, so the analyzer loads in every host (compiler server, IDE, `dotnet
-build`) without dependency resolution. OpenEndpoints embeds Core the same way (agreed with its owner, 2026-12-01).
+build`) without dependency resolution.
 
 ## Entry point and the walk result (S2-R1)
 
@@ -38,7 +38,7 @@ passes every `[DataContract]` type, the types of the parameters and the return v
 `[WireRoots]` (an attribute the generator itself adds to the compilation as an internal type, so the runtime package
 has no attribute; it is how a codec for `IReadOnlyList<Dto>` or `Page<int>` is asked for, as the operations of a hub
 will), and skips an abstract record that has no `[KnownType]` (only a base) and an open generic (checked where it is
-closed). OpenEndpoints passes its endpoint graph. One call walks once and returns:
+closed). A caller passes its endpoint graph. One call walks once and returns:
 
 | Member | Content |
 | --- | --- |
@@ -131,8 +131,8 @@ internal static class Flat5Codec
   types (`client-generator.md`) can compare it with the catalog at compile time.
 - **Entry points.** `Read(ReadOnlySequence<byte>)` takes the span of a single segment as it is; several segments are
   one contiguous copy in an `ArrayPool<byte>` array, which is cleared and returned in `finally` on every path (the body
-  is untrusted and may hold credentials). The caller enforces the body limit before it reads (OpenEndpoints does, with
-  `413`).
+  is untrusted and may hold credentials). The caller enforces the body limit before it reads and answers an over-limit body with
+  `413`.
 - **Counts are claims.** A MessagePack list or map header can claim as many entries as the whole body has bytes, at every
   nesting level. A read never sizes storage from the claim: it starts small and grows as items are really read.
 
@@ -213,8 +213,8 @@ test table says which is which.
 
 `OpenTransport.Serialization` is the runtime and carries no analyzer. `OpenTransport.Serialization.Generator` is the generator
 and the `OTS` analyzer as an analyzer-only package (no `lib`, no dependencies, a development dependency: reference it with
-`PrivateAssets="all"`). A project references both. **Reference exactly one generator per compilation**: this one, or the one
-OpenEndpoints builds from Core. Two generators in one compilation would emit the same class names. `PackageTests` packs both
+`PrivateAssets="all"`). A project references both. **Reference exactly one generator per compilation**: this one, or another generator
+that embeds Core. Two generators in one compilation would emit the same class names. `PackageTests` packs both
 packages into `artifacts/test-packages` (never published) and builds and runs a consumer from them.
 
 ## Deliberately not done
@@ -225,7 +225,7 @@ packages into `artifacts/test-packages` (never published) and builds and runs a 
 - Open generic contracts nothing closes (no codec, no diagnostics for their members).
 - OpenAPI output (S8 reads the walk result). The catalog JSON is slice S2b (`catalog-writer.md`): it reads the same walk.
 - `OTS0007`/`OTS0009`: `required` on every member and the `[EnumMember]` inclusion rule are not enforced.
-- Packing Core as a source package for OpenEndpoints (a packaging decision; default: `contentFiles`).
+- Packing Core as a source package (a packaging decision; default: `contentFiles`).
 - `OTL` lock analyzer, banned API lists, drift guard (S3).
 
 ## Open questions (recommended defaults, built in)

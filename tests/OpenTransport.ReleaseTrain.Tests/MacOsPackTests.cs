@@ -116,8 +116,6 @@ internal sealed class MacOsPackTests
             train.Repo(Train.QUIC),
             "--serializers",
             train.Repo(Train.SERIALIZERS),
-            "--endpoints",
-            train.Repo(Train.ENDPOINTS),
             "--output",
             output,
             "--no-smoke"

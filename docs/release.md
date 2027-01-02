@@ -1,6 +1,6 @@
 # Releasing the OpenTransport packages
 
-One release is one **train**: the packages of five repositories, packed at pinned commits under one version, checked
+One release is one **train**: the packages of four repositories, packed at pinned commits under one version, checked
 as a set, attested, and pushed to nuget.org in dependency order after one approval click. Nothing in this repository
 publishes without that click, and the dry run publishes nowhere.
 
@@ -15,21 +15,20 @@ release exists.
 | OpenTransport.Quic | `build/release-pins.txt` | `OpenTransport.Quic.Native`, `OpenTransport.Quic`, `OpenTransport.WebTransport` |
 | OpenTransport.NET (this one) | the commit that carries the pins file | `OpenTransport.Serialization`, `OpenTransport.Serialization.Generator`, `OpenTransport.Server.Generator`, `OpenTransport.Session`, `OpenTransport.Session.AspNetCore`, `OpenTransport.AGUI`, `OpenTransport.Session.WebTransport`, `OpenTransport.OpenApi`, `OpenTransport.Session.WebSocket`, `OpenTransport.Session.Rest`, `OpenTransport.Session.StackExchangeRedis`, `OpenTransport.ClientGenerator` |
 | OpenSerializers | `build/release-pins.txt` | `OpenSerializers.Json` |
-| OpenEndpoints | `build/release-pins.txt` | `OpenEndpoints.Abstractions`, `OpenEndpoints`, `OpenEndpoints.AI`, `OpenEndpoints.FluentValidation`, `OpenEndpoints.Generator`, `OpenEndpoints.Build`, `OpenEndpoints.Merge`, `OpenEndpoints.Merge.Build`, `OpenEndpoints.Merge.Tool`, `OpenEndpoints.Merge.Yarp` |
 
-`build/release-packages.txt` is the exact list and the order (the table above is that file, regrouped): 28 packages,
+`build/release-packages.txt` is the exact list and the order (the table above is that file, regrouped): 18 packages,
 checked by packing them into a scratch folder. Two rules keep it exact. A project under `src/` that is packable and not
 on the list fails the release, so a new package cannot be forgotten. Every listed id must sit under a reserved prefix
-(`OpenTransport.`, `OpenEndpoints.`, `OpenSerializers.`, or exactly one of those names without the dot): a key scoped to
+(`OpenTransport.`, `OpenSerializers.`, or exactly one of those names without the dot): a key scoped to
 the prefixes is refused for any other id, and the train would stop half way with every version number burned.
 
-Twenty-four of the 28 packages carry a symbols package (`.snupkg`, portable PDB with Source Link): NuGet sends a `.snupkg` that sits next
+Fifteen of the 18 packages carry a symbols package (`.snupkg`, portable PDB with Source Link): NuGet sends a `.snupkg` that sits next
 to its package when the package is pushed (documented behaviour of `dotnet nuget push`; the tests push to a folder feed
-and do not exercise it). Four cannot: `OpenTransport.Quic.Native` (content only) and the three analyzers
-`OpenTransport.Serialization.Generator`, `OpenTransport.Server.Generator` and `OpenEndpoints.Generator` (no library), for which `dotnet pack` fails with
+and do not exercise it). Three cannot: `OpenTransport.Quic.Native` (content only) and the two analyzers
+`OpenTransport.Serialization.Generator` and `OpenTransport.Server.Generator` (no library), for which `dotnet pack` fails with
 NU5017; the fourth column of `build/release-packages.txt` says which. The script passes `IncludeSymbols`,
 `SymbolPackageFormat=snupkg` and `ContinuousIntegrationBuild=true` on the command line, so no `Directory.Build.props`
-of the five repositories changes. Source Link comes from the .NET SDK and the `origin` remote of each checkout, which
+of the four repositories changes. Source Link comes from the .NET SDK and the `origin` remote of each checkout, which
 is GitHub in the workflow.
 
 The version is one string for every package. It is derived from the file `VERSION` and the tags of this repository:
@@ -39,14 +38,14 @@ The version is one string for every package. It is derived from the file `VERSIO
 | beta | `X.Y.Z-beta.N`, N one above the highest `vX.Y.Z-beta.*` tag | `vX.Y.Z-beta.N` |
 | production | `X.Y.Z`, from a commit that already carries a `vX.Y.Z-beta.*` tag | `vX.Y.Z` |
 
-Every dependency between packages of the family (`OpenTransport.*`, `OpenEndpoints.*`, `OpenSerializers.*`) is
+Every dependency between packages of the family (`OpenTransport.*`, `OpenSerializers.*`) is
 exactly that version. There are no floating versions, and a consumer pins the one version for all of them.
 
 ## The pieces
 
 | File | Job |
 | --- | --- |
-| `build/release-pins.txt` | the commit of each of the other four repositories. The spec and Quic lines must equal `build/spec-pin.txt` and `build/quic-pin.txt` |
+| `build/release-pins.txt` | the commit of each of the other three repositories. The spec and Quic lines must equal `build/spec-pin.txt` and `build/quic-pin.txt` |
 | `build/release-packages.txt` | the packages, in the order they are packed and pushed |
 | `Scripts/ReleaseTrain.cs` | every rule: `plan`, `check`, `pack`, `verify`, `push`, `licence`. Runs the same on a developer machine |
 | `.github/workflows/release.yml` | runs the script; adds the checkouts, the approval, the attestation and the release |
@@ -56,13 +55,13 @@ What the script checks, and where it stops the run:
 
 - `plan`: the trigger is a closed set (a push to `beta` or `production`, or a dispatch with a channel and a mode);
   a publish runs only from the branch of its channel; `VERSION` is three numbers; a beta is refused once
-  `vX.Y.Z` exists; a production run needs a `vX.Y.Z-beta.N` tag on its commit; the pins file names the five
+  `vX.Y.Z` exists; a production run needs a `vX.Y.Z-beta.N` tag on its commit; the pins file names the four
   repositories once each with full commits and agrees with the two pin files; and (the workflow passes the nuget.org
   flat container as `--published-source`) no listed package already exists there at the planned version. A version that
   is partly published is spent: a new run, or Re-run all jobs, on other commits is refused at the plan instead of
   resuming onto packages built from other commits. `publish` repeats the check right before the first push (not on a
   resume), after the approval wait.
-- `check`: each of the five checkouts is clean (untracked files included, ignored files not), sits on its pin, and
+- `check`: each of the four checkouts is clean (untracked files included, ignored files not), sits on its pin, and
   the pin is an ancestor of `origin/main` of its repository. This repository's own commit must be an ancestor of its
   `origin/main` too, so a release, a dry run included, is cut from a commit in the history of `main`. `pack` runs
   `check` before it packs and again after, so a build that dirtied a checkout fails the run.
@@ -75,8 +74,8 @@ What the script checks, and where it stops the run:
   `libmsquic.dylib`, as the pin check accepted them), and the
   consumer smoke of `Scripts/PackAll.cs`. The smoke restores `OpenTransport.*` from the folder only and builds and runs
   the Notes sample against `OpenTransport.Session.WebTransport`, `OpenTransport.Session`, `OpenTransport.Serialization`,
-  the generator analyzer and the `opentransport-gen` tool. The OpenSerializers and OpenEndpoints packages are checked
-  by their nuspec in `verify` and are not built by a consumer (OpenTransport.NET#118). The job `pack` runs on a Mac,
+  the generator analyzer and the `opentransport-gen` tool. The OpenSerializers package is checked
+  by its nuspec in `verify` and is not built by a consumer (OpenTransport.NET#118). The job `pack` runs on a Mac,
   so the job `smoke` runs the same consumer smoke again on Linux, on the packages `pack` uploaded, with the system
   `libmsquic`; `publish` needs both.
 - `verify`: the folder holds exactly the listed packages at the version (and the symbols packages the list asks for)
@@ -91,7 +90,7 @@ What the script checks, and where it stops the run:
   `SPEC-LICENSE.md`, `README.md`, the nuspec) still holds the word `PLACEHOLDER` or `DRAFT, not yet in force`. The
   workflow runs it after `pack` and before the upload, only when the run publishes, so a dry run does not run it and a
   publish stops before the approval click. `push` without `--dry-run` runs the package part of the same scan before
-  it pushes anything. Until the five repositories carry their final `LICENSE.md` and `CLA.md` (no placeholder, no draft
+  it pushes anything. Until the four repositories carry their final `LICENSE.md` and `CLA.md` (no placeholder, no draft
   notice) and their pins in `build/` point at those commits, every publish fails here by design.
 
 ## Cutting a release
@@ -124,7 +123,7 @@ What the script checks, and where it stops the run:
    `production` to the commit that carries the beta tag you promote.
 5. The workflow `release` runs `pack` (plan, checkouts, pack, verify, smoke) on a Mac and `smoke` on Linux, then waits
    at the environment
-   `nuget-publish`. The run summary shows the version and the five commits.
+   `nuget-publish`. The run summary shows the version and the four commits.
 6. The reviewer of the environment reads the summary and approves, or rejects. Only the approval starts `publish`.
 7. `publish` verifies the folder, attests build provenance for each package, gets a key (see the setup), runs `push`
    and sends the packages in order. Then `release` creates the tag and the GitHub release in this repository, with the
@@ -154,20 +153,20 @@ refuses the macOS library and the dry run stops there: the re-pin is step 1 of [
 would send. The attestation step and the key request are first run by the first publish, before any package is sent:
 if one fails, nothing was pushed and the job can be run again.
 
-Locally, on a Mac arm64 with the Xcode command line tools and CMake on `PATH`, with the five repositories checked out
+Locally, on a Mac arm64 with the Xcode command line tools and CMake on `PATH`, with the four repositories checked out
 at the pins as clean detached worktrees (a checkout whose commit is
 not an ancestor of its `origin/main` is refused, so fetch it first):
 
 ```text
 dotnet Scripts/ReleaseTrain.cs plan --net . --event workflow_dispatch --ref refs/heads/main --channel beta --mode dry-run
 dotnet Scripts/ReleaseTrain.cs pack --version 0.1.0-beta.1 --net . --spec ../OpenTransport --quic ../OpenTransport.Quic \
-  --serializers ../OpenSerializers --endpoints ../OpenEndpoints --output /tmp/train
+  --serializers ../OpenSerializers --output /tmp/train
 dotnet Scripts/ReleaseTrain.cs push --version 0.1.0-beta.1 --net . --packages /tmp/train --dry-run
 ```
 
 ## One-time setup (the owner)
 
-The agents that wrote the workflow do not create accounts, keys or settings. The five repositories are public and
+The agents that wrote the workflow do not create accounts, keys or settings. The four repositories are public and
 Actions are on. Do the steps below once, in order, before the first publish; a step that says "check" is met when the
 screen already shows it. Where a screen differs from a step, stop and read the screen.
 
@@ -178,7 +177,7 @@ for the environment at all. Administrator bypass is off, or an administrator cou
 "Prevent self-review" stays off because one person cuts and approves; with it on, no release could be approved. The
 only key that may exist is the fallback environment secret of `nuget-publish`; a key as a repository or organization
 secret would be readable by every workflow of that repository, so none may exist. The version of a release comes from
-the tags, so a stray tag would change the next version, and the tag rule keeps people from making one. The four
+the tags, so a stray tag would change the next version, and the tag rule keeps people from making one. The three
 other repositories publish nothing (their workflows only build, test or tag): never create a `beta` or `production`
 branch in the spec repository from a commit older than the one that removed its publish step (OpenTransport#67). The
 rulesets do not require a pull request on `beta` and `production`: with one maintainer, the approval click is the gate;
@@ -187,10 +186,8 @@ file is not checked by the nuget.org policy.
 
 1. nuget.org: sign in at <https://www.nuget.org/> as the user, or open the organization, that will own all the
    packages. Its profile name is the value of step 8.
-2. nuget.org: reserve the three id prefixes `OpenTransport.`, `OpenEndpoints.` and `OpenSerializers.` by the mail
+2. nuget.org: reserve the two id prefixes `OpenTransport.` and `OpenSerializers.` by the mail
    described at <https://learn.microsoft.com/nuget/nuget-org/id-prefix-reservation>, and wait for the acceptance.
-   Whether the reservation of `OpenEndpoints.` also covers the id `OpenEndpoints` is not known; step 10 names it
-   explicitly.
 3. GitHub: open <https://github.com/Objective-Holdings-Inc/OpenTransport.NET/settings/environments> and open
    `nuget-publish` (create it if it is missing).
 4. In `nuget-publish`: check that Required reviewers lists the owner only (add the owner and Save protection rules
@@ -207,20 +204,19 @@ file is not checked by the nuget.org policy.
    <https://github.com/Objective-Holdings-Inc/OpenTransport/settings/secrets/actions>,
    <https://github.com/Objective-Holdings-Inc/OpenTransport.Quic/settings/secrets/actions>,
    <https://github.com/Objective-Holdings-Inc/OpenSerializers/settings/secrets/actions>,
-   <https://github.com/Objective-Holdings-Inc/OpenEndpoints/settings/secrets/actions>,
    <https://github.com/organizations/Objective-Holdings-Inc/settings/secrets/actions>.
 10. nuget.org: open <https://www.nuget.org/account/trustedpublishing> and add one policy ([the page that describes the
     fields](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing)): owner the user or organization of step 1,
     repository owner `Objective-Holdings-Inc`, repository `OpenTransport.NET`, workflow file `release.yml` (the file
     name only), environment `nuget-publish`, scopes: publish new packages and publish new versions, package patterns
-    `OpenTransport.*`, `OpenEndpoints*` and `OpenSerializers.*`.
+    `OpenTransport.*` and `OpenSerializers.*`.
 11. GitHub: open <https://github.com/Objective-Holdings-Inc/OpenTransport.NET/settings/rules> and check that two
     rulesets are active: `protect-main-beta-production` (branches `main`, `beta`, `production`: restrict deletions,
     block force pushes) and `protect-version-tags` (tags `v*`: restrict updates, restrict deletions, block force
     pushes).
 
 Only if trusted publishing is not available: skip steps 8 and 10 and instead add to `nuget-publish` the environment
-secret `NUGET_API_KEY`, a Push key scoped to the three prefixes with the shortest expiry that fits. With neither the
+secret `NUGET_API_KEY`, a Push key scoped to the two prefixes with the shortest expiry that fits. With neither the
 variable nor the secret, `push` refuses before it sends anything. The secret is the fallback and is never echoed; once
 trusted publishing works, delete the secret and revoke the key on nuget.org.
 
@@ -229,7 +225,7 @@ restriction could refuse it (not tried). A stray `vX.Y.Z` tag stops betas, and a
 makes that commit promotable; only people with write access can create one.
 
 The permissions of each job are the least that job needs. `id-token: write` is held by `publish` only (it needs the
-token for the attestation and for the key); `contents: write` by `release` only; `pack`, which builds code of five
+token for the attestation and for the key); `contents: write` by `release` only; `pack`, which builds code of four
 repositories, and `smoke`, which builds the sample, hold `contents: read`. Every step of `publish` can ask GitHub for an identity token, because the job
 holds `id-token: write`; the key itself exists only in the environment of the push step, and the actions that run in
 the job are pinned by commit. The third-party actions are pinned by commit with the version in a comment.
@@ -239,9 +235,9 @@ that points at a tag object needs one more step to its commit) and checking it a
 ## Tags and releases
 
 The workflow writes to this repository only, with its own `GITHUB_TOKEN`. The tag `vX.Y.Z[-beta.N]` and the GitHub
-release live here; the release notes carry the manifest with the commit of each of the five repositories and the
-SHA-256 of each file. The other four repositories get no tag from the workflow: it would need a stored token that can
-write to four more repositories, and the spec repository already has release tags of its own. A maintainer who wants
+release live here; the release notes carry the manifest with the commit of each of the four repositories and the
+SHA-256 of each file. The other three repositories get no tag from the workflow: it would need a stored token that can
+write to three more repositories, and the spec repository already has release tags of its own. A maintainer who wants
 a marker there makes it by hand from the manifest, for example
 `git tag -a train/v0.1.0-beta.1 <commit> && git push origin train/v0.1.0-beta.1`.
 

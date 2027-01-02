@@ -22,16 +22,7 @@ internal sealed class LicenceTests
     private static Train NewTrain(string licence = FINAL_TEXT)
     {
         var train = new Train();
-        foreach (
-            var name in new[]
-            {
-                Train.SPEC,
-                Train.QUIC,
-                Train.NET,
-                Train.SERIALIZERS,
-                Train.ENDPOINTS,
-            }
-        )
+        foreach (var name in new[] { Train.SPEC, Train.QUIC, Train.NET, Train.SERIALIZERS })
         {
             train.Write(name, "LICENSE.md", licence);
             train.Write(name, "CLA.md", FINAL_TEXT);
@@ -53,8 +44,6 @@ internal sealed class LicenceTests
             train.Repo(Train.QUIC),
             "--serializers",
             train.Repo(Train.SERIALIZERS),
-            "--endpoints",
-            train.Repo(Train.ENDPOINTS),
         };
         if (packages is not null)
         {
@@ -103,7 +92,7 @@ internal sealed class LicenceTests
 
         Expect.That(exit == 0, output);
         Expect.That(
-            output.Contains("licence final: 5 checkouts, 1 package(s)", StringComparison.Ordinal),
+            output.Contains("licence final: 4 checkouts, 1 package(s)", StringComparison.Ordinal),
             output
         );
     }

@@ -10,4 +10,3 @@ OpenTransport ca3fd6e6637422f7589c13dc7f3eedafb475dc01
 OpenTransport.Quic d6ec2c8c01e16381472fce143e9a3d814097e1d5
 OpenTransport.NET self
 OpenSerializers 98bbef66d7d5eb1f1683f99cf6f8494cd48319f1
-OpenEndpoints 9c765ec0d54094b1d6ee4f226c4f2e5008f427a7

@@ -6,7 +6,7 @@ using System.Linq;
 namespace OpenTransport.OpenApi;
 
 /// <summary>
-/// OpenEndpoints / OpenTransport closed-generic schema names: <c>Name_Arg_Arg</c>
+/// Closed-generic schema names: <c>Name_Arg_Arg</c>
 /// (<c>Page_Note</c>, <c>QueryResultDto_ContactDto_ContactFields</c>).
 /// </summary>
 internal static class SchemaNamer

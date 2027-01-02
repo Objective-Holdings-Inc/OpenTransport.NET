@@ -9,13 +9,12 @@ using TUnit.Core;
 namespace OpenTransport.OpenApi.Tests;
 
 /// <summary>
-/// Schema names copied from the OpenEndpoints plan (sections 2.1 to 2.4): closed generics are
-/// <c>Name_Arg_Arg</c> so merge can de-dupe DTOs by name.
+/// Schema names of closed generics are <c>Name_Arg_Arg</c> so a joined document can de-dupe DTOs by name.
 /// </summary>
 internal sealed class NamingTests
 {
     [Test]
-    public void ClosedGenericsMatchOpenEndpointsNameArgArg()
+    public void ClosedGenericsUseNameArgArg()
     {
         var doc = Workspace.Emit(Workspace.Golden("shapes"));
         var schemas = doc["components"]!["schemas"]!.AsObject();
@@ -38,6 +37,6 @@ internal sealed class NamingTests
         );
         var maybe = schemas["Holder"]!["properties"]!["maybe"]!.AsObject();
         Expect.That(maybe["anyOf"] is not null, "nullable is anyOf, not type union");
-        Expect.That(maybe["type"] is null, "OpenEndpoints type-union nullable is not used");
+        Expect.That(maybe["type"] is null, "the type-union nullable form is not used");
     }
 }

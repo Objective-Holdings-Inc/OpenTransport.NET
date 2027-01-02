@@ -2,23 +2,20 @@
 
 Status: built (slice C1). The catalog writer (S2b) already emits format 1.0 JSON at build
 time. This package turns that catalog into an OpenAPI 3.2 document, also at build time,
-with no service running. OpenEndpoints.Merge later joins that document with REST
-documents; this repository ships no merge logic.
+with no service running. Joining that document with REST documents happens outside
+this repository, which ships no merge logic.
 
 ## Writer: `System.Text.Json.Nodes`, not Microsoft.OpenApi
 
 The library depends on `System.Text.Json.Nodes` only. Microsoft.OpenApi 3.x was considered
 for writing 3.2 and rejected:
 
-1. OpenEndpoints.Merge reads and writes `JsonNode` trees so unknown `x-` members survive
-   and numbers keep their text. Matching that form is what the merge uses to de-duplicate
-   schemas by name and canonical JSON.
-2. The OpenTransport plan (section 4.3) left Microsoft.OpenApi's 3.2 *write* support
+1. The OpenTransport plan (section 4.3) left Microsoft.OpenApi's 3.2 *write* support
    unverified. A hand-written `JsonObject` has a known 3.2 shape.
-3. Deterministic bytes (ordinal keys, `\n`, UTF-8 without a BOM, no timestamps) are an
+2. Deterministic bytes (ordinal keys, `\n`, UTF-8 without a BOM, no timestamps) are an
    insertion-order walk of `JsonObject`. The Microsoft.OpenApi writer does not guarantee
    that.
-4. The packable library is Native AOT and trim clean. `System.Text.Json.Nodes` is in the
+3. The packable library is Native AOT and trim clean. `System.Text.Json.Nodes` is in the
    shared framework; Microsoft.OpenApi is another package and a reflection-friendly DOM.
 
 Tests vendor the official OpenAPI 3.2 JSON Schema
@@ -69,11 +66,10 @@ the composite rows of the same table. No slot is unmapped.
 | protocol `ProblemError` | `message` string, `path` string; same closed-object rules as `Problem` |
 | closed generic | expanded schema named `Name_Arg_Arg`, plus `x-opentransport-generic: { template, args }` |
 | open generic template | `components.schemas.{Name}` with `$defs` / `$dynamicAnchor` / `$dynamicRef` for each parameter and `x-opentransport-generic-template` |
-| `nullable<T>` | `anyOf: [ inner, { "type": "null" } ]` (the slot table; OpenEndpoints' `type: ["string","null"]` is not used) |
+| `nullable<T>` | `anyOf: [ inner, { "type": "null" } ]` (the slot table; the `type: ["string","null"]` form is not used) |
 
-Nullable follows **slots.json**, not OpenEndpoints section 2.2. Merge de-duplicates by
-schema *name* of DTOs; nullable is inline, so the two forms never collide on a named
-schema. Named DTO schemas stay `Name_Arg_Arg` so merge can de-dupe them.
+Nullable follows **slots.json**, not the `type` union form. Nullable is inline, so the
+two forms never collide on a named schema. Named DTO schemas stay `Name_Arg_Arg`.
 
 ### REST projection (`spec/session.md` §10, OT-SES-800 to 840)
 
@@ -105,7 +101,7 @@ A frames media type carries the item schema only in `x-opentransport-frames.item
 does not set `schema`. A server-stream request and a client-stream response stay
 `application/json` and `application/msgpack`.
 GET and DELETE have no request body. Success is **200** for every method (OT-SES-820;
-OpenEndpoints' 202 for POST does not apply here). Problems: every listed status plus
+a 202 for POST does not apply here). Problems: every listed status plus
 400, 401, 403, 404, 413, 429, 500 and 503, protocol `Problem` / `ProblemError`
 (`session.md` section 3.3). A catalog type named `Problem` or `ProblemError` is
 refused unless it is that protocol object.
@@ -130,7 +126,7 @@ operation with no `security` is never written as `security: []`.
 | schema | the type `name`; closed generic `Name_Arg_Arg` (`Page_Note`, `QueryResultDto_ContactDto_ContactFields`) |
 | `operationId` | `Pascal(service.id)_Pascal(hub.id)_{name}` for a hub operation, else `Pascal(service.id)_{name}` |
 | tags | the hub id, else the service id |
-| generic extension key | `x-opentransport-generic` (not `x-openendpoints-generic`); merge treats both as one concept |
+| generic extension key | `x-opentransport-generic` |
 
 `Pascal(s)` splits on `-`, uppercases the first letter of each part, joins.
 

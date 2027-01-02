@@ -121,7 +121,7 @@ package with a stored login).
 
 ## Releases
 
-`main` is development and never publishes. A release is one train of five repositories packed at
+`main` is development and never publishes. A release is one train of four repositories packed at
 the commits of `build/release-pins.txt` under one version:
 `beta` publishes `X.Y.Z-beta.N`; `production` is only ever fast-forwarded to a commit that already
 carries a beta tag and publishes `X.Y.Z`. Nothing reaches nuget.org without the approval of the

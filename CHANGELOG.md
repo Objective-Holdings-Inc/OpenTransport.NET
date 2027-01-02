@@ -4,6 +4,13 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### OpenEndpoints leaves the release train
+
+- The owner decided OpenEndpoints gets no tie to OpenTransport. The train packs four repositories (spec, Quic, NET,
+  OpenSerializers) and 18 packages. The OpenEndpoints packages, pin, checkout, `--endpoints` option and reserved
+  prefix `OpenEndpoints.` are gone. This supersedes the "Release train" entry below, which still describes the five-
+  repository / 23-package set that first shipped the workflow.
+
 ### Redis session backplane (`OpenTransport.Session.StackExchangeRedis`; #251 slice 4)
 
 - New package implementing `IOpenTransportBackplane` on StackExchange.Redis pub/sub: literal channels,
