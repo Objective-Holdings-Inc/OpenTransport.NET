@@ -222,6 +222,7 @@ internal static partial class ServiceEmitter
         var parsed = TypeExpressions.TryParse(expression, out _);
         return parsed switch
         {
+            KindExpr { Kind: "json" } => true,
             KindExpr kind => PrimitiveWire(kind.Kind) is not null,
             NamedExpr { Args.Count: 0 } => true,
             _ => false,

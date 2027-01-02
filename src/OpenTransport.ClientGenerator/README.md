@@ -188,7 +188,7 @@ their items**: lists in order, maps without regard to the order of entries, byte
   close the template with a nullable argument.
 - A closed use of a template may not take a list, a map or `bytes` as a type argument (`generic-argument-is-collection`):
   a generic record could neither own nor compare it by items (S7-Q4).
-- A list, map, nullable or closed generic body, or a `duration` / `json` kind, is `OTG0012` (`unsupported-construct`) and
+- A list, map, nullable or closed generic body, or a `duration` kind, is `OTG0012` (`unsupported-construct`) and
   the run writes nothing. Path parameters named like generated locals, and generated constants that collide, are `OTG0013`.
 - A `byte[]` member exposes its private array through the getter (the slot table pins the C# type of `bytes` to `byte[]`): the `init`
   accessor clones what it is given, but `dto.Bytes[0] = 1` changes the value. A spec decision closes it (`ReadOnlyMemory<byte>` or

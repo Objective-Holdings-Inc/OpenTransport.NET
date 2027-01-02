@@ -1503,6 +1503,9 @@ internal static partial class ServiceEmitter
                 code.Close();
                 code.Line($"return {Ser}.WireReason.WrongType;");
                 break;
+            case KindExpr { Kind: "json" }:
+                PrimitiveJsonWrite(code);
+                break;
             case KindExpr kind when PrimitiveWire(kind.Kind) is { } wire:
                 PrimitiveWrite(code, wire.Method, wire.ReturnsReason);
                 break;
@@ -1510,6 +1513,18 @@ internal static partial class ServiceEmitter
                 code.Line($"return {Ser}.WireReason.WrongType;");
                 break;
         }
+    }
+
+    private static void PrimitiveJsonWrite(CodeBuilder code)
+    {
+        code.Line($"var node = value ?? {Ser}.JsonNode.Null;");
+        code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
+        code.Line($"return new {Ser}.MessagePackWriter(output).WriteJsonValue(node);");
+        code.Close();
+        code.Open($"if (codec == {S}.SessionCodecKind.Json)");
+        code.Line($"return new {Ser}.JsonWriter(output).WriteJsonValue(node);");
+        code.Close();
+        code.Line($"return {Ser}.WireReason.WrongType;");
     }
 
     private static void PrimitiveWrite(CodeBuilder code, string method, bool returnsReason)
@@ -1564,6 +1579,10 @@ internal static partial class ServiceEmitter
                 code.Line("value = string.Empty;");
                 PrimitiveStringRead(code);
                 break;
+            case KindExpr { Kind: "json" }:
+                code.Line($"value = {Ser}.JsonNode.Null;");
+                PrimitiveJsonRead(code);
+                break;
             case KindExpr kind when PrimitiveReadMethod(kind.Kind) is { } method:
                 code.Line("value = default!;");
                 PrimitiveRead(code, method);
@@ -1573,6 +1592,43 @@ internal static partial class ServiceEmitter
                 code.Line($"return {Ser}.WireReason.WrongType;");
                 break;
         }
+    }
+
+    private static void PrimitiveJsonRead(CodeBuilder code)
+    {
+        code.Open($"if (codec == {S}.SessionCodecKind.MessagePack)");
+        code.Line($"var reader = new {Ser}.MessagePackReader(input);");
+        code.Line("var reason = reader.ReadJsonValue(out var decoded);");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Line("reason = reader.Finish();");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Open("if (decoded is null)");
+        code.Line($"return {Ser}.WireReason.NullNotAllowed;");
+        code.Close();
+        code.Line("value = decoded;");
+        code.Line($"return {Ser}.WireReason.None;");
+        code.Close();
+        code.Open($"if (codec == {S}.SessionCodecKind.Json)");
+        code.Line($"var reader = new {Ser}.JsonReader(input);");
+        code.Line("var reason = reader.ReadJsonValue(out var decoded);");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Line("reason = reader.Finish();");
+        code.Open($"if (reason != {Ser}.WireReason.None)");
+        code.Line("return reason;");
+        code.Close();
+        code.Open("if (decoded is null)");
+        code.Line($"return {Ser}.WireReason.NullNotAllowed;");
+        code.Close();
+        code.Line("value = decoded;");
+        code.Line($"return {Ser}.WireReason.None;");
+        code.Close();
+        code.Line($"return {Ser}.WireReason.WrongType;");
     }
 
     private static void NamedRead(

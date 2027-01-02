@@ -4,6 +4,22 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### AG-UI 1.0 adapter (`OpenTransport.AGUI`; #252)
+
+- New package that adapts the official AG-UI .NET SDK (`AGUI.Abstractions` / `AGUI.Client` `1.0.1`)
+  to a session-only hub `server-stream` whose request and responses are OpenTransport `json` values.
+- Server: `AGUISession.RunAsync` validates `RunAgentInput`, runs the agent handler, and encodes each
+  `BaseEvent` as a `JsonNode`. Invalid input is `PROBLEM` 400 before the handler starts; unencodable
+  events are `WireEncodeException` (forced 500).
+- Client: `AGUISessionTransport` implements `IAGUITransport` over a generated client method. Unknown
+  event types are skipped with a constant trace warning at most once per call; a truncated stream
+  without `RUN_FINISHED` / `RUN_ERROR` completes without synthesizing a terminal event (the
+  application must check). Unencodable input is `InvalidOperationException` with the `WireReason`
+  code, matching generated clients.
+- Native AOT smoke (`tests/AotSmoke.AGUI`) and documentation (`docs/agui.md`).
+- `opentransport-gen` writes `json` request and response wire helpers (`WriteJsonValue` /
+  `ReadJsonValue`) so a generated client can call a session-only AG-UI hub.
+
 ### Client handshake budget (`OpenTransport.Session`; `OpenTransport#145`, OT-SES-228; #312)
 
 - New `SessionClientOptions.HandshakeTimeout`: default 10 s, greater than zero and at most 30 s

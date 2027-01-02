@@ -110,6 +110,11 @@ internal sealed class AGUISessionTests
             }
 
             var relative = Path.GetRelativePath(fixturesRoot, path).Replace('\\', '/');
+            if (relative.StartsWith("conformance/", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
             var utf8 = await File.ReadAllBytesAsync(path);
             var fragment = AGUIJson.ParseUtf8Json(utf8);
             var input = WrapFixtureAsRunAgentInput(relative, fragment);

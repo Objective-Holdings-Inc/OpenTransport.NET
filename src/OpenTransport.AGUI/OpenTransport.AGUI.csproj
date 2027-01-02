@@ -17,6 +17,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="AGUI.Abstractions" Version="[1.0.1]" />
+    <PackageReference Include="AGUI.Client" Version="[1.0.1]" />
     <PackageReference
       Include="Microsoft.CodeAnalysis.PublicApiAnalyzers"
       Version="5.6.0"

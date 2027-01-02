@@ -1,0 +1,32 @@
+{
+  "format": "1.0",
+  "info": { "title": "AG-UI Agent", "version": "1.0" },
+  "types": [],
+  "services": [
+    {
+      "id": "assistant",
+      "pattern": "agent",
+      "mount": "agent/session",
+      "hubs": [
+        {
+          "id": "agent",
+          "pattern": "agent",
+          "security": { "roles": ["User"] },
+          "operations": [
+            {
+              "name": "Run",
+              "pattern": "run",
+              "shape": "server-stream",
+              "transports": ["websocket", "webtransport"],
+              "parameters": [],
+              "request": "json",
+              "response": "json",
+              "problems": [400, 413]
+            }
+          ]
+        }
+      ],
+      "operations": []
+    }
+  ]
+}

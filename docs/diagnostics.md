@@ -583,7 +583,7 @@ Fix: Give it the `.dll` that the compiler wrote (`@(IntermediateAssembly)`), not
 ### OTG0012
 
 `unsupported-construct`. A session operation uses a request, response or path type this generator cannot emit faithfully
-(a list, map, nullable, closed generic, `duration` or `json` body, or a path kind the session cannot slot). The run writes
+(a list, map, nullable, closed generic, `duration` body, or a path kind the session cannot slot). The run writes
 nothing and exits 1. CatalogCheck still accepts the catalog: this code is generator-only.
 
 Fix: Use a named object, union or enum, or a primitive the session slots (OT-CAT-062 kinds including integers, boolean,

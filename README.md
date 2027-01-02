@@ -12,6 +12,7 @@ Status: **pre-release**. The source is available under the [Objective Holdings S
 | --- | --- |
 | `src/OpenTransport.Serialization` | the strict readers and writers for every slot kind (no options), the IEEE number types, the vector runner support |
 | `src/OpenTransport.Session` | session protocol 1: frame codec, control handshake and refresh, abstract duplex transport (no QUIC) |
+| `src/OpenTransport.AGUI` | AG-UI 1.0 adapter over session-only hub `server-stream` operations using `json` values (`docs/agui.md`) |
 | `src/OpenTransport.Session.WebTransport` | that session over WebTransport; this repo compiles it against a sibling OpenTransport.Quic checkout (`docs/design/session-webtransport.md`). An adopter uses the local folder from `Scripts/PackAll.cs` (`docs/adoption.md`) |
 | `src/OpenTransport.Session.WebSocket` | that session over a WebSocket (`docs/design/session-websocket.md`). The core session project stays free of ASP.NET Core |
 | `src/OpenTransport.Session.Rest` | REST projection of session protocol 1 (OT-SES-800 to OT-SES-840). References ASP.NET Core; does not reference OpenTransport.Quic or WebTransport |

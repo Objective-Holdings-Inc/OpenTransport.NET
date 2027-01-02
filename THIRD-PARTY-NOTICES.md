@@ -112,7 +112,19 @@ SOFTWARE.
 
 Copied into the test project to prove the server adapter refuses schema-invalid `RunAgentInput` with
 400 before the agent handler starts. They are a Third-Party Component and stay under the MIT License
-below (same text as published in the upstream repository):
+below (same text as published in the upstream repository).
+
+## AG-UI 1.0 conformance streams (`tests/OpenTransport.AGUI.Tests/Fixtures/ag-ui/conformance/streams`)
+
+- Project: <https://github.com/ag-ui-protocol/ag-ui>
+- Licence: MIT
+- Copyright: Copyright (c) 2025
+- Base: commit `3cd41f922185583e56930bae48e1f56b68e21747`
+  (`spec/1.0/conformance/streams/*.json`, including `MANIFEST.txt`).
+
+Copied into the test project to replay the 68 shared conformance streams through a real OpenTransport
+session into `AGUIChatClient` / `AGUISessionTransport`. They are a Third-Party Component and stay
+under the same MIT License text as the invalid fixtures above:
 
 ```text
 MIT License

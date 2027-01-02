@@ -11,6 +11,13 @@
     <RootNamespace>OpenTransport.AGUI.Tests</RootNamespace>
     <!-- Test code has no synchronization context; await using / await foreach trips CA2007. -->
     <NoWarn>$(NoWarn);CA2007;CA1822</NoWarn>
+    <!--
+      Session-only hub whose request and responses are json: opentransport-gen writes the stub, dispatcher,
+      catalog, bindings and AgentHubClient (GenerateContracts.targets).
+    -->
+    <ContractsCatalog>agent.catalog.json</ContractsCatalog>
+    <ContractsNamespace>OpenTransport.AGUI.Tests</ContractsNamespace>
+    <ContractsVisibility>internal</ContractsVisibility>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="TUnit" Version="1.90.0" />
@@ -25,4 +32,5 @@
     />
     <None Include="Fixtures/**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <Import Project="../GenerateContracts.targets" />
 </Project>
