@@ -105,7 +105,8 @@ internal sealed class Loopback : IAsyncDisposable
         TimeProvider? serverTimeProvider = null,
         IOperationCatalog? catalog = null,
         int fileMessageLimitBytes = SessionLimits.FileMessageLimitBytes,
-        Action<CallContext, Exception, ExceptionMappingOutcome>? onExceptionMapped = null
+        Action<CallContext, Exception, ExceptionMappingOutcome>? onExceptionMapped = null,
+        Action<SessionPrincipal>? onCredentialRefreshed = null
     )
     {
         var certificate = LoopbackCertificate.Create();
@@ -136,6 +137,7 @@ internal sealed class Loopback : IAsyncDisposable
                 RateLimiter = rateLimiter,
                 FileMessageLimitBytes = fileMessageLimitBytes,
                 OnExceptionMapped = onExceptionMapped,
+                OnCredentialRefreshed = onCredentialRefreshed,
             };
             var host = await (
                 scopeFactory is null
