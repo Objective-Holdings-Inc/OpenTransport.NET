@@ -40,13 +40,14 @@ public interface IOpenTransportBackplane
 public interface IOpenTransportBackplaneSubscriber
 {
     /// <summary>
-    /// Delivers one message in channel order. Implementations must not block the caller.
+    /// Delivers one message in channel order. Implementations must not block the caller and must not throw.
     /// </summary>
     /// <param name="message">The received message bytes.</param>
     void OnMessage(ReadOnlyMemory<byte> message);
 
     /// <summary>
     /// Signals that the subscription was lost and is live again; messages published during the gap may have been lost.
+    /// Implementations must not block the caller and must not throw; dispatch application callbacks off the delivery loop.
     /// </summary>
     void OnReconnected();
 }

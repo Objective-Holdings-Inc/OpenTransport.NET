@@ -44,7 +44,7 @@ public sealed class InMemoryBackplane : IOpenTransportBackplane
         bool startDrain;
         lock (state.Gate)
         {
-            if (state.Subscribers.Length == 0)
+            if (state.Dropped || state.Subscribers.Length == 0)
             {
                 return default;
             }
@@ -129,6 +129,76 @@ public sealed class InMemoryBackplane : IOpenTransportBackplane
         }
 
         return new ValueTask<IAsyncDisposable>(subscription);
+    }
+
+    /// <summary>
+    /// Simulates a subscription outage on <paramref name="channel"/>: messages published until
+    /// <see cref="Restore"/> is called are dropped.
+    /// </summary>
+    internal void Cut(string channel)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(channel);
+        lock (_channelsGate)
+        {
+            if (_channels.TryGetValue(channel, out var state))
+            {
+                lock (state.Gate)
+                {
+                    state.Dropped = true;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Ends a simulated subscription outage on <paramref name="channel"/> and schedules
+    /// <see cref="IOpenTransportBackplaneSubscriber.OnReconnected"/> in channel order before any later publish.
+    /// </summary>
+    internal void Restore(string channel)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(channel);
+        ChannelState? state;
+        bool startDrain;
+        lock (_channelsGate)
+        {
+            if (!_channels.TryGetValue(channel, out state))
+            {
+                return;
+            }
+
+            lock (state.Gate)
+            {
+                if (!state.Dropped)
+                {
+                    return;
+                }
+
+                state.Dropped = false;
+                if (state.Subscribers.Length == 0)
+                {
+                    return;
+                }
+
+                if (!state.GapAtTail)
+                {
+                    state.Pending.Enqueue(new Delivery(default, IsReconnect: true));
+                    state.GapAtTail = true;
+                }
+
+                if (state.Draining)
+                {
+                    return;
+                }
+
+                state.Draining = true;
+                startDrain = true;
+            }
+        }
+
+        if (startDrain)
+        {
+            DrainSingle(channel, state, CancellationToken.None);
+        }
     }
 
     // Delivers the calling publisher's single item inline; any remaining items or pending gap
@@ -378,6 +448,7 @@ public sealed class InMemoryBackplane : IOpenTransportBackplane
         internal long PendingBytes;
         internal bool Draining;
         internal bool GapAtTail;
+        internal bool Dropped;
     }
 
     private sealed class Subscription : IAsyncDisposable

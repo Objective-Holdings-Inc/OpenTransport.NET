@@ -556,7 +556,11 @@ public sealed class HubContext<THub> : IHubContext<THub>, IAsyncDisposable
                 )
             )
             {
-                OnReconnected();
+                // S3-1: when the envelope decoded cleanly, only this message's target group may have lost a call.
+                foreach (var server in recipients)
+                {
+                    server.ResetClientChannel(_descriptor.HubKey);
+                }
             }
         }
         catch (Exception ex)
@@ -565,14 +569,82 @@ public sealed class HubContext<THub> : IHubContext<THub>, IAsyncDisposable
             // every recipient fail-closed and leave the gap signal alone (#251 N1).
             foreach (var server in recipients)
             {
-                server.ResetClientChannel(HubKey);
+                server.ResetClientChannel(_descriptor.HubKey);
             }
 
             ReportDeliveryFailure(ex);
         }
     }
 
-    private void OnReconnected() => Reconnected?.Invoke();
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "Reconnected callbacks run off the delivery loop; a throwing handler must be reported without skipping other handlers or breaking delivery."
+    )]
+    private void OnReconnected()
+    {
+        SessionServer[]? affected = null;
+        Action? handler;
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (_groups.Count > 0)
+            {
+                var unique = new HashSet<SessionServer>(ReferenceEqualityComparer.Instance);
+                foreach (var members in _groups.Values)
+                {
+                    foreach (var server in members)
+                    {
+                        unique.Add(server);
+                    }
+                }
+
+                if (unique.Count > 0)
+                {
+                    affected = new SessionServer[unique.Count];
+                    unique.CopyTo(affected);
+                }
+            }
+
+            handler = Reconnected;
+        }
+
+        if (affected is not null)
+        {
+            foreach (var server in affected)
+            {
+                server.ResetClientChannel(_descriptor.HubKey);
+            }
+        }
+
+        if (handler is null)
+        {
+            return;
+        }
+
+        ThreadPool.UnsafeQueueUserWorkItem(
+            static args =>
+            {
+                foreach (var entry in args.Handler.GetInvocationList())
+                {
+                    try
+                    {
+                        ((Action)entry)();
+                    }
+                    catch (Exception ex)
+                    {
+                        args.Owner.ReportDeliveryFailure(ex);
+                    }
+                }
+            },
+            (Owner: this, Handler: handler),
+            preferLocal: false
+        );
+    }
 
     [SuppressMessage(
         "Design",

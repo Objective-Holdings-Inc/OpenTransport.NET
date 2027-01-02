@@ -5567,7 +5567,6 @@ public sealed partial class SessionServer : IAsyncDisposable
 
         internal ValueTask<bool> ResetAbandonedCoreAsync()
         {
-            Task cancel;
             lock (_sync)
             {
                 var wasAbandoned = _abandoned;
@@ -5585,28 +5584,23 @@ public sealed partial class SessionServer : IAsyncDisposable
                 // on the abandoned handler (the stall of refresh-demote-deadline-expires).
                 ServerEnded = true;
                 _ = TryClaimClientStop();
-                // Reuse the one cancel task if StopAndCancelBoundedAsync already started it; never
-                // Cancel synchronously (a blocking callback must not hang abandon/reset).
-                if (!_disposed)
-                {
-                    cancel = _cancelTask ??= Task.Run(
-                        () =>
-                        {
-                            BeforeCancelCall?.Invoke();
-                            CancelCall();
-                        },
-                        CancellationToken.None
-                    );
-                }
-                else
-                {
-                    cancel = Task.CompletedTask;
-                }
             }
 
-            Observe(cancel);
+            // Start ResetAsync(InternalError) before scheduling CancelCall so the peer observes
+            // internal-error rather than cancel (OT-SES-612). Cancel runs on the pool via
+            // MarkStoppingAndEnsureCancelStarted (OT-SES-253 / OT-SES-259) — never synchronously
+            // under _sync, and never a second inline Cancel when _cancelTask already exists.
+            ValueTask<bool> reset;
+            try
+            {
+                reset = ResetInternalErrorAsync();
+            }
+            finally
+            {
+                Observe(MarkStoppingAndEnsureCancelStarted());
+            }
 
-            return ResetInternalErrorAsync();
+            return reset;
         }
 
         private async ValueTask<bool> ResetInternalErrorAsync()

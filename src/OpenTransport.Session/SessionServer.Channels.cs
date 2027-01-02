@@ -238,6 +238,7 @@ public sealed partial class SessionServer
     internal void ResetClientChannel(string hubKey)
     {
         ArgumentException.ThrowIfNullOrEmpty(hubKey);
+        ClientChannelBox boxToPulse;
         LiveStream? found;
         lock (_gate)
         {
@@ -252,10 +253,16 @@ public sealed partial class SessionServer
 
             box.Stopped = true;
             ReleaseChannelLocked(box);
-            PulseChannel(box);
+            boxToPulse = box;
         }
 
+        // Claim ServerEnded and StreamResetCode.InternalError before waking WriteChannelAsync so the
+        // peer observes internal-error rather than cancel on WebTransport.
         _ = ResetClientChannelFireAndForgetAsync(found);
+        lock (_gate)
+        {
+            PulseChannel(boxToPulse);
+        }
     }
 
     [SuppressMessage(
