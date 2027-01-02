@@ -151,6 +151,36 @@ jobs:
         run: |
           dotnet publish tests/AotSmoke.SessionRest --configuration Release --output artifacts/aot-session-rest
           ./artifacts/aot-session-rest/AotSmoke.SessionRest
+      # Valkey runs only around AotSmoke.SessionRedis so the optional live Native AOT round-trip runs
+      # on Linux without exporting OPENTRANSPORT_TEST_REDIS to the rest of the job.
+      - name: Start Valkey (Linux)
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --rm --name ot-valkey -p 127.0.0.1:6379:6379 valkey/valkey@sha256:77155c89fcd7fd7a2c129f308630ca0807dc152b913897c7b03e5cfc29197dc0
+          for i in $(seq 1 30); do
+            if docker exec ot-valkey valkey-cli ping | grep -qx PONG; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Valkey did not respond to ping in time" >&2
+          exit 1
+      - name: Native AOT publish and run (session Redis backplane)
+        if: ${{ hashFiles('OpenTransport.NET/tests/AotSmoke.SessionRedis/*.csproj') != '' }}
+        shell: bash
+        run: |
+          dotnet publish tests/AotSmoke.SessionRedis --configuration Release --output artifacts/aot-session-redis
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            OPENTRANSPORT_TEST_REDIS=127.0.0.1:6379 ./artifacts/aot-session-redis/AotSmoke.SessionRedis
+          else
+            ./artifacts/aot-session-redis/AotSmoke.SessionRedis
+          fi
+      - name: Stop Valkey (Linux)
+        if: ${{ always() && matrix.os == 'ubuntu-latest' }}
+        shell: bash
+        run: docker stop ot-valkey || true
       - name: Native AOT publish and run (cross-assembly composition)
         if: ${{ hashFiles('OpenTransport.NET/tests/AotSmoke.Composition.Host/*.csproj') != '' }}
         shell: bash
@@ -166,6 +196,12 @@ jobs:
       # One test project at a time: the projects share the four cores of a hosted runner, several of them build
       # projects of this repository (they share its obj folders: #126), and the session tests hold real-time
       # bounds. Run in parallel they failed on timeouts and file locks (#126, #127, #100).
+      # OpenTransport.Session.StackExchangeRedis.Tests starts its own pinned Valkey container with Testcontainers
+      # and never skips a test. A Linux container cannot start on the hosted macOS runners (no Docker) or the hosted
+      # Windows runners (Windows containers only), so on those two legs OT_HOSTED_WITHOUT_LINUX_CONTAINERS leaves
+      # that one project out. Local runs on Linux, macOS and Windows do not set it and run the project.
       - name: Test
         if: ${{ hashFiles('OpenTransport.NET/*.slnx', 'OpenTransport.NET/*.sln') != '' }}
+        env:
+          OT_HOSTED_WITHOUT_LINUX_CONTAINERS: ${{ matrix.os != 'ubuntu-latest' }}
         run: dotnet test --configuration Release --no-build --max-parallel-test-modules 1

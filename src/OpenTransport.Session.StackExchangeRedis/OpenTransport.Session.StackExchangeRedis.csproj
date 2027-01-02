@@ -1,0 +1,30 @@
+<!--
+  Copyright (c) 2026 Objective Holdings Inc.
+  SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+  Source-available, not open source. Use is subject to LICENSE.md in the repository root.
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>OpenTransport.Session.StackExchangeRedis</RootNamespace>
+    <PackageId>OpenTransport.Session.StackExchangeRedis</PackageId>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <Description>
+      StackExchange.Redis backplane implementing IOpenTransportBackplane for OpenTransport hub groups
+      and reconnection recovery signals (OT-SES-601, OT-SES-613, OT-SES-614).
+    </Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="StackExchange.Redis" Version="3.6.0" />
+    <PackageReference
+      Include="Microsoft.CodeAnalysis.PublicApiAnalyzers"
+      Version="5.6.0"
+      PrivateAssets="all"
+    />
+    <AdditionalFiles Include="PublicAPI.Shipped.txt" />
+    <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
+    <ProjectReference Include="../OpenTransport.Session/OpenTransport.Session.csproj" />
+    <InternalsVisibleTo Include="OpenTransport.Session.StackExchangeRedis.Tests" />
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+</Project>

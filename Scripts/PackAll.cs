@@ -240,6 +240,12 @@ string[] projects =
     Path.Combine(
         root,
         "src",
+        "OpenTransport.Session.StackExchangeRedis",
+        "OpenTransport.Session.StackExchangeRedis.csproj"
+    ),
+    Path.Combine(
+        root,
+        "src",
         "OpenTransport.ClientGenerator",
         "OpenTransport.ClientGenerator.csproj"
     ),

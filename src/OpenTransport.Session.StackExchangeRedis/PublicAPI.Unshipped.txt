@@ -1,0 +1,18 @@
+#nullable enable
+OpenTransport.Session.StackExchangeRedis.RedisBackplane
+OpenTransport.Session.StackExchangeRedis.RedisBackplane.DisposeAsync() -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.StackExchangeRedis.RedisBackplane.PublishAsync(string! channel, System.ReadOnlyMemory<byte> message, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
+OpenTransport.Session.StackExchangeRedis.RedisBackplane.RedisBackplane(OpenTransport.Session.StackExchangeRedis.RedisOptions! options) -> void
+OpenTransport.Session.StackExchangeRedis.RedisBackplane.RedisBackplane(StackExchange.Redis.IConnectionMultiplexer! connection) -> void
+OpenTransport.Session.StackExchangeRedis.RedisBackplane.SubscribeAsync(string! channel, OpenTransport.Session.IOpenTransportBackplaneSubscriber! subscriber, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<System.IAsyncDisposable!>
+OpenTransport.Session.StackExchangeRedis.RedisOptions
+OpenTransport.Session.StackExchangeRedis.RedisOptions.ChannelPrefix.get -> StackExchange.Redis.RedisChannel
+OpenTransport.Session.StackExchangeRedis.RedisOptions.ChannelPrefix.set -> void
+OpenTransport.Session.StackExchangeRedis.RedisOptions.Configuration.get -> StackExchange.Redis.ConfigurationOptions!
+OpenTransport.Session.StackExchangeRedis.RedisOptions.Configuration.set -> void
+OpenTransport.Session.StackExchangeRedis.RedisOptions.ConnectionFactory.get -> System.Func<System.IO.TextWriter!, System.Threading.Tasks.Task<StackExchange.Redis.IConnectionMultiplexer!>!>?
+OpenTransport.Session.StackExchangeRedis.RedisOptions.ConnectionFactory.set -> void
+OpenTransport.Session.StackExchangeRedis.RedisOptions.RedisOptions() -> void
+OpenTransport.Session.StackExchangeRedis.RedisServiceCollectionExtensions
+static OpenTransport.Session.StackExchangeRedis.RedisServiceCollectionExtensions.AddOpenTransportStackExchangeRedis(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Action<OpenTransport.Session.StackExchangeRedis.RedisOptions!>! configure) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static OpenTransport.Session.StackExchangeRedis.RedisServiceCollectionExtensions.AddOpenTransportStackExchangeRedis(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, string! configuration) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!

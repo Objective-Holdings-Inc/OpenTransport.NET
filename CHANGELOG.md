@@ -4,6 +4,14 @@ All notable changes to this repository. Nothing is published yet; the entries fo
 
 ## Unreleased
 
+### Redis session backplane (`OpenTransport.Session.StackExchangeRedis`; #251 slice 4)
+
+- New package implementing `IOpenTransportBackplane` on StackExchange.Redis pub/sub: literal channels,
+  bounded receive queues, per-channel gap confirmation after subscription-connection failure (and
+  interactive failure when `SharedSubscriptionConnection` is enabled), and DI registration helpers.
+- Testcontainers-backed Valkey contract tests (`OpenTransport.Session.StackExchangeRedis.Tests`) and
+  Native AOT smoke (`tests/AotSmoke.SessionRedis`); design notes in `docs/design/session-backplane-redis.md`.
+
 ### AG-UI 1.0 adapter (`OpenTransport.AGUI`; #252)
 
 - New package that adapts the official AG-UI .NET SDK (`AGUI.Abstractions` / `AGUI.Client` `1.0.1`)

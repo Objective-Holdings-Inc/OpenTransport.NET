@@ -154,11 +154,14 @@ internal sealed class WorkflowTests
             $"the job build-test does not build msquic on macOS before the build:\n{job}"
         );
 
-        // One test step for every leg: its condition names no system and its command leaves no project out.
+        // One test step for every leg: its condition names no system. The one project a leg leaves out is the one
+        // that needs a Linux container, named by the variable below on the hosted legs that cannot start one.
         Expect.That(
             job.Contains(
                 "      - name: Test\n"
                     + "        if: ${{ hashFiles('OpenTransport.NET/*.slnx', 'OpenTransport.NET/*.sln') != '' }}\n"
+                    + "        env:\n"
+                    + "          OT_HOSTED_WITHOUT_LINUX_CONTAINERS: ${{ matrix.os != 'ubuntu-latest' }}\n"
                     + "        run: dotnet test --configuration Release --no-build --max-parallel-test-modules 1\n",
                 StringComparison.Ordinal
             ),
@@ -169,6 +172,24 @@ internal sealed class WorkflowTests
                 && !job.Contains("continue-on-error", StringComparison.Ordinal),
             "the job build-test has another test command, or goes on after a failure"
         );
+
+        var leftOut = Directory
+            .EnumerateFiles(
+                Path.Combine(RepositoryRoot(), "tests"),
+                "*.csproj",
+                SearchOption.AllDirectories
+            )
+            .Where(path =>
+                File.ReadAllText(path)
+                    .Contains("OT_HOSTED_WITHOUT_LINUX_CONTAINERS", StringComparison.Ordinal)
+            )
+            .Select(Path.GetFileNameWithoutExtension)
+            .ToList();
+        Expect.That(
+            leftOut is ["OpenTransport.Session.StackExchangeRedis.Tests"],
+            "only the project that needs a Linux container may be left out of a leg: "
+                + string.Join(", ", leftOut)
+        );
     }
 
     private static string RunsOn(string job) =>
@@ -176,7 +197,7 @@ internal sealed class WorkflowTests
             .FirstOrDefault(line => line.StartsWith("    runs-on: ", StringComparison.Ordinal))
         ?? "";
 
-    private static string Workflow(string file)
+    private static string RepositoryRoot()
     {
         var root = AppContext.BaseDirectory;
         while (!File.Exists(Path.Combine(root, "OpenTransport.NET.slnx")))
@@ -184,9 +205,12 @@ internal sealed class WorkflowTests
             root = Path.GetDirectoryName(root)!;
         }
 
-        return File.ReadAllText(Path.Combine(root, ".github", "workflows", file))
-            .ReplaceLineEndings("\n");
+        return root;
     }
+
+    private static string Workflow(string file) =>
+        File.ReadAllText(Path.Combine(RepositoryRoot(), ".github", "workflows", file))
+            .ReplaceLineEndings("\n");
 
     private static Dictionary<string, string> Jobs(string file)
     {
